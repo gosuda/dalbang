@@ -224,6 +224,21 @@ func TestListen_hostNames(t *testing.T) {
 	}
 }
 
+// TestListen_hostWithoutAddresses: a resolver may answer with no addresses
+// and no error, and Listen must refuse that name, not bind or panic.
+func TestListen_hostWithoutAddresses(t *testing.T) {
+	t.Parallel()
+
+	lookup := func(context.Context, string, string) ([]netip.Addr, error) { return nil, nil }
+
+	ls, err := http.ListenResolving(t.Context(), http.Config{Addr: "api.dalbang.invalid:0"}, lookup)
+	if err == nil {
+		_ = ls.Close()
+	}
+
+	wantFieldError(t, err, "addr")
+}
+
 // TestListen_localhost: the name an operator most likely writes binds a
 // loopback address through the system resolver.
 func TestListen_localhost(t *testing.T) {
