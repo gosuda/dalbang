@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -16,46 +17,120 @@ func checkReady(t *testing.T, repo port.Repo) {
 	}
 }
 
-// checkRollbackOnError: fn runs once, and its error rolls back its writes
-// and comes back from Tx unchanged, so a use case can match on it.
+// writesToEveryTable commits a row of each kind and returns writes that add
+// a row of each kind and change each committed one, with a check that a
+// transaction holding those writes left no trace once it failed.
+func writesToEveryTable(t *testing.T, repo port.Repo) (writes txFunc, leftNoTrace func()) {
+	t.Helper()
+
+	setup := newHash()
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		return tx.PutSetupToken(ctx, setup)
+	})
+	session, invite := addSession(t, repo), addInvite(t, repo)
+	event := newEvent("evt-kept", `{}`)
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		return tx.AppendEvents(ctx, event)
+	})
+
+	account := newAccount("acc-new", "new@example.com")
+	addedSession := newSession("ses-new", account.ID)
+	addedInvite := newInvite("inv-new", account.ID, "")
+	rotation := newHashes()
+	writes = func(ctx context.Context, tx port.RepoTx) error {
+		return errors.Join(
+			tx.PutSetupToken(ctx, newHash()),
+			tx.CreateAccount(ctx, account, newPasswordHash()),
+			tx.CreateSession(ctx, addedSession),
+			tx.CreateInvite(ctx, addedInvite),
+			tx.AppendEvents(ctx, newEvent("evt-new", `{}`)),
+			tx.RotateSession(ctx, session.ID, rotation),
+			tx.RevokeSession(ctx, session.ID),
+			tx.AcceptInvite(ctx, invite.ID),
+		)
+	}
+
+	leftNoTrace = func() {
+		t.Helper()
+
+		// A failed transaction that storage never ended keeps holding it, and
+		// without a deadline the next Tx would wait for it until the test
+		// binary times out.
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		if err := repo.Tx(ctx, func(context.Context, port.RepoTx) error { return nil }); err != nil {
+			t.Fatalf("Tx after the failed transaction: %v; the failed transaction still holds storage", err)
+		}
+
+		equal(t, "setup token", read(t, repo, setupToken), setup)
+		equalSession(t, "session the failed transaction rotated and revoked", read(t, repo, byAccess(session.Current.AccessHash)), session)
+		equalInvite(t, "invite the failed transaction accepted", read(t, repo, inviteByCode(invite.CodeHash)), invite)
+		sameEvents(t, read(t, repo, events(0, 10)), []port.Event{event})
+		failsWith(t, repo, port.ErrNotFound, onlyErr(accountByID(account.ID)))
+		failsWith(t, repo, port.ErrNotFound, onlyErr(accountByEmail(account.Email)))
+		failsWith(t, repo, port.ErrNotFound, onlyErr(byAccess(addedSession.Current.AccessHash)))
+		failsWith(t, repo, port.ErrNotFound, onlyErr(byRefresh(addedSession.Current.RefreshHash)))
+		failsWith(t, repo, port.ErrNotFound, onlyErr(byAccess(rotation.AccessHash)))
+		failsWith(t, repo, port.ErrNotFound, onlyErr(byRefresh(rotation.RefreshHash)))
+		failsWith(t, repo, port.ErrNotFound, onlyErr(inviteByCode(addedInvite.CodeHash)))
+
+		// Every key the failed transaction took is free again.
+		commit(t, repo, writes)
+	}
+
+	return writes, leftNoTrace
+}
+
+// checkRollbackOnError: fn runs once, and its error rolls back every write
+// it made and comes back from Tx unchanged, so a use case can match on it.
 func checkRollbackOnError(t *testing.T, repo port.Repo) {
+	writes, leftNoTrace := writesToEveryTable(t, repo)
 	errAbort := errors.New("abort")
 	calls := 0
+	var writeErr error
 	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
 		calls++
-		if err := tx.PutSetupToken(ctx, newHash()); err != nil {
-			return err
+		if writeErr = writes(ctx, tx); writeErr != nil {
+			return writeErr
 		}
 
 		return errAbort
 	})
 
+	if writeErr != nil {
+		t.Fatalf("writes before the error: %v", writeErr)
+	}
 	if !errors.Is(err, errAbort) || err.Error() != errAbort.Error() {
 		t.Errorf("Tx error = %v, want fn's error unchanged", err)
 	}
 	if calls != 1 {
 		t.Errorf("Tx ran fn %d times, want once", calls)
 	}
-	failsWith(t, repo, port.ErrNotFound, onlyErr(setupToken))
+	leftNoTrace()
 }
 
-// checkRollbackOnPanic: a panic in fn rolls back its writes and goes on
-// past Tx, and the repo keeps serving.
+// checkRollbackOnPanic: a panic in fn rolls back every write it made and
+// goes on past Tx, and the repo keeps serving.
 func checkRollbackOnPanic(t *testing.T, repo port.Repo) {
+	writes, leftNoTrace := writesToEveryTable(t, repo)
 	type abort struct{}
+	var writeErr error
 	got := recovered(func() {
 		_ = repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
-			if err := tx.PutSetupToken(ctx, newHash()); err != nil {
-				return err
+			if writeErr = writes(ctx, tx); writeErr != nil {
+				return writeErr
 			}
 			panic(abort{})
 		})
 	})
 
+	if writeErr != nil {
+		t.Fatalf("writes before the panic: %v", writeErr)
+	}
 	if got != (abort{}) {
 		t.Errorf("recovered %v, want the panic of fn", got)
 	}
-	failsWith(t, repo, port.ErrNotFound, onlyErr(setupToken))
+	leftNoTrace()
 }
 
 // checkCodedFailureChangesNothing: a method that fails with a port error
@@ -186,9 +261,7 @@ func onlyWinnerStored(t *testing.T, repo port.Repo, accounts []port.Account, win
 	t.Helper()
 
 	for i, a := range accounts {
-		err := repo.Tx(t.Context(), onlyErr(func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
-			return tx.Account(ctx, a.ID)
-		}))
+		err := repo.Tx(t.Context(), onlyErr(accountByID(a.ID)))
 		switch {
 		case i == winner && err != nil:
 			t.Errorf("account of the winning racer: %v", err)
