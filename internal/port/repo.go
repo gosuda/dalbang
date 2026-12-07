@@ -59,7 +59,8 @@ type Repo interface {
 	// reuse, returns nil from fn and fails after Tx. tx is dead once fn
 	// returns, and fn must not call Tx. Tx returns fn's error unchanged; when
 	// storage cannot begin the transaction because it is unreachable, busy or
-	// not migrated yet, the error wraps ErrUnavailable.
+	// not migrated yet, or ctx ends while Tx waits for another transaction,
+	// the error wraps ErrUnavailable.
 	Tx(ctx context.Context, fn func(ctx context.Context, tx RepoTx) error) error
 
 	// Ready returns nil when storage is reachable and migrated to exactly

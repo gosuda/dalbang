@@ -46,6 +46,7 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"RollbackOnPanic", checkRollbackOnPanic},
 		{"CodedFailureChangesNothing", checkCodedFailureChangesNothing},
 		{"TxDeadAfterReturn", checkTxDeadAfterReturn},
+		{"TxWaitEndsWithContext", checkTxWaitEndsWithContext},
 		{"RaceToClaimSetup", checkRaceToClaimSetup},
 		{"RaceToAcceptInvite", checkRaceToAcceptInvite},
 		{"SerializableReadThenWrite", checkSerializableReadThenWrite},

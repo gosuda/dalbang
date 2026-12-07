@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -163,6 +164,65 @@ func checkCodedFailureChangesNothing(t *testing.T, repo port.Repo) {
 	}
 	equalSession(t, "session after the failed rotation", read(t, repo, byRefresh(s.Current.RefreshHash)), s)
 	sameEvents(t, read(t, repo, events(0, 10)), []port.Event{kept})
+}
+
+// checkTxWaitEndsWithContext: a Tx that waits behind a running transaction
+// gives up when its ctx ends, with ErrUnavailable and without running fn, so
+// a caller's deadline holds while storage is busy.
+func checkTxWaitEndsWithContext(t *testing.T, repo port.Repo) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	running, release := make(chan struct{}), make(chan struct{})
+	holder := make(chan error, 1)
+
+	wg.Go(func() {
+		holder <- repo.Tx(t.Context(), func(context.Context, port.RepoTx) error {
+			close(running)
+			<-release
+
+			return nil
+		})
+	})
+
+	select {
+	case <-running:
+	case err := <-holder:
+		t.Fatalf("Tx to hold storage: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	ranFn := false
+	waiter := make(chan error, 1)
+
+	wg.Go(func() {
+		waiter <- repo.Tx(ctx, func(context.Context, port.RepoTx) error {
+			ranFn = true
+
+			return nil
+		})
+	})
+
+	// Storage that ignores ctx would wait for the holder for good; releasing
+	// the holder after a bound turns that hang into a failure.
+	var err error
+	select {
+	case err = <-waiter:
+		close(release)
+	case <-time.After(5 * time.Second):
+		close(release)
+		err = <-waiter
+	}
+
+	if holdErr := <-holder; holdErr != nil {
+		t.Errorf("Tx that held storage: %v", holdErr)
+	}
+	if !errors.Is(err, port.ErrUnavailable) || ranFn {
+		t.Errorf("Tx waiting behind a running transaction once its ctx ended: error %v, ran fn %t; want %v without running fn",
+			err, ranFn, port.ErrUnavailable)
+	}
 }
 
 // checkTxDeadAfterReturn: a transaction that escapes fn cannot write once

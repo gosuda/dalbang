@@ -11,18 +11,19 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sync"
 	"sync/atomic"
+
+	"golang.org/x/sync/semaphore"
 
 	"gosuda.org/dalbang/internal/port"
 )
 
 var errTxDone = errors.New("memrepo: transaction used after it ended")
 
-// Repo keeps one in-memory copy of everything a port.Repo stores.
+// Repo keeps one in-memory copy of everything a port.Repo stores. Only the
+// transaction holding turn reads or replaces data.
 type Repo struct {
-	mu sync.Mutex
-	// +checklocks:mu
+	turn *semaphore.Weighted
 	data data
 }
 
@@ -30,7 +31,7 @@ var _ port.Repo = (*Repo)(nil)
 
 // New returns an empty Repo.
 func New() *Repo {
-	return &Repo{data: data{
+	return &Repo{turn: semaphore.NewWeighted(1), data: data{
 		accounts: map[port.AccountID]storedAccount{},
 		emails:   map[string]port.AccountID{},
 		sessions: map[port.SessionID]port.SessionRecord{},
@@ -43,11 +44,14 @@ func New() *Repo {
 }
 
 // Tx runs fn on a copy of the data and keeps the copy only when fn returns
-// nil. Holding the lock for the whole of fn makes every transaction
-// serializable.
+// nil. Holding turn for the whole of fn makes every transaction
+// serializable. A Tx whose ctx ends while it waits for turn fails with
+// ErrUnavailable, as dal does while its connection is in use.
 func (r *Repo) Tx(ctx context.Context, fn func(context.Context, port.RepoTx) error) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	if err := r.turn.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("memrepo: wait for the running transaction: %w: %w", port.ErrUnavailable, context.Cause(ctx))
+	}
+	defer r.turn.Release(1)
 
 	t := &tx{data: r.data.clone()}
 	defer t.done.Store(true)
