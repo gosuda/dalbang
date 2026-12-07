@@ -31,19 +31,23 @@ install_sloplint() {
 	esac
 	archive=sloplint-v$sloplint_version-$target.tar.gz
 	url=https://github.com/gosuda/sloplint/releases/download/v$sloplint_version/$archive
-	mkdir -p "$sloplint_dir/dl"
-	curl -fsSL -o "$sloplint_dir/dl/$archive" "$url"
+	# A fresh directory for each install, so the binary can only come from
+	# the archive checked below, never from a file an earlier install left.
+	mkdir -p "$sloplint_dir"
+	dl=$(mktemp -d "$sloplint_dir/dl.XXXXXX")
+	trap 'rm -rf "$dl"' EXIT
+	curl -fsSL -o "$dl/$archive" "$url"
 	if command -v sha256sum >/dev/null; then
-		got=$(sha256sum "$sloplint_dir/dl/$archive" | cut -d' ' -f1)
+		got=$(sha256sum "$dl/$archive" | cut -d' ' -f1)
 	else
-		got=$(shasum -a 256 "$sloplint_dir/dl/$archive" | cut -d' ' -f1)
+		got=$(shasum -a 256 "$dl/$archive" | cut -d' ' -f1)
 	fi
 	if [ "$want" != "$got" ]; then
 		echo "gates: checksum mismatch for $archive: gates.sh pins $want, the download has $got" >&2
 		exit 2
 	fi
-	tar -xzf "$sloplint_dir/dl/$archive" -C "$sloplint_dir/dl"
-	cp "$(find "$sloplint_dir/dl" -type f -name sloplint -perm -u+x | head -n 1)" "$sloplint"
+	tar -xzf "$dl/$archive" -C "$dl"
+	cp "$(find "$dl" -type f -name sloplint -perm -u+x | head -n 1)" "$sloplint"
 }
 
 if [ "${1:-}" = tools ]; then
