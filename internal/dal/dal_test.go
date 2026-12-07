@@ -246,11 +246,8 @@ func TestRepo_Migrate_refusesNewerDatabase(t *testing.T) {
 	openRepo(t, path, addNickname)
 	before := backups(t, dir)
 
-	repo, err := dal.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = errors.Join(repo.Migrate(t.Context()), repo.Close())
+	repo := openUnmigrated(t, path)
+	err := repo.Migrate(t.Context())
 	if err == nil {
 		t.Fatal("an older binary migrated a database with a step it does not know")
 	}
@@ -261,6 +258,67 @@ func TestRepo_Migrate_refusesNewerDatabase(t *testing.T) {
 	}
 	if after := backups(t, dir); len(after) != len(before) {
 		t.Errorf("backups %v after the refusal, want %v", after, before)
+	}
+	unavailable(t, repo)
+}
+
+// openUnmigrated opens path without migrating it and closes it when the
+// test ends.
+func openUnmigrated(t *testing.T, path string) *dal.Repo {
+	t.Helper()
+
+	repo, err := dal.Open(path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	t.Cleanup(func() {
+		if err := repo.Close(); err != nil {
+			t.Errorf("close %s: %v", path, err)
+		}
+	})
+
+	return repo
+}
+
+// unavailable checks that repo runs no fn and is not ready, and says so with
+// ErrUnavailable, which tells a client to retry.
+func unavailable(t *testing.T, repo *dal.Repo) {
+	t.Helper()
+
+	ran := false
+	err := repo.Tx(t.Context(), func(context.Context, port.RepoTx) error {
+		ran = true
+
+		return nil
+	})
+	if ran || !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Tx: fn ran %v, error %v; want no run and %v", ran, err, port.ErrUnavailable)
+	}
+	if err := repo.Ready(t.Context()); !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Ready: error %v, want %v", err, port.ErrUnavailable)
+	}
+}
+
+// TestRepo_unmigratedIsUnavailable: a handle whose Migrate never ran serves
+// nothing, even on a database that holds every step, since only Migrate
+// checks the schema against the binary.
+func TestRepo_unmigratedIsUnavailable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	openRepo(t, path)
+
+	unavailable(t, openUnmigrated(t, path))
+}
+
+// TestRepo_readyRefusesNewerDatabase: a running server whose database a
+// newer dalbang migrated is not ready, since its queries may no longer match
+// the schema.
+func TestRepo_readyRefusesNewerDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	running := openRepo(t, path)
+	openRepo(t, path, addNickname)
+
+	if err := running.Ready(t.Context()); !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Ready after a newer dalbang migrated the database: error %v, want %v", err, port.ErrUnavailable)
 	}
 }
 
@@ -340,12 +398,7 @@ func TestRepo_closedIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := repo.Tx(t.Context(), func(context.Context, port.RepoTx) error { return nil }); !errors.Is(err, port.ErrUnavailable) {
-		t.Errorf("Tx after Close: error %v, want %v", err, port.ErrUnavailable)
-	}
-	if err := repo.Ready(t.Context()); !errors.Is(err, port.ErrUnavailable) {
-		t.Errorf("Ready after Close: error %v, want %v", err, port.ErrUnavailable)
-	}
+	unavailable(t, repo)
 }
 
 // TestRepo_readyNeedsEveryStep: Ready fails when the database lost the

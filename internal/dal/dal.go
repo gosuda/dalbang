@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -17,13 +18,17 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// Repo is the database behind port.Repo. Migrate it before the first Tx, and
-// close it when done.
+// Repo is the database behind port.Repo. Until Migrate succeeds, Tx and
+// Ready fail with port.ErrUnavailable, so nothing runs on a schema this
+// binary has not checked. Close it when done.
 type Repo struct {
-	db    *sql.DB
-	path  string
-	steps []step
+	db       *sql.DB
+	path     string
+	steps    []step
+	migrated atomic.Bool
 }
+
+var errNotMigrated = fmt.Errorf("the database is not migrated: %w", port.ErrUnavailable)
 
 // Open opens the database file at path, creating it readable by its owner
 // only when it is missing. It runs no SQL: call Migrate before the first Tx.
@@ -58,7 +63,12 @@ func open(path string, steps []step) (*Repo, error) {
 // Migrate applies every migration step the database lacks. It refuses a
 // database that a newer dalbang migrated.
 func (r *Repo) Migrate(ctx context.Context) error {
-	return migrate(ctx, r.db, r.path, r.steps)
+	if err := migrate(ctx, r.db, r.path, r.steps); err != nil {
+		return err
+	}
+	r.migrated.Store(true)
+
+	return nil
 }
 
 // dataSource names path as an SQLite URI, so no character of it is taken for
@@ -77,6 +87,10 @@ func dataSource(path string) string {
 
 // Tx implements port.Repo.
 func (r *Repo) Tx(ctx context.Context, fn func(ctx context.Context, tx port.RepoTx) error) error {
+	if !r.migrated.Load() {
+		return fmt.Errorf("begin transaction: %w", errNotMigrated)
+	}
+
 	sqlTx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w: %w", port.ErrUnavailable, err)
@@ -101,17 +115,19 @@ func (r *Repo) Tx(ctx context.Context, fn func(ctx context.Context, tx port.Repo
 	return nil
 }
 
-// Ready implements port.Repo.
+// Ready implements port.Repo. It reads the record of steps again, since a
+// restore or a newer dalbang can change the file after Migrate.
 func (r *Repo) Ready(ctx context.Context) error {
-	applied, err := appliedSteps(ctx, r.db)
-	if err != nil {
-		return fmt.Errorf("read migration steps: %w: %w", port.ErrUnavailable, err)
+	if !r.migrated.Load() {
+		return errNotMigrated
 	}
 
-	for _, s := range r.steps {
-		if !applied[s.name] {
-			return fmt.Errorf("migration step %q is not applied: %w", s.name, port.ErrUnavailable)
-		}
+	pending, err := pendingSteps(ctx, r.db, r.steps)
+	if err != nil {
+		return fmt.Errorf("check migration steps: %w: %w", port.ErrUnavailable, err)
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("migration step %q is not applied: %w", pending[0].name, port.ErrUnavailable)
 	}
 
 	return nil
