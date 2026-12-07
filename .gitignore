@@ -1,0 +1,62 @@
+# Build output
+/bin/
+/dist/
+
+# Local caches: OCI archives, gvx layer cache, volumes, spike output
+/.cache/
+*.oci.tar
+
+# Flutter build output
+/app/build/
+/app/.dart_tool/
+
+# === LANGUAGE TEMPLATES ===
+# Created by https://www.toptal.com/developers/gitignore/api/go
+# Edit at https://www.toptal.com/developers/gitignore?templates=go
+
+### Go ###
+# If you prefer the allow list template instead of the deny list, see community template:
+# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
+#
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool, specifically when used with LiteIDE
+*.out
+
+# Dependency directories (remove the comment below to include it)
+# vendor/
+
+# Go workspace file
+go.work
+
+# End of https://www.toptal.com/developers/gitignore/api/go
+
+# === AI TOOLING ===
+.claude/settings.local.json
+.cursor/
+.windsurf/
+.aider.chat.history.md
+.aider.input.history
+
+# === IDE / EDITOR ===
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# === EMPIRICAL ===
