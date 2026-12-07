@@ -36,9 +36,11 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"InvitesByCode", checkInvitesByCode},
 		{"InviteConflicts", checkInviteConflicts},
 		{"InviteAcceptOnce", checkInviteAcceptOnce},
+		{"InviteNamesStoredAccount", checkInviteNamesStoredAccount},
 		{"EventsInCommitOrder", checkEventsInCommitOrder},
 		{"EventsPage", checkEventsPage},
 		{"EventIDConflict", checkEventIDConflict},
+		{"EventPayloadIsJSON", checkEventPayloadIsJSON},
 		{"RollbackOnError", checkRollbackOnError},
 		{"RollbackOnPanic", checkRollbackOnPanic},
 		{"CodedFailureChangesNothing", checkCodedFailureChangesNothing},
@@ -89,6 +91,18 @@ func failsWith(t *testing.T, repo port.Repo, want error, fn txFunc) {
 
 	if err := repo.Tx(t.Context(), fn); !errors.Is(err, want) {
 		t.Errorf("Tx error = %v, want %v", err, want)
+	}
+}
+
+// refused runs fn in one transaction and reports an error unless the
+// transaction fails with a storage failure: an error that carries no port
+// error code, which is how storage refuses a write the port forbids.
+func refused(t *testing.T, repo port.Repo, what string, fn txFunc) {
+	t.Helper()
+
+	err := repo.Tx(t.Context(), fn)
+	if code, _ := port.Classify(err); err == nil || code != port.CodeInternal {
+		t.Errorf("%s: error %v, want a storage failure", what, err)
 	}
 }
 

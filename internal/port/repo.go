@@ -112,7 +112,9 @@ type AccountStore interface {
 	AccountByEmail(ctx context.Context, email string) (Account, PasswordHash, error)
 }
 
-// SessionStore keeps sessions, found by the hashes of their tokens.
+// SessionStore keeps sessions, found by the hashes of their tokens. Each
+// session names a stored account, and CreateSession refuses a session for a
+// missing one with a storage failure.
 type SessionStore interface {
 	// CreateSession stores s. It fails with ErrConflict when the ID or a
 	// token hash is taken. A refresh hash stays taken for as long as
@@ -142,7 +144,9 @@ type SessionStore interface {
 	RevokeSession(ctx context.Context, id SessionID) error
 }
 
-// InviteStore keeps invites, found by the hashes of their codes.
+// InviteStore keeps invites, found by the hashes of their codes. Each invite
+// names the stored account that created it, and CreateInvite refuses an
+// invite from a missing one with a storage failure.
 type InviteStore interface {
 	// CreateInvite stores inv. It fails with ErrConflict when the ID or the
 	// code hash is taken.
@@ -160,7 +164,8 @@ type InviteStore interface {
 type EventLog interface {
 	// AppendEvents appends events in order and gives each the next Seq,
 	// ignoring any Seq they carry. It fails with ErrConflict when an ID is
-	// taken.
+	// taken. Every payload must be valid JSON: a call holding one that is
+	// not, nil included, fails with a storage failure.
 	AppendEvents(ctx context.Context, events ...Event) error
 
 	// Events returns up to limit events whose Seq is greater than after, in

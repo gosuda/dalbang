@@ -220,12 +220,11 @@ func TestOpen_pathTakenLiterally(t *testing.T) {
 	}
 }
 
-// TestOpen_walAndForeignKeys: the database runs in WAL mode, so another
-// process can read it while dalbang writes, and it refuses a row that names
-// a missing one.
-func TestOpen_walAndForeignKeys(t *testing.T) {
+// TestOpen_wal: the database runs in WAL mode, so another process can read
+// it while dalbang writes.
+func TestOpen_wal(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dalbang.db")
-	repo := openRepo(t, path)
+	openRepo(t, path)
 
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -235,13 +234,6 @@ func TestOpen_walAndForeignKeys(t *testing.T) {
 	var mode string
 	if err := db.QueryRowContext(t.Context(), `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
 		t.Errorf("journal mode = %q (%v), want wal", mode, err)
-	}
-
-	orphan := port.SessionRecord{ID: "ses-orphan", AccountID: "acc-missing", Current: port.SessionHashes{AccessHash: newHash(), RefreshHash: newHash()}}
-	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
-		return tx.CreateSession(ctx, orphan)
-	}); err == nil {
-		t.Error("CreateSession for a missing account succeeded")
 	}
 }
 

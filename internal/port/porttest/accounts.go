@@ -76,10 +76,7 @@ func checkAccountEmailFoldsASCIIOnly(t *testing.T, repo port.Repo) {
 // checkAccountNeedsPasswordHash: an account is never stored without a
 // password hash, so CreateAccount refuses an empty one.
 func checkAccountNeedsPasswordHash(t *testing.T, repo port.Repo) {
-	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+	refused(t, repo, "CreateAccount with an empty password hash", func(ctx context.Context, tx port.RepoTx) error {
 		return tx.CreateAccount(ctx, newAccount("acc-ada", "ada@example.com"), "")
 	})
-	if err == nil {
-		t.Error("CreateAccount with an empty password hash succeeded")
-	}
 }

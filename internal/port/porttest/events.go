@@ -64,6 +64,18 @@ func checkEventIDConflict(t *testing.T, repo port.Repo) {
 	sameEvents(t, read(t, repo, events(0, 10)), []port.Event{first})
 }
 
+// checkEventPayloadIsJSON: every stored payload is JSON a reader can decode,
+// so storage refuses an event whose payload is not, nil included.
+func checkEventPayloadIsJSON(t *testing.T, repo port.Repo) {
+	withoutPayload := newEvent("evt-without-payload", "")
+	withoutPayload.Payload = nil
+	for _, e := range []port.Event{withoutPayload, newEvent("evt-cut-short", `{"n": 1`)} {
+		refused(t, repo, fmt.Sprintf("AppendEvents of %s", e.ID), func(ctx context.Context, tx port.RepoTx) error {
+			return tx.AppendEvents(ctx, e)
+		})
+	}
+}
+
 // sameEvents compares all but Seq, which must rise from each event to the
 // next.
 func sameEvents(t *testing.T, got, want []port.Event) {

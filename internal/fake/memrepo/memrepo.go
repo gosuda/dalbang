@@ -6,7 +6,9 @@ package memrepo
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -328,6 +330,10 @@ func (t *tx) CreateInvite(_ context.Context, inv port.InviteRecord) error {
 		return port.ErrConflict
 	}
 
+	if _, stored := d.accounts[inv.CreatedBy]; !stored {
+		return fmt.Errorf("memrepo: invite %s names account %s, which is not stored", inv.ID, inv.CreatedBy)
+	}
+
 	d.invites[inv.ID] = inv
 	d.codes[inv.CodeHash] = inv.ID
 
@@ -369,8 +375,10 @@ func (t *tx) AcceptInvite(_ context.Context, id port.InviteID) error {
 	}
 }
 
-// AppendEvents checks every ID before it appends any, so a failed call
-// appends nothing. It keeps its own copy of each payload.
+// AppendEvents checks every event before it appends any, so a failed call
+// appends nothing. It checks each event's payload before its ID, the order
+// in which SQLite's constraints fire in dal. It keeps its own copy of each
+// payload.
 func (t *tx) AppendEvents(_ context.Context, events ...port.Event) error {
 	d, err := t.live()
 	if err != nil {
@@ -379,6 +387,10 @@ func (t *tx) AppendEvents(_ context.Context, events ...port.Event) error {
 
 	batch := make(map[port.EventID]bool, len(events))
 	for _, e := range events {
+		if !json.Valid(e.Payload) {
+			return fmt.Errorf("memrepo: payload of event %s is not JSON", e.ID)
+		}
+
 		if d.eventIDs[e.ID] || batch[e.ID] {
 			return port.ErrConflict
 		}
