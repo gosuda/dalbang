@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -28,6 +29,12 @@ func acceptance(edit func(*port.InviteAcceptance)) port.InviteAcceptance {
 	edit(&a)
 
 	return a
+}
+
+func resolveErr(o port.ComputerOptions) error {
+	_, err := o.Resolve()
+
+	return err
 }
 
 // rejectedField returns the field err rejects, or "" when err is nil, and
@@ -92,6 +99,23 @@ func TestValidate_rejectsTheBadField(t *testing.T) {
 		{"invite without role", port.InviteRequest{}.Validate(), "role"},
 		{"invite as owner", port.InviteRequest{Role: "owner"}.Validate(), "role"},
 		{"invite with role in capitals", port.InviteRequest{Role: "Admin"}.Validate(), "role"},
+
+		{"key a", port.KeyInput{Keysym: 'a', Down: true}.Validate(), ""},
+		{"key NoSymbol", port.KeyInput{}.Validate(), "keysym"},
+		{"pointer at the origin", port.PointerInput{}.Validate(), ""},
+		{"pointer at the protocol's far corner", port.PointerInput{X: 65535, Y: 65535}.Validate(), ""},
+		{"pointer left of the screen", port.PointerInput{X: -1}.Validate(), "x"},
+		{"pointer past the protocol's reach", port.PointerInput{Y: 65536}.Validate(), "y"},
+		{"Korean text", port.TextInput{Text: "안녕하세요"}.Validate(), ""},
+		{"text with newline and tab", port.TextInput{Text: "line\n\tindented"}.Validate(), ""},
+		{"text of 4096 characters", port.TextInput{Text: hangul(4096)}.Validate(), ""},
+		{"empty text", port.TextInput{}.Validate(), "text"},
+		{"text with escape", port.TextInput{Text: "a\x1b[2Jb"}.Validate(), "text"},
+		{"text not UTF-8", port.TextInput{Text: "a\xffb"}.Validate(), "text"},
+		{"text of 4097 characters", port.TextInput{Text: hangul(4097)}.Validate(), "text"},
+
+		{"negative idle timeout", resolveErr(port.ComputerOptions{IdleTimeout: -time.Minute}), "idle_timeout"},
+		{"negative lease timeout", resolveErr(port.ComputerOptions{LeaseTimeout: -time.Second}), "lease_timeout"},
 	}
 
 	for _, tc := range cases {

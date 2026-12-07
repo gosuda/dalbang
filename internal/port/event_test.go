@@ -23,6 +23,17 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 		{port.SessionRevoked{SessionID: "ses-1", Reason: port.RevokedByRefreshReuse}, "session.revoked"},
 		{port.InviteCreated{InviteID: "inv-1", Role: port.RoleMember, ExpiresAt: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)}, "invite.created"},
 		{port.InviteAccepted{InviteID: "inv-1", AccountID: "acc-2"}, "invite.accepted"},
+		{port.ComputerStateChanged{From: port.StateReady, To: port.StateHibernated, Cause: port.CauseIdle}, "computer.state_changed"},
+		{port.ComputerStateChanged{
+			From: port.StateBooting, To: port.StateReady, Cause: port.CauseFinished, Detail: port.DetailColdBootFallback,
+		}, "computer.state_changed"},
+		{port.ComputerStateChanged{
+			From: port.StateReady, To: port.StateFailed, Cause: port.CauseFailed,
+			Failure: &port.ComputerFailure{Cause: port.FailedRunning, Fix: "raise the memory cap, then recover the computer"},
+		}, "computer.state_changed"},
+		{port.ScreenLeaseAcquired{Holder: "session/ses-1"}, "screen.lease_acquired"},
+		{port.ScreenLeaseReleased{Holder: "session/ses-1", Reason: port.ReleasedByTakeover}, "screen.lease_released"},
+		{port.ScreenHumanChanged{Holder: "session/ses-1"}, "screen.human_changed"},
 	}
 
 	for _, tc := range cases {
