@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"runtime"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -14,23 +15,30 @@ import (
 )
 
 // takeEverySlot takes every argon2id slot of a, as a burst of password
-// checks in flight would.
-func takeEverySlot(a *App) {
+// checks in flight would, and returns how many it took.
+func takeEverySlot(a *App) int {
+	taken := 0
 	for a.passwords.slots.TryAcquire(1) {
+		taken++
 	}
+
+	return taken
 }
 
 // TestApp_passwordWorkWaitsForASlot: SignIn, Setup and AcceptInvite run
-// argon2id only in a free slot, so a burst of them cannot hold more than
-// GOMAXPROCS times its memory cost at once. A caller whose ctx ends while it
-// waits gets unavailable, the code that tells a client to retry.
+// argon2id only in one of GOMAXPROCS slots, so a burst of them cannot hold
+// more than GOMAXPROCS times its memory cost at once. A caller whose ctx ends
+// while it waits gets unavailable, the code that tells a client to retry.
 func TestApp_passwordWorkWaitsForASlot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		claimed, admin, invite := claimedApp(t)
 		unclaimed := New(memrepo.New())
 		token := issueSetupToken(t, unclaimed)
 
-		takeEverySlot(claimed)
+		if slots := takeEverySlot(claimed); slots != runtime.GOMAXPROCS(0) {
+			t.Errorf("%d argon2id slots, want GOMAXPROCS, %d", slots, runtime.GOMAXPROCS(0))
+		}
+
 		takeEverySlot(unclaimed)
 
 		calls := map[string]func(context.Context) error{
