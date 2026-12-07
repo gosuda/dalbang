@@ -28,15 +28,17 @@ func checkInvitesByCode(t *testing.T, repo port.Repo) {
 }
 
 // checkInviteConflicts: an invite ID and a code hash belong to one invite
-// only, or one code would accept two invites.
+// only, or one code would accept two invites. A taken ID is a conflict from
+// a missing account too.
 func checkInviteConflicts(t *testing.T, repo port.Repo) {
 	inv := addInvite(t, repo)
 
 	sameID := newInvite(inv.ID, inv.CreatedBy, "")
+	sameIDMissingAccount := newInvite(inv.ID, "acc-missing", "")
 	sameCode := newInvite("inv-code", inv.CreatedBy, "")
 	sameCode.CodeHash = inv.CodeHash
 
-	for _, c := range []port.InviteRecord{sameID, sameCode} {
+	for _, c := range []port.InviteRecord{sameID, sameIDMissingAccount, sameCode} {
 		failsWith(t, repo, port.ErrConflict, func(ctx context.Context, tx port.RepoTx) error {
 			return tx.CreateInvite(ctx, c)
 		})

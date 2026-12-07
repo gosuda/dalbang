@@ -35,10 +35,11 @@ func checkSessionsByTokenHashes(t *testing.T, repo port.Repo) {
 }
 
 // checkSessionConflicts: a session ID and each token hash belong to one
-// session only, or one token would act for two sessions. A refresh hash
-// stays taken after rotation, or reuse detection could find the wrong
-// session. A rotation counts taken hashes as CreateSession does, the
-// session's own current ones included, and a refused one changes nothing.
+// session only, or one token would act for two sessions. A taken ID is a
+// conflict for a missing account too. A refresh hash stays taken after
+// rotation, or reuse detection could find the wrong session. A rotation
+// counts taken hashes as CreateSession does, the session's own current ones
+// included, and a refused one changes nothing.
 func checkSessionConflicts(t *testing.T, repo port.Repo) {
 	s := addSession(t, repo)
 	retired := s.Current.RefreshHash
@@ -48,6 +49,7 @@ func checkSessionConflicts(t *testing.T, repo port.Repo) {
 	current := read(t, repo, byRefresh(retired)).Current
 
 	sameID := newSession(s.ID, s.AccountID)
+	sameIDMissingAccount := newSession(s.ID, "acc-missing")
 	sameAccess := newSession("ses-access", s.AccountID)
 	sameAccess.Current.AccessHash = current.AccessHash
 	sameRefresh := newSession("ses-refresh", s.AccountID)
@@ -55,7 +57,7 @@ func checkSessionConflicts(t *testing.T, repo port.Repo) {
 	retiredRefresh := newSession("ses-retired", s.AccountID)
 	retiredRefresh.Current.RefreshHash = retired
 
-	for _, c := range []port.SessionRecord{sameID, sameAccess, sameRefresh, retiredRefresh} {
+	for _, c := range []port.SessionRecord{sameID, sameIDMissingAccount, sameAccess, sameRefresh, retiredRefresh} {
 		failsWith(t, repo, port.ErrConflict, func(ctx context.Context, tx port.RepoTx) error {
 			return tx.CreateSession(ctx, c)
 		})

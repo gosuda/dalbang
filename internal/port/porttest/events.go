@@ -65,11 +65,17 @@ func checkEventIDConflict(t *testing.T, repo port.Repo) {
 }
 
 // checkEventPayloadIsJSON: every stored payload is JSON a reader can decode,
-// so storage refuses an event whose payload is not, nil included.
+// so storage refuses an event whose payload is not, nil included, and with a
+// taken ID too.
 func checkEventPayloadIsJSON(t *testing.T, repo port.Repo) {
+	kept := newEvent("evt-kept", `{}`)
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		return tx.AppendEvents(ctx, kept)
+	})
+
 	withoutPayload := newEvent("evt-without-payload", "")
 	withoutPayload.Payload = nil
-	for _, e := range []port.Event{withoutPayload, newEvent("evt-cut-short", `{"n": 1`)} {
+	for _, e := range []port.Event{withoutPayload, newEvent("evt-cut-short", `{"n": 1`), newEvent(kept.ID, `{"n": 1`)} {
 		refused(t, repo, fmt.Sprintf("AppendEvents of %s", e.ID), func(ctx context.Context, tx port.RepoTx) error {
 			return tx.AppendEvents(ctx, e)
 		})
