@@ -109,7 +109,7 @@ func (r *Repo) Tx(ctx context.Context, fn func(ctx context.Context, tx port.Repo
 
 	committed = true
 	if err := sqlTx.Commit(); err != nil {
-		return fmt.Errorf("commit: %w", classify(err))
+		return fmt.Errorf("commit: %w", err)
 	}
 
 	return nil
@@ -140,10 +140,11 @@ func (r *Repo) Close() error {
 }
 
 // classify gives a storage error its port error: a lookup that found no row
-// is ErrNotFound, a taken key ErrConflict, and a lock held elsewhere past the
-// busy timeout ErrUnavailable, whichever statement SQLite reports it on.
-// Other constraint failures, such as a missing password hash, stay storage
-// failures, since no caller can fix them.
+// is ErrNotFound and a taken key ErrConflict. Other constraint failures, such
+// as a missing password hash, stay storage failures, since no caller can fix
+// them. No lock is classified here: once BEGIN IMMEDIATE succeeds, SQLite
+// guarantees that no statement through COMMIT returns SQLITE_BUSY, so a lock
+// held elsewhere fails Tx at begin.
 func classify(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: %w", port.ErrNotFound, err)
@@ -154,11 +155,9 @@ func classify(err error) error {
 		return err
 	}
 
-	switch code := sqliteErr.Code(); {
-	case code == sqlite3.SQLITE_CONSTRAINT_UNIQUE, code == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
+	switch sqliteErr.Code() {
+	case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
 		return fmt.Errorf("%w: %w", port.ErrConflict, err)
-	case code&0xff == sqlite3.SQLITE_BUSY:
-		return fmt.Errorf("%w: %w", port.ErrUnavailable, err)
 	default:
 		return err
 	}
