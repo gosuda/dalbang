@@ -18,7 +18,6 @@ import (
 
 // server is dalbang serve wired: storage, the use cases and the HTTP API.
 type server struct {
-	listen  listen
 	repo    *dal.Repo
 	app     *app.App
 	handler nethttp.Handler
@@ -43,7 +42,6 @@ func openServer(cfg config, logger *slog.Logger) (*server, error) {
 	a := app.New(repo)
 
 	return &server{
-		listen:  cfg.Listen,
 		repo:    repo,
 		app:     a,
 		handler: httpin.New(a, buildVersion(), logger),
@@ -52,23 +50,19 @@ func openServer(cfg config, logger *slog.Logger) (*server, error) {
 }
 
 // run migrates storage, logs a setup token while the instance is unclaimed,
-// and serves until ctx ends.
-func (s *server) run(ctx context.Context) error {
-	if err := s.repo.Migrate(ctx); err != nil {
-		return err
+// and serves on listeners until ctx ends. The listeners are bound already, so
+// a logged token belongs to a server that accepts connections.
+func (s *server) run(ctx context.Context, listeners *httpin.Listeners) error {
+	err := s.repo.Migrate(ctx)
+	if err == nil {
+		err = s.announceSetup(ctx)
 	}
 
-	if err := s.announceSetup(ctx); err != nil {
-		return err
+	if err != nil {
+		return errors.Join(err, listeners.Close())
 	}
 
-	return httpin.Serve(ctx, httpin.Config{
-		Mode:         s.listen.Mode,
-		Addr:         s.listen.Addr,
-		ACMEHosts:    s.listen.ACMEHosts,
-		ACMECacheDir: s.listen.ACMECacheDir,
-		ACMEHTTPAddr: s.listen.ACMEHTTPAddr,
-	}, s.handler, s.logger)
+	return httpin.Serve(ctx, listeners, s.handler, s.logger)
 }
 
 // announceSetup issues a setup token and logs it, the only time it is

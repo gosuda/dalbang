@@ -108,9 +108,28 @@ func TestLoadConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "plain HTTP on every interface",
+			env:  map[string]string{"DALBANG_LISTEN_ADDR": "0.0.0.0:8080", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			wantErr: []string{
+				"listen.addr", "DALBANG_LISTEN_ADDR", "resolves to 0.0.0.0", "127.0.0.1:8080", "localhost:8080",
+				"listen.mode", "DALBANG_LISTEN_MODE", `"proxy"`, `"acme"`,
+			},
+			hidden: []string{"::ffff:"},
+		},
+		{
+			name:    "plain HTTP with no host",
+			env:     map[string]string{"DALBANG_LISTEN_ADDR": ":8080", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			wantErr: []string{"listen.addr", "DALBANG_LISTEN_ADDR", "names no host", "127.0.0.1:8080"},
+		},
+		{
+			name:    "acme without hosts",
+			env:     map[string]string{"DALBANG_LISTEN_MODE": "acme", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			wantErr: []string{"listen.acme_hosts", "DALBANG_LISTEN_ACME_HOSTS"},
+		},
+		{
 			name:    "unknown listen mode",
 			env:     map[string]string{"DALBANG_LISTEN_MODE": "tls", "DALBANG_PROVIDERS_XAI_API_KEY": key},
-			wantErr: []string{"listen.mode"},
+			wantErr: []string{"listen.mode", "DALBANG_LISTEN_MODE"},
 		},
 		{
 			name:    "a config file named on the command line must exist",
@@ -164,7 +183,7 @@ func saysAll(t *testing.T, err error, want, hidden []string) {
 	}
 	for _, secret := range hidden {
 		if strings.Contains(err.Error(), secret) {
-			t.Errorf("error %q quotes a value of the file", err)
+			t.Errorf("error %q holds %q", err, secret)
 		}
 	}
 }

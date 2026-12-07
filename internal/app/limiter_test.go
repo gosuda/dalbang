@@ -14,10 +14,18 @@ func (l *limiter) tracked() int {
 	return len(l.failures)
 }
 
-// TestLimiter_admit_bounded: a spray of distinct emails must not grow the
-// limiter past maxTracked. When it is full, keys whose failures have all
-// left the window go first, and then the key whose last failure is oldest.
-func TestLimiter_admit_bounded(t *testing.T) {
+// spray has n distinct keys fail once each.
+func (l *limiter) spray(prefix string, n int) {
+	for i := range n {
+		l.admit(prefix + strconv.Itoa(i))
+	}
+}
+
+// TestLimiter_admit_sprayKeepsLockedKeys: a spray of distinct keys must
+// neither grow the limiter past maxTracked nor wipe the count of a key whose
+// failures are inside the window, and the keys it cannot track must not get
+// more than maxFailures tries between them.
+func TestLimiter_admit_sprayKeepsLockedKeys(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLimiter()
 
@@ -26,24 +34,56 @@ func TestLimiter_admit_bounded(t *testing.T) {
 		}
 
 		time.Sleep(time.Second)
-
-		for i := range maxTracked {
-			l.admit(strconv.Itoa(i))
-		}
+		l.spray("spray-", 2*maxTracked)
 
 		if n := l.tracked(); n != maxTracked {
-			t.Fatalf("limiter tracks %d keys after a spray, want %d", n, maxTracked)
+			t.Errorf("limiter tracks %d keys after a spray, want %d", n, maxTracked)
 		}
 
-		if !l.admit("victim") {
-			t.Errorf("the key with the oldest last failure is still tracked")
+		if _, ok := l.admit("victim"); ok {
+			t.Errorf("a spray of fresh keys freed a key locked inside its window")
+		}
+
+		if _, ok := l.admit("fresh"); ok {
+			t.Errorf("a fresh key was admitted after the spray spent the shared budget")
+		}
+	})
+}
+
+// TestLimiter_admit_sharedBudget: while every slot holds a live key, new keys
+// share maxFailures tries per window, and a success gives its try back. Once
+// the window passes, the stale keys give up their slots.
+func TestLimiter_admit_sharedBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLimiter()
+		l.spray("live-", maxTracked)
+
+		var shared []try
+
+		for i := range maxFailures {
+			attempt, ok := l.admit("shared-" + strconv.Itoa(i))
+			if !ok {
+				t.Fatalf("shared try %d refused within the budget", i)
+			}
+
+			shared = append(shared, attempt)
+		}
+
+		if _, ok := l.admit("one-too-many"); ok {
+			t.Errorf("the shared budget admitted a try past maxFailures")
+		}
+
+		l.succeeded(shared[0])
+
+		if _, ok := l.admit("after-a-success"); !ok {
+			t.Errorf("a success did not give its try back to the shared budget")
 		}
 
 		time.Sleep(failureWindow)
-		l.admit("late")
+		l.admit("after-the-window")
 
 		if n := l.tracked(); n != 1 {
-			t.Errorf("limiter tracks %d keys once every other key's failures left the window, want 1", n)
+			t.Errorf("limiter tracks %d keys once every other key went stale, want 1", n)
 		}
 	})
 }

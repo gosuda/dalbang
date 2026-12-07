@@ -3,9 +3,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
+	"net"
 	nethttp "net/http"
 	"os"
 	"os/exec"
@@ -38,6 +42,13 @@ func TestServe_firstRunAndRestart(t *testing.T) {
 	}
 
 	first := startServe(t, bin, configPath, env)
+	info, err := os.Stat(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Errorf("data directory mode %v, want 0700: it holds the database, its backups and the ACME account key", mode)
+	}
 	token := first.onlySetupToken(t)
 	admin, member := enroll(t, first, token)
 	first.expect(t, get("/healthz"), nethttp.StatusOK)
@@ -62,6 +73,50 @@ func TestServe_firstRunAndRestart(t *testing.T) {
 	}
 	if strings.Contains(secondLog, token) {
 		t.Error("the restart logged the old setup token")
+	}
+}
+
+// TestServe_listenFailure: a start that cannot bind its address must fail
+// before it touches the data directory or issues a setup token, which would
+// replace the token of the last good start with one nobody can use, and must
+// name the setting to change.
+func TestServe_listenFailure(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+
+	var lc net.ListenConfig
+	taken, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = taken.Close() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, bin, "serve")
+	cmd.Dir = dir
+	cmd.Env = []string{
+		"DALBANG_DATA_DIR=" + filepath.Join(dir, "data"),
+		"DALBANG_LISTEN_ADDR=" + taken.Addr().String(),
+		"DALBANG_PROVIDERS_XAI_API_KEY=" + rand.Text(),
+	}
+
+	out, err := cmd.CombinedOutput()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+		t.Fatalf("dalbang serve on a taken address: %v, want exit status 1\n%s", err, out)
+	}
+
+	for _, phrase := range []string{"listen.addr", "DALBANG_LISTEN_ADDR", "address already in use"} {
+		if !bytes.Contains(out, []byte(phrase)) {
+			t.Errorf("the failure does not say %q:\n%s", phrase, out)
+		}
+	}
+	if bytes.Contains(out, []byte("setup_token")) {
+		t.Errorf("a start that could not listen logged a setup token:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "data")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("data directory after the failed start: %v, want none", err)
 	}
 }
 

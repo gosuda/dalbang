@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	httpin "gosuda.org/dalbang/internal/in/http"
 )
 
 const usage = "usage: dalbang serve [-config file]"
@@ -27,8 +29,9 @@ func main() {
 	}
 }
 
-// serveCommand wires the server before it takes the signal context, since
-// the database pool outlives that context, and runs it under the context.
+// serveCommand binds the listeners before it opens storage or issues a setup
+// token, so a start that cannot listen leaves nothing behind, and serves
+// until SIGINT or SIGTERM.
 func serveCommand(args []string) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	configPath := flags.String("config", "", "TOML config `file` (default "+defaultConfigPath+", read when it exists)")
@@ -53,13 +56,18 @@ func serveCommand(args []string) error {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	slog.SetDefault(logger)
 
-	srv, err := openServer(cfg, logger)
-	if err != nil {
-		return err
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	return errors.Join(srv.run(ctx), srv.close())
+	listeners, err := httpin.Listen(ctx, cfg.Listen.http())
+	if err != nil {
+		return cfg.Listen.explain(err)
+	}
+
+	srv, err := openServer(cfg, logger)
+	if err != nil {
+		return errors.Join(err, listeners.Close())
+	}
+
+	return errors.Join(srv.run(ctx, listeners), srv.close())
 }

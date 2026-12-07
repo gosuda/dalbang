@@ -1,15 +1,18 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/sync/semaphore"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -51,11 +54,27 @@ const (
 
 var errMalformedHash = errors.New("stored password hash is not argon2id in PHC form")
 
-func hashPassword(password string) port.PasswordHash {
-	salt := make([]byte, saltBytes)
-	_, _ = rand.Read(salt)
+// passwords hashes and verifies passwords with argon2id, at most
+// GOMAXPROCS runs at once. Each run holds its whole memory cost, 19 MiB for
+// a new hash, so without the bound a burst of requests could exhaust memory.
+type passwords struct {
+	slots *semaphore.Weighted
+}
 
-	return encodePassword(salt, argon2.IDKey([]byte(password), salt, passes, memoryKiB, lanes, keyBytes))
+func newPasswords() passwords {
+	return passwords{slots: semaphore.NewWeighted(int64(runtime.GOMAXPROCS(0)))}
+}
+
+func (p passwords) hash(ctx context.Context, password string) (port.PasswordHash, error) {
+	params := storedPassword{memoryKiB: memoryKiB, passes: passes, lanes: lanes, salt: make([]byte, saltBytes)}
+	_, _ = rand.Read(params.salt)
+
+	key, err := p.idKey(ctx, password, params)
+	if err != nil {
+		return "", err
+	}
+
+	return encodePassword(params.salt, key), nil
 }
 
 func encodePassword(salt, key []byte) port.PasswordHash {
@@ -63,17 +82,33 @@ func encodePassword(salt, key []byte) port.PasswordHash {
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)))
 }
 
-// verifyPassword derives a key from password with the cost and salt stored
-// in h, so hashes made under older costs still verify.
-func verifyPassword(h port.PasswordHash, password string) (bool, error) {
-	p, err := parsePassword(h)
+// verify derives a key from password with the cost and salt stored in h, so
+// hashes made under older costs still verify.
+func (p passwords) verify(ctx context.Context, h port.PasswordHash, password string) (bool, error) {
+	stored, err := parsePassword(h)
 	if err != nil {
 		return false, err
 	}
 
-	key := argon2.IDKey([]byte(password), p.salt, p.passes, p.memoryKiB, p.lanes, keyBytes)
+	key, err := p.idKey(ctx, password, stored)
+	if err != nil {
+		return false, err
+	}
 
-	return subtle.ConstantTimeCompare(key, p.key) == 1, nil
+	return subtle.ConstantTimeCompare(key, stored.key) == 1, nil
+}
+
+// idKey derives the argon2id key of password under the cost and salt of
+// params once a slot is free. A caller whose ctx ends first gets
+// ErrUnavailable, which tells a client to retry.
+func (p passwords) idKey(ctx context.Context, password string, params storedPassword) ([]byte, error) {
+	if err := p.slots.Acquire(ctx, 1); err != nil {
+		return nil, fmt.Errorf("wait for an argon2id slot: %w: %w", port.ErrUnavailable, context.Cause(ctx))
+	}
+
+	defer p.slots.Release(1)
+
+	return argon2.IDKey([]byte(password), params.salt, params.passes, params.memoryKiB, params.lanes, keyBytes), nil
 }
 
 type storedPassword struct {

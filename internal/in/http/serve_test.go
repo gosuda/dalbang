@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	nethttp "net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,10 +107,15 @@ func (l *logRecorder) listenAddr(t *testing.T, server string) string {
 	return addr
 }
 
-// startServe runs Serve until stop is called or the test ends. stop returns
-// the error of Serve.
+// startServe binds cfg and runs Serve until stop is called or the test
+// ends. stop returns the error of Serve.
 func startServe(t *testing.T, cfg http.Config, app *fakeApp, logs *logRecorder) (stop func() error) {
 	t.Helper()
+
+	ls, err := http.Listen(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	result := make(chan error, 1)
@@ -117,7 +124,7 @@ func startServe(t *testing.T, cfg http.Config, app *fakeApp, logs *logRecorder) 
 
 	wg.Go(func() {
 		logger := slog.New(logs)
-		result <- http.Serve(ctx, cfg, http.New(app, testVersion, logger), logger)
+		result <- http.Serve(ctx, ls, http.New(app, testVersion, logger), logger)
 	})
 
 	t.Cleanup(func() {
@@ -133,7 +140,10 @@ func startServe(t *testing.T, cfg http.Config, app *fakeApp, logs *logRecorder) 
 	}
 }
 
-func TestServe_refusesNonLoopback(t *testing.T) {
+// TestListen_refusesNonLoopback: plain HTTP must never accept connections
+// from other hosts, and the refusal names the field and prints an IPv4
+// address the way an operator writes it.
+func TestListen_refusesNonLoopback(t *testing.T) {
 	t.Parallel()
 
 	addrs := []string{
@@ -149,17 +159,134 @@ func TestServe_refusesNonLoopback(t *testing.T) {
 			t.Run(string(mode)+" "+addr, func(t *testing.T) {
 				t.Parallel()
 
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				defer cancel()
+				_, err := http.Listen(t.Context(), http.Config{Mode: mode, Addr: addr})
+				wantFieldError(t, err, "addr")
 
-				logger := slog.New(slog.DiscardHandler)
-				err := http.Serve(ctx, http.Config{Mode: mode, Addr: addr}, http.New(newFakeApp(), testVersion, logger), logger)
-
-				if !errors.Is(err, http.ErrNotLoopback) {
-					t.Errorf("Serve on %s = %v, want ErrNotLoopback", addr, err)
+				if !errors.Is(err, http.ErrNotLoopback) || strings.Contains(err.Error(), "::ffff:") {
+					t.Errorf("Listen on %s = %v, want ErrNotLoopback with IPv4 unmapped", addr, err)
 				}
 			})
 		}
+	}
+}
+
+// TestListen_hostNames: a host name binds only when every address it
+// resolves to is a loopback address, and Listen binds the address it
+// checked instead of resolving the name a second time.
+func TestListen_hostNames(t *testing.T) {
+	t.Parallel()
+
+	const name = "api.dalbang.invalid"
+
+	loopback, public := netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::ffff:203.0.113.7")
+	cases := []struct {
+		name     string
+		resolved []netip.Addr
+		wantErr  bool
+	}{
+		{"loopback only", []netip.Addr{loopback}, false},
+		{"loopback first, then another host", []netip.Addr{loopback, public}, true},
+		{"another host", []netip.Addr{public}, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			lookup := func(_ context.Context, _, host string) ([]netip.Addr, error) {
+				if host != name {
+					return nil, fmt.Errorf("lookup %s: no such host", host)
+				}
+
+				return tc.resolved, nil
+			}
+
+			ls, err := http.ListenResolving(t.Context(), http.Config{Addr: name + ":0"}, lookup)
+			if tc.wantErr {
+				wantFieldError(t, err, "addr")
+
+				if !errors.Is(err, http.ErrNotLoopback) || !strings.Contains(err.Error(), "resolves to 203.0.113.7:") {
+					t.Errorf("Listen = %v, want ErrNotLoopback naming 203.0.113.7 unmapped", err)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Listen: %v", err)
+			}
+			defer func() { _ = ls.Close() }()
+
+			if got := netip.MustParseAddrPort(ls.APIAddr().String()).Addr(); got != loopback {
+				t.Errorf("Listen bound %s, want the checked address %s", got, loopback)
+			}
+		})
+	}
+}
+
+// TestListen_localhost: the name an operator most likely writes binds a
+// loopback address through the system resolver.
+func TestListen_localhost(t *testing.T) {
+	t.Parallel()
+
+	ls, err := http.Listen(t.Context(), http.Config{Addr: "localhost:0"})
+	if err != nil {
+		t.Fatalf("Listen on localhost:0: %v", err)
+	}
+	defer func() { _ = ls.Close() }()
+
+	if got := netip.MustParseAddrPort(ls.APIAddr().String()).Addr(); !got.IsLoopback() {
+		t.Errorf("Listen on localhost:0 bound %s, want a loopback address", got)
+	}
+}
+
+// TestListen_addressTaken: an address that cannot be bound is blamed on the
+// field that holds it, and a failed acme start releases the address it did
+// bind.
+func TestListen_addressTaken(t *testing.T) {
+	t.Parallel()
+
+	var lc net.ListenConfig
+
+	taken, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = taken.Close() }()
+
+	free, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	freeAddr := free.Addr().String()
+	if err := free.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = http.Listen(t.Context(), http.Config{Addr: taken.Addr().String()})
+	wantFieldError(t, err, "addr")
+
+	_, err = http.Listen(t.Context(), http.Config{
+		Mode: http.ModeACME, Addr: freeAddr, ACMEHTTPAddr: taken.Addr().String(),
+		ACMEHosts: []string{"dalbang.example"}, ACMECacheDir: t.TempDir(),
+	})
+	wantFieldError(t, err, "acme_http_addr")
+
+	again, err := lc.Listen(t.Context(), "tcp", freeAddr)
+	if err != nil {
+		t.Fatalf("the API address of the failed acme start is still bound: %v", err)
+	}
+
+	_ = again.Close()
+}
+
+// wantFieldError fails the test unless err is a *http.FieldError for field.
+func wantFieldError(t *testing.T, err error, field string) {
+	t.Helper()
+
+	if fe, ok := errors.AsType[*http.FieldError](err); !ok || fe.Field != field {
+		t.Errorf("error %v, want a FieldError for %s", err, field)
 	}
 }
 
@@ -287,27 +414,22 @@ func TestServe_proxyUnixSocket(t *testing.T) {
 	})
 }
 
-func TestServe_acmeNeedsHostsAndCache(t *testing.T) {
+func TestListen_acmeNeedsHostsAndCache(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]http.Config{
-		"no hosts":           {ACMECacheDir: t.TempDir()},
-		"no cache directory": {ACMEHosts: []string{"dalbang.example"}},
+		"acme_hosts":     {ACMECacheDir: t.TempDir()},
+		"acme_cache_dir": {ACMEHosts: []string{"dalbang.example"}},
 	}
 
-	for name, cfg := range cases {
-		t.Run(name, func(t *testing.T) {
+	for field, cfg := range cases {
+		t.Run(field, func(t *testing.T) {
 			t.Parallel()
 
 			cfg.Mode, cfg.Addr, cfg.ACMEHTTPAddr = http.ModeACME, "127.0.0.1:0", "127.0.0.1:0"
 
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-
-			logger := slog.New(slog.DiscardHandler)
-			if err := http.Serve(ctx, cfg, http.New(newFakeApp(), testVersion, logger), logger); err == nil || ctx.Err() != nil {
-				t.Errorf("Serve = %v after %v, want a refusal before listening", err, ctx.Err())
-			}
+			_, err := http.Listen(t.Context(), cfg)
+			wantFieldError(t, err, field)
 		})
 	}
 }
