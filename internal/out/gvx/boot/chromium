@@ -1,0 +1,15 @@
+#!/bin/bash
+# Container-friendly Chromium: no user namespace sandbox, software WebGL.
+# CDP on loopback; Chromium 136+ ignores the debug port on the default profile dir, so use a dedicated one.
+exec /usr/bin/chromium \
+    --no-sandbox \
+    --disable-dev-shm-usage \
+    --use-gl=angle \
+    --use-angle=swiftshader-webgl \
+    --password-store=basic \
+    --no-first-run \
+    --no-default-browser-check \
+    --remote-debugging-port=9222 \
+    --remote-debugging-address=127.0.0.1 \
+    --user-data-dir=/home/ubuntu/.config/dalbang-chrome \
+    "$@"

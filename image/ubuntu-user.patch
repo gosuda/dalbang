@@ -1,0 +1,13 @@
+diff --git a/Dockerfile b/Dockerfile
+index fb50125c..0a391142 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -114,7 +114,7 @@ RUN install -d -m 755 /etc/skel/.vnc \
+     && fc-cache -f \
+     && gtk-update-icon-cache -f /usr/share/icons/hicolor || true \
+     && gtk-update-icon-cache -f /usr/share/icons/WhiteSur || true \
+-    && useradd --create-home --shell /bin/bash --uid 1000 ubuntu \
++    && { id -u ubuntu >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --uid 1000 ubuntu; } \
+     && cp -a /etc/skel/. /home/ubuntu/ \
+     && chown -R ubuntu:ubuntu /home/ubuntu \
+     && install -d /usr/share/xfce4/helpers \

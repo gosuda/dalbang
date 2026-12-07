@@ -1,0 +1,17 @@
+{
+  "PasswordManagerEnabled": false,
+  "AutofillSettings": [
+    {
+      "url_pattern": "*",
+      "blocked_types": [
+        "contact_info",
+        "identity_docs",
+        "travel",
+        "payments"
+      ]
+    }
+  ],
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "QuicAllowed": false
+}

@@ -1,0 +1,148 @@
+diff --git a/.dockerignore b/.dockerignore
+index 168166d108cea178057e3f6ee7f747833826681a..171eb557e8068a6dcc89710de7d823c76f381c11 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -90,3 +90,6 @@ assets/usr/share/icons/WhiteSur/status/32/start-here-kde-plasma.svg
+ assets/usr/share/icons/WhiteSur/status/32/start-here-kde-symbolic.svg
+ assets/usr/share/icons/WhiteSur/status/32/start-here-kde.svg
+ assets/usr/share/icons/WhiteSur/status/32/start-here-symbolic.svg
++
++# Wallpaper of unknown origin: the desktop uses a plain gradient instead.
++assets/usr/share/backgrounds/desktop-background-3.png
+diff --git a/Dockerfile b/Dockerfile
+index e834fa2a64564d150a2f70a256857a937fc9d3bf..0ca71b575ecc7cb79bfa7db09ea9b54b14d083b4 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -101,7 +101,6 @@ COPY assets/usr/share/icons/WhiteSur-cursors /usr/share/icons/WhiteSur-cursors
+ COPY assets/usr/share/icons/WhiteSur-dark /usr/share/icons/WhiteSur-dark
+ COPY assets/usr/share/icons/WhiteSur-light /usr/share/icons/WhiteSur-light
+ COPY assets/usr/share/fonts/truetype/macos /usr/share/fonts/truetype/macos
+-COPY assets/usr/share/backgrounds/desktop-background-3.png /usr/share/backgrounds/desktop-background-3.png
+ COPY assets/skel/ /etc/skel/
+ COPY --from=licenses / /usr/share/doc/dalbang-desktop/
+ COPY xstartup /usr/local/share/xstartup
+diff --git a/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml b/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
+index 8f2507be5740c2b994d829cadd5393a674ed86f6..cf1034ed5154140f5671447e5645fbeab5469df4 100644
+--- a/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
++++ b/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
+@@ -5,36 +5,104 @@
+     <property name="screen0" type="empty">
+       <property name="monitorscreen" type="empty">
+         <property name="workspace0" type="empty">
+-          <property name="image-style" type="int" value="5"/>
+-          <property name="last-image" type="string" value="/usr/share/backgrounds/desktop-background-3.png"/>
++          <property name="color-style" type="int" value="2"/>
++          <property name="image-style" type="int" value="0"/>
++          <property name="rgba1" type="array">
++            <value type="double" value="0.529412"/>
++            <value type="double" value="0.603922"/>
++            <value type="double" value="0.552941"/>
++            <value type="double" value="1"/>
++          </property>
++          <property name="rgba2" type="array">
++            <value type="double" value="0.419608"/>
++            <value type="double" value="0.498039"/>
++            <value type="double" value="0.407843"/>
++            <value type="double" value="1"/>
++          </property>
+         </property>
+       </property>
+       <property name="monitor0" type="empty">
+         <property name="workspace0" type="empty">
+-          <property name="image-style" type="int" value="5"/>
+-          <property name="last-image" type="string" value="/usr/share/backgrounds/desktop-background-3.png"/>
++          <property name="color-style" type="int" value="2"/>
++          <property name="image-style" type="int" value="0"/>
++          <property name="rgba1" type="array">
++            <value type="double" value="0.529412"/>
++            <value type="double" value="0.603922"/>
++            <value type="double" value="0.552941"/>
++            <value type="double" value="1"/>
++          </property>
++          <property name="rgba2" type="array">
++            <value type="double" value="0.419608"/>
++            <value type="double" value="0.498039"/>
++            <value type="double" value="0.407843"/>
++            <value type="double" value="1"/>
++          </property>
+         </property>
+       </property>
+       <property name="monitorVNC-0" type="empty">
+         <property name="workspace0" type="empty">
+-          <property name="image-style" type="int" value="5"/>
+-          <property name="last-image" type="string" value="/usr/share/backgrounds/desktop-background-3.png"/>
+-          <property name="color-style" type="int" value="0"/>
++          <property name="color-style" type="int" value="2"/>
++          <property name="image-style" type="int" value="0"/>
++          <property name="rgba1" type="array">
++            <value type="double" value="0.529412"/>
++            <value type="double" value="0.603922"/>
++            <value type="double" value="0.552941"/>
++            <value type="double" value="1"/>
++          </property>
++          <property name="rgba2" type="array">
++            <value type="double" value="0.419608"/>
++            <value type="double" value="0.498039"/>
++            <value type="double" value="0.407843"/>
++            <value type="double" value="1"/>
++          </property>
+         </property>
+         <property name="workspace1" type="empty">
+-          <property name="color-style" type="int" value="0"/>
+-          <property name="image-style" type="int" value="5"/>
+-          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/xfce-shapes.svg"/>
++          <property name="color-style" type="int" value="2"/>
++          <property name="image-style" type="int" value="0"/>
++          <property name="rgba1" type="array">
++            <value type="double" value="0.529412"/>
++            <value type="double" value="0.603922"/>
++            <value type="double" value="0.552941"/>
++            <value type="double" value="1"/>
++          </property>
++          <property name="rgba2" type="array">
++            <value type="double" value="0.419608"/>
++            <value type="double" value="0.498039"/>
++            <value type="double" value="0.407843"/>
++            <value type="double" value="1"/>
++          </property>
+         </property>
+         <property name="workspace2" type="empty">
+-          <property name="color-style" type="int" value="0"/>
+-          <property name="image-style" type="int" value="5"/>
+-          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/xfce-shapes.svg"/>
++          <property name="color-style" type="int" value="2"/>
++          <property name="image-style" type="int" value="0"/>
++          <property name="rgba1" type="array">
++            <value type="double" value="0.529412"/>
++            <value type="double" value="0.603922"/>
++            <value type="double" value="0.552941"/>
++            <value type="double" value="1"/>
++          </property>
++          <property name="rgba2" type="array">
++            <value type="double" value="0.419608"/>
++            <value type="double" value="0.498039"/>
++            <value type="double" value="0.407843"/>
++            <value type="double" value="1"/>
++          </property>
+         </property>
+         <property name="workspace3" type="empty">
+-          <property name="color-style" type="int" value="0"/>
+-          <property name="image-style" type="int" value="5"/>
+-          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/xfce-shapes.svg"/>
++          <property name="color-style" type="int" value="2"/>
++          <property name="image-style" type="int" value="0"/>
++          <property name="rgba1" type="array">
++            <value type="double" value="0.529412"/>
++            <value type="double" value="0.603922"/>
++            <value type="double" value="0.552941"/>
++            <value type="double" value="1"/>
++          </property>
++          <property name="rgba2" type="array">
++            <value type="double" value="0.419608"/>
++            <value type="double" value="0.498039"/>
++            <value type="double" value="0.407843"/>
++            <value type="double" value="1"/>
++          </property>
+         </property>
+       </property>
+     </property>

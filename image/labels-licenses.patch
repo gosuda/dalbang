@@ -1,0 +1,26 @@
+diff --git a/Dockerfile b/Dockerfile
+index c286723e78c8dfd4d034f7d3ac4827efb37f0187..e834fa2a64564d150a2f70a256857a937fc9d3bf 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -103,6 +103,7 @@ COPY assets/usr/share/icons/WhiteSur-light /usr/share/icons/WhiteSur-light
+ COPY assets/usr/share/fonts/truetype/macos /usr/share/fonts/truetype/macos
+ COPY assets/usr/share/backgrounds/desktop-background-3.png /usr/share/backgrounds/desktop-background-3.png
+ COPY assets/skel/ /etc/skel/
++COPY --from=licenses / /usr/share/doc/dalbang-desktop/
+ COPY xstartup /usr/local/share/xstartup
+ COPY chromium-wrapper.sh /usr/local/bin/chromium
+ COPY entrypoint.sh /usr/local/bin/desktop-entrypoint
+@@ -130,6 +131,13 @@ RUN install -d -m 755 /etc/skel/.vnc \
+     && sed -i 's|^Exec=/usr/bin/chromium |Exec=/usr/local/bin/chromium |' /usr/share/applications/chromium.desktop \
+     && grep -q '^Exec=/usr/local/bin/chromium ' /usr/share/applications/chromium.desktop
+ 
++LABEL org.opencontainers.image.title="dalbang-desktop" \
++      org.opencontainers.image.description="XFCE desktop over VNC for dalbang agents. Unofficial; not affiliated with xAI or Google." \
++      org.opencontainers.image.source="https://github.com/gosuda/dalbang" \
++      org.opencontainers.image.licenses="BSD-3-Clause AND GPL-3.0-only AND MIT AND OFL-1.1" \
++      org.opencontainers.image.vendor="gosuda" \
++      dalbang.upstream="https://git.iwanhae.kr/wan/xfce-novnc.git@02bd9e17fdd4b285f2ec047f91a3a92a5c0ac179"
++
+ EXPOSE 6080
+ 
+ USER root

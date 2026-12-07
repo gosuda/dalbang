@@ -1,0 +1,146 @@
+diff --git a/.dockerignore b/.dockerignore
+index b132a18524f748b2ddae33d9821cbedf0afefb6c..168166d108cea178057e3f6ee7f747833826681a 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -1,3 +1,92 @@
+ **/.hash
+ **/*.version
+ **/.git
++
++# Cursor logo: not redistributable. The panel menu uses a stock icon instead.
++assets/usr/share/icons/hicolor/24x24/apps/cursor-logo.png
++assets/usr/share/icons/hicolor/scalable/apps/cursor-logo.svg
++assets/usr/share/pixmaps/cursor-logo.svg
++
++# Pre-built icon caches: stale once icons are removed. The Dockerfile rebuilds them.
++assets/usr/share/icons/WhiteSur/icon-theme.cache
++assets/usr/share/icons/WhiteSur-dark/icon-theme.cache
++assets/usr/share/icons/WhiteSur-light/icon-theme.cache
++
++# Apple logo icons of the WhiteSur icon themes (start-here and folder-apple),
++# and every symlink that resolves to one of them.
++assets/usr/share/icons/WhiteSur-dark/places/16/folder-apple.svg
++assets/usr/share/icons/WhiteSur-dark/places/16/start-here.svg
++assets/usr/share/icons/WhiteSur-dark/places/22/start-here.svg
++assets/usr/share/icons/WhiteSur-dark/places/24/start-here.svg
++assets/usr/share/icons/WhiteSur-dark/places/scalable/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/scalable/start-here.svg
++assets/usr/share/icons/WhiteSur-dark/places/symbolic/folder-apple-symbolic.svg
++assets/usr/share/icons/WhiteSur-light/status/16/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur-light/status/22/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur-light/status/24/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur-light/status/32/start-here.svg
++assets/usr/share/icons/WhiteSur/places/16/folder-apple.svg
++assets/usr/share/icons/WhiteSur/places/16/start-here.svg
++assets/usr/share/icons/WhiteSur/places/22/start-here.svg
++assets/usr/share/icons/WhiteSur/places/24/start-here.svg
++assets/usr/share/icons/WhiteSur/places/scalable/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/scalable/start-here.svg
++assets/usr/share/icons/WhiteSur/places/symbolic/folder-apple-symbolic.svg
++assets/usr/share/icons/WhiteSur/status/16/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur/status/22/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur/status/24/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur/status/32/start-here.svg
++assets/usr/share/icons/WhiteSur-dark/places/16/start-here-kde-plasma-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/16/start-here-kde-plasma.svg
++assets/usr/share/icons/WhiteSur-dark/places/16/start-here-kde-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/16/start-here-kde.svg
++assets/usr/share/icons/WhiteSur-dark/places/16/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/22/start-here-kde-plasma-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/22/start-here-kde-plasma.svg
++assets/usr/share/icons/WhiteSur-dark/places/22/start-here-kde-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/22/start-here-kde.svg
++assets/usr/share/icons/WhiteSur-dark/places/22/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/24/start-here-kde-plasma-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/24/start-here-kde-plasma.svg
++assets/usr/share/icons/WhiteSur-dark/places/24/start-here-kde-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/24/start-here-kde.svg
++assets/usr/share/icons/WhiteSur-dark/places/24/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/scalable/start-here-kde-plasma-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/scalable/start-here-kde-plasma.svg
++assets/usr/share/icons/WhiteSur-dark/places/scalable/start-here-kde-symbolic.svg
++assets/usr/share/icons/WhiteSur-dark/places/scalable/start-here-kde.svg
++assets/usr/share/icons/WhiteSur-light/status/16/xfce4-whiskermenu.svg
++assets/usr/share/icons/WhiteSur-light/status/22/xfce4-whiskermenu.svg
++assets/usr/share/icons/WhiteSur-light/status/24/xfce4-whiskermenu.svg
++assets/usr/share/icons/WhiteSur-light/status/32/start-here-kde-plasma-symbolic.svg
++assets/usr/share/icons/WhiteSur-light/status/32/start-here-kde-plasma.svg
++assets/usr/share/icons/WhiteSur-light/status/32/start-here-kde-symbolic.svg
++assets/usr/share/icons/WhiteSur-light/status/32/start-here-kde.svg
++assets/usr/share/icons/WhiteSur-light/status/32/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/16/start-here-kde-plasma-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/16/start-here-kde-plasma.svg
++assets/usr/share/icons/WhiteSur/places/16/start-here-kde-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/16/start-here-kde.svg
++assets/usr/share/icons/WhiteSur/places/16/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/22/start-here-kde-plasma-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/22/start-here-kde-plasma.svg
++assets/usr/share/icons/WhiteSur/places/22/start-here-kde-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/22/start-here-kde.svg
++assets/usr/share/icons/WhiteSur/places/22/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/24/start-here-kde-plasma-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/24/start-here-kde-plasma.svg
++assets/usr/share/icons/WhiteSur/places/24/start-here-kde-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/24/start-here-kde.svg
++assets/usr/share/icons/WhiteSur/places/24/start-here-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/scalable/start-here-kde-plasma-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/scalable/start-here-kde-plasma.svg
++assets/usr/share/icons/WhiteSur/places/scalable/start-here-kde-symbolic.svg
++assets/usr/share/icons/WhiteSur/places/scalable/start-here-kde.svg
++assets/usr/share/icons/WhiteSur/status/16/xfce4-whiskermenu.svg
++assets/usr/share/icons/WhiteSur/status/22/xfce4-whiskermenu.svg
++assets/usr/share/icons/WhiteSur/status/24/xfce4-whiskermenu.svg
++assets/usr/share/icons/WhiteSur/status/32/start-here-kde-plasma-symbolic.svg
++assets/usr/share/icons/WhiteSur/status/32/start-here-kde-plasma.svg
++assets/usr/share/icons/WhiteSur/status/32/start-here-kde-symbolic.svg
++assets/usr/share/icons/WhiteSur/status/32/start-here-kde.svg
++assets/usr/share/icons/WhiteSur/status/32/start-here-symbolic.svg
+diff --git a/Dockerfile b/Dockerfile
+index 5102b71a2dc266d1f61bbb4ea977760e9cbbde26..c286723e78c8dfd4d034f7d3ac4827efb37f0187 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -100,9 +100,6 @@ COPY assets/usr/share/icons/WhiteSur /usr/share/icons/WhiteSur
+ COPY assets/usr/share/icons/WhiteSur-cursors /usr/share/icons/WhiteSur-cursors
+ COPY assets/usr/share/icons/WhiteSur-dark /usr/share/icons/WhiteSur-dark
+ COPY assets/usr/share/icons/WhiteSur-light /usr/share/icons/WhiteSur-light
+-COPY assets/usr/share/icons/hicolor/24x24/apps/cursor-logo.png /usr/share/icons/hicolor/24x24/apps/cursor-logo.png
+-COPY assets/usr/share/icons/hicolor/scalable/apps/cursor-logo.svg /usr/share/icons/hicolor/scalable/apps/cursor-logo.svg
+-COPY assets/usr/share/pixmaps/cursor-logo.svg /usr/share/pixmaps/cursor-logo.svg
+ COPY assets/usr/share/fonts/truetype/macos /usr/share/fonts/truetype/macos
+ COPY assets/usr/share/backgrounds/desktop-background-3.png /usr/share/backgrounds/desktop-background-3.png
+ COPY assets/skel/ /etc/skel/
+@@ -115,7 +112,7 @@ RUN install -d -m 755 /etc/skel/.vnc \
+     && chmod 755 /usr/local/bin/desktop-entrypoint /usr/local/bin/chromium \
+     && fc-cache -f \
+     && gtk-update-icon-cache -f /usr/share/icons/hicolor || true \
+-    && gtk-update-icon-cache -f /usr/share/icons/WhiteSur || true \
++    && for t in WhiteSur WhiteSur-dark WhiteSur-light; do gtk-update-icon-cache -f "/usr/share/icons/$t"; done \
+     && { id -u ubuntu >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --uid 1000 ubuntu; } \
+     && cp -a /etc/skel/. /home/ubuntu/ \
+     && chown -R ubuntu:ubuntu /home/ubuntu \
+diff --git a/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.dark.xml b/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.dark.xml
+index 0052be6594bcc2d9d6de798d02b46f4eb9fc0de1..aa3508ac91c149ac5d89fd22e7a0b8411f9363e3 100644
+--- a/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.dark.xml
++++ b/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.dark.xml
+@@ -26,7 +26,7 @@
+     </property>
+     <property name="plugin-2" type="string" value="applicationsmenu">
+       <property name="show-button-title" type="bool" value="false"/>
+-      <property name="button-icon" type="string" value="cursor-logo-dark"/>
++      <property name="button-icon" type="string" value="view-app-grid"/>
+       <property name="small" type="bool" value="false"/>
+     </property>
+     <property name="plugin-3" type="string" value="separator">
+diff --git a/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml b/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
+index 424be099f0b40e9e46a4cdfc0c4f0ffc25458872..686b78839ede83ddaaa932e8cbf61657949ab772 100644
+--- a/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
++++ b/assets/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
+@@ -27,7 +27,7 @@
+     </property>
+     <property name="plugin-2" type="string" value="applicationsmenu">
+       <property name="show-button-title" type="bool" value="false"/>
+-      <property name="button-icon" type="string" value="cursor-logo"/>
++      <property name="button-icon" type="string" value="view-app-grid"/>
+       <property name="small" type="bool" value="false"/>
+     </property>
+     <property name="plugin-3" type="string" value="separator">

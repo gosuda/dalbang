@@ -1,0 +1,61 @@
+dalbang-desktop: licence notice
+==============================
+
+dalbang-desktop is an XFCE desktop served over VNC and noVNC for dalbang agents.
+It is an unofficial image. It is not affiliated with, endorsed by or sponsored
+by xAI, Google or Apple.
+
+Recipe
+------
+Built from the xfce-novnc recipe, https://git.iwanhae.kr/wan/xfce-novnc.git,
+commit 02bd9e17fdd4b285f2ec047f91a3a92a5c0ac179, with the patches kept in
+https://github.com/gosuda/dalbang under image/. The upstream recipe repository
+carries no licence file.
+
+Chromium
+--------
+Chromium comes from the xtradeb PPA (ppa:xtradeb/apps), an unofficial package
+build of Debian's chromium. It is not Google Chrome, and no Google package,
+repository or signing key is part of this image. The package ships its own
+licence and third-party notices:
+  /usr/share/doc/chromium/copyright
+  /usr/share/doc/chromium-common/copyright
+Chromium itself is BSD-3-Clause; the notices above list its third-party parts.
+
+WhiteSur GTK theme (WhiteSur-Light: GTK, xfwm4, Plank)
+  Source:  https://github.com/vinceliuice/WhiteSur-gtk-theme
+  Licence: MIT, Copyright (c) 2021 WhiteSur Developers
+  Text:    WhiteSur-gtk-theme-MIT.txt
+
+WhiteSur icon themes (WhiteSur, WhiteSur-dark, WhiteSur-light)
+  Source:  https://github.com/vinceliuice/WhiteSur-icon-theme
+  Licence: GPL-3.0
+  Text:    WhiteSur-icon-theme-GPL-3.0.txt
+  The icons are SVG files, which are their own source form.
+  Modified: on 2026-12-07 the Apple logo icons were removed from the copies in
+  this image (the start-here and folder-apple icons and every symlink that
+  resolved to one of them), and the icon-theme.cache files were rebuilt.
+
+WhiteSur cursors (WhiteSur-cursors)
+  Source:  https://github.com/vinceliuice/WhiteSur-cursors
+  Licence: GPL-3.0
+  Text:    WhiteSur-cursors-GPL-3.0.txt
+
+The WhiteSur assets were copied from an installed theme of unknown commit. They
+may differ from any tagged upstream release.
+
+Fonts (installed under /usr/share/fonts/truetype/macos), all SIL OFL 1.1
+  Inter           Copyright (c) 2016 The Inter Project Authors
+                  https://github.com/rsms/inter                Inter-OFL-1.1.txt
+  JetBrains Mono  Copyright 2020 The JetBrains Mono Project Authors
+                  https://github.com/JetBrains/JetBrainsMono   JetBrainsMono-OFL-1.1.txt
+  Public Sans     Copyright 2015 The Public Sans Project Authors
+                  https://github.com/uswds/public-sans         PublicSans-OFL-1.1.txt
+                  A modified version of Libre Franklin; the GSA modifications are CC0.
+  Source Sans 3   Copyright 2010-2024 Adobe, Reserved Font Name 'Source'
+                  https://github.com/adobe-fonts/source-sans   SourceSans3-OFL-1.1.txt
+
+Other software
+--------------
+Ubuntu 24.04 and the other installed Debian packages carry their own notices in
+/usr/share/doc/<package>/copyright.

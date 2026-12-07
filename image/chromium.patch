@@ -1,0 +1,128 @@
+diff --git a/Dockerfile b/Dockerfile
+index 0a3911420125d7a009300ced01925a9ee115ae47..5102b71a2dc266d1f61bbb4ea977760e9cbbde26 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -80,18 +80,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
+     && apt-get clean \
+     && rm -rf /var/lib/apt/lists/*
+ 
+-# Optional. The dock pins Chrome; set --build-arg INSTALL_CHROME=0 to skip it.
+-ARG INSTALL_CHROME=1
+-RUN if [ "${INSTALL_CHROME}" = "1" ]; then \
+-        curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
+-            | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
+-        && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
+-            > /etc/apt/sources.list.d/google-chrome.list \
+-        && apt-get update \
+-        && apt-get install -y --no-install-recommends google-chrome-stable \
+-        && apt-get clean \
+-        && rm -rf /var/lib/apt/lists/*; \
+-    fi
++# Chromium from the xtradeb PPA (Ubuntu 24.04 only ships a snap stub). The key
++# is fetched by the fingerprint Launchpad reports for ~xtradeb/+archive/ubuntu/apps
++# and checked before it is trusted.
++ARG XTRADEB_FPR=5301FA4FD93244FBC6F6149982BB6851C64F6880
++RUN curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x${XTRADEB_FPR}" -o /tmp/xtradeb.asc \
++    && test "$(gpg --show-keys --with-colons /tmp/xtradeb.asc | awk -F: '$1 == "fpr" { print $10; exit }')" = "${XTRADEB_FPR}" \
++    && gpg --dearmor -o /usr/share/keyrings/xtradeb-apps.gpg /tmp/xtradeb.asc \
++    && rm -rf /tmp/xtradeb.asc /root/.gnupg \
++    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/xtradeb-apps.gpg] https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu noble main" \
++        > /etc/apt/sources.list.d/xtradeb-apps.list \
++    && apt-get update \
++    && apt-get install -y --no-install-recommends chromium \
++    && apt-get clean \
++    && rm -rf /var/lib/apt/lists/*
+ 
+ COPY assets/usr/share/themes/WhiteSur-Light /usr/share/themes/WhiteSur-Light
+ COPY assets/usr/share/icons/WhiteSur /usr/share/icons/WhiteSur
+@@ -105,12 +107,12 @@ COPY assets/usr/share/fonts/truetype/macos /usr/share/fonts/truetype/macos
+ COPY assets/usr/share/backgrounds/desktop-background-3.png /usr/share/backgrounds/desktop-background-3.png
+ COPY assets/skel/ /etc/skel/
+ COPY xstartup /usr/local/share/xstartup
+-COPY google-chrome-wrapper.sh /usr/local/bin/google-chrome-stable
++COPY chromium-wrapper.sh /usr/local/bin/chromium
+ COPY entrypoint.sh /usr/local/bin/desktop-entrypoint
+ 
+ RUN install -d -m 755 /etc/skel/.vnc \
+     && install -m 755 /usr/local/share/xstartup /etc/skel/.vnc/xstartup \
+-    && chmod 755 /usr/local/bin/desktop-entrypoint /usr/local/bin/google-chrome-stable \
++    && chmod 755 /usr/local/bin/desktop-entrypoint /usr/local/bin/chromium \
+     && fc-cache -f \
+     && gtk-update-icon-cache -f /usr/share/icons/hicolor || true \
+     && gtk-update-icon-cache -f /usr/share/icons/WhiteSur || true \
+@@ -122,16 +124,14 @@ RUN install -d -m 755 /etc/skel/.vnc \
+          '[Desktop Entry]' \
+          'Version=1.0' \
+          'Type=X-XFCE-Helper' \
+-         'Name=Google Chrome' \
+-         'X-XFCE-Binaries=google-chrome-stable' \
++         'Name=Chromium' \
++         'X-XFCE-Binaries=chromium' \
+          'X-XFCE-Category=WebBrowser' \
+          'X-XFCE-Commands=%B' \
+          'X-XFCE-CommandsWithParameter=%B "%s"' \
+-         > /usr/share/xfce4/helpers/google-chrome.desktop \
+-    && if [ -f /usr/share/applications/google-chrome.desktop ]; then \
+-         sed -i 's|^Exec=/usr/bin/google-chrome-stable|Exec=/usr/local/bin/google-chrome-stable|' \
+-           /usr/share/applications/google-chrome.desktop; \
+-       fi
++         > /usr/share/xfce4/helpers/chromium.desktop \
++    && sed -i 's|^Exec=/usr/bin/chromium |Exec=/usr/local/bin/chromium |' /usr/share/applications/chromium.desktop \
++    && grep -q '^Exec=/usr/local/bin/chromium ' /usr/share/applications/chromium.desktop
+ 
+ EXPOSE 6080
+ 
+diff --git a/assets/skel/.config/plank/dock1/launchers/chromium.dockitem b/assets/skel/.config/plank/dock1/launchers/chromium.dockitem
+new file mode 100644
+index 0000000000000000000000000000000000000000..2884b731de1d60cb33df4f9fad7cf029f6e58c40
+--- /dev/null
++++ b/assets/skel/.config/plank/dock1/launchers/chromium.dockitem
+@@ -0,0 +1,2 @@
++[PlankDockItemPreferences]
++Launcher=file:///usr/share/applications/chromium.desktop
+diff --git a/assets/skel/.config/plank/dock1/launchers/google-chrome.dockitem b/assets/skel/.config/plank/dock1/launchers/google-chrome.dockitem
+deleted file mode 100644
+index cd04294e90bd9a0e6d199c41843697576c6f7237..0000000000000000000000000000000000000000
+--- a/assets/skel/.config/plank/dock1/launchers/google-chrome.dockitem
++++ /dev/null
+@@ -1,2 +0,0 @@
+-[PlankDockItemPreferences]
+-Launcher=file:///usr/share/applications/google-chrome.desktop
+diff --git a/assets/skel/.config/plank/dock1/settings b/assets/skel/.config/plank/dock1/settings
+index 5428c0f71e0dd63c7679cb684f2214abacdd4bec..c6a2be3079f9f2c690df9959ec0723424e006b0c 100644
+--- a/assets/skel/.config/plank/dock1/settings
++++ b/assets/skel/.config/plank/dock1/settings
+@@ -5,7 +5,7 @@ HideMode=0
+ UnhideDelay=0
+ HideDelay=500
+ Monitor=
+-DockItems=google-chrome.dockitem;;thunar.dockitem;;xfce4-terminal.dockitem
++DockItems=chromium.dockitem;;thunar.dockitem;;xfce4-terminal.dockitem
+ Position=3
+ Offset=0
+ Theme=WhiteSur-Light
+diff --git a/assets/skel/.config/xfce4/helpers.rc b/assets/skel/.config/xfce4/helpers.rc
+index d99c8100ccc52e1767861f78741f011e35dbfee6..545e2a069683aa3bc23594871701f5e74e95e3fb 100644
+--- a/assets/skel/.config/xfce4/helpers.rc
++++ b/assets/skel/.config/xfce4/helpers.rc
+@@ -1 +1 @@
+-WebBrowser=google-chrome
++WebBrowser=chromium
+diff --git a/google-chrome-wrapper.sh b/chromium-wrapper.sh
+old mode 100644
+new mode 100755
+similarity index 65%
+rename from google-chrome-wrapper.sh
+rename to chromium-wrapper.sh
+index 238988bf4f86ea97d51d1f046a3da4a974a5e8e4..359861197c6709afafa3dd77aae01ea66bfe5a3d
+--- a/google-chrome-wrapper.sh
++++ b/chromium-wrapper.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+-# Container-friendly Chrome: no user namespace sandbox, software WebGL.
+-exec /usr/bin/google-chrome-stable \
++# Container-friendly Chromium: no user namespace sandbox, software WebGL.
++exec /usr/bin/chromium \
+     --no-sandbox \
+     --disable-dev-shm-usage \
+     --use-gl=angle \
