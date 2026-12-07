@@ -120,6 +120,64 @@ func TestServe_listenFailure(t *testing.T) {
 	}
 }
 
+// TestServeCommand_failedStartFreesAddress: a start that fails after it
+// bound the address, while it opens storage or migrates it, returns with the
+// address free again.
+func TestServeCommand_failedStartFreesAddress(t *testing.T) {
+	cases := map[string]func(t *testing.T, dir string) string{
+		"data directory under a file": func(t *testing.T, dir string) string {
+			blocker := filepath.Join(dir, "blocker")
+			if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			return filepath.Join(blocker, "data")
+		},
+		"database that is not SQLite": func(t *testing.T, dir string) string {
+			data := filepath.Join(dir, "data")
+			if err := os.Mkdir(data, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(data, "dalbang.db"), bytes.Repeat([]byte("not a database\n"), 64), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			return data
+		},
+	}
+
+	for name, dataDir := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+
+			var lc net.ListenConfig
+			free, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := free.Addr().String()
+			if err := free.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Setenv("DALBANG_DATA_DIR", dataDir(t, dir))
+			t.Setenv("DALBANG_LISTEN_ADDR", addr)
+			t.Setenv("DALBANG_PROVIDERS_XAI_API_KEY", rand.Text())
+
+			if err := serveCommand(nil); err == nil {
+				t.Fatal("serveCommand succeeded, want a failed start")
+			}
+
+			again, err := lc.Listen(t.Context(), "tcp", addr)
+			if err != nil {
+				t.Fatalf("listen on %s after the failed start: %v; the start kept its listener", addr, err)
+			}
+			_ = again.Close()
+		})
+	}
+}
+
 // enroll claims the instance with token, signs the admin in, invites a
 // member who accepts, and shows that replaying the member's first refresh
 // token revokes the session it rotated into. It returns both credentials.
