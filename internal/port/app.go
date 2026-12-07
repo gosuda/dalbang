@@ -62,7 +62,9 @@ type Sessions interface {
 	// unknown or revoked one with ErrUnauthenticated.
 	Refresh(ctx context.Context, refreshToken string) (Session, error)
 
-	// SignOut revokes p's session, so both of its tokens stop working.
+	// SignOut revokes p's session, so both of its tokens stop working. A
+	// session revoked before, by another sign-out or a refresh-token reuse,
+	// fails with ErrUnauthenticated.
 	SignOut(ctx context.Context, p Principal) error
 
 	// Authenticate resolves a bearer access token to the principal it acts
