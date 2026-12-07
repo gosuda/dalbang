@@ -43,7 +43,10 @@ type Enrollment interface {
 	// An unknown code fails with ErrNotFound, an expired invite with
 	// ErrExpired, an accepted invite or a taken email with ErrConflict, and an
 	// email other than the one the invite names, ignoring ASCII letter case,
-	// with ErrForbidden.
+	// with ErrForbidden. A refusal leaves the invite usable, so the holder of
+	// an invite that names no email can learn from ErrConflict which emails
+	// have accounts, until the invite is used. An admin who wants that kept
+	// from the invitee names the email in the invite.
 	AcceptInvite(ctx context.Context, acc InviteAcceptance) (Session, error)
 }
 
