@@ -222,10 +222,16 @@ func (l listen) explain(err error) error {
 	}
 
 	_, port, _ := net.SplitHostPort(l.Addr)
+	ip, name := net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("localhost", port)
+
+	if l.Mode == httpin.ModeProxy {
+		return fmt.Errorf("%w; the reverse proxy runs on this host, so use %s, %s or the absolute path of a Unix socket",
+			named, ip, name)
+	}
 
 	return fmt.Errorf("%w; use %s or %s, and to serve other hosts set listen.mode (%s) to %q behind a TLS reverse proxy "+
 		"on this host, or to %q for HTTPS with certificates from Let's Encrypt", named,
-		net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("localhost", port), envName("listen.mode"), httpin.ModeProxy, httpin.ModeACME)
+		ip, name, envName("listen.mode"), httpin.ModeProxy, httpin.ModeACME)
 }
 
 // readKeys resolves every provider's key and fails, naming the ways to set

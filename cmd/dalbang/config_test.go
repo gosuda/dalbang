@@ -117,6 +117,14 @@ func TestLoadConfig(t *testing.T) {
 			hidden: []string{"::ffff:"},
 		},
 		{
+			name: "proxy mode on every interface",
+			env: map[string]string{
+				"DALBANG_LISTEN_MODE": "proxy", "DALBANG_LISTEN_ADDR": "0.0.0.0:8080", "DALBANG_PROVIDERS_XAI_API_KEY": key,
+			},
+			wantErr: []string{"listen.addr", "DALBANG_LISTEN_ADDR", "127.0.0.1:8080", "localhost:8080", "Unix socket"},
+			hidden:  []string{"listen.mode", `"proxy"`},
+		},
+		{
 			name:    "plain HTTP with no host",
 			env:     map[string]string{"DALBANG_LISTEN_ADDR": ":8080", "DALBANG_PROVIDERS_XAI_API_KEY": key},
 			wantErr: []string{"listen.addr", "DALBANG_LISTEN_ADDR", "names no host", "127.0.0.1:8080"},
