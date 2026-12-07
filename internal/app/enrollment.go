@@ -25,15 +25,22 @@ func (a *App) IssueSetupToken(ctx context.Context) (string, error) {
 	return token, nil
 }
 
-// Setup counts every attempt against one instance-wide limit, and hashes the
-// password before its transaction so that argon2id never holds one open.
+// Setup checks the token in a short transaction before it hashes the
+// password, so a wrong token costs no argon2id run, and again in the
+// transaction that claims, so the claim stands on the token current when it
+// commits. The token has 256 bits, so guessing needs no attempt limit.
 func (a *App) Setup(ctx context.Context, claim port.SetupClaim) (port.Session, error) {
 	if err := claim.Validate(); err != nil {
 		return port.Session{}, fmt.Errorf("setup: %w", err)
 	}
 
-	if _, ok := a.setupTries.admit(instanceWide); !ok {
-		return port.Session{}, fmt.Errorf("setup: %w", port.ErrRateLimited)
+	presented := hashToken(claim.Token)
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		return checkSetupToken(ctx, tx, presented)
+	})
+	if err != nil {
+		return port.Session{}, fmt.Errorf("setup: %w", err)
 	}
 
 	password, err := a.passwords.hash(ctx, claim.Password)
@@ -41,20 +48,11 @@ func (a *App) Setup(ctx context.Context, claim port.SetupClaim) (port.Session, e
 		return port.Session{}, fmt.Errorf("setup: %w", err)
 	}
 
-	presented := hashToken(claim.Token)
-
 	var sess port.Session
 
 	err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		issued, err := tx.SetupToken(ctx)
-
-		switch {
-		case errors.Is(err, port.ErrNotFound):
-			return port.ErrUnauthenticated
-		case err != nil:
+		if err := checkSetupToken(ctx, tx, presented); err != nil {
 			return err
-		case !sameHash(issued, presented):
-			return port.ErrUnauthenticated
 		}
 
 		admin := newAccount(claim.Email, claim.Name, port.RoleAdmin)
@@ -75,6 +73,23 @@ func (a *App) Setup(ctx context.Context, claim port.SetupClaim) (port.Session, e
 	}
 
 	return sess, nil
+}
+
+// checkSetupToken fails unless presented is the hash of the current setup
+// token.
+func checkSetupToken(ctx context.Context, tx port.RepoTx, presented port.TokenHash) error {
+	issued, err := tx.SetupToken(ctx)
+
+	switch {
+	case errors.Is(err, port.ErrNotFound):
+		return port.ErrUnauthenticated
+	case err != nil:
+		return err
+	case !sameHash(issued, presented):
+		return port.ErrUnauthenticated
+	default:
+		return nil
+	}
 }
 
 // CreateInvite returns the only copy of the code; storage keeps its hash.
@@ -115,10 +130,23 @@ func (a *App) CreateInvite(ctx context.Context, by port.Principal, req port.Invi
 	return inv, nil
 }
 
-// AcceptInvite hashes the password before its transaction so that argon2id
-// never holds one open.
+// AcceptInvite checks the invite in a short transaction before it hashes the
+// password, so an unknown code costs no argon2id run, and again in the
+// transaction that accepts, since the invite may expire or be accepted while
+// the password is hashed.
 func (a *App) AcceptInvite(ctx context.Context, acceptance port.InviteAcceptance) (port.Session, error) {
 	if err := acceptance.Validate(); err != nil {
+		return port.Session{}, fmt.Errorf("accept invite: %w", err)
+	}
+
+	presented := hashToken(acceptance.Code)
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		_, err := admittingInvite(ctx, tx, presented, acceptance.Email)
+
+		return err
+	})
+	if err != nil {
 		return port.Session{}, fmt.Errorf("accept invite: %w", err)
 	}
 
@@ -127,17 +155,11 @@ func (a *App) AcceptInvite(ctx context.Context, acceptance port.InviteAcceptance
 		return port.Session{}, fmt.Errorf("accept invite: %w", err)
 	}
 
-	presented := hashToken(acceptance.Code)
-
 	var sess port.Session
 
 	err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		inv, err := tx.InviteByCode(ctx, presented)
+		inv, err := admittingInvite(ctx, tx, presented, acceptance.Email)
 		if err != nil {
-			return err
-		}
-
-		if err := admissible(inv, acceptance.Email); err != nil {
 			return err
 		}
 
@@ -161,16 +183,22 @@ func (a *App) AcceptInvite(ctx context.Context, acceptance port.InviteAcceptance
 	return sess, nil
 }
 
-func admissible(inv port.InviteRecord, email string) error {
+// admittingInvite returns the invite whose code hash is presented while it
+// may still make an account for email.
+func admittingInvite(ctx context.Context, tx port.RepoTx, presented port.TokenHash, email string) (port.InviteRecord, error) {
+	inv, err := tx.InviteByCode(ctx, presented)
+
 	switch {
+	case err != nil:
+		return port.InviteRecord{}, err
 	case !time.Now().Before(inv.ExpiresAt):
-		return port.ErrExpired
+		return port.InviteRecord{}, port.ErrExpired
 	case inv.Accepted:
-		return port.ErrConflict
+		return port.InviteRecord{}, port.ErrConflict
 	case inv.Email != "" && asciiLower(inv.Email) != asciiLower(email):
-		return port.ErrForbidden
+		return port.InviteRecord{}, port.ErrForbidden
 	default:
-		return nil
+		return inv, nil
 	}
 }
 

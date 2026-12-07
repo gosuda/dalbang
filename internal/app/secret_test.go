@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/port"
@@ -26,11 +28,7 @@ func TestApp_passwordWorkWaitsForASlot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		claimed, admin, invite := claimedApp(t)
 		unclaimed := New(memrepo.New())
-
-		token, err := unclaimed.IssueSetupToken(t.Context())
-		if err != nil {
-			t.Fatalf("IssueSetupToken: %v", err)
-		}
+		token := issueSetupToken(t, unclaimed)
 
 		takeEverySlot(claimed)
 		takeEverySlot(unclaimed)
@@ -65,6 +63,74 @@ func TestApp_passwordWorkWaitsForASlot(t *testing.T) {
 			t.Errorf("SignIn once a slot is free: %v", err)
 		}
 	})
+}
+
+// TestApp_Setup_tokenReplacedWhileHashing: the claim must stand on the
+// setup token current when it commits, so a token replaced while the
+// password waits to be hashed no longer claims.
+func TestApp_Setup_tokenReplacedWhileHashing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := New(memrepo.New())
+		older := issueSetupToken(t, a)
+		takeEverySlot(a)
+
+		claim := inBackground(func() error {
+			_, err := a.Setup(t.Context(), port.SetupClaim{Token: older, Email: "ada@example.com", Name: "Ada", Password: rand.Text()})
+
+			return err
+		})
+		synctest.Wait()
+
+		newer := issueSetupToken(t, a)
+		a.passwords.slots.Release(1)
+
+		if err := claim(); !errors.Is(err, port.ErrUnauthenticated) {
+			t.Errorf("Setup with a token replaced while it waited: %v, want %v", err, port.ErrUnauthenticated)
+		}
+
+		if _, err := a.Setup(t.Context(), port.SetupClaim{Token: newer, Email: "ada@example.com", Name: "Ada", Password: rand.Text()}); err != nil {
+			t.Errorf("Setup with the newer token: %v", err)
+		}
+	})
+}
+
+// TestApp_AcceptInvite_expiresWhileHashing: an invite that expires while the
+// password waits to be hashed must make no account.
+func TestApp_AcceptInvite_expiresWhileHashing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _, code := claimedApp(t)
+		takeEverySlot(a)
+
+		acceptance := inBackground(func() error {
+			_, err := a.AcceptInvite(t.Context(), port.InviteAcceptance{Code: code, Email: "bob@example.com", Name: "Bob", Password: rand.Text()})
+
+			return err
+		})
+		synctest.Wait()
+
+		time.Sleep(inviteLifetime)
+		a.passwords.slots.Release(1)
+
+		if err := acceptance(); !errors.Is(err, port.ErrExpired) {
+			t.Errorf("AcceptInvite of an invite that expired while it waited: %v, want %v", err, port.ErrExpired)
+		}
+	})
+}
+
+// inBackground starts call and returns a function that waits for its error.
+func inBackground(call func() error) func() error {
+	var (
+		wg  sync.WaitGroup
+		err error
+	)
+
+	wg.Go(func() { err = call() })
+
+	return func() error {
+		wg.Wait()
+
+		return err
+	}
 }
 
 // codeOnceCanceled starts call and reports whether it blocked. When it did,
@@ -110,12 +176,7 @@ func claimedApp(t *testing.T) (*App, port.Credentials, string) {
 	a := New(memrepo.New())
 	admin := port.Credentials{Email: "ada@example.com", Password: rand.Text()}
 
-	token, err := a.IssueSetupToken(t.Context())
-	if err != nil {
-		t.Fatalf("IssueSetupToken: %v", err)
-	}
-
-	sess, err := a.Setup(t.Context(), port.SetupClaim{Token: token, Email: admin.Email, Name: "Ada", Password: admin.Password})
+	sess, err := a.Setup(t.Context(), port.SetupClaim{Token: issueSetupToken(t, a), Email: admin.Email, Name: "Ada", Password: admin.Password})
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -131,4 +192,15 @@ func claimedApp(t *testing.T) (*App, port.Credentials, string) {
 	}
 
 	return a, admin, inv.Code
+}
+
+func issueSetupToken(t *testing.T, a *App) string {
+	t.Helper()
+
+	token, err := a.IssueSetupToken(t.Context())
+	if err != nil {
+		t.Fatalf("IssueSetupToken: %v", err)
+	}
+
+	return token
 }

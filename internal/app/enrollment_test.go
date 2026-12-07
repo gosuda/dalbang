@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"encoding/base64"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -198,34 +199,89 @@ func TestApp_Setup_claimed(t *testing.T) {
 	wantKinds(t, storedEvents(t, repo), port.KindSetupClaimed, port.KindAccountCreated, port.KindSessionStarted)
 }
 
-// TestApp_Setup_rateLimited: five wrong setup tokens within 15 minutes lock
-// out every claim, the right token included, until the window passes.
-func TestApp_Setup_rateLimited(t *testing.T) {
+// TestApp_Setup_wrongTokensNeverLockOut: wrong setup tokens must not lock
+// out the right one, or anyone who reaches /v1/setup could keep the operator
+// from claiming. A 256-bit token needs no limit against guessing.
+func TestApp_Setup_wrongTokensNeverLockOut(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		a, _ := newApp()
-		claim := claimWith(issue(t, a))
+	a, _ := newApp()
+	claim := claimWith(issue(t, a))
 
-		for range 5 {
+	for range 10 {
+		_, err := a.Setup(t.Context(), claimWith(rand.Text()))
+		wantCode(t, "Setup with a wrong token", err, port.CodeUnauthenticated)
+	}
+
+	if _, err := a.Setup(t.Context(), claim); err != nil {
+		t.Errorf("Setup with the right token after ten wrong ones: %v", err)
+	}
+}
+
+// TestApp_refusalsSkipArgon2: a claim or an acceptance that the stored token
+// or invite refuses must be refused before its password is hashed, or every
+// unauthenticated request would cost the server an argon2id run. argon2id
+// allocates its whole memory cost, so the process's allocation counter shows
+// whether one ran. Not parallel: the counter is process-wide.
+func TestApp_refusalsSkipArgon2(t *testing.T) {
+	a, _ := newApp()
+	claim, admin := setUp(t, a)
+	bound := invite(t, a, admin, inviteeEmail)
+	accepted := invite(t, a, admin, "")
+
+	if _, err := a.AcceptInvite(t.Context(), acceptanceOf(accepted, "carol@example.com")); err != nil {
+		t.Fatalf("AcceptInvite: %v", err)
+	}
+
+	unclaimed, _ := newApp()
+	issue(t, unclaimed)
+
+	cases := []struct {
+		name string
+		call func() error
+		code port.Code
+	}{
+		{"Setup with a wrong token", func() error {
+			_, err := unclaimed.Setup(t.Context(), claimWith(rand.Text()))
+
+			return err
+		}, port.CodeUnauthenticated},
+		{"Setup of a claimed instance", func() error {
 			_, err := a.Setup(t.Context(), claimWith(rand.Text()))
-			wantCode(t, "Setup with a wrong token", err, port.CodeUnauthenticated)
+
+			return err
+		}, port.CodeSetupClaimed},
+		{"AcceptInvite with an unknown code", func() error {
+			_, err := a.AcceptInvite(t.Context(), port.InviteAcceptance{Code: rand.Text(), Email: inviteeEmail, Name: "Bob", Password: claim.Password})
+
+			return err
+		}, port.CodeNotFound},
+		{"AcceptInvite of an accepted invite", func() error {
+			_, err := a.AcceptInvite(t.Context(), acceptanceOf(accepted, "dave@example.com"))
+
+			return err
+		}, port.CodeConflict},
+		{"AcceptInvite for an email the invite does not name", func() error {
+			_, err := a.AcceptInvite(t.Context(), acceptanceOf(bound, "eve@example.com"))
+
+			return err
+		}, port.CodeForbidden},
+	}
+
+	for _, tc := range cases {
+		var before, after runtime.MemStats
+
+		runtime.ReadMemStats(&before)
+
+		err := tc.call()
+
+		runtime.ReadMemStats(&after)
+		wantCode(t, tc.name, err, tc.code)
+
+		if allocated, limit := after.TotalAlloc-before.TotalAlloc, uint64(19456*1024); allocated >= limit {
+			t.Errorf("%s allocated %d bytes, at least the %d of one argon2id run", tc.name, allocated, limit)
 		}
-
-		_, err := a.Setup(t.Context(), claim)
-		wantCode(t, "Setup with the right token after five failures", err, port.CodeRateLimited)
-
-		time.Sleep(15*time.Minute - time.Nanosecond)
-
-		_, err = a.Setup(t.Context(), claim)
-		wantCode(t, "Setup just before the window passes", err, port.CodeRateLimited)
-
-		time.Sleep(time.Nanosecond)
-
-		if _, err := a.Setup(t.Context(), claim); err != nil {
-			t.Errorf("Setup once the window passed: %v", err)
-		}
-	})
+	}
 }
 
 // TestApp_CreateInvite: the invite lives 7 days, its code is the only way in,

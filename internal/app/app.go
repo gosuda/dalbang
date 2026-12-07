@@ -21,11 +21,10 @@ const (
 // App keeps its data in a port.Repo and its brute-force counters and
 // argon2id slots in memory, so one App serves the whole process.
 type App struct {
-	repo       port.Repo
-	signIns    *limiter
-	setupTries *limiter
-	passwords  passwords
-	dummyHash  port.PasswordHash
+	repo      port.Repo
+	signIns   *limiter
+	passwords passwords
+	dummyHash port.PasswordHash
 }
 
 var _ port.App = (*App)(nil)
@@ -33,11 +32,10 @@ var _ port.App = (*App)(nil)
 // New returns an App on repo with empty brute-force counters.
 func New(repo port.Repo) *App {
 	return &App{
-		repo:       repo,
-		signIns:    newLimiter(),
-		setupTries: newLimiter(),
-		passwords:  newPasswords(),
-		dummyHash:  encodePassword(make([]byte, saltBytes), make([]byte, keyBytes)),
+		repo:      repo,
+		signIns:   newLimiter(),
+		passwords: newPasswords(),
+		dummyHash: encodePassword(make([]byte, saltBytes), make([]byte, keyBytes)),
 	}
 }
 

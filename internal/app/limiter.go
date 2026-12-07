@@ -13,10 +13,6 @@ const (
 	maxTracked = 4096
 )
 
-// instanceWide is the one key of a limiter that counts for the whole
-// instance.
-const instanceWide = ""
-
 // limiter refuses a key once it has failed maxFailures times within
 // failureWindow, until the oldest of those failures leaves the window.
 //
