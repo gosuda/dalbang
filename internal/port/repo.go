@@ -69,7 +69,10 @@ type Repo interface {
 
 // RepoTx is the operations of one transaction. A lookup or an update of a
 // missing key fails with ErrNotFound and a create whose key is taken with
-// ErrConflict; any other error is a storage failure.
+// ErrConflict; any other error is a storage failure. A method that fails with
+// ErrNotFound, ErrConflict or ErrSetupClaimed changes nothing, and fn may go
+// on. After any other failure fn must return an error, since storage may have
+// ended the transaction with it.
 type RepoTx interface {
 	SetupStore
 	AccountStore
@@ -112,7 +115,9 @@ type AccountStore interface {
 // SessionStore keeps sessions, found by the hashes of their tokens.
 type SessionStore interface {
 	// CreateSession stores s. It fails with ErrConflict when the ID or a
-	// token hash is taken.
+	// token hash is taken. A refresh hash stays taken for as long as
+	// SessionByRefresh finds it, rotated away or not, so one refresh token
+	// never names two sessions.
 	CreateSession(ctx context.Context, s SessionRecord) error
 
 	// SessionByAccess returns the session whose current access hash is h,
@@ -127,10 +132,13 @@ type SessionStore interface {
 	// RotateSession replaces the current hashes and expiries of session id
 	// with next. The refresh hash it replaces stays findable through
 	// SessionByRefresh as long as the session is stored, so a later reuse is
-	// caught.
+	// caught. It fails with ErrConflict when a hash in next is taken, as
+	// CreateSession counts it.
 	RotateSession(ctx context.Context, id SessionID, next SessionHashes) error
 
-	// RevokeSession marks session id revoked; it stays findable.
+	// RevokeSession marks session id revoked; it stays findable. It fails
+	// with ErrConflict when the session was revoked before, so one session
+	// gets one revocation.
 	RevokeSession(ctx context.Context, id SessionID) error
 }
 
@@ -156,6 +164,6 @@ type EventLog interface {
 	AppendEvents(ctx context.Context, events ...Event) error
 
 	// Events returns up to limit events whose Seq is greater than after, in
-	// Seq order.
+	// Seq order, and none when limit is not positive.
 	Events(ctx context.Context, after int64, limit int) ([]Event, error)
 }

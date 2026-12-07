@@ -1,0 +1,377 @@
+package dal_test
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gosuda.org/dalbang/internal/dal"
+	"gosuda.org/dalbang/internal/port"
+	"gosuda.org/dalbang/internal/port/porttest"
+)
+
+func TestRepo_conformance(t *testing.T) {
+	porttest.Run(t, func(t *testing.T) port.Repo {
+		return openRepo(t, filepath.Join(t.TempDir(), "dalbang.db"))
+	})
+}
+
+// migrated opens path with extra after the binary's own steps and migrates
+// it; the caller closes it.
+func migrated(t *testing.T, path string, extra ...dal.Step) *dal.Repo {
+	t.Helper()
+
+	repo, err := dal.OpenWithSteps(path, extra...)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	if err := repo.Migrate(t.Context()); err != nil {
+		_ = repo.Close()
+		t.Fatalf("migrate %s: %v", path, err)
+	}
+
+	return repo
+}
+
+func openRepo(t *testing.T, path string, extra ...dal.Step) *dal.Repo {
+	t.Helper()
+
+	repo := migrated(t, path, extra...)
+	t.Cleanup(func() {
+		if err := repo.Close(); err != nil {
+			t.Errorf("close %s: %v", path, err)
+		}
+	})
+
+	return repo
+}
+
+func newHash() port.TokenHash {
+	return sha256.Sum256([]byte(rand.Text()))
+}
+
+// putSetupToken stores a fresh setup token hash, the smallest write that
+// leaves the database holding data, and returns it.
+func putSetupToken(t *testing.T, repo port.Repo) port.TokenHash {
+	t.Helper()
+
+	h := newHash()
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return tx.PutSetupToken(ctx, h)
+	}); err != nil {
+		t.Fatalf("put setup token: %v", err)
+	}
+
+	return h
+}
+
+func setupToken(t *testing.T, repo port.Repo) port.TokenHash {
+	t.Helper()
+
+	var h port.TokenHash
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+		h, err = tx.SetupToken(ctx)
+
+		return err
+	}); err != nil {
+		t.Fatalf("read setup token: %v", err)
+	}
+
+	return h
+}
+
+func backups(t *testing.T, dir string) []string {
+	t.Helper()
+
+	names, err := filepath.Glob(filepath.Join(dir, "*.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return names
+}
+
+// TestRepo_Migrate_reopenKeepsData: migrating a migrated database again
+// applies nothing, keeps its data, and needs no backup; neither does a new
+// one.
+func TestRepo_Migrate_reopenKeepsData(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dalbang.db")
+
+	first := migrated(t, path)
+	want := putSetupToken(t, first)
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	again := openRepo(t, path)
+	if err := again.Ready(t.Context()); err != nil {
+		t.Errorf("Ready after reopen: %v", err)
+	}
+	if got := setupToken(t, again); got != want {
+		t.Errorf("setup token after reopen = %x, want %x", got, want)
+	}
+	if b := backups(t, dir); len(b) != 0 {
+		t.Errorf("backups %v, want none for a new database and a reopen", b)
+	}
+}
+
+func ownerOnly(t *testing.T, names ...string) {
+	t.Helper()
+
+	for _, name := range names {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("mode of %s = %v, want -rw-------", name, perm)
+		}
+	}
+}
+
+var addNickname = dal.Step{Name: "add-account-nickname", SQL: `ALTER TABLE accounts ADD COLUMN nickname TEXT`}
+
+// TestRepo_Migrate_backsUpBeforeNewStep: a database that holds data is
+// copied, with its data and without the new step, before the step runs, and
+// both files are readable by their owner only, since they hold password
+// hashes.
+func TestRepo_Migrate_backsUpBeforeNewStep(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dalbang.db")
+
+	old := migrated(t, path)
+	want := putSetupToken(t, old)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	newer := openRepo(t, path, addNickname)
+	if err := newer.Ready(t.Context()); err != nil {
+		t.Errorf("Ready after the new step: %v", err)
+	}
+
+	found := backups(t, dir)
+	if len(found) != 1 || !strings.Contains(found[0], addNickname.Name) {
+		t.Fatalf("backups %v, want one named for step %s", found, addNickname.Name)
+	}
+	ownerOnly(t, path, found[0])
+
+	// The binary without the step opens the backup only if the step is not
+	// recorded there.
+	backup := openRepo(t, found[0])
+	if got := setupToken(t, backup); got != want {
+		t.Errorf("setup token in the backup = %x, want %x", got, want)
+	}
+}
+
+// TestRepo_Migrate_failedStepChangesNothing: a step that fails leaves the
+// database as it was, so the binary that knows only the older steps still
+// opens it.
+func TestRepo_Migrate_failedStepChangesNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	want := putSetupToken(t, openRepo(t, path))
+
+	broken := dal.Step{Name: "add-nickname-to-missing-table", SQL: `ALTER TABLE missing ADD COLUMN nickname TEXT`}
+	repo, err := dal.OpenWithSteps(path, addNickname, broken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = errors.Join(repo.Migrate(t.Context()), repo.Close())
+	if err == nil || !strings.Contains(err.Error(), broken.Name) {
+		t.Fatalf("open with a failing step: error %v, want one naming %s", err, broken.Name)
+	}
+
+	again := openRepo(t, path)
+	if got := setupToken(t, again); got != want {
+		t.Errorf("setup token after the failed migration = %x, want %x", got, want)
+	}
+}
+
+// TestOpen_pathTakenLiterally: the path names the database file as given,
+// relative or holding characters that mean something in a URI.
+func TestOpen_pathTakenLiterally(t *testing.T) {
+	odd := filepath.Join(t.TempDir(), "odd ?#% name")
+	if err := os.Mkdir(odd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(odd)
+
+	for _, path := range []string{"dalbang.db", filepath.Join(odd, "absolute.db")} {
+		repo := migrated(t, path)
+		putSetupToken(t, repo)
+		if err := repo.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Open creates the file empty, so only SQLite's writes give it a size.
+		if info, err := os.Stat(filepath.Join(odd, filepath.Base(path))); err != nil || info.Size() == 0 {
+			t.Errorf("database %s was not written where its path names it: %v", path, err)
+		}
+	}
+}
+
+// TestOpen_walAndForeignKeys: the database runs in WAL mode, so another
+// process can read it while dalbang writes, and it refuses a row that names
+// a missing one.
+func TestOpen_walAndForeignKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	repo := openRepo(t, path)
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var mode string
+	if err := db.QueryRowContext(t.Context(), `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Errorf("journal mode = %q (%v), want wal", mode, err)
+	}
+
+	orphan := port.SessionRecord{ID: "ses-orphan", AccountID: "acc-missing", Current: port.SessionHashes{AccessHash: newHash(), RefreshHash: newHash()}}
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return tx.CreateSession(ctx, orphan)
+	}); err == nil {
+		t.Error("CreateSession for a missing account succeeded")
+	}
+}
+
+// TestRepo_Migrate_refusesNewerDatabase: a database that a newer binary
+// migrated is refused with an error that names the step and the way out,
+// and is left unchanged.
+func TestRepo_Migrate_refusesNewerDatabase(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dalbang.db")
+	openRepo(t, path, addNickname)
+	before := backups(t, dir)
+
+	repo, err := dal.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = errors.Join(repo.Migrate(t.Context()), repo.Close())
+	if err == nil {
+		t.Fatal("an older binary migrated a database with a step it does not know")
+	}
+	for _, want := range []string{addNickname.Name, "older than the database", "restore the backup"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not say %q", err, want)
+		}
+	}
+	if after := backups(t, dir); len(after) != len(before) {
+		t.Errorf("backups %v after the refusal, want %v", after, before)
+	}
+}
+
+// holdLock takes the write lock of holder's database, as another process
+// would, and returns once the lock is held. release ends the holding
+// transaction and waits for it to commit; the test's cleanup calls it too.
+func holdLock(t *testing.T, holder *dal.Repo) (release func()) {
+	t.Helper()
+
+	holding, released := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := holder.Tx(context.WithoutCancel(t.Context()), func(ctx context.Context, _ port.RepoTx) error {
+			close(holding)
+			select {
+			case <-released:
+			case <-ctx.Done():
+			}
+
+			return nil
+		}); err != nil {
+			t.Errorf("holder: %v", err)
+		}
+	})
+
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			close(released)
+			wg.Wait()
+		})
+	}
+	t.Cleanup(release)
+
+	select {
+	case <-holding:
+	case <-t.Context().Done():
+		t.Fatal("the holder never took the lock")
+	}
+
+	return release
+}
+
+// TestRepo_busyIsUnavailable: while another process holds the write lock
+// past the busy timeout, a transaction fails with ErrUnavailable, which
+// tells the client to retry.
+func TestRepo_busyIsUnavailable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	holder, waiter := openRepo(t, path), openRepo(t, path)
+	release := holdLock(t, holder)
+
+	err := waiter.Tx(t.Context(), func(context.Context, port.RepoTx) error { return nil })
+	release()
+	if !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Tx while another process holds the lock: error %v, want %v", err, port.ErrUnavailable)
+	}
+}
+
+// TestRepo_waitsOutBriefLock: a lock another process holds for a moment,
+// such as a backup tool's, delays a transaction rather than failing it.
+func TestRepo_waitsOutBriefLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	holder, waiter := openRepo(t, path), openRepo(t, path)
+	time.AfterFunc(200*time.Millisecond, holdLock(t, holder))
+
+	if err := waiter.Tx(t.Context(), func(context.Context, port.RepoTx) error { return nil }); err != nil {
+		t.Errorf("Tx while another process holds the lock for 200ms: %v", err)
+	}
+}
+
+// TestRepo_closedIsUnavailable: a closed repo answers ErrUnavailable, so
+// /readyz and requests during shutdown report it rather than an internal
+// error.
+func TestRepo_closedIsUnavailable(t *testing.T) {
+	repo := migrated(t, filepath.Join(t.TempDir(), "dalbang.db"))
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := repo.Tx(t.Context(), func(context.Context, port.RepoTx) error { return nil }); !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Tx after Close: error %v, want %v", err, port.ErrUnavailable)
+	}
+	if err := repo.Ready(t.Context()); !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Ready after Close: error %v, want %v", err, port.ErrUnavailable)
+	}
+}
+
+// TestRepo_readyNeedsEveryStep: Ready fails when the database lost the
+// record of a step, as after a restore over the running server's file.
+func TestRepo_readyNeedsEveryStep(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	repo := openRepo(t, path, addNickname)
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(t.Context(), `DELETE FROM migration_steps WHERE name = ?`, addNickname.Name); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := repo.Ready(t.Context()); !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Ready without step %s: error %v, want %v", addNickname.Name, err, port.ErrUnavailable)
+	}
+}

@@ -1,0 +1,223 @@
+package dal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// step is one forward-only schema change. Its name is what the database
+// records, so a released step keeps its name and its SQL for good; a change
+// to the schema is a new step at the end of the list.
+type step struct {
+	name string
+	sql  string
+}
+
+// Times are stored as RFC 3339 text in UTC, which keeps every nanosecond of
+// every time.Time and reads in a database shell.
+var schema = []step{
+	{name: "create-setup", sql: `
+		CREATE TABLE setup (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			token_hash BLOB,
+			claimed INTEGER NOT NULL CHECK (claimed IN (0, 1)),
+			CHECK ((token_hash IS NULL) = (claimed = 1))
+		) STRICT`},
+	{name: "create-accounts", sql: `
+		CREATE TABLE accounts (
+			id TEXT PRIMARY KEY,
+			email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+			name TEXT NOT NULL,
+			role TEXT NOT NULL,
+			password_hash TEXT NOT NULL CHECK (password_hash <> ''),
+			created_at TEXT NOT NULL
+		) STRICT`},
+	// session_refresh_hashes holds every refresh hash a session has had, the
+	// current one included, so one primary key keeps each hash unique across
+	// all sessions and their history. The triggers fill it, which keeps a
+	// session write and its history one statement that succeeds or fails whole.
+	{name: "create-sessions", sql: `
+		CREATE TABLE sessions (
+			id TEXT PRIMARY KEY,
+			account_id TEXT NOT NULL REFERENCES accounts (id),
+			access_hash BLOB NOT NULL UNIQUE,
+			access_expires_at TEXT NOT NULL,
+			refresh_hash BLOB NOT NULL,
+			refresh_expires_at TEXT NOT NULL,
+			revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1))
+		) STRICT;
+		CREATE TABLE session_refresh_hashes (
+			hash BLOB PRIMARY KEY,
+			session_id TEXT NOT NULL REFERENCES sessions (id)
+		) STRICT, WITHOUT ROWID;
+		CREATE TRIGGER sessions_keep_created_refresh_hash AFTER INSERT ON sessions BEGIN
+			INSERT INTO session_refresh_hashes (hash, session_id) VALUES (NEW.refresh_hash, NEW.id);
+		END;
+		CREATE TRIGGER sessions_keep_rotated_refresh_hash AFTER UPDATE OF refresh_hash ON sessions BEGIN
+			INSERT INTO session_refresh_hashes (hash, session_id) VALUES (NEW.refresh_hash, NEW.id);
+		END`},
+	{name: "create-invites", sql: `
+		CREATE TABLE invites (
+			id TEXT PRIMARY KEY,
+			code_hash BLOB NOT NULL UNIQUE,
+			email TEXT NOT NULL,
+			role TEXT NOT NULL,
+			expires_at TEXT NOT NULL,
+			created_by TEXT NOT NULL REFERENCES accounts (id),
+			accepted INTEGER NOT NULL DEFAULT 0 CHECK (accepted IN (0, 1))
+		) STRICT`},
+	// AUTOINCREMENT never hands out a seq again, and with one writer at a time
+	// seqs rise in commit order.
+	{name: "create-event-log", sql: `
+		CREATE TABLE events (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			id TEXT NOT NULL UNIQUE,
+			stream TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			kind_version INTEGER NOT NULL,
+			time TEXT NOT NULL,
+			actor TEXT NOT NULL,
+			payload TEXT NOT NULL CHECK (json_valid(payload))
+		) STRICT`},
+}
+
+// migrate applies the steps the database lacks, in order, in one
+// transaction, after backing up a database that holds anything.
+func migrate(ctx context.Context, db *sql.DB, path string, steps []step) error {
+	var objects int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema`).Scan(&objects); err != nil {
+		return fmt.Errorf("read schema of %s: %w", path, err)
+	}
+
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS migration_steps (name TEXT PRIMARY KEY) STRICT`); err != nil {
+		return fmt.Errorf("create migration record in %s: %w", path, err)
+	}
+
+	pending, err := pendingSteps(ctx, db, steps)
+	if err != nil {
+		return fmt.Errorf("migrate %s: %w", path, err)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	if objects > 0 {
+		if err := backup(ctx, db, path, pending[0].name); err != nil {
+			return err
+		}
+	}
+
+	if err := apply(ctx, db, steps); err != nil {
+		return fmt.Errorf("migrate %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// apply runs under the write lock and reads the record again there, since
+// another process may have migrated the database since migrate read it.
+func apply(ctx context.Context, db *sql.DB, steps []step) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	pending, err := pendingSteps(ctx, tx, steps)
+	if err != nil {
+		return err
+	}
+
+	for _, s := range pending {
+		if _, err := tx.ExecContext(ctx, s.sql); err != nil {
+			return fmt.Errorf("step %s: %w", s.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO migration_steps (name) VALUES (?)`, s.name); err != nil {
+			return fmt.Errorf("record step %s: %w", s.name, err)
+		}
+	}
+
+	return tx.Commit()
+}
+
+// backup copies the database next to its file before the step named before
+// runs, so an operator can go back to the copy if the migration goes wrong.
+func backup(ctx context.Context, db *sql.DB, path, before string) error {
+	name := filepath.Clean(fmt.Sprintf("%s.%s.before-%s.bak", path, time.Now().UTC().Format("20060102T150405Z"), before))
+
+	// VACUUM INTO accepts an empty file, and creating it here keeps the copy
+	// of the password hashes as private as the database.
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create backup: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("create backup: %w", err)
+	}
+
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, name); err != nil {
+		return fmt.Errorf("back up %s to %s: %w", path, name, errors.Join(err, os.Remove(name)))
+	}
+
+	slog.InfoContext(ctx, "backed up the database before migrating it", "backup", name, "next_step", before)
+
+	return nil
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// pendingSteps returns the steps the database lacks, in order. It refuses a
+// database that records a step steps does not hold, since only a newer
+// dalbang writes one and this binary cannot know what that step changed.
+func pendingSteps(ctx context.Context, q querier, steps []step) ([]step, error) {
+	applied, err := appliedSteps(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+
+	known := make(map[string]bool, len(steps))
+	var pending []step
+	for _, s := range steps {
+		known[s.name] = true
+		if !applied[s.name] {
+			pending = append(pending, s)
+		}
+	}
+
+	for name := range applied {
+		if !known[name] {
+			return nil, fmt.Errorf("the database records migration step %q, which this dalbang does not have: "+
+				"the binary is older than the database. Run the dalbang release that migrated it or a newer one, "+
+				"or restore the backup taken before that step", name)
+		}
+	}
+
+	return pending, nil
+}
+
+func appliedSteps(ctx context.Context, q querier) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name FROM migration_steps`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	applied := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		applied[name] = true
+	}
+
+	return applied, rows.Err()
+}
