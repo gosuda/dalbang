@@ -36,7 +36,7 @@ That gate depends on GitHub settings that live outside this repository. The repo
 | Repository: Actions, workflow permissions | `GITHUB_TOKEN` gets read-only access by default |
 | Repository: branch rules for `main` | Changes arrive only through pull requests |
 | Environment `publish` | Deployment branches: `main` only. Required reviewers: at least one maintainer |
-| Environment `publish`: secret `GHCR_PUBLISH_TOKEN` | A classic personal access token with `write:packages`, the only kind of token GitHub Packages accepts. That scope reaches every package its owner can write, so prefer a dedicated machine account whose only package write access is `dalbang-desktop`. The token is stored nowhere else |
+| Environment `publish`: secret `GHCR_PUBLISH_TOKEN` | A classic personal access token with `write:packages`, the only kind of personal access token GitHub Packages accepts. That scope reaches every package its owner can write, so prefer a dedicated machine account whose only package write access is `dalbang-desktop`. The token is stored nowhere else |
 | Environment `publish`: variable `GHCR_PUBLISH_USER` | The login of the account that owns that token |
 | Organization `gosuda`: Packages, default package settings | "Inherit access from source repository" is off before the first publish, so the new package does not take the dalbang repository's access |
 | Package `dalbang-desktop`: "Manage Actions access" | The dalbang repository is not listed |
