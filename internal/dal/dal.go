@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -17,13 +18,17 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// Repo is the database behind port.Repo. Migrate it before the first Tx, and
-// close it when done.
+// Repo is the database behind port.Repo. Until Migrate succeeds, Tx and
+// Ready fail with port.ErrUnavailable, so nothing runs on a schema this
+// binary has not checked. Close it when done.
 type Repo struct {
-	db    *sql.DB
-	path  string
-	steps []step
+	db       *sql.DB
+	path     string
+	steps    []step
+	migrated atomic.Bool
 }
+
+var errNotMigrated = fmt.Errorf("the database is not migrated: %w", port.ErrUnavailable)
 
 // Open opens the database file at path, creating it readable by its owner
 // only when it is missing. It runs no SQL: call Migrate before the first Tx.
@@ -58,7 +63,12 @@ func open(path string, steps []step) (*Repo, error) {
 // Migrate applies every migration step the database lacks. It refuses a
 // database that a newer dalbang migrated.
 func (r *Repo) Migrate(ctx context.Context) error {
-	return migrate(ctx, r.db, r.path, r.steps)
+	if err := migrate(ctx, r.db, r.path, r.steps); err != nil {
+		return err
+	}
+	r.migrated.Store(true)
+
+	return nil
 }
 
 // dataSource names path as an SQLite URI, so no character of it is taken for
@@ -77,6 +87,10 @@ func dataSource(path string) string {
 
 // Tx implements port.Repo.
 func (r *Repo) Tx(ctx context.Context, fn func(ctx context.Context, tx port.RepoTx) error) error {
+	if !r.migrated.Load() {
+		return fmt.Errorf("begin transaction: %w", errNotMigrated)
+	}
+
 	sqlTx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w: %w", port.ErrUnavailable, err)
@@ -95,23 +109,25 @@ func (r *Repo) Tx(ctx context.Context, fn func(ctx context.Context, tx port.Repo
 
 	committed = true
 	if err := sqlTx.Commit(); err != nil {
-		return fmt.Errorf("commit: %w", classify(err))
+		return fmt.Errorf("commit: %w", err)
 	}
 
 	return nil
 }
 
-// Ready implements port.Repo.
+// Ready implements port.Repo. It reads the record of steps again, since a
+// restore or a newer dalbang can change the file after Migrate.
 func (r *Repo) Ready(ctx context.Context) error {
-	applied, err := appliedSteps(ctx, r.db)
-	if err != nil {
-		return fmt.Errorf("read migration steps: %w: %w", port.ErrUnavailable, err)
+	if !r.migrated.Load() {
+		return errNotMigrated
 	}
 
-	for _, s := range r.steps {
-		if !applied[s.name] {
-			return fmt.Errorf("migration step %q is not applied: %w", s.name, port.ErrUnavailable)
-		}
+	pending, err := pendingSteps(ctx, r.db, r.steps)
+	if err != nil {
+		return fmt.Errorf("check migration steps: %w: %w", port.ErrUnavailable, err)
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("migration step %q is not applied: %w", pending[0].name, port.ErrUnavailable)
 	}
 
 	return nil
@@ -124,10 +140,11 @@ func (r *Repo) Close() error {
 }
 
 // classify gives a storage error its port error: a lookup that found no row
-// is ErrNotFound, a taken key ErrConflict, and a lock held elsewhere past the
-// busy timeout ErrUnavailable, whichever statement SQLite reports it on.
-// Other constraint failures, such as a missing password hash, stay storage
-// failures, since no caller can fix them.
+// is ErrNotFound and a taken key ErrConflict. Other constraint failures, such
+// as a missing password hash, stay storage failures, since no caller can fix
+// them. No lock is classified here: once BEGIN IMMEDIATE succeeds, SQLite
+// guarantees that no statement through COMMIT returns SQLITE_BUSY, so a lock
+// held elsewhere fails Tx at begin.
 func classify(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: %w", port.ErrNotFound, err)
@@ -138,11 +155,9 @@ func classify(err error) error {
 		return err
 	}
 
-	switch code := sqliteErr.Code(); {
-	case code == sqlite3.SQLITE_CONSTRAINT_UNIQUE, code == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
+	switch sqliteErr.Code() {
+	case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
 		return fmt.Errorf("%w: %w", port.ErrConflict, err)
-	case code&0xff == sqlite3.SQLITE_BUSY:
-		return fmt.Errorf("%w: %w", port.ErrUnavailable, err)
 	default:
 		return err
 	}

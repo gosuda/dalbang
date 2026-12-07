@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,42 @@ func TestRepo_conformance(t *testing.T) {
 	porttest.Run(t, func(t *testing.T) port.Repo {
 		return openRepo(t, filepath.Join(t.TempDir(), "dalbang.db"))
 	})
+}
+
+// TestRepo_conformanceAcrossProcesses: the port holds when several
+// processes share one database file. One handle queues its transactions in
+// its connection pool; across handles only SQLite's locking keeps them
+// serializable, which is what BEGIN IMMEDIATE is for.
+func TestRepo_conformanceAcrossProcesses(t *testing.T) {
+	porttest.Run(t, func(t *testing.T) port.Repo {
+		path := filepath.Join(t.TempDir(), "dalbang.db")
+		p := &processes{}
+		for range 4 {
+			p.repos = append(p.repos, openRepo(t, path))
+		}
+
+		return p
+	})
+}
+
+// processes is one database file opened by several Repos, as several
+// dalbang processes would open it. Each Tx runs on the next Repo in turn.
+type processes struct {
+	repos []*dal.Repo
+	next  atomic.Int64
+}
+
+func (p *processes) Tx(ctx context.Context, fn func(context.Context, port.RepoTx) error) error {
+	return p.repos[p.next.Add(1)%int64(len(p.repos))].Tx(ctx, fn)
+}
+
+func (p *processes) Ready(ctx context.Context) error {
+	var errs []error
+	for _, repo := range p.repos {
+		errs = append(errs, repo.Ready(ctx))
+	}
+
+	return errors.Join(errs...)
 }
 
 // migrated opens path with extra after the binary's own steps and migrates
@@ -220,12 +257,11 @@ func TestOpen_pathTakenLiterally(t *testing.T) {
 	}
 }
 
-// TestOpen_walAndForeignKeys: the database runs in WAL mode, so another
-// process can read it while dalbang writes, and it refuses a row that names
-// a missing one.
-func TestOpen_walAndForeignKeys(t *testing.T) {
+// TestOpen_wal: the database runs in WAL mode, so another process can read
+// it while dalbang writes.
+func TestOpen_wal(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dalbang.db")
-	repo := openRepo(t, path)
+	openRepo(t, path)
 
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -236,12 +272,20 @@ func TestOpen_walAndForeignKeys(t *testing.T) {
 	if err := db.QueryRowContext(t.Context(), `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
 		t.Errorf("journal mode = %q (%v), want wal", mode, err)
 	}
+}
 
+// TestRepo_sessionNeedsStoredAccount: a session for an account the database
+// lacks is refused with a storage failure, as the port says, so no session
+// acts for an account that is not there.
+func TestRepo_sessionNeedsStoredAccount(t *testing.T) {
+	repo := openRepo(t, filepath.Join(t.TempDir(), "dalbang.db"))
 	orphan := port.SessionRecord{ID: "ses-orphan", AccountID: "acc-missing", Current: port.SessionHashes{AccessHash: newHash(), RefreshHash: newHash()}}
-	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+
+	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
 		return tx.CreateSession(ctx, orphan)
-	}); err == nil {
-		t.Error("CreateSession for a missing account succeeded")
+	})
+	if code, _ := port.Classify(err); err == nil || code != port.CodeInternal {
+		t.Errorf("CreateSession for a missing account: error %v, want a storage failure", err)
 	}
 }
 
@@ -254,11 +298,8 @@ func TestRepo_Migrate_refusesNewerDatabase(t *testing.T) {
 	openRepo(t, path, addNickname)
 	before := backups(t, dir)
 
-	repo, err := dal.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = errors.Join(repo.Migrate(t.Context()), repo.Close())
+	repo := openUnmigrated(t, path)
+	err := repo.Migrate(t.Context())
 	if err == nil {
 		t.Fatal("an older binary migrated a database with a step it does not know")
 	}
@@ -269,6 +310,67 @@ func TestRepo_Migrate_refusesNewerDatabase(t *testing.T) {
 	}
 	if after := backups(t, dir); len(after) != len(before) {
 		t.Errorf("backups %v after the refusal, want %v", after, before)
+	}
+	unavailable(t, repo)
+}
+
+// openUnmigrated opens path without migrating it and closes it when the
+// test ends.
+func openUnmigrated(t *testing.T, path string) *dal.Repo {
+	t.Helper()
+
+	repo, err := dal.Open(path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	t.Cleanup(func() {
+		if err := repo.Close(); err != nil {
+			t.Errorf("close %s: %v", path, err)
+		}
+	})
+
+	return repo
+}
+
+// unavailable checks that repo runs no fn and is not ready, and says so with
+// ErrUnavailable, which tells a client to retry.
+func unavailable(t *testing.T, repo *dal.Repo) {
+	t.Helper()
+
+	ran := false
+	err := repo.Tx(t.Context(), func(context.Context, port.RepoTx) error {
+		ran = true
+
+		return nil
+	})
+	if ran || !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Tx: fn ran %v, error %v; want no run and %v", ran, err, port.ErrUnavailable)
+	}
+	if err := repo.Ready(t.Context()); !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Ready: error %v, want %v", err, port.ErrUnavailable)
+	}
+}
+
+// TestRepo_unmigratedIsUnavailable: a handle whose Migrate never ran serves
+// nothing, even on a database that holds every step, since only Migrate
+// checks the schema against the binary.
+func TestRepo_unmigratedIsUnavailable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	openRepo(t, path)
+
+	unavailable(t, openUnmigrated(t, path))
+}
+
+// TestRepo_readyRefusesNewerDatabase: a running server whose database a
+// newer dalbang migrated is not ready, since its queries may no longer match
+// the schema.
+func TestRepo_readyRefusesNewerDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	running := openRepo(t, path)
+	openRepo(t, path, addNickname)
+
+	if err := running.Ready(t.Context()); !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Ready after a newer dalbang migrated the database: error %v, want %v", err, port.ErrUnavailable)
 	}
 }
 
@@ -348,12 +450,7 @@ func TestRepo_closedIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := repo.Tx(t.Context(), func(context.Context, port.RepoTx) error { return nil }); !errors.Is(err, port.ErrUnavailable) {
-		t.Errorf("Tx after Close: error %v, want %v", err, port.ErrUnavailable)
-	}
-	if err := repo.Ready(t.Context()); !errors.Is(err, port.ErrUnavailable) {
-		t.Errorf("Ready after Close: error %v, want %v", err, port.ErrUnavailable)
-	}
+	unavailable(t, repo)
 }
 
 // TestRepo_readyNeedsEveryStep: Ready fails when the database lost the

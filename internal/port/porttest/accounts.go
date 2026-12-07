@@ -7,6 +7,20 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
+func accountByID(id port.AccountID) func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
+	return func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
+		return tx.Account(ctx, id)
+	}
+}
+
+func accountByEmail(email string) func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
+	return func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
+		a, _, err := tx.AccountByEmail(ctx, email)
+
+		return a, err
+	}
+}
+
 // checkAccountsByIDAndEmail: an account is found by its ID and by its email
 // in any ASCII letter case, keeps the case it was stored with, and comes with
 // the password hash sign-in verifies.
@@ -17,10 +31,7 @@ func checkAccountsByIDAndEmail(t *testing.T, repo port.Repo) {
 		return tx.CreateAccount(ctx, ada, hash)
 	})
 
-	byID := read(t, repo, func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
-		return tx.Account(ctx, ada.ID)
-	})
-	equalAccount(t, "account by ID", byID, ada)
+	equalAccount(t, "account by ID", read(t, repo, accountByID(ada.ID)), ada)
 
 	var gotHash port.PasswordHash
 	byEmail := read(t, repo, func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
@@ -32,16 +43,8 @@ func checkAccountsByIDAndEmail(t *testing.T, repo port.Repo) {
 	equalAccount(t, "account by email in other case", byEmail, ada)
 	equal(t, "password hash", gotHash, hash)
 
-	failsWith(t, repo, port.ErrNotFound, func(ctx context.Context, tx port.RepoTx) error {
-		_, err := tx.Account(ctx, "acc-nobody")
-
-		return err
-	})
-	failsWith(t, repo, port.ErrNotFound, func(ctx context.Context, tx port.RepoTx) error {
-		_, _, err := tx.AccountByEmail(ctx, "nobody@example.com")
-
-		return err
-	})
+	failsWith(t, repo, port.ErrNotFound, onlyErr(accountByID("acc-nobody")))
+	failsWith(t, repo, port.ErrNotFound, onlyErr(accountByEmail("nobody@example.com")))
 }
 
 // checkAccountConflicts: an account ID, and an email ignoring ASCII letter
@@ -67,21 +70,13 @@ func checkAccountEmailFoldsASCIIOnly(t *testing.T, repo port.Repo) {
 	addAccount(t, repo, "acc-kim", "kim@example.com")
 	kelvin := addAccount(t, repo, "acc-kelvin", "\u212aim@example.com")
 
-	got := read(t, repo, func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
-		a, _, err := tx.AccountByEmail(ctx, kelvin.Email)
-
-		return a, err
-	})
-	equal(t, "account by Kelvin sign email", got.ID, kelvin.ID)
+	equal(t, "account by Kelvin sign email", read(t, repo, accountByEmail(kelvin.Email)).ID, kelvin.ID)
 }
 
 // checkAccountNeedsPasswordHash: an account is never stored without a
 // password hash, so CreateAccount refuses an empty one.
 func checkAccountNeedsPasswordHash(t *testing.T, repo port.Repo) {
-	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+	refused(t, repo, "CreateAccount with an empty password hash", func(ctx context.Context, tx port.RepoTx) error {
 		return tx.CreateAccount(ctx, newAccount("acc-ada", "ada@example.com"), "")
 	})
-	if err == nil {
-		t.Error("CreateAccount with an empty password hash succeeded")
-	}
 }

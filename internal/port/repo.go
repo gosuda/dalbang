@@ -58,11 +58,12 @@ type Repo interface {
 	// keep a write and still fail, such as the revocation on refresh-token
 	// reuse, returns nil from fn and fails after Tx. tx is dead once fn
 	// returns, and fn must not call Tx. Tx returns fn's error unchanged; when
-	// storage cannot begin or commit because it is unreachable or busy, the
-	// error wraps ErrUnavailable.
+	// storage cannot begin the transaction because it is unreachable, busy or
+	// not migrated yet, the error wraps ErrUnavailable.
 	Tx(ctx context.Context, fn func(ctx context.Context, tx RepoTx) error) error
 
-	// Ready returns nil when storage is reachable and fully migrated, and an
+	// Ready returns nil when storage is reachable and migrated to exactly
+	// the steps this binary knows, none missing and none unknown, and an
 	// error wrapping ErrUnavailable otherwise.
 	Ready(ctx context.Context) error
 }
@@ -112,7 +113,9 @@ type AccountStore interface {
 	AccountByEmail(ctx context.Context, email string) (Account, PasswordHash, error)
 }
 
-// SessionStore keeps sessions, found by the hashes of their tokens.
+// SessionStore keeps sessions, found by the hashes of their tokens. Each
+// session names a stored account, and CreateSession refuses a session for a
+// missing one with a storage failure.
 type SessionStore interface {
 	// CreateSession stores s. It fails with ErrConflict when the ID or a
 	// token hash is taken. A refresh hash stays taken for as long as
@@ -133,7 +136,7 @@ type SessionStore interface {
 	// with next. The refresh hash it replaces stays findable through
 	// SessionByRefresh as long as the session is stored, so a later reuse is
 	// caught. It fails with ErrConflict when a hash in next is taken, as
-	// CreateSession counts it.
+	// CreateSession counts it, the session's own current hashes included.
 	RotateSession(ctx context.Context, id SessionID, next SessionHashes) error
 
 	// RevokeSession marks session id revoked; it stays findable. It fails
@@ -142,7 +145,9 @@ type SessionStore interface {
 	RevokeSession(ctx context.Context, id SessionID) error
 }
 
-// InviteStore keeps invites, found by the hashes of their codes.
+// InviteStore keeps invites, found by the hashes of their codes. Each invite
+// names the stored account that created it, and CreateInvite refuses an
+// invite from a missing one with a storage failure.
 type InviteStore interface {
 	// CreateInvite stores inv. It fails with ErrConflict when the ID or the
 	// code hash is taken.
@@ -160,7 +165,8 @@ type InviteStore interface {
 type EventLog interface {
 	// AppendEvents appends events in order and gives each the next Seq,
 	// ignoring any Seq they carry. It fails with ErrConflict when an ID is
-	// taken.
+	// taken. Every payload must be valid JSON: a call holding one that is
+	// not, nil included, fails with a storage failure.
 	AppendEvents(ctx context.Context, events ...Event) error
 
 	// Events returns up to limit events whose Seq is greater than after, in

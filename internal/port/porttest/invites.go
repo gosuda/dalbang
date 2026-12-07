@@ -43,6 +43,14 @@ func checkInviteConflicts(t *testing.T, repo port.Repo) {
 	}
 }
 
+// checkInviteNamesStoredAccount: an invite names the stored account that
+// created it, so storage refuses one from an account it lacks.
+func checkInviteNamesStoredAccount(t *testing.T, repo port.Repo) {
+	refused(t, repo, "CreateInvite from a missing account", func(ctx context.Context, tx port.RepoTx) error {
+		return tx.CreateInvite(ctx, newInvite("inv-orphan", "acc-missing", ""))
+	})
+}
+
 // checkInviteAcceptOnce: an accepted invite stays findable, marked
 // accepted, and cannot be accepted again.
 func checkInviteAcceptOnce(t *testing.T, repo port.Repo) {
