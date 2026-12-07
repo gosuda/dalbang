@@ -1,0 +1,365 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	nethttp "net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// TestServe_firstRunAndRestart runs the built binary as an operator would:
+// a first run on loopback logs one setup token, which claims the instance;
+// the admin invites a member; a replayed refresh token revokes its session;
+// SIGTERM stops the server cleanly; and a restart on the same data
+// directory logs no token and keeps every account. No log line holds the
+// model key.
+func TestServe_firstRunAndRestart(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "dalbang.toml")
+	if err := os.WriteFile(configPath, []byte("[providers.xai]\napi_key_env = \"XAI_API_KEY\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	modelKey := rand.Text()
+	env := []string{
+		"DALBANG_DATA_DIR=" + filepath.Join(dir, "data"),
+		"DALBANG_LISTEN_ADDR=127.0.0.1:0",
+		"XAI_API_KEY=" + modelKey,
+	}
+
+	first := startServe(t, bin, configPath, env)
+	token := first.onlySetupToken(t)
+	admin, member := enroll(t, first, token)
+	first.expect(t, get("/healthz"), nethttp.StatusOK)
+	first.expect(t, get("/readyz"), nethttp.StatusOK)
+	firstLog := first.stop(t, syscall.SIGTERM)
+	if n := strings.Count(firstLog, token); n != 1 {
+		t.Errorf("the first run's log holds the setup token %d times, want once", n)
+	}
+
+	second := startServe(t, bin, configPath, env)
+	if tokens := second.setupTokens(t); len(tokens) != 0 {
+		t.Errorf("a claimed instance logged setup tokens %q", tokens)
+	}
+	for _, c := range []credentialsBody{admin, member} {
+		second.expect(t, post("/v1/sessions", c), nethttp.StatusCreated)
+	}
+	second.expect(t, get("/readyz"), nethttp.StatusOK)
+	secondLog := second.stop(t, syscall.SIGINT)
+
+	if strings.Contains(firstLog+secondLog, modelKey) {
+		t.Error("the log holds the model key")
+	}
+	if strings.Contains(secondLog, token) {
+		t.Error("the restart logged the old setup token")
+	}
+}
+
+// enroll claims the instance with token, signs the admin in, invites a
+// member who accepts, and shows that replaying the member's first refresh
+// token revokes the session it rotated into. It returns both credentials.
+func enroll(t *testing.T, p *serveProcess, token string) (admin, member credentialsBody) {
+	t.Helper()
+
+	admin = credentialsBody{Email: "ada@example.com", Password: rand.Text()}
+	member = credentialsBody{Email: "grace@example.com", Password: rand.Text()}
+
+	claim := setupBody{Token: token, Email: admin.Email, Name: "Ada", Password: admin.Password}
+	adminSession := decodeAnswer[sessionBody](t, p.expect(t, post("/v1/setup", claim), nethttp.StatusCreated))
+	p.expect(t, post("/v1/sessions", admin), nethttp.StatusCreated)
+
+	asked := inviteRequestBody{Email: member.Email, Role: "member"}
+	invite := decodeAnswer[inviteBody](t, p.expect(t, post("/v1/invites", asked).as(adminSession.AccessToken), nethttp.StatusCreated))
+	acceptance := inviteAcceptanceBody{Code: invite.Code, Email: member.Email, Name: "Grace", Password: member.Password}
+	memberSession := decodeAnswer[sessionBody](t, p.expect(t, post("/v1/invites/accept", acceptance), nethttp.StatusCreated))
+
+	me := decodeAnswer[accountBody](t, p.expect(t, get("/v1/me").as(memberSession.AccessToken), nethttp.StatusOK))
+	if me.Email != member.Email || me.Role != "member" {
+		t.Errorf("GET /v1/me = %+v, want the invited member", me)
+	}
+
+	replayed := refreshBody{RefreshToken: memberSession.RefreshToken}
+	rotated := decodeAnswer[sessionBody](t, p.expect(t, post("/v1/sessions/refresh", replayed), nethttp.StatusOK))
+	p.expect(t, post("/v1/sessions/refresh", replayed), nethttp.StatusUnauthorized)
+	p.expect(t, get("/v1/me").as(rotated.AccessToken), nethttp.StatusUnauthorized)
+	p.expect(t, post("/v1/sessions/refresh", refreshBody{RefreshToken: rotated.RefreshToken}), nethttp.StatusUnauthorized)
+
+	return admin, member
+}
+
+func buildBinary(t *testing.T) string {
+	t.Helper()
+
+	bin := filepath.Join(t.TempDir(), "dalbang")
+	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", bin, ".").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	return bin
+}
+
+// serveProcess is a running dalbang serve and the log lines it has written.
+type serveProcess struct {
+	cmd  *exec.Cmd
+	base string
+
+	reading sync.WaitGroup
+	// ended closes once the process has closed its log; readErr is final
+	// by then.
+	ended   chan struct{}
+	readErr error
+
+	mu sync.Mutex
+	// +checklocks:mu
+	lines []string
+}
+
+// startServe starts dalbang serve with only env as its environment and
+// returns once it listens.
+func startServe(t *testing.T, bin, configPath string, env []string) *serveProcess {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), bin, "serve", "-config", configPath)
+	cmd.Env = env
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &serveProcess{cmd: cmd, ended: make(chan struct{})}
+	listening := make(chan string, 1)
+	p.reading.Go(func() { p.read(stderr, listening) })
+
+	select {
+	case addr := <-listening:
+		p.base = "http://" + addr
+	case <-p.ended:
+		p.reading.Wait()
+		_ = cmd.Wait()
+		t.Fatalf("dalbang serve ended before it listened:\n%s", p.log())
+	case <-time.After(time.Minute):
+		t.Fatalf("dalbang serve did not listen within a minute:\n%s", p.log())
+	}
+
+	return p
+}
+
+// read keeps every log line and sends the address of the first listener.
+func (p *serveProcess) read(stderr io.Reader, listening chan<- string) {
+	defer close(p.ended)
+
+	lines := bufio.NewScanner(stderr)
+	for lines.Scan() {
+		p.mu.Lock()
+		p.lines = append(p.lines, lines.Text())
+		p.mu.Unlock()
+
+		var entry struct {
+			Msg  string `json:"msg"`
+			Addr string `json:"addr"`
+		}
+		if json.Unmarshal(lines.Bytes(), &entry) == nil && entry.Msg == "listening" {
+			select {
+			case listening <- entry.Addr:
+			default:
+			}
+		}
+	}
+	p.readErr = lines.Err()
+}
+
+func (p *serveProcess) log() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return strings.Join(p.lines, "\n")
+}
+
+// setupTokens returns the setup tokens logged so far, each a JSON log line
+// with a setup_token attribute.
+func (p *serveProcess) setupTokens(t *testing.T) []string {
+	t.Helper()
+
+	var tokens []string
+	for line := range strings.Lines(p.log()) {
+		var entry struct {
+			Token string `json:"setup_token"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line %q is not JSON: %v", line, err)
+		}
+		if entry.Token != "" {
+			tokens = append(tokens, entry.Token)
+		}
+	}
+
+	return tokens
+}
+
+func (p *serveProcess) onlySetupToken(t *testing.T) string {
+	t.Helper()
+
+	tokens := p.setupTokens(t)
+	if len(tokens) != 1 {
+		t.Fatalf("logged %d setup tokens, want 1:\n%s", len(tokens), p.log())
+	}
+
+	return tokens[0]
+}
+
+// stop sends sig, requires a clean exit, and returns the whole log.
+func (p *serveProcess) stop(t *testing.T, sig os.Signal) string {
+	t.Helper()
+
+	if err := p.cmd.Process.Signal(sig); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-p.ended:
+	case <-time.After(time.Minute):
+		t.Fatalf("dalbang serve did not stop within a minute of %v:\n%s", sig, p.log())
+	}
+	p.reading.Wait()
+
+	if p.readErr != nil {
+		t.Errorf("read the log: %v", p.readErr)
+	}
+	if err := p.cmd.Wait(); err != nil {
+		t.Errorf("dalbang serve after %v: %v\n%s", sig, err, p.log())
+	}
+
+	return p.log()
+}
+
+// request is one API call: body, unless nil, goes as JSON, and bearer,
+// unless empty, as the access token.
+type request struct {
+	method string
+	path   string
+	bearer string
+	body   any
+}
+
+func get(path string) request { return request{method: nethttp.MethodGet, path: path} }
+
+func post(path string, body any) request {
+	return request{method: nethttp.MethodPost, path: path, body: body}
+}
+
+func (r request) as(bearer string) request {
+	r.bearer = bearer
+
+	return r
+}
+
+// expect sends r, requires the status want, and returns the answer.
+func (p *serveProcess) expect(t *testing.T, r request, want int) []byte {
+	t.Helper()
+
+	resp, err := nethttp.DefaultClient.Do(r.build(t, p.base))
+	if err != nil {
+		t.Fatalf("%s %s: %v", r.method, r.path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	answer, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("%s %s: %v", r.method, r.path, err)
+	}
+	if resp.StatusCode != want {
+		t.Fatalf("%s %s: status %d, want %d: %s", r.method, r.path, resp.StatusCode, want, answer)
+	}
+
+	return answer
+}
+
+func (r request) build(t *testing.T, base string) *nethttp.Request {
+	t.Helper()
+
+	var payload io.Reader = nethttp.NoBody
+	if r.body != nil {
+		encoded, err := json.Marshal(r.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload = bytes.NewReader(encoded)
+	}
+
+	req, err := nethttp.NewRequestWithContext(t.Context(), r.method, base+r.path, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if r.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+r.bearer)
+	}
+
+	return req
+}
+
+func decodeAnswer[T any](t *testing.T, answer []byte) T {
+	t.Helper()
+
+	var v T
+	if err := json.Unmarshal(answer, &v); err != nil {
+		t.Fatalf("decode %s: %v", answer, err)
+	}
+
+	return v
+}
+
+// The wire shapes of the API, written here rather than imported, so the
+// test holds the server to the JSON a client sends and reads.
+type (
+	setupBody struct {
+		Token    string `json:"token"`
+		Email    string `json:"email"`
+		Name     string `json:"name"`
+		Password string `json:"password"`
+	}
+	credentialsBody struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	refreshBody struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	inviteRequestBody struct {
+		Email string `json:"email"`
+		Role  string `json:"role"`
+	}
+	inviteAcceptanceBody struct {
+		Code     string `json:"code"`
+		Email    string `json:"email"`
+		Name     string `json:"name"`
+		Password string `json:"password"`
+	}
+	sessionBody struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	inviteBody struct {
+		Code string `json:"code"`
+	}
+	accountBody struct {
+		Email string `json:"email"`
+		Role  string `json:"role"`
+	}
+)

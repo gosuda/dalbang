@@ -1,0 +1,241 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+
+	"github.com/pelletier/go-toml/v2"
+
+	httpin "gosuda.org/dalbang/internal/in/http"
+)
+
+const defaultConfigPath = "dalbang.toml"
+
+// config is the TOML config file after the environment overrides. Every key
+// has a default except the model key, so one model key is all a first run
+// needs.
+type config struct {
+	DataDir   string    `toml:"data_dir"`
+	Listen    listen    `toml:"listen"`
+	Providers providers `toml:"providers"`
+}
+
+// listen says where the API listens and how it gets TLS; internal/in/http
+// documents each mode.
+type listen struct {
+	Mode         httpin.Mode `toml:"mode"`
+	Addr         string      `toml:"addr"`
+	ACMEHosts    []string    `toml:"acme_hosts"`
+	ACMECacheDir string      `toml:"acme_cache_dir"`
+	ACMEHTTPAddr string      `toml:"acme_http_addr"`
+}
+
+type providers struct {
+	XAI       provider `toml:"xai"`
+	OpenAI    provider `toml:"openai"`
+	Anthropic provider `toml:"anthropic"`
+}
+
+type namedProvider struct {
+	name string
+	p    *provider
+}
+
+func (ps *providers) named() []namedProvider {
+	return []namedProvider{{"xai", &ps.XAI}, {"openai", &ps.OpenAI}, {"anthropic", &ps.Anthropic}}
+}
+
+// provider holds the API key of one model provider, given inline or by the
+// name of the environment variable that holds it, so the file need not hold
+// the secret.
+type provider struct {
+	APIKey    string `toml:"api_key"`
+	APIKeyEnv string `toml:"api_key_env"`
+}
+
+// setting is a key that an environment variable may set.
+type setting struct {
+	key string
+	set func(value string)
+}
+
+// settings lists every key of c. A key's environment variable is envName of
+// it, and acme_hosts takes a list separated by commas or spaces there. A
+// variable that gives a provider's key replaces the way the file gives it.
+func (c *config) settings() []setting {
+	text := func(key string, field *string) setting {
+		return setting{key, func(v string) { *field = v }}
+	}
+
+	settings := []setting{
+		text("data_dir", &c.DataDir),
+		{"listen.mode", func(v string) { c.Listen.Mode = httpin.Mode(v) }},
+		text("listen.addr", &c.Listen.Addr),
+		{"listen.acme_hosts", func(v string) {
+			c.Listen.ACMEHosts = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+		}},
+		text("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
+		text("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
+	}
+
+	for _, n := range c.Providers.named() {
+		settings = append(settings,
+			setting{"providers." + n.name + ".api_key", func(v string) { n.p.APIKey, n.p.APIKeyEnv = v, "" }},
+			setting{"providers." + n.name + ".api_key_env", func(v string) { n.p.APIKey, n.p.APIKeyEnv = "", v }},
+		)
+	}
+
+	return settings
+}
+
+// envName is the environment variable that overrides key.
+func envName(key string) string {
+	return "DALBANG_" + strings.ToUpper(strings.ReplaceAll(key, ".", "_"))
+}
+
+// loadConfig reads the TOML file at path, or at dalbang.toml when path is
+// empty, where a missing file counts as an empty one. A non-empty DALBANG_
+// variable then overrides its key. A key the file does not know is refused,
+// and so is a config without a model key.
+func loadConfig(path string, lookupEnv func(string) (string, bool)) (config, error) {
+	var c config
+
+	name := path
+	if name == "" {
+		name = defaultConfigPath
+	}
+
+	doc, err := os.ReadFile(filepath.Clean(name))
+
+	switch {
+	case path == "" && errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return config{}, fmt.Errorf("read config: %w", err)
+	default:
+		if err := decode(name, doc, &c); err != nil {
+			return config{}, err
+		}
+	}
+
+	for _, s := range c.settings() {
+		if v, ok := lookupEnv(envName(s.key)); ok && v != "" {
+			s.set(v)
+		}
+	}
+
+	return c.resolve(name, lookupEnv)
+}
+
+// decode parses doc strictly. Its errors name the file, line and key but
+// never quote the line, which may hold an API key; a syntax error names at
+// most the one character the parser stopped at.
+func decode(name string, doc []byte, c *config) error {
+	err := toml.NewDecoder(bytes.NewReader(doc)).DisallowUnknownFields().Decode(c)
+
+	if strict, ok := errors.AsType[*toml.StrictMissingError](err); ok {
+		unknown := make([]error, len(strict.Errors))
+		for i, e := range strict.Errors {
+			line, _ := e.Position()
+			unknown[i] = fmt.Errorf("%s:%d: unknown key %s", name, line, strings.Join(e.Key(), "."))
+		}
+
+		return errors.Join(unknown...)
+	}
+
+	if syntax, ok := errors.AsType[*toml.DecodeError](err); ok {
+		line, column := syntax.Position()
+
+		return fmt.Errorf("%s:%d:%d: %w", name, line, column, syntax)
+	}
+
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+
+	return nil
+}
+
+// resolve fills in the defaults, reads each api_key_env, and checks that a
+// model key is set.
+func (c config) resolve(name string, lookupEnv func(string) (string, bool)) (config, error) {
+	if c.DataDir == "" {
+		c.DataDir = "data"
+	}
+
+	if err := c.Listen.resolve(c.DataDir); err != nil {
+		return config{}, err
+	}
+
+	if err := c.Providers.readKeys(name, lookupEnv); err != nil {
+		return config{}, err
+	}
+
+	return c, nil
+}
+
+func (l *listen) resolve(dataDir string) error {
+	switch l.Mode {
+	case "":
+		l.Mode = httpin.ModeLoopback
+	case httpin.ModeLoopback, httpin.ModeProxy, httpin.ModeACME:
+	default:
+		return fmt.Errorf("listen.mode is %q; it must be loopback, proxy or acme", l.Mode)
+	}
+
+	if l.Mode == httpin.ModeACME && l.ACMECacheDir == "" {
+		l.ACMECacheDir = filepath.Join(dataDir, "acme")
+	}
+
+	return nil
+}
+
+// readKeys resolves every provider's key and fails, naming the ways to set
+// one, when no provider has a key.
+func (ps *providers) readKeys(configName string, lookupEnv func(string) (string, bool)) error {
+	named := ps.named()
+
+	keys := 0
+	vars := make([]string, len(named))
+	for i, n := range named {
+		if err := n.p.readKey(n.name, lookupEnv); err != nil {
+			return err
+		}
+		if n.p.APIKey != "" {
+			keys++
+		}
+		vars[i] = envName("providers." + n.name + ".api_key")
+	}
+
+	if keys == 0 {
+		last := len(vars) - 1
+
+		return fmt.Errorf("no model key: set one of %s or %s, or in %s set api_key, or api_key_env naming the "+
+			"variable that holds the key, under [providers.xai], [providers.openai] or [providers.anthropic]",
+			strings.Join(vars[:last], ", "), vars[last], configName)
+	}
+
+	return nil
+}
+
+func (p *provider) readKey(name string, lookupEnv func(string) (string, bool)) error {
+	switch {
+	case p.APIKeyEnv == "":
+		return nil
+	case p.APIKey != "":
+		return fmt.Errorf("providers.%s sets both api_key and api_key_env; keep one", name)
+	}
+
+	key, ok := lookupEnv(p.APIKeyEnv)
+	if !ok || key == "" {
+		return fmt.Errorf("providers.%s.api_key_env names %s, which is not set; set it to the %s API key", name, p.APIKeyEnv, name)
+	}
+	p.APIKey = key
+
+	return nil
+}

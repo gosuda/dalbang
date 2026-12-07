@@ -6,6 +6,10 @@
 /.cache/
 *.oci.tar
 
+# dalbang serve run from the checkout: its data and its config, which may hold an API key
+/data/
+/dalbang.toml
+
 # Flutter build output
 /app/build/
 /app/.dart_tool/
