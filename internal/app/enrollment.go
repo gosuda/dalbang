@@ -32,7 +32,7 @@ func (a *App) Setup(ctx context.Context, claim port.SetupClaim) (port.Session, e
 		return port.Session{}, fmt.Errorf("setup: %w", err)
 	}
 
-	if !a.setupTries.admit(instanceWide) {
+	if _, ok := a.setupTries.admit(instanceWide); !ok {
 		return port.Session{}, fmt.Errorf("setup: %w", port.ErrRateLimited)
 	}
 

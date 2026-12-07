@@ -16,8 +16,8 @@ func (a *App) SignIn(ctx context.Context, creds port.Credentials) (port.Session,
 		return port.Session{}, fmt.Errorf("sign in: %w", err)
 	}
 
-	key := asciiLower(creds.Email)
-	if !a.signIns.admit(key) {
+	attempt, ok := a.signIns.admit(asciiLower(creds.Email))
+	if !ok {
 		return port.Session{}, fmt.Errorf("sign in: %w", port.ErrRateLimited)
 	}
 
@@ -26,7 +26,7 @@ func (a *App) SignIn(ctx context.Context, creds port.Credentials) (port.Session,
 		return port.Session{}, fmt.Errorf("sign in: %w", err)
 	}
 
-	a.signIns.forget(key)
+	a.signIns.succeeded(attempt)
 
 	var sess port.Session
 
