@@ -42,6 +42,13 @@ func TestServe_firstRunAndRestart(t *testing.T) {
 	}
 
 	first := startServe(t, bin, configPath, env)
+	info, err := os.Stat(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Errorf("data directory mode %v, want 0700: it holds the database, its backups and the ACME account key", mode)
+	}
 	token := first.onlySetupToken(t)
 	admin, member := enroll(t, first, token)
 	first.expect(t, get("/healthz"), nethttp.StatusOK)
