@@ -3,7 +3,6 @@ package app_test
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"runtime"
@@ -397,29 +396,36 @@ func TestApp_SignOut_unknownSession(t *testing.T) {
 
 // TestApp_Authenticate_orphanSession: a session whose account storage lacks
 // is a server fault; passing on not_found would tell the client its own
-// account does not exist.
+// account does not exist. Storage refuses to store such a session, so
+// accountlessRepo stands in for storage that lost the account.
 func TestApp_Authenticate_orphanSession(t *testing.T) {
 	t.Parallel()
 
 	a, repo := newApp()
-	token := rand.Text()
-	rec := port.SessionRecord{ID: "orphan", AccountID: "gone", Current: port.SessionHashes{
-		AccessHash:       sha256.Sum256([]byte(token)),
-		AccessExpiresAt:  time.Now().Add(time.Hour),
-		RefreshHash:      sha256.Sum256([]byte(rand.Text())),
-		RefreshExpiresAt: time.Now().Add(time.Hour),
-	}}
+	_, admin := setUp(t, a)
+	orphaned := app.New(accountlessRepo{repo})
 
-	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error { return tx.CreateSession(ctx, rec) })
-	if err != nil {
-		t.Fatalf("CreateSession: %v", err)
-	}
-
-	_, err = a.Authenticate(t.Context(), token)
+	_, err := orphaned.Authenticate(t.Context(), admin.AccessToken)
 	wantCode(t, "Authenticate for an account storage lacks", err, port.CodeInternal)
 
-	_, err = a.Authenticate(t.Context(), rand.Text())
+	_, err = orphaned.Authenticate(t.Context(), rand.Text())
 	wantCode(t, "Authenticate with an unknown token", err, port.CodeUnauthenticated)
+}
+
+// accountlessRepo is storage that still finds sessions but lost every
+// account.
+type accountlessRepo struct{ port.Repo }
+
+func (r accountlessRepo) Tx(ctx context.Context, fn func(context.Context, port.RepoTx) error) error {
+	return r.Repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		return fn(ctx, accountlessTx{tx})
+	})
+}
+
+type accountlessTx struct{ port.RepoTx }
+
+func (accountlessTx) Account(context.Context, port.AccountID) (port.Account, error) {
+	return port.Account{}, port.ErrNotFound
 }
 
 // downRepo is storage that cannot serve.

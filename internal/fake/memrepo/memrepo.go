@@ -230,6 +230,10 @@ func (t *tx) CreateSession(_ context.Context, s port.SessionRecord) error {
 		return port.ErrConflict
 	}
 
+	if _, stored := d.accounts[s.AccountID]; !stored {
+		return fmt.Errorf("memrepo: session %s names account %s, which is not stored", s.ID, s.AccountID)
+	}
+
 	d.sessions[s.ID] = s
 	d.access[s.Current.AccessHash] = s.ID
 	d.refresh[s.Current.RefreshHash] = s.ID

@@ -274,21 +274,6 @@ func TestOpen_wal(t *testing.T) {
 	}
 }
 
-// TestRepo_sessionNeedsStoredAccount: a session for an account the database
-// lacks is refused with a storage failure, as the port says, so no session
-// acts for an account that is not there.
-func TestRepo_sessionNeedsStoredAccount(t *testing.T) {
-	repo := openRepo(t, filepath.Join(t.TempDir(), "dalbang.db"))
-	orphan := port.SessionRecord{ID: "ses-orphan", AccountID: "acc-missing", Current: port.SessionHashes{AccessHash: newHash(), RefreshHash: newHash()}}
-
-	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
-		return tx.CreateSession(ctx, orphan)
-	})
-	if code, _ := port.Classify(err); err == nil || code != port.CodeInternal {
-		t.Errorf("CreateSession for a missing account: error %v, want a storage failure", err)
-	}
-}
-
 // TestRepo_Migrate_refusesNewerDatabase: a database that a newer binary
 // migrated is refused with an error that names the step and the way out,
 // and is left unchanged.

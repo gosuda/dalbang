@@ -87,6 +87,14 @@ func checkSessionConflicts(t *testing.T, repo port.Repo) {
 	}
 }
 
+// checkSessionNamesStoredAccount: a session names a stored account, so
+// storage refuses one for an account it lacks.
+func checkSessionNamesStoredAccount(t *testing.T, repo port.Repo) {
+	refused(t, repo, "CreateSession for a missing account", func(ctx context.Context, tx port.RepoTx) error {
+		return tx.CreateSession(ctx, newSession("ses-orphan", "acc-missing"))
+	})
+}
+
 // checkRotationKeepsRefreshHistory: rotation retires the old access hash at
 // once, while every refresh hash the session ever had still finds it with
 // its current hashes, so a replayed refresh token is caught.

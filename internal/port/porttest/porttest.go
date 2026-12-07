@@ -30,6 +30,7 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"AccountNeedsPasswordHash", checkAccountNeedsPasswordHash},
 		{"SessionsByTokenHashes", checkSessionsByTokenHashes},
 		{"SessionConflicts", checkSessionConflicts},
+		{"SessionNamesStoredAccount", checkSessionNamesStoredAccount},
 		{"RotationKeepsRefreshHistory", checkRotationKeepsRefreshHistory},
 		{"RevokedSessionsStayFindable", checkRevokedSessionsStayFindable},
 		{"ReuseRevocationKeptWhenFnSucceeds", checkReuseRevocationKept},
