@@ -10,8 +10,9 @@ import "context"
 // called by the inbound adapters. Each use case runs the Validate method of
 // its input first, so every adapter gets the same rules without calling it. A
 // failure wraps a port error, so Classify gives its code: bad input is an
-// *InvalidError, storage that cannot serve is ErrUnavailable, and each method
-// names its other codes. Anything else is internal.
+// *InvalidError, and each method names its other codes. ErrUnavailable means
+// storage cannot serve, or ctx ended while the call waited for an argon2id
+// slot to hash or check a password. Anything else is internal.
 type App interface {
 	Enrollment
 	Sessions
