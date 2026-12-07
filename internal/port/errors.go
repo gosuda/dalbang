@@ -1,0 +1,76 @@
+package port
+
+import "errors"
+
+// Code is a stable error code of the HTTP error contract
+// {code, message, request_id}. Clients branch on it, so a released code keeps
+// its meaning.
+type Code string
+
+// The codes of the error contract; internal/in/http maps each to a status.
+const (
+	CodeNotFound        Code = "not_found"
+	CodeConflict        Code = "conflict"
+	CodeUnauthenticated Code = "unauthenticated"
+	CodeForbidden       Code = "forbidden"
+	CodeInvalid         Code = "invalid"
+	CodeSetupClaimed    Code = "setup_claimed"
+	CodeExpired         Code = "expired"
+	CodeRateLimited     Code = "rate_limited"
+	CodeUnavailable     Code = "unavailable"
+	CodeInternal        Code = "internal"
+)
+
+// The port errors. A failure carries a code only when its chain holds one of
+// these or an *InvalidError; any other failure is internal. A use case that
+// must not pass on a code, such as not_found for an account its own session
+// names, returns a new error instead of wrapping the port error. The text of
+// each is the message a client sees.
+var (
+	ErrNotFound        error = &codeError{code: CodeNotFound, text: "not found"}
+	ErrConflict        error = &codeError{code: CodeConflict, text: "conflicts with existing data"}
+	ErrUnauthenticated error = &codeError{code: CodeUnauthenticated, text: "not authenticated"}
+	ErrForbidden       error = &codeError{code: CodeForbidden, text: "not allowed"}
+	ErrSetupClaimed    error = &codeError{code: CodeSetupClaimed, text: "this instance is already set up"}
+	ErrExpired         error = &codeError{code: CodeExpired, text: "expired"}
+	ErrRateLimited     error = &codeError{code: CodeRateLimited, text: "too many requests"}
+	ErrUnavailable     error = &codeError{code: CodeUnavailable, text: "temporarily unavailable"}
+)
+
+// InvalidError rejects one input field. Field names it as the API does, in
+// snake_case, and Reason says what a valid value looks like; both are text a
+// client may see.
+type InvalidError struct {
+	Field  string
+	Reason string
+}
+
+func (e *InvalidError) Error() string { return e.Field + ": " + e.Reason }
+
+func (*InvalidError) errorCode() Code { return CodeInvalid }
+
+// Classify returns the code of err and the message a client may see. Both
+// come from the first port error in err's chain and never from the text
+// wrapped around it, so context and causes stay in the server log. An err
+// whose chain holds no port error is CodeInternal.
+func Classify(err error) (Code, string) {
+	if c, ok := errors.AsType[coded](err); ok {
+		return c.errorCode(), c.Error()
+	}
+
+	return CodeInternal, "internal error"
+}
+
+type coded interface {
+	error
+	errorCode() Code
+}
+
+type codeError struct {
+	code Code
+	text string
+}
+
+func (e *codeError) Error() string { return e.text }
+
+func (e *codeError) errorCode() Code { return e.code }
