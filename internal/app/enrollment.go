@@ -36,12 +36,16 @@ func (a *App) Setup(ctx context.Context, claim port.SetupClaim) (port.Session, e
 		return port.Session{}, fmt.Errorf("setup: %w", port.ErrRateLimited)
 	}
 
-	password := hashPassword(claim.Password)
+	password, err := a.passwords.hash(ctx, claim.Password)
+	if err != nil {
+		return port.Session{}, fmt.Errorf("setup: %w", err)
+	}
+
 	presented := hashToken(claim.Token)
 
 	var sess port.Session
 
-	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+	err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		issued, err := tx.SetupToken(ctx)
 
 		switch {
@@ -118,12 +122,16 @@ func (a *App) AcceptInvite(ctx context.Context, acceptance port.InviteAcceptance
 		return port.Session{}, fmt.Errorf("accept invite: %w", err)
 	}
 
-	password := hashPassword(acceptance.Password)
+	password, err := a.passwords.hash(ctx, acceptance.Password)
+	if err != nil {
+		return port.Session{}, fmt.Errorf("accept invite: %w", err)
+	}
+
 	presented := hashToken(acceptance.Code)
 
 	var sess port.Session
 
-	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+	err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		inv, err := tx.InviteByCode(ctx, presented)
 		if err != nil {
 			return err

@@ -18,12 +18,13 @@ const (
 	inviteLifetime  = 7 * 24 * time.Hour
 )
 
-// App keeps its data in a port.Repo and its brute-force counters in memory,
-// so one App serves the whole process.
+// App keeps its data in a port.Repo and its brute-force counters and
+// argon2id slots in memory, so one App serves the whole process.
 type App struct {
 	repo       port.Repo
 	signIns    *limiter
 	setupTries *limiter
+	passwords  passwords
 	dummyHash  port.PasswordHash
 }
 
@@ -35,6 +36,7 @@ func New(repo port.Repo) *App {
 		repo:       repo,
 		signIns:    newLimiter(),
 		setupTries: newLimiter(),
+		passwords:  newPasswords(),
 		dummyHash:  encodePassword(make([]byte, saltBytes), make([]byte, keyBytes)),
 	}
 }

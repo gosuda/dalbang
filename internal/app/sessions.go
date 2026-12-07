@@ -70,7 +70,7 @@ func (a *App) checkPassword(ctx context.Context, creds port.Credentials) (port.A
 		return "", err
 	}
 
-	match, err := verifyPassword(stored, creds.Password)
+	match, err := a.passwords.verify(ctx, stored, creds.Password)
 	if err != nil {
 		return "", fmt.Errorf("account %s: %w", account.ID, err)
 	}
