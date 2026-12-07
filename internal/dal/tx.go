@@ -160,8 +160,21 @@ func scanSession(row *sql.Row) (port.SessionRecord, error) {
 	return s, nil
 }
 
+// RotateSession checks the session's own access hash itself, since the
+// UNIQUE constraint lets a row keep its value while CreateSession counts that
+// hash as taken.
 func (t *tx) RotateSession(ctx context.Context, id port.SessionID, next port.SessionHashes) error {
-	n, err := t.exec(ctx, `
+	var keepsAccessHash bool
+	err := t.sql.QueryRowContext(ctx, `SELECT access_hash = ? FROM sessions WHERE id = ?`, next.AccessHash[:], string(id)).
+		Scan(&keepsAccessHash)
+	if err != nil {
+		return fmt.Errorf("rotate session %s: %w", id, classify(err))
+	}
+	if keepsAccessHash {
+		return fmt.Errorf("rotate session %s: next access hash is the current one: %w", id, port.ErrConflict)
+	}
+
+	_, err = t.exec(ctx, `
 		UPDATE sessions SET access_hash = ?, access_expires_at = ?, refresh_hash = ?, refresh_expires_at = ?
 		WHERE id = ?`,
 		next.AccessHash[:], timeText(next.AccessExpiresAt),
@@ -169,9 +182,6 @@ func (t *tx) RotateSession(ctx context.Context, id port.SessionID, next port.Ses
 		string(id))
 	if err != nil {
 		return fmt.Errorf("rotate session %s: %w", id, err)
-	}
-	if n == 0 {
-		return fmt.Errorf("rotate session %s: %w", id, port.ErrNotFound)
 	}
 
 	return nil

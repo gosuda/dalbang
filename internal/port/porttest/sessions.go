@@ -37,7 +37,8 @@ func checkSessionsByTokenHashes(t *testing.T, repo port.Repo) {
 // checkSessionConflicts: a session ID and each token hash belong to one
 // session only, or one token would act for two sessions. A refresh hash
 // stays taken after rotation, or reuse detection could find the wrong
-// session.
+// session. A rotation counts taken hashes as CreateSession does, the
+// session's own current ones included, and a refused one changes nothing.
 func checkSessionConflicts(t *testing.T, repo port.Repo) {
 	s := addSession(t, repo)
 	retired := s.Current.RefreshHash
@@ -66,14 +67,23 @@ func checkSessionConflicts(t *testing.T, repo port.Repo) {
 	})
 	for _, taken := range []func(*port.SessionHashes){
 		func(next *port.SessionHashes) { next.AccessHash = current.AccessHash },
+		func(next *port.SessionHashes) { next.AccessHash = other.Current.AccessHash },
 		func(next *port.SessionHashes) { next.RefreshHash = current.RefreshHash },
 		func(next *port.SessionHashes) { next.RefreshHash = retired },
+		func(next *port.SessionHashes) { next.RefreshHash = other.Current.RefreshHash },
 	} {
 		next := newHashes()
 		taken(&next)
-		failsWith(t, repo, port.ErrConflict, func(ctx context.Context, tx port.RepoTx) error {
-			return tx.RotateSession(ctx, other.ID, next)
+		var rotateErr error
+		commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+			rotateErr = tx.RotateSession(ctx, other.ID, next)
+
+			return nil
 		})
+		if !errors.Is(rotateErr, port.ErrConflict) {
+			t.Errorf("RotateSession onto a taken hash: error %v, want %v", rotateErr, port.ErrConflict)
+		}
+		equalSession(t, "session after a refused rotation", read(t, repo, byAccess(other.Current.AccessHash)), other)
 	}
 }
 

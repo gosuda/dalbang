@@ -133,7 +133,7 @@ type SessionStore interface {
 	// with next. The refresh hash it replaces stays findable through
 	// SessionByRefresh as long as the session is stored, so a later reuse is
 	// caught. It fails with ErrConflict when a hash in next is taken, as
-	// CreateSession counts it.
+	// CreateSession counts it, the session's own current hashes included.
 	RotateSession(ctx context.Context, id SessionID, next SessionHashes) error
 
 	// RevokeSession marks session id revoked; it stays findable. It fails
