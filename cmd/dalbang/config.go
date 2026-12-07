@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -179,20 +180,52 @@ func (c config) resolve(name string, lookupEnv func(string) (string, bool)) (con
 	return c, nil
 }
 
+// resolve fills in the listen defaults and checks the listen config as far
+// as it can before the server binds: everything but where a host name
+// resolves.
 func (l *listen) resolve(dataDir string) error {
-	switch l.Mode {
-	case "":
+	if l.Mode == "" {
 		l.Mode = httpin.ModeLoopback
-	case httpin.ModeLoopback, httpin.ModeProxy, httpin.ModeACME:
-	default:
-		return fmt.Errorf("listen.mode is %q; it must be loopback, proxy or acme", l.Mode)
 	}
 
 	if l.Mode == httpin.ModeACME && l.ACMECacheDir == "" {
 		l.ACMECacheDir = filepath.Join(dataDir, "acme")
 	}
 
-	return nil
+	return l.explain(l.http().Validate())
+}
+
+func (l listen) http() httpin.Config {
+	return httpin.Config{
+		Mode:         l.Mode,
+		Addr:         l.Addr,
+		ACMEHosts:    l.ACMEHosts,
+		ACMECacheDir: l.ACMECacheDir,
+		ACMEHTTPAddr: l.ACMEHTTPAddr,
+	}
+}
+
+// explain names the setting and the environment variable behind a listen
+// failure. For a plain HTTP address off loopback it also says what to use
+// instead, since plain HTTP is only safe on this host.
+func (l listen) explain(err error) error {
+	field, ok := errors.AsType[*httpin.FieldError](err)
+	if !ok {
+		return err
+	}
+
+	key := "listen." + field.Field
+	named := fmt.Errorf("%s (%s): %w", key, envName(key), field.Err)
+
+	if !errors.Is(err, httpin.ErrNotLoopback) {
+		return named
+	}
+
+	_, port, _ := net.SplitHostPort(l.Addr)
+
+	return fmt.Errorf("%w; use %s or %s, and to serve other hosts set listen.mode (%s) to %q behind a TLS reverse proxy "+
+		"on this host, or to %q for HTTPS with certificates from Let's Encrypt", named,
+		net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("localhost", port), envName("listen.mode"), httpin.ModeProxy, httpin.ModeACME)
 }
 
 // readKeys resolves every provider's key and fails, naming the ways to set
