@@ -182,6 +182,10 @@ func TestNew_routes(t *testing.T) {
 				t.Errorf("body = %v, want %v", got, tc.wantBody)
 			}
 
+			if cc := rec.Header().Get("Cache-Control"); tc.wantBody != nil && cc != "no-store" {
+				t.Errorf("Cache-Control = %q, want no-store: a cached answer would keep its tokens", cc)
+			}
+
 			var wantCalls []any
 			if tc.wantCall != nil {
 				wantCalls = []any{tc.wantCall}
