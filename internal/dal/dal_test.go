@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,42 @@ func TestRepo_conformance(t *testing.T) {
 	porttest.Run(t, func(t *testing.T) port.Repo {
 		return openRepo(t, filepath.Join(t.TempDir(), "dalbang.db"))
 	})
+}
+
+// TestRepo_conformanceAcrossProcesses: the port holds when several
+// processes share one database file. One handle queues its transactions in
+// its connection pool; across handles only SQLite's locking keeps them
+// serializable, which is what BEGIN IMMEDIATE is for.
+func TestRepo_conformanceAcrossProcesses(t *testing.T) {
+	porttest.Run(t, func(t *testing.T) port.Repo {
+		path := filepath.Join(t.TempDir(), "dalbang.db")
+		p := &processes{}
+		for range 4 {
+			p.repos = append(p.repos, openRepo(t, path))
+		}
+
+		return p
+	})
+}
+
+// processes is one database file opened by several Repos, as several
+// dalbang processes would open it. Each Tx runs on the next Repo in turn.
+type processes struct {
+	repos []*dal.Repo
+	next  atomic.Int64
+}
+
+func (p *processes) Tx(ctx context.Context, fn func(context.Context, port.RepoTx) error) error {
+	return p.repos[p.next.Add(1)%int64(len(p.repos))].Tx(ctx, fn)
+}
+
+func (p *processes) Ready(ctx context.Context) error {
+	var errs []error
+	for _, repo := range p.repos {
+		errs = append(errs, repo.Ready(ctx))
+	}
+
+	return errors.Join(errs...)
 }
 
 // migrated opens path with extra after the binary's own steps and migrates
