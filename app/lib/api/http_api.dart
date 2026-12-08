@@ -233,6 +233,10 @@ final class _EventWatch {
           'after': '$_after',
         });
         _channel = channel;
+        if (_cancelled) {
+          await channel.sink.close();
+          break;
+        }
         sent = session;
         ending = await _read(channel, () => retry = _firstRetryDelay);
       } on ProtocolException catch (e) {

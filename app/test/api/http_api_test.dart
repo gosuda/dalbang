@@ -445,6 +445,24 @@ void main() {
     await api.signOut();
   });
 
+  test('a watch cancelled while it connects closes the socket', () async {
+    final api = await signedIn(server);
+    var open = 0;
+    server.routes['GET /v1/bots/bot-1/events'] = (r, _) async {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final socket = await WebSocketTransformer.upgrade(r);
+      open++;
+      socket.listen(null, onDone: () => open--);
+    };
+
+    final watch = api.watchBot('bot-1').listen(null);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await watch.cancel();
+    await Future<void>.delayed(const Duration(seconds: 2));
+
+    expect(open, 0);
+  });
+
   test('a session past its refresh expiry signs out', () async {
     final api = await signedIn(server);
     server.routes['DELETE /v1/sessions/current'] = (r, _) =>
