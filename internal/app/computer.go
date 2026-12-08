@@ -257,6 +257,9 @@ func (env *taskEnv) act(ctx context.Context, m *machine, r *running, a computerA
 	case errors.Is(err, errNotReady):
 		return false, nil
 	case errors.As(err, &held):
+		// Whoever held the screen may have changed it.
+		env.view.looked = false
+
 		return false, env.waitScreen(ctx, held.freed)
 	default:
 		return err == nil, err

@@ -17,6 +17,9 @@ import (
 const (
 	defaultShellTimeout = time.Minute
 	maxShellTimeout     = 10 * time.Minute
+	// fileTimeout bounds a file tool's command, which a FIFO or a hung
+	// mount could otherwise hold for good.
+	fileTimeout = 30 * time.Second
 	// maxGuestOutput caps what a command or a file read returns to the
 	// model: a long log's worth, which keeps one result from filling the
 	// context.
@@ -234,6 +237,9 @@ var readFilesTool = typedTool[readFilesArgs]{
 			argv = []string{"cat", "--", a.Path}
 		}
 
+		ctx, cancel := context.WithTimeout(ctx, fileTimeout)
+		defer cancel()
+
 		status, out, err := env.exec(ctx, argv...)
 
 		switch {
@@ -273,6 +279,9 @@ var writeFileTool = typedTool[writeFileArgs]{
 	Description: "Write a text file on the computer, under /home/ubuntu or /workspace, replacing what it held.",
 	Effect:      port.EffectWrite,
 	run: func(ctx context.Context, env *taskEnv, a writeFileArgs) (toolResult, error) {
+		ctx, cancel := context.WithTimeout(ctx, fileTimeout)
+		defer cancel()
+
 		status, out, err := env.exec(ctx, "sh", "-c", writeScript, "sh", a.Path, a.Content)
 
 		switch {

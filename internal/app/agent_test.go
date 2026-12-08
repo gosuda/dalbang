@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -679,6 +680,98 @@ func TestWatchBot_sendsTheBotsEvents(t *testing.T) {
 		want := []port.EventKind{port.KindMessagePosted, port.KindTaskStateChanged, port.KindTaskStateChanged}
 		if !slices.Equal(kinds, want) {
 			t.Errorf("the watch sent %v, want %v", kinds, want)
+		}
+	})
+}
+
+// TestTask_resumesAfterRestart: a task a server left waiting on a card goes
+// on in the next server when its bot gets a message: the call cut short is
+// answered as failed ahead of the new message, and the task ends.
+func TestTask_resumesAfterRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob))
+
+		task := b.post("Tell Bob")
+		synctest.Wait()
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		if got := b.status(task).State; got != port.TaskWaiting {
+			t.Fatalf("the task is %s after the shutdown, want it left waiting", got)
+		}
+
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+		app.AddGatedTool(next)
+		b.model.Script(model.Text("The server restarted; I did not send it."))
+
+		joined, err := next.PostMessage(t.Context(), b.p, b.bot.ID, port.ChatMessage{Text: "Are you there?"})
+		if err != nil || joined != task {
+			t.Fatalf("PostMessage after the restart: %s, %v, want the open task %s", joined, err, task)
+		}
+
+		synctest.Wait()
+		wantResumed(t, b, task)
+	})
+}
+
+// wantResumed checks that task ended Done after the restart, and that the
+// request after it answered the cut call as failed ahead of the new message.
+func wantResumed(t *testing.T, b *bots, task port.TaskID) {
+	t.Helper()
+
+	if got := b.status(task).State; got != port.TaskDone {
+		t.Errorf("the task is %s, want done", got)
+	}
+
+	sent := b.model.Requests()[1].Transcript
+	wantAnswered(t, sent)
+
+	res, ok := lastResult(sent, "call-1")
+	if !ok || !res.Failed || sent[len(sent)-1].Role != port.MessageUser {
+		t.Errorf("the request after the restart ends %+v, want the failed call, then the new message", sent[len(sent)-2:])
+	}
+
+	if calls := b.calls(task); len(calls) != 1 || calls[0].Status != port.CallFailed {
+		t.Errorf("the calls are %+v, want the cut call failed", calls)
+	}
+}
+
+// TestFileTools_stayUnderTheVolumes: a file tool given a path outside
+// /home/ubuntu and /workspace fails without running anything in the guest.
+func TestFileTools_stayUnderTheVolumes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var execs atomic.Int32
+
+		b := newBots(t, func(context.Context, port.ExecSpec) (int, error) {
+			execs.Add(1)
+
+			return 0, nil
+		}, 0)
+
+		calls := []port.ToolCall{
+			model.Call("call-1", "files", map[string]string{"action": "read", "path": "/home/ubuntu/../../etc/shadow"}),
+			model.Call("call-2", "write_file", map[string]string{"path": "/workspace-x/f", "content": "x"}),
+			model.Call("call-3", "files", map[string]string{"action": "list", "path": "notes"}),
+		}
+		b.model.Script(model.Calls(calls...), model.Text("I cannot reach those."))
+
+		b.post("Read the secrets")
+		synctest.Wait()
+
+		msgs := b.transcript()
+		for _, c := range calls {
+			res, ok := lastResult(msgs, c.ID)
+			if !ok || !res.Failed || !strings.Contains(resultText(res), "path") {
+				t.Errorf("%s answered %+v, want a failure about its path", c.ID, res)
+			}
+		}
+
+		if execs.Load() != 0 {
+			t.Errorf("the guest ran %d commands, want none", execs.Load())
 		}
 	})
 }

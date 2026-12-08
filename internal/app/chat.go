@@ -199,13 +199,30 @@ func (a *agent) stop(ctx context.Context, bot port.BotID, task port.TaskID, acto
 		if r.task == task {
 			r.stop(actor)
 
-			return r.wait(ctx)
+			if err := r.wait(ctx); err != nil {
+				return err
+			}
+
+			return a.checkEnded(ctx, task)
 		}
 
 		if err := r.wait(ctx); err != nil {
 			return err
 		}
 	}
+}
+
+// checkEnded fails when task has not ended, as when the end of a stop could
+// not be stored.
+func (a *agent) checkEnded(ctx context.Context, task port.TaskID) error {
+	return a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		rec, err := tx.Task(ctx, task)
+		if err == nil && !rec.Status.State.Ended() {
+			err = fmt.Errorf("the task is still %s: the stop could not be stored", rec.Status.State)
+		}
+
+		return err
+	})
 }
 
 func (a *agent) WatchBot(ctx context.Context, p port.Principal, from port.BotCursor, send func(port.Event) error) error {

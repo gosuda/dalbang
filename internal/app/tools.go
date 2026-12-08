@@ -41,8 +41,8 @@ type toolInfo struct {
 	untrusted bool
 }
 
-// prepared is a decoded call: what runs it, and what its card says. call
-// sets its effect and digest, which freeze it.
+// prepared is a decoded call: what runs it, what its card says, and its
+// tool's effect. call sets its digest, which freezes it.
 type prepared struct {
 	run            func(ctx context.Context, env *taskEnv) (toolResult, error)
 	action, target string
@@ -82,6 +82,7 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 	p := prepared{
 		run:    func(ctx context.Context, env *taskEnv) (toolResult, error) { return t.run(ctx, env, args) },
 		action: fmt.Sprintf("Use the %s tool", t.Name),
+		effect: t.Effect,
 	}
 	if t.describe != nil {
 		p.action, p.target = t.describe(args)
@@ -207,7 +208,7 @@ func (r *runner) call(ctx context.Context, call port.ToolCall, tools toolbox) (p
 		return failedResult(call.ID, err.Error(), false), r.storeCall(ctx, rec, true)
 	}
 
-	p.effect, p.digest = rec.Effect, rec.Digest
+	p.digest = rec.Digest
 
 	g, err := r.admit(ctx, rec, p)
 
