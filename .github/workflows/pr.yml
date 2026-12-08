@@ -43,7 +43,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          if git diff --quiet "$BASE...$HEAD" -- app scripts/client-gates.sh .github/workflows/pr.yml; then
+          if git diff --quiet "$BASE...$HEAD" -- app internal/in/web scripts/client-gates.sh scripts/build-web.sh .github/workflows/pr.yml; then
             echo client=false >> "$GITHUB_OUTPUT"
           else
             echo client=true >> "$GITHUB_OUTPUT"
@@ -69,3 +69,11 @@ jobs:
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - name: Run the client gates
         run: scripts/client-gates.sh
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the release binary with the web client and test what it serves
+        run: |
+          scripts/build-web.sh
+          go build -tags release -o "$RUNNER_TEMP/dalbang" ./cmd/dalbang
+          go test -count=1 ./internal/in/web
