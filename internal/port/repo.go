@@ -213,6 +213,10 @@ type EventLog interface {
 	// Events returns up to limit events whose Seq is greater than after, in
 	// Seq order, and none when limit is not positive.
 	Events(ctx context.Context, after int64, limit int) ([]Event, error)
+
+	// StreamEvents returns what Events does, but of stream's events only,
+	// without reading the others.
+	StreamEvents(ctx context.Context, stream string, after int64, limit int) ([]Event, error)
 }
 
 // BlobStore keeps bytes by their content: screenshots, avatars and

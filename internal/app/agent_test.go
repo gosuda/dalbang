@@ -3,7 +3,9 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -1024,6 +1026,48 @@ func TestFileTools_stayUnderTheVolumes(t *testing.T) {
 
 		if execs.Load() != 0 {
 			t.Errorf("the guest ran %d commands, want none", execs.Load())
+		}
+	})
+}
+
+// TestWatchBot_readsOnlyItsStream: a watch reads its bot's events alone, so
+// what it costs the store does not grow with the events of other streams.
+func TestWatchBot_readsOnlyItsStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+
+		others := make([]port.Event, 4096)
+		for i := range others {
+			others[i] = port.Event{
+				ID: port.EventID(fmt.Sprintf("other-%d", i)), Stream: "account/someone", Kind: "test.happened", KindVersion: 1,
+				Time: time.Now(), Actor: "account/someone", Payload: json.RawMessage(`{}`),
+			}
+		}
+
+		if err := b.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error { return tx.AppendEvents(ctx, others...) }); err != nil {
+			t.Fatalf("AppendEvents: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		var watch sync.WaitGroup
+
+		before := b.store.txs.Load()
+
+		watch.Go(func() {
+			_ = b.app.WatchBot(ctx, b.p, port.BotCursor{Bot: b.bot.ID}, func(port.Event) error { return nil })
+		})
+
+		synctest.Wait()
+
+		txs := b.store.txs.Load() - before
+
+		cancel()
+		watch.Wait()
+
+		// One to find the bot and one to read its events.
+		if txs > 2 {
+			t.Errorf("the watch began %d transactions before it waited, want 2 whatever the other streams hold", txs)
 		}
 	})
 }

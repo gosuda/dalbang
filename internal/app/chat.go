@@ -271,16 +271,21 @@ func (a *agent) WatchBot(ctx context.Context, p port.Principal, from port.BotCur
 // sendEvents sends the events of stream in the next page after after, and
 // returns the Seq it read up to and whether the page was full.
 func (a *agent) sendEvents(ctx context.Context, stream string, after int64, send func(port.Event) error) (int64, bool, error) {
-	events, err := a.eventsAfter(ctx, after)
+	var events []port.Event
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		events, err = tx.StreamEvents(ctx, stream, after, watchPage)
+
+		return err
+	})
 	if err != nil {
 		return after, false, fmt.Errorf("watch bot: %w", err)
 	}
 
 	for _, e := range events {
 		after = e.Seq
-		if e.Stream != stream {
-			continue
-		}
 
 		if err := send(e); err != nil {
 			return after, false, err
@@ -291,20 +296,4 @@ func (a *agent) sendEvents(ctx context.Context, stream string, after int64, send
 }
 
 // watchPage is how many events WatchBot reads at a time.
-// shortcut: it reads every stream's events and keeps the bot's, since the
-// event log has no read by stream yet.
 const watchPage = 256
-
-func (a *agent) eventsAfter(ctx context.Context, after int64) ([]port.Event, error) {
-	var events []port.Event
-
-	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		var err error
-
-		events, err = tx.Events(ctx, after, watchPage)
-
-		return err
-	})
-
-	return events, err
-}

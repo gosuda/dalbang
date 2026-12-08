@@ -515,6 +515,28 @@ func (t *tx) Events(_ context.Context, after int64, limit int) ([]port.Event, er
 	return out, nil
 }
 
+func (t *tx) StreamEvents(_ context.Context, stream string, after int64, limit int) ([]port.Event, error) {
+	d, err := t.live()
+	if err != nil {
+		return nil, err
+	}
+
+	var out []port.Event
+
+	for _, e := range d.events[min(max(after, 0), int64(len(d.events))):] {
+		if len(out) >= limit {
+			break
+		}
+
+		if e.Stream == stream {
+			e.Payload = bytes.Clone(e.Payload)
+			out = append(out, e)
+		}
+	}
+
+	return out, nil
+}
+
 // asciiLower folds ASCII letters only, the way the port matches emails.
 func asciiLower(s string) string {
 	b := []byte(s)

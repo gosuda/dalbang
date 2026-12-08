@@ -338,16 +338,38 @@ func (t *tx) AppendEvents(ctx context.Context, events ...port.Event) error {
 }
 
 func (t *tx) Events(ctx context.Context, after int64, limit int) ([]port.Event, error) {
+	events, err := t.events(ctx, limit, `
+		SELECT seq, id, stream, kind, kind_version, time, actor, payload FROM events
+		WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("events after %d: %w", after, err)
+	}
+
+	return events, nil
+}
+
+func (t *tx) StreamEvents(ctx context.Context, stream string, after int64, limit int) ([]port.Event, error) {
+	events, err := t.events(ctx, limit, `
+		SELECT seq, id, stream, kind, kind_version, time, actor, payload FROM events
+		WHERE stream = ? AND seq > ? ORDER BY seq LIMIT ?`, stream, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("events of %s after %d: %w", stream, after, err)
+	}
+
+	return events, nil
+}
+
+// events runs query, whose last argument is limit, and scans the events it
+// selects.
+func (t *tx) events(ctx context.Context, limit int, query string, args ...any) ([]port.Event, error) {
 	// SQLite reads a negative LIMIT as no limit at all.
 	if limit <= 0 {
 		return nil, nil
 	}
 
-	rows, err := t.sql.QueryContext(ctx, `
-		SELECT seq, id, stream, kind, kind_version, time, actor, payload FROM events
-		WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
+	rows, err := t.sql.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("events after %d: %w", after, classify(err))
+		return nil, classify(err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -357,13 +379,13 @@ func (t *tx) Events(ctx context.Context, after int64, limit int) ([]port.Event, 
 		var payload string
 		if err := rows.Scan(&e.Seq, &e.ID, &e.Stream, &e.Kind, &e.KindVersion, timeColumn(&e.Time), &e.Actor,
 			&payload); err != nil {
-			return nil, fmt.Errorf("events after %d: %w", after, err)
+			return nil, err
 		}
 		e.Payload = json.RawMessage(payload)
 		events = append(events, e)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("events after %d: %w", after, classify(err))
+		return nil, classify(err)
 	}
 
 	return events, nil

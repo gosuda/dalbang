@@ -10,6 +10,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,6 +260,8 @@ type flakyRepo struct {
 	failRead error
 	// +checklocks:mu
 	failWrite error
+	// txs counts the transactions the app began.
+	txs atomic.Int64
 }
 
 func (f *flakyRepo) stallNext(d time.Duration) {
@@ -283,6 +286,8 @@ func (f *flakyRepo) failNextWrite(err error) {
 }
 
 func (f *flakyRepo) Tx(ctx context.Context, fn func(context.Context, port.RepoTx) error) error {
+	f.txs.Add(1)
+
 	f.mu.Lock()
 	d := f.stall
 	f.stall = 0

@@ -84,7 +84,8 @@ var schema = []step{
 			time TEXT NOT NULL,
 			actor TEXT NOT NULL,
 			payload TEXT NOT NULL CHECK (json_valid(payload))
-		) STRICT`},
+		) STRICT;
+		CREATE INDEX events_by_stream ON events (stream, seq)`},
 	// A failure is its two columns, both NULL when the computer has none. An
 	// empty checkpoint means none, as port.ComputerRecord has it.
 	{name: "create-computers", sql: `

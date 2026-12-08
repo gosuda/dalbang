@@ -43,6 +43,7 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"ComputersInOwnerOrder", checkComputersInOwnerOrder},
 		{"EventsInCommitOrder", checkEventsInCommitOrder},
 		{"EventsPage", checkEventsPage},
+		{"StreamEventsPage", checkStreamEventsPage},
 		{"EventIDConflict", checkEventIDConflict},
 		{"EventPayloadIsJSON", checkEventPayloadIsJSON},
 		{"RollbackOnError", checkRollbackOnError},

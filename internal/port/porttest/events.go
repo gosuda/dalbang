@@ -50,6 +50,35 @@ func checkEventsPage(t *testing.T, repo port.Repo) {
 	sameEvents(t, read(t, repo, events(0, -1)), nil)
 }
 
+// checkStreamEventsPage: a stream's reader gets that stream's events alone,
+// paged as Events pages them.
+func checkStreamEventsPage(t *testing.T, repo port.Repo) {
+	all := newEvents(6)
+	for i := range all {
+		if i%2 == 1 {
+			all[i].Stream = "bot/bot-dal"
+		}
+	}
+
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		return tx.AppendEvents(ctx, all...)
+	})
+
+	ofBot := func(after int64, limit int) func(ctx context.Context, tx port.RepoTx) ([]port.Event, error) {
+		return func(ctx context.Context, tx port.RepoTx) ([]port.Event, error) {
+			return tx.StreamEvents(ctx, "bot/bot-dal", after, limit)
+		}
+	}
+
+	want := []port.Event{all[1], all[3], all[5]}
+	stored := read(t, repo, ofBot(0, 10))
+	sameEvents(t, stored, want)
+	sameEvents(t, read(t, repo, ofBot(stored[0].Seq, 1)), want[1:2])
+	sameEvents(t, read(t, repo, ofBot(stored[2].Seq, 10)), nil)
+	sameEvents(t, read(t, repo, ofBot(0, 0)), nil)
+	sameEvents(t, read(t, repo, ofBot(0, -1)), nil)
+}
+
 // checkEventIDConflict: an event ID names one event, so appending it again
 // fails, and the failed transaction appends nothing.
 func checkEventIDConflict(t *testing.T, repo port.Repo) {
