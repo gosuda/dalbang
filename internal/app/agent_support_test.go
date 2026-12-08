@@ -353,3 +353,23 @@ func (m *taintMarks) Handle(_ context.Context, r slog.Record) error {
 func (m *taintMarks) WithAttrs([]slog.Attr) slog.Handler { return m }
 
 func (m *taintMarks) WithGroup(string) slog.Handler { return m }
+
+// keepImage stores data as an image of ada's account, as a tool result of
+// her bot's would, and returns its ref.
+func keepImage(t *testing.T, b *bots, data []byte) port.BlobRef {
+	t.Helper()
+
+	ref, err := b.repo.PutBlob(t.Context(), data)
+	if err != nil {
+		t.Fatalf("PutBlob: %v", err)
+	}
+
+	err = b.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return tx.KeepImage(ctx, b.p.Account.ID, ref)
+	})
+	if err != nil {
+		t.Fatalf("KeepImage: %v", err)
+	}
+
+	return ref
+}

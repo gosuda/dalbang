@@ -443,6 +443,30 @@ func (t *tx) TaskModelCalls(_ context.Context, task port.TaskID) (int, error) {
 	return n, nil
 }
 
+func (t *tx) KeepImage(_ context.Context, account port.AccountID, ref port.BlobRef) error {
+	d, err := t.live()
+
+	switch {
+	case err != nil:
+		return err
+	case !hasKey(d.accounts, account):
+		return fmt.Errorf("memrepo: image %s names account %s, which is not stored", ref, account)
+	default:
+		d.images[imageKey{account, ref}] = true
+
+		return nil
+	}
+}
+
+func (t *tx) HasImage(_ context.Context, account port.AccountID, ref port.BlobRef) (bool, error) {
+	d, err := t.live()
+	if err != nil {
+		return false, err
+	}
+
+	return d.images[imageKey{account, ref}], nil
+}
+
 func hasKey[K comparable, V any](m map[K]V, k K) bool {
 	_, ok := m[k]
 

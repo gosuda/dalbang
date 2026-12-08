@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"image/png"
 	"slices"
 	"strings"
@@ -144,6 +145,56 @@ func TestComputer_screenIsOutsideContent(t *testing.T) {
 		res, ok := lastResult(b.transcript(), "call-1")
 		if !ok || !res.Untrusted {
 			t.Errorf("the screenshot's result is %+v, want it marked untrusted", res)
+		}
+	})
+}
+
+// TestAvatar_onlyAnImageOfTheAccount: a bot's avatar may name an image only
+// its owner's tasks showed the model. Another account's image is refused,
+// and served to no one else, with the very answer a ref nothing names gets,
+// so a ref tells no one whether the image exists.
+func TestAvatar_onlyAnImageOfTheAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		b.model.Script(
+			model.Calls(model.Call("call-1", port.ComputerToolName, map[string]any{"action": "screenshot"})),
+			model.Text("Seen."),
+		)
+
+		b.post("Look at the screen")
+		time.Sleep(time.Minute)
+
+		res, _ := lastResult(b.transcript(), "call-1")
+		i := slices.IndexFunc(res.Parts, func(p port.Part) bool { _, ok := p.(port.ImagePart); return ok })
+		if i < 0 {
+			t.Fatalf("the result %+v holds no screenshot", res)
+		}
+
+		shot := res.Parts[i].(port.ImagePart).PNG
+		bob := b.person("bob")
+		settings := func(avatar port.BlobRef) port.BotSettings {
+			return port.BotSettings{Name: "Spy", Avatar: avatar, Model: testModel}
+		}
+
+		_, theirs := b.app.CreateBot(t.Context(), bob, settings(shot))
+		_, missing := b.app.CreateBot(t.Context(), bob, settings(port.BlobRefOf([]byte("never stored"))))
+		if theirs == nil || missing == nil || theirs.Error() != missing.Error() {
+			t.Errorf("bob's bot with ada's screenshot as avatar: %v; with a ref nothing names: %v; want the same refusal", theirs, missing)
+		}
+
+		own, err := b.app.UpdateBot(t.Context(), b.p, b.bot.ID, settings(shot))
+		if err != nil {
+			t.Fatalf("ada's bot with her own screenshot as avatar: %v", err)
+		}
+
+		if _, err := b.app.Image(t.Context(), b.p, own.Avatar); err != nil {
+			t.Errorf("Image of ada's avatar for ada: %v", err)
+		}
+
+		if _, err := b.app.Image(t.Context(), bob, shot); !errors.Is(err, port.ErrNotFound) {
+			t.Errorf("Image of ada's screenshot for bob: %v, want ErrNotFound", err)
 		}
 	})
 }

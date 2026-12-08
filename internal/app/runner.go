@@ -354,6 +354,8 @@ func (r *runner) runCalls(ctx context.Context, calls []port.ToolCall, tools tool
 
 	results := make([]port.Part, 0, len(calls))
 
+	var images []port.BlobRef
+
 	for _, call := range calls {
 		res, err := r.call(ctx, call, tools)
 		if err != nil {
@@ -362,11 +364,31 @@ func (r *runner) runCalls(ctx context.Context, calls []port.ToolCall, tools tool
 
 		r.tainted = r.tainted || res.Untrusted
 		results = append(results, res)
+		images = append(images, imagesOf(res)...)
 	}
 
 	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		// The owner's images are the only ones a bot's avatar may name.
+		for _, ref := range images {
+			if err := tx.KeepImage(ctx, r.env.owner, ref); err != nil {
+				return err
+			}
+		}
+
 		return tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageTool, Parts: results})
 	})
+}
+
+func imagesOf(res port.ToolResultPart) []port.BlobRef {
+	var refs []port.BlobRef
+
+	for _, p := range res.Parts {
+		if img, ok := p.(port.ImagePart); ok {
+			refs = append(refs, img.PNG)
+		}
+	}
+
+	return refs
 }
 
 // answerUnrun answers each call of ans with a failed result that says why it

@@ -100,6 +100,7 @@ type RepoTx interface {
 	ToolCallStore
 	ApprovalStore
 	UsageStore
+	ImageStore
 }
 
 // SetupStore keeps the setup token hash until the instance is claimed.
@@ -245,6 +246,20 @@ func BlobRefOf(data []byte) BlobRef {
 	sum := sha256.Sum256(data)
 
 	return BlobRef("sha256-" + hex.EncodeToString(sum[:]))
+}
+
+// ImageStore keeps which images each account's tasks showed their model:
+// the screenshots and generated PNGs of tool results. A blob has no owner of
+// its own, since equal bytes share one ref, so this is what ties an image to
+// the accounts that may use it, as a bot's avatar. Each record names a stored
+// account, and KeepImage refuses a missing one with a storage failure.
+type ImageStore interface {
+	// KeepImage records ref as an image of account. Keeping it again changes
+	// nothing and succeeds.
+	KeepImage(ctx context.Context, account AccountID, ref BlobRef) error
+
+	// HasImage reports whether account keeps ref.
+	HasImage(ctx context.Context, account AccountID, ref BlobRef) (bool, error)
 }
 
 // BotStore keeps bots. Each names a stored account as its owner, and

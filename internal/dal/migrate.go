@@ -189,6 +189,12 @@ var schema = []step{
 		) STRICT;
 		CREATE INDEX usage_by_account ON usage (account, at);
 		CREATE INDEX usage_by_task ON usage (task)`},
+	{name: "create-account-images", sql: `
+		CREATE TABLE account_images (
+			account TEXT NOT NULL REFERENCES accounts (id),
+			ref TEXT NOT NULL,
+			PRIMARY KEY (account, ref)
+		) STRICT, WITHOUT ROWID`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

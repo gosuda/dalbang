@@ -1107,16 +1107,7 @@ func TestImage_onlyTheOwnersBots(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
 		avatar, unnamed := []byte("avatar png"), []byte("another png")
-
-		ref, err := b.repo.PutBlob(t.Context(), avatar)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		unnamedRef, err := b.repo.PutBlob(t.Context(), unnamed)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ref, unnamedRef := keepImage(t, b, avatar), keepImage(t, b, unnamed)
 
 		settings := port.BotSettings{Name: "Dal", Avatar: ref, Model: testModel, Instructions: "Help Ada."}
 		if _, err := b.app.UpdateBot(t.Context(), b.p, b.bot.ID, settings); err != nil {

@@ -264,7 +264,9 @@ A **bot** answer:
 ```
 
 - `name` follows the name rule.
-- `avatar` is an image ref, or `""` or absent for none.
+- `avatar` is an image ref, or `""` or absent for none. It must name an
+  image that the caller's bots' tasks made, such as a screenshot or a
+  generated image of a tool result.
 - `model` must be one of [`GET /v1/models`](#get-v1models-auth):
   - `provider` is `xai`, `openai` or `anthropic`.
   - `id` has 1 to 128 printable ASCII characters, without spaces.
@@ -273,7 +275,8 @@ A **bot** answer:
 
 Every settings error is `invalid`, and its `field` is `name`, `model`,
 `avatar` or `instructions`. A model the deployment does not offer and an
-avatar the server lacks fail as `model` and `avatar`.
+avatar that is not an image of the caller's fail as `model` and `avatar`.
+An image of another account fails as one that does not exist.
 
 ### `GET /v1/models` (auth)
 
@@ -369,9 +372,9 @@ runs only after `allow_once` on that card. A card that lapses at its
 ### `GET /v1/images/{ref}` (auth)
 
 This returns an image that the caller's bots name. A ref that none of the
-caller's bots names answers `not_found`. Today only a bot's `avatar` carries a
-ref. No route uploads an image yet, so a client cannot get a ref to set as
-`avatar` and sends `""`.
+caller's bots names answers `not_found`, and so does an image that another
+account's tasks made. Today only a bot's `avatar` carries a ref. No route
+uploads an image yet, so a client sends `""` as `avatar`.
 
 - 200: the PNG bytes, with these headers:
   - `Content-Type: image/png`

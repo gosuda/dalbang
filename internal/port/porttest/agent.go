@@ -29,6 +29,7 @@ var agentChecks = []check{
 	{"ApprovalFirstDecisionWins", checkApprovalFirstDecisionWins},
 	{"ApprovalOnlyPersonAllows", checkApprovalOnlyPersonAllows},
 	{"UsageSumsHalfOpenRange", checkUsageSumsHalfOpenRange},
+	{"ImagesKeptPerAccount", checkImagesKeptPerAccount},
 	{"RaceToStartTask", checkRaceToStartTask},
 	{"RaceToDecideApproval", checkRaceToDecideApproval},
 	{"AgentCodedFailuresChangeNothing", checkAgentCodedFailuresChangeNothing},
@@ -707,6 +708,30 @@ func checkUsageSumsHalfOpenRange(t *testing.T, repo port.Repo) {
 	} {
 		refused(t, repo, what, func(ctx context.Context, tx port.RepoTx) error { return tx.RecordUsage(ctx, turn, rec) })
 	}
+}
+
+// checkImagesKeptPerAccount: an image an account keeps is its alone, even
+// when another account's tasks made the same bytes; keeping it again
+// changes nothing, and an image of a missing account is refused.
+func checkImagesKeptPerAccount(t *testing.T, repo port.Repo) {
+	ada := addAccount(t, repo, "acc-ada", "ada@example.com").ID
+	bob := addAccount(t, repo, "acc-bob", "bob@example.com").ID
+	shot := port.BlobRefOf([]byte("a screenshot"))
+
+	keep := func(account port.AccountID) txFunc {
+		return func(ctx context.Context, tx port.RepoTx) error { return tx.KeepImage(ctx, account, shot) }
+	}
+	has := func(account port.AccountID) bool {
+		return read(t, repo, func(ctx context.Context, tx port.RepoTx) (bool, error) { return tx.HasImage(ctx, account, shot) })
+	}
+
+	commit(t, repo, keep(ada))
+	commit(t, repo, keep(ada))
+	equal(t, "ada keeps the image", has(ada), true)
+	equal(t, "bob keeps ada's image", has(bob), false)
+
+	refused(t, repo, "KeepImage for a missing account", keep("acc-missing"))
+	equal(t, "a missing account keeps the image", has("acc-missing"), false)
 }
 
 func equalBot(t *testing.T, what string, got, want port.Bot) {

@@ -14,7 +14,7 @@ import (
 var errArchived = fmt.Errorf("the bot is archived: %w", port.ErrConflict)
 
 func (a *agent) CreateBot(ctx context.Context, p port.Principal, s port.BotSettings) (port.Bot, error) {
-	if err := a.checkSettings(ctx, s); err != nil {
+	if err := a.checkSettings(ctx, p, s); err != nil {
 		return port.Bot{}, fmt.Errorf("create bot: %w", err)
 	}
 
@@ -37,9 +37,8 @@ func (a *agent) CreateBot(ctx context.Context, p port.Principal, s port.BotSetti
 }
 
 // checkSettings validates s and checks that the deployment offers its model
-// and the blob store holds its avatar. It reads the blob store, so it runs
-// before any transaction.
-func (a *agent) checkSettings(ctx context.Context, s port.BotSettings) error {
+// and that its avatar is an image of p's account.
+func (a *agent) checkSettings(ctx context.Context, p port.Principal, s port.BotSettings) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
@@ -57,12 +56,34 @@ func (a *agent) checkSettings(ctx context.Context, s port.BotSettings) error {
 		return nil
 	}
 
-	_, err := a.repo.Blob(ctx, s.Avatar)
-	if errors.Is(err, port.ErrNotFound) {
-		return &port.InvalidError{Field: "avatar", Reason: "must name an uploaded image"}
+	kept, err := a.keptImage(ctx, p, s.Avatar)
+	if err != nil {
+		return err
 	}
 
-	return err
+	if !kept {
+		// The same answer for an image of another account as for none, so a
+		// ref tells nothing of what other accounts' computers showed.
+		return &port.InvalidError{Field: "avatar", Reason: "must name an image your bots' tasks made"}
+	}
+
+	return nil
+}
+
+// keptImage reports whether ref is an image of p's account: a blob has no
+// owner, and equal bytes from two accounts share one ref.
+func (a *agent) keptImage(ctx context.Context, p port.Principal, ref port.BlobRef) (bool, error) {
+	var kept bool
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		kept, err = tx.HasImage(ctx, p.Account.ID, ref)
+
+		return err
+	})
+
+	return kept, err
 }
 
 func (a *agent) ListBots(ctx context.Context, p port.Principal) ([]port.Bot, error) {
@@ -83,7 +104,7 @@ func (a *agent) ListBots(ctx context.Context, p port.Principal) ([]port.Bot, err
 }
 
 func (a *agent) UpdateBot(ctx context.Context, p port.Principal, id port.BotID, s port.BotSettings) (port.Bot, error) {
-	if err := a.checkSettings(ctx, s); err != nil {
+	if err := a.checkSettings(ctx, p, s); err != nil {
 		return port.Bot{}, fmt.Errorf("update bot: %w", err)
 	}
 
@@ -184,15 +205,20 @@ func (a *agent) ListModels(context.Context, port.Principal) ([]port.ModelOffer, 
 	return offers, nil
 }
 
-// Image returns the image ref names when one of p's bots names it. Only a
-// bot's avatar names an image yet.
+// Image returns the image ref names when one of p's bots names it and it is
+// an image of p's account. Only a bot's avatar names an image yet.
 func (a *agent) Image(ctx context.Context, p port.Principal, ref port.BlobRef) ([]byte, error) {
 	bots, err := a.ListBots(ctx, p)
 	if err != nil {
 		return nil, fmt.Errorf("image: %w", err)
 	}
 
-	if ref == "" || !slices.ContainsFunc(bots, func(b port.Bot) bool { return b.Avatar == ref }) {
+	kept, err := a.keptImage(ctx, p, ref)
+	if err != nil {
+		return nil, fmt.Errorf("image: %w", err)
+	}
+
+	if ref == "" || !kept || !slices.ContainsFunc(bots, func(b port.Bot) bool { return b.Avatar == ref }) {
 		return nil, fmt.Errorf("image %s: %w", ref, port.ErrNotFound)
 	}
 

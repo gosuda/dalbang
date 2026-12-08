@@ -398,6 +398,25 @@ func (t *tx) TaskModelCalls(ctx context.Context, task port.TaskID) (int, error) 
 	return n, nil
 }
 
+func (t *tx) KeepImage(ctx context.Context, account port.AccountID, ref port.BlobRef) error {
+	if _, err := t.exec(ctx, `INSERT INTO account_images (account, ref) VALUES (?, ?) ON CONFLICT DO NOTHING`,
+		string(account), string(ref)); err != nil {
+		return fmt.Errorf("keep image %s of %s: %w", ref, account, err)
+	}
+
+	return nil
+}
+
+func (t *tx) HasImage(ctx context.Context, account port.AccountID, ref port.BlobRef) (bool, error) {
+	var n int
+	if err := t.sql.QueryRowContext(ctx, `SELECT count(*) FROM account_images WHERE account = ? AND ref = ?`,
+		string(account), string(ref)).Scan(&n); err != nil {
+		return false, fmt.Errorf("image %s of %s: %w", ref, account, classify(err))
+	}
+
+	return n > 0, nil
+}
+
 type scanner interface{ Scan(dest ...any) error }
 
 // scanAll scans every row of a query with scan, given what QueryContext

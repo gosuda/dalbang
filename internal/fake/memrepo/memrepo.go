@@ -47,6 +47,7 @@ func New() *Repo {
 		messages:  map[port.BotID][][]byte{},
 		calls:     map[callKey]storedCall{},
 		approvals: map[port.ApprovalID]port.ApprovalRecord{},
+		images:    map[imageKey]bool{},
 	}, blobs: map[port.BlobRef][]byte{}}
 }
 
@@ -103,6 +104,13 @@ type data struct {
 	callsMade int
 	approvals map[port.ApprovalID]port.ApprovalRecord
 	usage     []usedTokens
+	images    map[imageKey]bool
+}
+
+// imageKey is one image an account keeps.
+type imageKey struct {
+	account port.AccountID
+	ref     port.BlobRef
 }
 
 // clone copies every map and list. Stored event payloads, computer
@@ -126,6 +134,7 @@ func (d data) clone() data {
 	d.calls = maps.Clone(d.calls)
 	d.approvals = maps.Clone(d.approvals)
 	d.usage = slices.Clip(d.usage)
+	d.images = maps.Clone(d.images)
 
 	return d
 }
