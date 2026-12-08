@@ -445,6 +445,113 @@ void main() {
     await api.signOut();
   });
 
+  test('a call sent with a token another call rotated away goes again with the new one', () async {
+    final api = await signedIn(server);
+    final rotated = Completer<void>();
+    server.routes['POST /v1/sessions/refresh'] = (r, _) async {
+      await answer(r, 200, session(2));
+      rotated.complete();
+    };
+    server.routes['GET /v1/models'] = onToken(2, {'models': <Object?>[]});
+    // The server forgets a rotated-away access token, so it refuses it as
+    // unknown rather than expired.
+    server.routes['GET /v1/bots'] = (r, _) async {
+      if (r.headers.value('authorization') == 'Bearer access-2') {
+        return answer(r, 200, {'bots': <Object?>[]});
+      }
+      await rotated.future;
+      return answer(r, 401, {'code': 'unauthenticated', 'message': 'unknown'});
+    };
+
+    final (bots, models) = await (api.bots(), api.models()).wait;
+
+    expect(bots, isEmpty);
+    expect(models, isEmpty);
+    expect(server.seen.last, 'GET /v1/bots Bearer access-2');
+  });
+
+  test('the event stream goes again when its token was rotated away during the handshake', () async {
+    final api = await signedIn(server);
+    final rotated = Completer<void>();
+    server.routes['POST /v1/sessions/refresh'] = (r, _) async {
+      await answer(r, 200, session(2));
+      rotated.complete();
+    };
+    server.routes['GET /v1/models'] = onToken(2, {'models': <Object?>[]});
+    final tokens = <Object?>[];
+    server.routes['GET /v1/bots/bot-1/events'] = (r, _) async {
+      final socket = await WebSocketTransformer.upgrade(r);
+      final auth =
+          jsonDecode(await socket.first as String) as Map<String, Object?>;
+      tokens.add(auth['access_token']);
+      if (auth['access_token'] == 'access-1') {
+        await rotated.future;
+        socket.add(
+          jsonEncode({
+            'type': 'error',
+            'reply_to': 'auth',
+            'code': 'unauthenticated',
+            'message': 'unknown',
+          }),
+        );
+        await socket.close(1008);
+        return;
+      }
+      socket.add(
+        jsonEncode(
+          eventFrame(1, 'message.posted', {
+            'task_id': 'task-1',
+            'from': 'user',
+            'text': 'hi',
+          }),
+        ),
+      );
+    };
+
+    final first = api.watchBot('bot-1').first;
+    await api.models();
+
+    expect((await first).seq, 1);
+    expect(tokens, ['access-1', 'access-2']);
+  });
+
+  test('the screen socket goes again when its token was rotated away during the handshake', () async {
+    final api = await signedIn(server);
+    final rotated = Completer<void>();
+    server.routes['POST /v1/sessions/refresh'] = (r, _) async {
+      await answer(r, 200, session(2));
+      rotated.complete();
+    };
+    server.routes['GET /v1/models'] = onToken(2, {'models': <Object?>[]});
+    final tokens = <Object?>[];
+    server.routes['GET /v1/computer/screen'] = (r, _) async {
+      final socket = await WebSocketTransformer.upgrade(r);
+      final auth =
+          jsonDecode(await socket.first as String) as Map<String, Object?>;
+      tokens.add(auth['access_token']);
+      if (auth['access_token'] == 'access-1') {
+        await rotated.future;
+        socket.add(
+          jsonEncode({
+            'type': 'error',
+            'reply_to': 'auth',
+            'code': 'unauthenticated',
+            'message': 'unknown',
+          }),
+        );
+      } else {
+        socket.add(jsonEncode({'type': 'resize', 'width': 8, 'height': 6}));
+      }
+      await socket.close(1000);
+    };
+
+    final frames = api.openScreen().frames.toList();
+    await api.models();
+
+    expect((await frames).single, isA<ScreenResize>());
+    expect(tokens, ['access-1', 'access-2']);
+  });
+
   test('a watch cancelled while it connects closes the socket', () async {
     final api = await signedIn(server);
     var open = 0;

@@ -139,31 +139,46 @@ final class HttpApi implements Api {
 
   /// _call sends an authenticated request. A 410 expired is either the access
   /// token or, on a decision, the card: the wire does not tell them apart, so
-  /// the request is retried once after a refresh. A request refused at
-  /// authentication never ran, so the retry cannot do anything twice.
+  /// the request is retried once after a refresh. A 401 unauthenticated for a
+  /// token another call rotated away meanwhile is retried once with the new
+  /// one. A request refused at authentication never ran, so the retry cannot
+  /// do anything twice.
   Future<JsonObject?> _call(String method, String path, [Object? body]) async {
     final sent = _session;
     try {
-      return await _request(
-        _http,
-        method,
-        _server.resolve(path),
-        body: body,
-        token: sent.accessToken,
-      );
+      return await _send(method, path, body, sent);
     } on ApiException catch (e) {
-      if (e.code != ErrorCode.expired) {
+      if (e.code == ErrorCode.expired) {
+        await _refresh(sent);
+      } else if (e.code != ErrorCode.unauthenticated ||
+          !await _superseded(sent)) {
         rethrow;
       }
     }
-    await _refresh(sent);
-    return _request(
-      _http,
-      method,
-      _server.resolve(path),
-      body: body,
-      token: _session.accessToken,
-    );
+    return _send(method, path, body, _session);
+  }
+
+  Future<JsonObject?> _send(
+    String method,
+    String path,
+    Object? body,
+    Session session,
+  ) => _request(
+    _http,
+    method,
+    _server.resolve(path),
+    body: body,
+    token: session.accessToken,
+  );
+
+  /// _superseded reports whether the session has changed since sent, once a
+  /// refresh on the way has ended. The server forgets a rotated-away access
+  /// token, so it refuses one as unauthenticated rather than expired.
+  Future<bool> _superseded(Session sent) async {
+    // A failed refresh fails the call that started it; here it only leaves
+    // the session as it was.
+    await _refreshing?.catchError((Object _) {});
+    return !identical(_session, sent);
   }
 
   /// _refresh replaces stale with a new session, unless another call has
@@ -191,7 +206,6 @@ final class HttpApi implements Api {
     String path, [
     Map<String, String>? query,
   ]) async {
-    final sent = _session;
     final url = _server.resolve(path);
     final channel = WebSocketChannel.connect(
       Uri(
@@ -203,6 +217,8 @@ final class HttpApi implements Api {
       ),
     );
     await channel.ready;
+    // Read only now, so a refresh during the handshake is not missed.
+    final sent = _session;
     channel.sink.add(
       jsonEncode({'type': 'auth', 'access_token': sent.accessToken}),
     );
@@ -258,6 +274,12 @@ final class _EventWatch {
           _fail(e);
           break;
         }
+        continue;
+      }
+      if (error?.code == ErrorCode.unauthenticated &&
+          ending?.replyTo == 'auth' &&
+          sent != null &&
+          await _api._superseded(sent)) {
         continue;
       }
       if (error != null && !_transient.contains(error.code)) {
@@ -341,7 +363,8 @@ final class _EventWatch {
 }
 
 /// The screen socket. An access token refused as expired is refreshed once
-/// and the socket opened again; every other ending ends frames.
+/// and the socket opened again, as is one refused as unknown after another
+/// call rotated it away; every other ending ends frames.
 final class _ScreenSocket implements ScreenLink {
   _ScreenSocket(this._api) {
     _frames = StreamController(onListen: _run, onCancel: close);
@@ -381,10 +404,18 @@ final class _ScreenSocket implements ScreenLink {
           break;
         }
         final refused = await _read(channel);
-        if (refused == null || refreshed) {
-          if (refused != null) {
-            _frames.add(refused);
+        if (refused == null) {
+          break;
+        }
+        if (refused.error.code == ErrorCode.unauthenticated) {
+          if (await _api._superseded(sent)) {
+            continue;
           }
+          _frames.add(refused);
+          break;
+        }
+        if (refreshed) {
+          _frames.add(refused);
           break;
         }
         refreshed = true;
@@ -402,7 +433,8 @@ final class _ScreenSocket implements ScreenLink {
   }
 
   /// _read passes on frames until the socket ends. It returns the error
-  /// frame that refused an expired access token, which it does not pass on.
+  /// frame that refused the access token as expired or unknown, which it does
+  /// not pass on.
   Future<ErrorFrame?> _read(WebSocketChannel channel) async {
     await for (final message in channel.stream) {
       final ScreenFrame frame = switch (message) {
@@ -415,7 +447,8 @@ final class _ScreenSocket implements ScreenLink {
       };
       if (frame is ErrorFrame &&
           frame.replyTo == 'auth' &&
-          frame.error.code == ErrorCode.expired) {
+          (frame.error.code == ErrorCode.expired ||
+              frame.error.code == ErrorCode.unauthenticated)) {
         return frame;
       }
       _frames.add(frame);
