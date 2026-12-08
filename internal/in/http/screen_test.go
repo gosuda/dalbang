@@ -531,7 +531,7 @@ func TestNew_screenOrigin(t *testing.T) {
 			t.Parallel()
 
 			synctest.Test(t, func(t *testing.T) {
-				h, err := http.New(newFakeApp(), tc.cfg, testVersion, discardLogs())
+				h, err := http.New(newFakeApp(), tc.cfg, testBuild, discardLogs())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -583,7 +583,7 @@ func TestNew_publicOrigin(t *testing.T) {
 	} {
 		cfg := http.Config{PublicOrigin: origin}
 
-		if _, err := http.New(newFakeApp(), cfg, testVersion, discardLogs()); err == nil {
+		if _, err := http.New(newFakeApp(), cfg, testBuild, discardLogs()); err == nil {
 			t.Errorf("New took public origin %q, want an error", origin)
 		}
 

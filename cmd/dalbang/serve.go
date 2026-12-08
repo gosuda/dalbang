@@ -14,10 +14,12 @@ import (
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/dal"
 	httpin "gosuda.org/dalbang/internal/in/http"
+	"gosuda.org/dalbang/internal/in/web"
 	"gosuda.org/dalbang/internal/port"
 )
 
-// server is dalbang serve wired: storage, the use cases and the HTTP API.
+// server is dalbang serve wired: storage, the use cases, and the HTTP API
+// with the web client.
 type server struct {
 	repo    *dal.Repo
 	app     *app.App
@@ -33,9 +35,9 @@ type server struct {
 const computerShutdownWait = time.Minute
 
 // openServer wires storage, the use cases with computers as their computer
-// backend and the bots' agent that agent builds, and the HTTP API. It takes
-// no context because the database pool it opens lives until close, past the
-// signal context that run serves under.
+// backend and the bots' agent that agent builds, and the HTTP API with the
+// embedded web client. It takes no context because the database pool it
+// opens lives until close, past the signal context that run serves under.
 func openServer(cfg config, computers app.Computers, agent agentFor, logger *slog.Logger) (*server, error) {
 	// The directory holds the database, its backups and the ACME account
 	// key, so only its owner may enter it.
@@ -58,7 +60,12 @@ func openServer(cfg config, computers app.Computers, agent agentFor, logger *slo
 		return nil, errors.Join(err, repo.Close())
 	}
 
-	handler, err := httpin.New(a, cfg.Listen.http(), buildVersion(), logger)
+	site, err := web.Handler()
+	if err != nil {
+		return nil, errors.Join(err, repo.Close())
+	}
+
+	handler, err := httpin.New(a, cfg.Listen.http(), httpin.Build{Version: buildVersion(), Site: site}, logger)
 	if err != nil {
 		return nil, errors.Join(err, repo.Close())
 	}

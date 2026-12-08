@@ -24,7 +24,7 @@ func newComputerHandler(t *testing.T, f *fakeApp, c *fakeComputer, logger *slog.
 
 	f.fakeComputer = c
 
-	h, err := http.New(f, http.Config{PublicOrigin: publicOrigin}, testVersion, logger)
+	h, err := http.New(f, http.Config{PublicOrigin: publicOrigin}, testBuild, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

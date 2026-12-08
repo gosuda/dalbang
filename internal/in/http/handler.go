@@ -1,7 +1,8 @@
 // Package http serves port.App over HTTP: the /v1 JSON API with its version
 // handshake, bearer authentication and error contract, the live screen and
-// each bot's events over WebSockets, the liveness and readiness probes, and the listeners that keep
-// plain HTTP on loopback or get certificates through ACME.
+// each bot's events over WebSockets, the liveness and readiness probes, the
+// web client on every other path, and the listeners that keep plain HTTP on
+// loopback or get certificates through ACME.
 package http
 
 import (
@@ -29,7 +30,10 @@ type handler struct {
 	// empty, none may.
 	publicOrigin string
 	version      string
-	logger       *slog.Logger
+	// site answers GET and HEAD on the paths no route and no /v1/ path
+	// takes: the web client, served from the API's own origin.
+	site   nethttp.Handler
+	logger *slog.Logger
 }
 
 type route struct {
@@ -37,12 +41,21 @@ type route struct {
 	serve        nethttp.HandlerFunc
 }
 
-// New returns the handler of the API. version is the build version of the
-// server, which GET /v1/version reports. The WebSockets admit browser pages
-// of cfg's public origin only, and New fails on a PublicOrigin that Validate
-// refuses.
-func New(app port.App, cfg Config, version string, logger *slog.Logger) (nethttp.Handler, error) {
-	h, err := newHandler(app, cfg, version, logger)
+// Build is what the binary brings to the API besides the use cases.
+type Build struct {
+	// Version is the build version of the server, which GET /v1/version
+	// reports.
+	Version string
+	// Site is the web client, which answers GET and HEAD on every path
+	// outside /v1/ that no route takes.
+	Site nethttp.Handler
+}
+
+// New returns the handler of the API and of b's site. The WebSockets admit
+// browser pages of cfg's public origin only, and New fails on a
+// PublicOrigin that Validate refuses.
+func New(app port.App, cfg Config, b Build, logger *slog.Logger) (nethttp.Handler, error) {
+	h, err := newHandler(app, cfg, b, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -50,13 +63,13 @@ func New(app port.App, cfg Config, version string, logger *slog.Logger) (nethttp
 	return h.serve(slices.Concat(h.appRoutes(), h.agentRoutes())), nil
 }
 
-func newHandler(app port.App, cfg Config, version string, logger *slog.Logger) (*handler, error) {
+func newHandler(app port.App, cfg Config, b Build, logger *slog.Logger) (*handler, error) {
 	origin, err := cfg.browserOrigin()
 	if err != nil {
 		return nil, err
 	}
 
-	return &handler{app: app, publicOrigin: origin, version: version, logger: logger}, nil
+	return &handler{app: app, publicOrigin: origin, version: b.Version, site: b.Site, logger: logger}, nil
 }
 
 func (h *handler) appRoutes() []route {
@@ -81,8 +94,9 @@ func (h *handler) appRoutes() []route {
 }
 
 // serve routes each request to its route. A path served with other methods
-// answers with the error contract and an Allow header that lists them, and
-// a path no route serves with not_found.
+// answers with the error contract and an Allow header that lists them. A
+// /v1/ path no route serves answers not_found, and any other path goes to
+// the site.
 func (h *handler) serve(routes []route) nethttp.Handler {
 	mux := nethttp.NewServeMux()
 	methods := map[string][]string{}
@@ -96,9 +110,7 @@ func (h *handler) serve(routes []route) nethttp.Handler {
 		mux.Handle(path, h.wrongMethod(allowed))
 	}
 
-	mux.HandleFunc("/", func(w nethttp.ResponseWriter, r *nethttp.Request) {
-		h.writeError(w, r, port.ErrNotFound)
-	})
+	mux.HandleFunc("/", h.unrouted)
 
 	return h.observe(h.checkAPIVersion(mux))
 }
@@ -157,6 +169,19 @@ func (h *handler) checkAPIVersion(next nethttp.Handler) nethttp.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// unrouted answers the paths no route takes. The API owns /v1/, so a
+// client never mistakes a page of the site for an API answer.
+func (h *handler) unrouted(w nethttp.ResponseWriter, r *nethttp.Request) {
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/v1/"):
+		h.writeError(w, r, port.ErrNotFound)
+	case r.Method != nethttp.MethodGet && r.Method != nethttp.MethodHead:
+		h.wrongMethod([]string{nethttp.MethodGet, nethttp.MethodHead})(w, r)
+	default:
+		h.site.ServeHTTP(w, r)
+	}
 }
 
 func (h *handler) wrongMethod(allowed []string) nethttp.HandlerFunc {

@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dalbang: no web client in this binary</title>
+</head>
+<body>
+<h1>The web client is not built into this binary</h1>
+<p>This dalbang server runs, and its API answers under <code>/v1/</code>, but it was compiled without the Flutter web client.</p>
+<p>To serve the client here, build it into the embed directory from the root of the checkout, then build dalbang again:</p>
+<pre>scripts/build-web.sh
+go build ./cmd/dalbang</pre>
+<p><code>scripts/build-web.sh</code> needs Flutter 3.50.2.</p>
+</body>
+</html>
