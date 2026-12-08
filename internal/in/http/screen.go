@@ -26,9 +26,14 @@ const (
 	// of 4096 characters at up to 12 bytes each once JSON escapes them.
 	maxViewerMessageBytes = 64 << 10
 	// A socket may send one pointer move per frame of a 240 Hz display,
-	// with a second's worth in reserve.
-	viewerMessageRate  = 250
-	viewerMessageBurst = 250
+	// with a second's worth in reserve. Every other message draws on a
+	// budget of its own, so typing and lease heartbeats never compete with
+	// a pointer moving at that rate: 100 a second is a key press and release
+	// every 20 ms, faster than anyone types or a held key repeats.
+	viewerPointerRate  = 250
+	viewerPointerBurst = 250
+	viewerOtherRate    = 100
+	viewerOtherBurst   = 100
 	viewerPingInterval = 15 * time.Second
 	viewerPongTimeout  = 10 * time.Second
 	// viewerWriteTimeout drops a viewer too slow to take its frames, so it
@@ -117,6 +122,17 @@ type (
 // unauthenticated, or expired, which means refresh the session and connect
 // again.
 //
+// # Session
+//
+// The socket lives as long as the session its token belongs to, not as long
+// as the access token: an access token that expires while the socket is open
+// ends nothing. When the session ends, by a sign-out, a refresh-token reuse
+// that revokes it, or its refresh expiry passing, the server ends the
+// socket's lease, letting go of the keys and buttons it held, sends an error
+// frame with code unauthenticated and no reply_to, and closes the socket with
+// status 1008. A message that races the end gets an error frame with code
+// unauthenticated too.
+//
 // # Server to client
 //
 // A binary frame is one tile, a rectangle of the screen. Its header is 9
@@ -176,9 +192,10 @@ type (
 // # Limits and closes
 //
 // A message longer than 64 KiB closes the socket with status 1009. A socket
-// may send a burst of 250 messages and 250 a second after that; past that it
-// gets an error frame with code rate_limited and is closed, since dropping a
-// key release instead would leave the key held. A binary frame, a malformed
+// may send a burst of 250 pointer messages and 250 a second after that, and
+// on top of those a burst of 100 other messages and 100 a second after that;
+// past either it gets an error frame with code rate_limited and is closed,
+// since dropping a key release instead would leave the key held. A binary frame, a malformed
 // object, an unknown type or field gets an error frame with code invalid and
 // a close. The server pings every 15 seconds and closes a socket that has
 // not answered within 10; browsers and dart:io answer pings themselves.
@@ -207,7 +224,13 @@ func (h *handler) viewScreen(w nethttp.ResponseWriter, r *nethttp.Request) {
 	conn.SetReadLimit(maxViewerMessageBytes)
 
 	ctx := r.Context()
-	v := &viewer{h: h, conn: conn, requestID: requestID}
+	v := &viewer{
+		h:         h,
+		conn:      conn,
+		requestID: requestID,
+		pointers:  messageBudget{rate: viewerPointerRate, burst: viewerPointerBurst},
+		others:    messageBudget{rate: viewerOtherRate, burst: viewerOtherBurst},
+	}
 
 	p, err := v.authenticate(ctx)
 	if err != nil {
@@ -267,10 +290,11 @@ type viewer struct {
 	requestID string
 	principal port.Principal
 
-	// lease and budget belong to readInput, the one goroutine that reads the
-	// socket; run reads lease only after readInput has returned.
-	lease  port.LeaseID
-	budget messageBudget
+	// lease and the budgets belong to readInput, the one goroutine that
+	// reads the socket; run reads lease only after readInput has returned.
+	lease    port.LeaseID
+	pointers messageBudget
+	others   messageBudget
 
 	endOnce sync.Once
 }
@@ -365,15 +389,15 @@ func (v *viewer) readInput(ctx context.Context) {
 			return
 		}
 
-		if !v.budget.spend(time.Now()) {
-			v.end(ctx, "", port.ErrRateLimited)
+		kind, input, err := decodeRequest(typ, data)
+		if err != nil {
+			v.end(ctx, kind, err)
 
 			return
 		}
 
-		kind, input, err := decodeRequest(typ, data)
-		if err != nil {
-			v.end(ctx, kind, err)
+		if !v.budgetOf(kind).spend(time.Now()) {
+			v.end(ctx, "", port.ErrRateLimited)
 
 			return
 		}
@@ -556,6 +580,11 @@ func (v *viewer) keepAlive(ctx context.Context) {
 
 // releaseLease ends the lease the socket holds, as closing the socket
 // promises. ctx has ended by now, so the release gets a deadline of its own.
+// A session that has ended has had its lease ended by the app, and the
+// release fails as unauthenticated with nothing left to do. The socket's
+// lease is always its session's own, so a release refused as forbidden names
+// a lease that ended so long ago that the app no longer remembers it: nothing
+// is left to do then either.
 func (v *viewer) releaseLease(ctx context.Context) {
 	if v.lease == "" {
 		return
@@ -564,7 +593,8 @@ func (v *viewer) releaseLease(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaseReleaseTimeout)
 	defer cancel()
 
-	if err := v.h.app.ReleaseScreen(ctx, v.principal, v.lease); err != nil {
+	err := v.h.app.ReleaseScreen(ctx, v.principal, v.lease)
+	if err != nil && !errors.Is(err, port.ErrUnauthenticated) && !errors.Is(err, port.ErrForbidden) {
 		v.h.logger.LogAttrs(ctx, slog.LevelError, "release the lease of a closed screen socket",
 			slog.String("request_id", v.requestID),
 			slog.Any("error", err),
@@ -601,16 +631,25 @@ func (v *viewer) write(ctx context.Context, typ websocket.MessageType, data []by
 	return nil
 }
 
-// messageBudget is a token bucket of client messages: it holds up to
-// viewerMessageBurst and refills at viewerMessageRate a second. Its zero
-// value is full.
+// budgetOf returns the budget a message of kind draws on.
+func (v *viewer) budgetOf(kind string) *messageBudget {
+	if kind == "pointer" {
+		return &v.pointers
+	}
+
+	return &v.others
+}
+
+// messageBudget is a token bucket of client messages: it holds up to burst
+// and refills at rate a second. It starts full.
 type messageBudget struct {
-	tokens float64
-	at     time.Time
+	rate, burst float64
+	tokens      float64
+	at          time.Time
 }
 
 func (b *messageBudget) spend(now time.Time) bool {
-	b.tokens = min(viewerMessageBurst, b.tokens+now.Sub(b.at).Seconds()*viewerMessageRate)
+	b.tokens = min(b.burst, b.tokens+now.Sub(b.at).Seconds()*b.rate)
 	b.at = now
 
 	if b.tokens < 1 {

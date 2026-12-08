@@ -148,6 +148,9 @@ const (
 	ReleasedByHolder   LeaseReleaseReason = "released"
 	ReleasedOnExpiry   LeaseReleaseReason = "expired"
 	ReleasedByTakeover LeaseReleaseReason = "taken_over"
+	// ReleasedOnSessionEnd: the holder's session was revoked or its refresh
+	// expiry passed.
+	ReleasedOnSessionEnd LeaseReleaseReason = "session_ended"
 )
 
 // ScreenLeaseReleased is the payload of screen.lease_released; Holder is the

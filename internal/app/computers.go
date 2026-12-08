@@ -36,6 +36,9 @@ type computers struct {
 	host    port.ComputerHost
 	screens port.ScreenDialer
 	opts    port.ComputerOptions
+	// lives tells which sessions may still act; every LiveView use case
+	// asks it, and each use ends with its session.
+	lives *liveness
 
 	// work tracks every goroutine that changes a computer or watches for
 	// its end, so a shutdown can wait for the last of them.
@@ -49,7 +52,7 @@ type computers struct {
 }
 
 func newComputers(repo port.Repo, host port.ComputerHost, screens port.ScreenDialer, opts port.ComputerOptions) *computers {
-	return &computers{repo: repo, host: host, screens: screens, opts: opts, machines: map[port.AccountID]*machine{}}
+	return &computers{repo: repo, host: host, screens: screens, opts: opts, lives: newLiveness(), machines: map[port.AccountID]*machine{}}
 }
 
 func (c *computers) machine(owner port.AccountID) *machine {
@@ -113,11 +116,18 @@ type machine struct {
 	// +checklocks:mu
 	ended []endedLease // oldest first
 	// +checklocks:mu
+	unheld []*lease // ended, with what their holders held still to let go of
+	// +checklocks:mu
 	watchers int
 	// +checklocks:mu
 	idle *time.Timer // set while Ready
 	// +checklocks:mu
 	lastUse time.Time
+
+	// unrecorded is a hibernation whose computer stopped but whose record
+	// write failed: the next settle stores it, so the save is not lost.
+	// Only the holder of turn uses it.
+	unrecorded *transition
 }
 
 type step func(ctx context.Context, m *machine) (port.ComputerStatus, error)
@@ -448,7 +458,16 @@ func (m *machine) settleReady(ctx context.Context, rec port.ComputerRecord) (por
 		return rec, nil
 	}
 
-	comp, holder := m.leaveReady(ctx)
+	if tr := m.unrecorded; tr != nil {
+		hibernated, err := m.move(ctx, rec, *tr)
+		if err == nil {
+			m.unrecorded = nil
+		}
+
+		return hibernated, err
+	}
+
+	comp, holder := m.leaveReady(ctx, leaveNow)
 	if comp != nil {
 		slog.ErrorContext(ctx, "the computer ended by itself", "owner", m.owner, "err", comp.Err())
 		stopQuietly(ctx, m.owner, comp)
@@ -483,6 +502,7 @@ func (m *machine) enterReady(ctx context.Context, comp port.Computer, password s
 		},
 		life:     life,
 		leave:    leave,
+		input:    semaphore.NewWeighted(1),
 		watchers: map[*watcher]struct{}{},
 	}
 
@@ -495,14 +515,35 @@ func (m *machine) enterReady(ctx context.Context, comp port.Computer, password s
 	m.c.work.Go(func() { m.watchEnd(ctx, r) })
 }
 
+// leaving says whether leaveReady takes any Ready computer out of Ready, or
+// only an idle one.
+type leaving int
+
+const (
+	leaveNow leaving = iota
+	// leaveIfIdle leaves only while nobody watches the screen or holds the
+	// lease and nobody used the computer within the idle timeout. leaveReady
+	// checks that under the same lock that takes the computer out of Ready,
+	// so a use that arrives after the idle timer fired keeps it Ready.
+	leaveIfIdle
+)
+
 // leaveReady takes m's computer out of Ready ahead of a step that ends it:
 // the lease ends and lets go of what its holder held, the watchers and the
 // screen connection end, and the idle timer stops. It returns the computer,
-// nil when none was Ready, and the holder whose lease it ended.
-func (m *machine) leaveReady(ctx context.Context) (port.Computer, string) {
+// nil when none was Ready or when, so told, it was in use, and the holder
+// whose lease it ended.
+func (m *machine) leaveReady(ctx context.Context, when leaving) (port.Computer, string) {
 	m.mu.Lock()
 	r := m.run
-	holder := m.endLease(ctx, endByLeavingReady)
+	if when == leaveIfIdle && !m.idleNow() {
+		r = nil
+	}
+	if r == nil {
+		m.mu.Unlock()
+
+		return nil, ""
+	}
 	m.run = nil
 	if m.idle != nil {
 		m.idle.Stop()
@@ -510,11 +551,23 @@ func (m *machine) leaveReady(ctx context.Context) (port.Computer, string) {
 	}
 	m.mu.Unlock()
 
-	if r == nil {
-		return nil, ""
-	}
-
+	// Ending r's life first ends a screen dial under way, so neither a dial
+	// that hangs nor a redial to let go of what the lease holds can keep
+	// the computer Ready: letting go uses a live connection or none.
 	r.leave()
+
+	// A writer that holds the input frees it once its write ends, within
+	// the screen's write timeout; without a cancel, the wait cannot fail.
+	_ = r.input.Acquire(context.WithoutCancel(ctx), 1)
+
+	m.mu.Lock()
+	// A lease whose deadline has passed ended by expiry, though its timer
+	// may still wait for the input: the first end decides.
+	m.expireDue(ctx)
+	holder := m.endLease(endByLeavingReady)
+	m.mu.Unlock()
+
+	m.giveInput(ctx, r)
 	r.closeScreen()
 
 	return r.comp, holder
@@ -562,20 +615,20 @@ func (m *machine) touch() {
 	}
 }
 
-// idleOut hibernates r's computer when it is still Ready, nobody watches
-// its screen or holds its lease, and it has gone unused for the idle
-// timeout. A watcher or holder that leaves counts as a use, which starts
-// the timer again.
+// idleNow reports whether nobody watches the screen or holds the lease and
+// nobody used the computer within the idle timeout.
+//
+// +checklocks:m.mu
+func (m *machine) idleNow() bool {
+	return m.watchers == 0 && m.lease == nil && time.Since(m.lastUse) >= m.c.opts.IdleTimeout
+}
+
+// idleOut hibernates r's computer when it is still Ready and idle (see
+// leaveIfIdle). A use, a watcher or holder that leaves included, restarts
+// the timer, and so does an idle-out that fails, so a computer nobody
+// touches again still idles out.
 func (m *machine) idleOut(ctx context.Context, r *running) {
 	_, err := m.c.change(ctx, m.owner, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
-		m.mu.Lock()
-		idle := m.run == r && m.watchers == 0 && m.lease == nil && time.Since(m.lastUse) >= m.c.opts.IdleTimeout
-		m.mu.Unlock()
-
-		if !idle {
-			return port.ComputerStatus{}, nil
-		}
-
 		rec, err := m.settle(ctx)
 		if err != nil || rec.Status.State != port.StateReady {
 			return rec.Status, err
@@ -583,8 +636,17 @@ func (m *machine) idleOut(ctx context.Context, r *running) {
 
 		return m.hibernate(ctx, rec, port.CauseIdle, instanceStream)
 	})
-	if err != nil && !errors.Is(err, errShuttingDown) {
-		slog.ErrorContext(ctx, "an idle computer could not hibernate", "owner", m.owner, "err", err)
+	if err == nil || errors.Is(err, errShuttingDown) {
+		return
+	}
+
+	slog.ErrorContext(ctx, "an idle computer could not hibernate", "owner", m.owner, "err", err)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.run == r {
+		m.idle.Reset(m.c.opts.IdleTimeout)
 	}
 }
 

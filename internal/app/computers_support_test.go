@@ -2,8 +2,12 @@ package app_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"image"
+	"io"
+	"net"
 	"slices"
 	"sync"
 	"testing"
@@ -28,7 +32,11 @@ type rig struct {
 	t    *testing.T
 	app  *app.App
 	repo *memrepo.Repo
-	host *computer.Host
+	// store is repo as the app sees it, which a test can make stall or fail.
+	store *flakyRepo
+	host  *computer.Host
+	// screens can freeze every guest screen connection.
+	screens *freezingScreens
 	// watchers runs the test's WatchScreen calls, which the shutdown at the
 	// end of the test ends.
 	watchers sync.WaitGroup
@@ -39,10 +47,11 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
-	r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), nil)}
-	r.app = appOn(t, r.repo, app.Computers{
+	r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), nil), screens: &freezingScreens{frozen: make(chan struct{})}}
+	r.store = &flakyRepo{Repo: r.repo}
+	r.app = appOn(t, r.store, app.Computers{
 		Host:    r.host,
-		Screens: rfb.Dialer{},
+		Screens: r.screens,
 		Options: port.ComputerOptions{IdleTimeout: idleTimeout, LeaseTimeout: leaseTimeout},
 	})
 	t.Cleanup(func() {
@@ -55,8 +64,8 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-// person stores an account named id and returns a principal for one of its
-// sessions.
+// person stores an account named id and returns a principal for its
+// session "ses-<id>".
 func (r *rig) person(id string) port.Principal {
 	r.t.Helper()
 
@@ -68,14 +77,53 @@ func (r *rig) person(id string) port.Principal {
 		r.t.Fatalf("CreateAccount %s: %v", id, err)
 	}
 
-	return port.Principal{Account: acc, SessionID: port.SessionID("ses-" + id)}
-}
-
-// otherSession is a second session of p's account.
-func otherSession(p port.Principal, id string) port.Principal {
-	p.SessionID = port.SessionID(id)
+	p, _ := r.session(acc.ID, port.SessionID("ses-"+id))
 
 	return p
+}
+
+// otherSession starts session id for p's account and returns its principal.
+func (r *rig) otherSession(p port.Principal, id string) port.Principal {
+	r.t.Helper()
+
+	other, _ := r.session(p.Account.ID, port.SessionID(id))
+
+	return other
+}
+
+// session stores session id of account with fresh tokens, as a sign-in
+// would without argon2id's cost, and authenticates it: a principal comes
+// only from Authenticate, which lets its session act.
+func (r *rig) session(account port.AccountID, id port.SessionID) (port.Principal, port.Session) {
+	r.t.Helper()
+
+	now := time.Now()
+	sess := port.Session{
+		AccessToken:      rand.Text(),
+		AccessExpiresAt:  now.Add(time.Hour),
+		RefreshToken:     rand.Text(),
+		RefreshExpiresAt: now.Add(30 * 24 * time.Hour),
+	}
+	rec := port.SessionRecord{ID: id, AccountID: account, Current: port.SessionHashes{
+		AccessHash:       sha256.Sum256([]byte(sess.AccessToken)),
+		AccessExpiresAt:  sess.AccessExpiresAt,
+		RefreshHash:      sha256.Sum256([]byte(sess.RefreshToken)),
+		RefreshExpiresAt: sess.RefreshExpiresAt,
+	}}
+
+	err := r.repo.Tx(r.t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return tx.CreateSession(ctx, rec)
+	})
+	if err != nil {
+		r.t.Fatalf("CreateSession %s: %v", id, err)
+	}
+
+	p, err := r.app.Authenticate(r.t.Context(), sess.AccessToken)
+	if err != nil {
+		r.t.Fatalf("Authenticate %s: %v", id, err)
+	}
+
+	return p, sess
 }
 
 func (r *rig) wake(p port.Principal) port.ComputerStatus {
@@ -188,6 +236,166 @@ func wantFailure(t *testing.T, what string, s port.ComputerStatus, cause port.Fa
 	if s.State != port.StateFailed || s.Failure == nil || s.Failure.Cause != cause || s.Failure.Fix == "" {
 		t.Errorf("%s: status %+v, want failed with cause %s and a fix", what, s, cause)
 	}
+}
+
+// flakyRepo is a memrepo that a test can make wait before its next
+// transaction, or fail its next read or write of a computer record, as a busy
+// or failing database would.
+type flakyRepo struct {
+	*memrepo.Repo
+
+	mu sync.Mutex
+	// +checklocks:mu
+	stall time.Duration
+	// +checklocks:mu
+	failRead error
+	// +checklocks:mu
+	failWrite error
+}
+
+func (f *flakyRepo) stallNext(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.stall = d
+}
+
+func (f *flakyRepo) failNextRead(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.failRead = err
+}
+
+func (f *flakyRepo) failNextWrite(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.failWrite = err
+}
+
+func (f *flakyRepo) Tx(ctx context.Context, fn func(context.Context, port.RepoTx) error) error {
+	f.mu.Lock()
+	d := f.stall
+	f.stall = 0
+	f.mu.Unlock()
+
+	time.Sleep(d)
+
+	return f.Repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		return fn(ctx, flakyTx{RepoTx: tx, f: f})
+	})
+}
+
+func (f *flakyRepo) takeReadFailure() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	err := f.failRead
+	f.failRead = nil
+
+	return err
+}
+
+func (f *flakyRepo) takeWriteFailure() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	err := f.failWrite
+	f.failWrite = nil
+
+	return err
+}
+
+type flakyTx struct {
+	port.RepoTx
+	f *flakyRepo
+}
+
+func (t flakyTx) Computer(ctx context.Context, owner port.AccountID) (port.ComputerRecord, error) {
+	if err := t.f.takeReadFailure(); err != nil {
+		return port.ComputerRecord{}, err
+	}
+
+	return t.RepoTx.Computer(ctx, owner)
+}
+
+func (t flakyTx) PutComputer(ctx context.Context, rec port.ComputerRecord) error {
+	if err := t.f.takeWriteFailure(); err != nil {
+		return err
+	}
+
+	return t.RepoTx.PutComputer(ctx, rec)
+}
+
+// freezingScreens dials screens with rfb.Dialer through guest connections
+// that freeze on demand: once frozen, a connection neither reads nor writes
+// until it is closed, as one to a hung Xvnc that keeps it open.
+type freezingScreens struct {
+	frozen chan struct{}
+	once   sync.Once
+}
+
+// freeze freezes every screen connection, open now or dialled later.
+func (s *freezingScreens) freeze() { s.once.Do(func() { close(s.frozen) }) }
+
+func (s *freezingScreens) DialScreen(ctx context.Context, guest port.GuestDialer, password string, onChange func(port.ScreenChange)) (port.Screen, error) {
+	return rfb.Dialer{}.DialScreen(ctx, freezingGuest{GuestDialer: guest, frozen: s.frozen}, password, onChange)
+}
+
+type freezingGuest struct {
+	port.GuestDialer
+	frozen <-chan struct{}
+}
+
+func (g freezingGuest) DialGuest(ctx context.Context, guestPort uint16) (io.ReadWriteCloser, error) {
+	rwc, err := g.GuestDialer.DialGuest(ctx, guestPort)
+	if err != nil {
+		return nil, err
+	}
+
+	return &freezingConn{rwc: rwc, frozen: g.frozen, closed: make(chan struct{})}, nil
+}
+
+type freezingConn struct {
+	rwc    io.ReadWriteCloser
+	frozen <-chan struct{}
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *freezingConn) Read(p []byte) (int, error) {
+	if err := c.stall(); err != nil {
+		return 0, err
+	}
+
+	return c.rwc.Read(p)
+}
+
+func (c *freezingConn) Write(p []byte) (int, error) {
+	if err := c.stall(); err != nil {
+		return 0, err
+	}
+
+	return c.rwc.Write(p)
+}
+
+// stall waits for the close of a frozen connection.
+func (c *freezingConn) stall() error {
+	select {
+	case <-c.frozen:
+		<-c.closed
+
+		return net.ErrClosed
+	default:
+		return nil
+	}
+}
+
+func (c *freezingConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+
+	return c.rwc.Close()
 }
 
 // picture is a w by h image whose pixels differ by position and seed, so

@@ -304,8 +304,16 @@ func TestApp_CreateInvite(t *testing.T) {
 			t.Errorf("invite %+v, want a code, created by %s, expiring 7 days after %v", inv, p.Account.ID, start)
 		}
 
+		// ExpiresAt is compared as an instant: the stored event keeps the
+		// time, not the location the server's clock reads it in.
 		want := port.InviteCreated{InviteID: inv.ID, Email: inviteeEmail, Role: port.RoleMember, ExpiresAt: inv.ExpiresAt}
-		if got := decode[port.InviteCreated](t, storedEvents(t, repo), port.KindInviteCreated); got != want {
+		got := decode[port.InviteCreated](t, storedEvents(t, repo), port.KindInviteCreated)
+		if !got.ExpiresAt.Equal(want.ExpiresAt) {
+			t.Errorf("invite.created expires at %v, want %v", got.ExpiresAt, want.ExpiresAt)
+		}
+
+		got.ExpiresAt = want.ExpiresAt
+		if got != want {
 			t.Errorf("invite.created payload %+v, want %+v", got, want)
 		}
 	})

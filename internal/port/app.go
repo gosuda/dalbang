@@ -99,19 +99,25 @@ type ComputerLifecycle interface {
 // time control it: only the holder of the screen lease reaches the screen
 // with input, and each handoff releases the keys and buttons the old holder
 // left held. A lease ends once, at the first of release, expiry (no heartbeat
-// for ComputerOptions.LeaseTimeout), takeover and its computer leaving Ready.
-// The first three log screen.lease_released with their reason; the last is
-// told by computer.state_changed. When a lease held by a person ends and no
+// for ComputerOptions.LeaseTimeout), takeover, the end of its holder's session
+// and its computer leaving Ready. The first four log screen.lease_released
+// with their reason; the last is told by computer.state_changed. When a lease held by a person ends and no
 // other person takes over, screen.human_changed is logged too, so the agent
 // takes a fresh screenshot before it acts. Every use case but ReleaseScreen
 // fails with ErrConflict while the computer is not Ready.
+//
+// Each use lives no longer than p's session: once the session is revoked, by
+// SignOut or a refresh-token reuse, or its refresh expiry passes, every use
+// case fails with ErrUnauthenticated, WatchScreen returns with it, and the
+// session's lease ends with ReleasedOnSessionEnd. The access token's expiry
+// does not end a use already running.
 type LiveView interface {
 	// WatchScreen sends p's screen to send: a ScreenResize with its size and
 	// tiles that cover it, then tiles for each change, and again a
 	// ScreenResize and whole-screen tiles after each resize. Each message is
 	// send's to keep. WatchScreen returns when ctx ends, with its cause; when
-	// send fails, with that error; and with ErrConflict when the computer
-	// leaves Ready.
+	// send fails, with that error; with ErrConflict when the computer leaves
+	// Ready; and with ErrUnauthenticated when p's session ends.
 	WatchScreen(ctx context.Context, p Principal, send func(ScreenView) error) error
 
 	// AcquireScreen makes p's session the holder of the screen lease and
@@ -148,15 +154,17 @@ type Sessions interface {
 
 	// Refresh rotates a session's tokens: it returns new ones and
 	// refreshToken stops working. A refresh token that was already rotated
-	// away revokes the whole session, since only a replay or a thief holds
-	// one, and fails with ErrUnauthenticated; the revocation stands although
-	// the call fails. An expired refresh token fails with ErrExpired, an
-	// unknown or revoked one with ErrUnauthenticated.
+	// away revokes the whole session and ends its LiveView uses, since only
+	// a replay or a thief holds one, and fails with ErrUnauthenticated; the
+	// revocation stands although the call fails. An expired refresh token
+	// fails with ErrExpired, an unknown or revoked one with
+	// ErrUnauthenticated.
 	Refresh(ctx context.Context, refreshToken string) (Session, error)
 
-	// SignOut revokes p's session, so both of its tokens stop working. A
-	// session revoked before, by another sign-out or a refresh-token reuse,
-	// fails with ErrUnauthenticated.
+	// SignOut revokes p's session, so both of its tokens stop working and
+	// every LiveView use of the session ends. A session revoked before, by
+	// another sign-out or a refresh-token reuse, fails with
+	// ErrUnauthenticated.
 	SignOut(ctx context.Context, p Principal) error
 
 	// Authenticate resolves a bearer access token to the principal it acts

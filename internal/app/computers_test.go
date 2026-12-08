@@ -276,6 +276,96 @@ func TestComputer_idleHibernates(t *testing.T) {
 	})
 }
 
+// TestComputer_idleOutYieldsToALateUse: a lease taken after the idle timer
+// fired, while the idle-out still reads the record, keeps the computer Ready.
+func TestComputer_idleOutYieldsToALateUse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+
+		time.Sleep(idleTimeout - time.Second)
+		r.store.stallNext(2 * time.Second) // the idle-out's read of the record
+		time.Sleep(1500 * time.Millisecond)
+
+		lease := r.acquire(ada)
+
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		r.wantStatus(ada, port.StateReady, "leased while the idle-out ran")
+
+		if _, err := r.app.RenewScreen(t.Context(), ada, lease.ID); err != nil {
+			t.Errorf("RenewScreen of the lease the idle-out met: %v", err)
+		}
+	})
+}
+
+// TestComputer_idleOutThatFailsTriesAgain: an idle-out whose read of the
+// record fails starts the idle timer again, so a computer nobody touches
+// still hibernates.
+func TestComputer_idleOutThatFailsTriesAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+
+		time.Sleep(idleTimeout - time.Second)
+		r.store.failNextRead(errInjected)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		r.wantStatus(ada, port.StateReady, "after an idle-out that failed")
+
+		time.Sleep(idleTimeout)
+		synctest.Wait()
+		r.wantStatus(ada, port.StateHibernated, "idle for the timeout once more")
+	})
+}
+
+// TestHibernateComputer_failedWriteKeepsTheSave: a hibernation whose final
+// write fails has stopped the computer; the next wake stores the
+// hibernation and restores the save instead of failing the computer.
+func TestHibernateComputer_failedWriteKeepsTheSave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+
+		r.store.failNextWrite(errInjected)
+
+		if _, err := r.app.HibernateComputer(t.Context(), ada); err == nil {
+			t.Fatal("HibernateComputer succeeded though its write failed")
+		}
+
+		wantState(t, "the wake after", r.wake(ada), to(port.StateReady))
+
+		if r.running(ada).RestoredFrom() == "" {
+			t.Errorf("the wake booted cold; want it to restore the save the failed write held")
+		}
+
+		wantMoves(t, r.changes(ada.Account.ID), "absent>provisioning", "provisioning>booting", "booting>ready", "ready>hibernated", "hibernated>booting", "booting>ready")
+	})
+}
+
+// TestResetComputer_failedWriteLeavesItRunning: a reset whose first write
+// fails ends nothing: the computer stays Ready and runs on.
+func TestResetComputer_failedWriteLeavesItRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+
+		r.store.failNextWrite(errInjected)
+
+		if _, err := r.app.ResetComputer(t.Context(), ada); err == nil {
+			t.Fatal("ResetComputer succeeded though its write failed")
+		}
+
+		r.wantStatus(ada, port.StateReady, "after a reset that could not be stored")
+		r.running(ada)
+		r.acquire(ada)
+	})
+}
+
 // TestComputer_watcherAndLeaseKeepAwake: nobody's computer sleeps under a
 // watcher or a lease holder, however long they stay; the idle clock starts
 // when the last of them leaves.
@@ -480,6 +570,10 @@ func TestWakeComputer_concurrentWakesStartOneComputer(t *testing.T) {
 		r.host.DelayNext(computer.OpBoot, time.Minute)
 
 		statuses := make([]port.ComputerStatus, 8)
+		sessions := make([]port.Principal, len(statuses))
+		for i := range sessions {
+			sessions[i] = r.otherSession(ada, fmt.Sprintf("ses-%d", i))
+		}
 
 		var wakes errgroup.Group
 		wakes.SetLimit(len(statuses))
@@ -488,7 +582,7 @@ func TestWakeComputer_concurrentWakesStartOneComputer(t *testing.T) {
 			wakes.Go(func() error {
 				var err error
 
-				statuses[i], err = r.app.WakeComputer(t.Context(), otherSession(ada, fmt.Sprintf("ses-%d", i)))
+				statuses[i], err = r.app.WakeComputer(t.Context(), sessions[i])
 
 				return err
 			})
