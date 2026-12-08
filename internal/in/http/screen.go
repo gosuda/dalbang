@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,7 +20,6 @@ import (
 )
 
 const (
-	viewerAuthTimeout = 5 * time.Second
 	// maxViewerMessageBytes admits the longest valid message, a text input
 	// of 4096 characters at up to 12 bytes each once JSON escapes them.
 	maxViewerMessageBytes = 64 << 10
@@ -30,30 +28,16 @@ const (
 	// budget of its own, so typing and lease heartbeats never compete with
 	// a pointer moving at that rate: 100 a second is a key press and release
 	// every 20 ms, faster than anyone types or a held key repeats.
-	viewerPointerRate  = 250
-	viewerPointerBurst = 250
-	viewerOtherRate    = 100
-	viewerOtherBurst   = 100
-	viewerPingInterval = 15 * time.Second
-	viewerPongTimeout  = 10 * time.Second
-	// viewerWriteTimeout drops a viewer too slow to take its frames, so it
-	// cannot hold up the screen.
-	viewerWriteTimeout  = 10 * time.Second
+	viewerPointerRate   = 250
+	viewerPointerBurst  = 250
+	viewerOtherRate     = 100
+	viewerOtherBurst    = 100
 	leaseReleaseTimeout = 5 * time.Second
 	tileHeaderBytes     = 9
 )
 
-// errGone ends a viewer whose socket failed or whose session is over: there
-// is no one left to tell why.
-var errGone = errors.New("the viewer is gone")
-
 // The client's messages, each a JSON object whose type field names it.
 type (
-	authMessage struct {
-		Type        string `json:"type"`
-		AccessToken string `json:"access_token"`
-	}
-
 	leaseMessage struct {
 		Type string `json:"type"`
 	}
@@ -89,12 +73,6 @@ type (
 		Type      string    `json:"type"`
 		Held      bool      `json:"held"`
 		ExpiresAt time.Time `json:"expires_at,omitzero"`
-	}
-
-	errorFrame struct {
-		Type    string `json:"type"`
-		ReplyTo string `json:"reply_to,omitempty"`
-		errorBody
 	}
 )
 
@@ -204,52 +182,19 @@ type (
 // code conflict, 1011 for internal, 1013 for unavailable, and 1008 for the
 // rest.
 func (h *handler) viewScreen(w nethttp.ResponseWriter, r *nethttp.Request) {
-	if !h.trustedOrigin(r.Header) {
-		h.writeError(w, r, port.ErrForbidden)
-
+	s, ok := h.openSocket(w, r, maxViewerMessageBytes)
+	if !ok {
 		return
 	}
+	defer func() { _ = s.conn.CloseNow() }()
 
-	requestID := w.Header().Get(requestIDHeader)
-
-	// trustedOrigin has checked Origin against the public origin; the
-	// library's own check would compare it with the Host header instead.
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
-	if err != nil {
-		// Accept has answered the request.
-		return
-	}
-	defer func() { _ = conn.CloseNow() }()
-
-	conn.SetReadLimit(maxViewerMessageBytes)
-
-	ctx := r.Context()
 	v := &viewer{
-		h:         h,
-		conn:      conn,
-		requestID: requestID,
+		apiSocket: s,
 		pointers:  messageBudget{rate: viewerPointerRate, burst: viewerPointerBurst},
 		others:    messageBudget{rate: viewerOtherRate, burst: viewerOtherBurst},
 	}
 
-	p, err := v.authenticate(ctx)
-	if err != nil {
-		v.end(ctx, "auth", err)
-
-		return
-	}
-
-	v.principal = p
-	v.run(ctx)
-}
-
-// trustedOrigin admits a handshake from the public origin, and one with no
-// Origin: browsers send it on every WebSocket handshake, so only a client
-// that no other site's page can drive leaves it out.
-func (h *handler) trustedOrigin(header nethttp.Header) bool {
-	origins := header.Values("Origin")
-
-	return len(origins) == 0 || h.publicOrigin != "" && len(origins) == 1 && strings.EqualFold(origins[0], h.publicOrigin)
+	v.run(r.Context())
 }
 
 // parsePublicOrigin returns the origin of the URL that browsers reach the
@@ -270,59 +215,15 @@ func parsePublicOrigin(s string) (string, error) {
 	return u.Scheme + "://" + strings.TrimSuffix(strings.ToLower(u.Host), defaultPort), nil
 }
 
-// socket is what a viewer uses of its WebSocket connection.
-type socket interface {
-	Read(ctx context.Context) (websocket.MessageType, []byte, error)
-	Write(ctx context.Context, typ websocket.MessageType, p []byte) error
-	Ping(ctx context.Context) error
-	// Close sends a close frame, then reads and drops what the client sends
-	// until its close frame comes back, taking up to 5 s for each. Closing
-	// with unread data would reset the connection, and the client could lose
-	// the error frame sent just before.
-	Close(code websocket.StatusCode, reason string) error
-	CloseNow() error
-}
-
 // viewer is one authenticated socket of the live view.
 type viewer struct {
-	h         *handler
-	conn      socket
-	requestID string
-	principal port.Principal
+	*apiSocket
 
 	// lease and the budgets belong to readInput, the one goroutine that
 	// reads the socket; run reads lease only after readInput has returned.
 	lease    port.LeaseID
 	pointers messageBudget
 	others   messageBudget
-
-	endOnce sync.Once
-}
-
-func (v *viewer) authenticate(ctx context.Context) (port.Principal, error) {
-	readCtx, cancel := context.WithTimeout(ctx, viewerAuthTimeout)
-	defer cancel()
-
-	typ, data, err := v.conn.Read(readCtx)
-	if err != nil {
-		return port.Principal{}, errGone
-	}
-
-	kind, err := messageType(typ, data)
-	if err != nil {
-		return port.Principal{}, err
-	}
-
-	if kind != "auth" {
-		return port.Principal{}, &port.InvalidError{Field: "type", Reason: "must be auth in the first message"}
-	}
-
-	var msg authMessage
-	if err := decodeObject(bytes.NewReader(data), &msg); err != nil {
-		return port.Principal{}, err
-	}
-
-	return v.h.app.Authenticate(ctx, msg.AccessToken)
 }
 
 // run serves the socket until it ends, then releases its lease.
@@ -347,34 +248,6 @@ func (v *viewer) run(ctx context.Context) {
 	cancel()
 	wg.Wait()
 	v.releaseLease(ctx)
-}
-
-// end closes the socket, once. A failure the client can act on reaches it
-// first as an error frame, whose code picks the close status.
-func (v *viewer) end(ctx context.Context, replyTo string, err error) {
-	v.endOnce.Do(func() {
-		if errors.Is(err, errGone) {
-			_ = v.conn.CloseNow()
-
-			return
-		}
-
-		code := v.sendError(ctx, replyTo, err)
-		_ = v.conn.Close(closeStatus(code), string(code))
-	})
-}
-
-func closeStatus(code port.Code) websocket.StatusCode {
-	switch code {
-	case port.CodeConflict:
-		return websocket.StatusNormalClosure
-	case port.CodeInternal:
-		return websocket.StatusInternalError
-	case port.CodeUnavailable:
-		return websocket.StatusTryAgainLater
-	default:
-		return websocket.StatusPolicyViolation
-	}
 }
 
 // readInput reads the client's messages and acts on each in turn. A message
@@ -445,20 +318,6 @@ func decodeRequest(typ websocket.MessageType, data []byte) (string, port.ScreenI
 	default:
 		return "", nil, &port.InvalidError{Field: "type", Reason: "must be acquire, renew, release, key, pointer or text"}
 	}
-}
-
-// messageType reads the type of a client message, which must be a text
-// frame holding a JSON object.
-func messageType(typ websocket.MessageType, data []byte) (string, error) {
-	var envelope struct {
-		Type string `json:"type"`
-	}
-
-	if typ != websocket.MessageText || json.Unmarshal(data, &envelope) != nil {
-		return "", &port.InvalidError{Field: "frame", Reason: "must be a text frame holding one JSON object"}
-	}
-
-	return envelope.Type, nil
 }
 
 // act runs the use case of one client message under the socket's lease.
@@ -553,31 +412,6 @@ func tileFrame(t port.Tile) ([]byte, error) {
 	return append(frame, t.Data...), nil
 }
 
-// keepAlive pings the client and ends a socket whose client stops answering.
-func (v *viewer) keepAlive(ctx context.Context) {
-	ticker := time.NewTicker(viewerPingInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-
-		pingCtx, cancel := context.WithTimeout(ctx, viewerPongTimeout)
-		err := v.conn.Ping(pingCtx)
-
-		cancel()
-
-		if err != nil {
-			v.end(ctx, "", errGone)
-
-			return
-		}
-	}
-}
-
 // releaseLease ends the lease the socket holds, as closing the socket
 // promises. ctx has ended by now, so the release gets a deadline of its own.
 // A session that has ended has had its lease ended by the app, and the
@@ -600,35 +434,6 @@ func (v *viewer) releaseLease(ctx context.Context) {
 			slog.Any("error", err),
 		)
 	}
-}
-
-// sendError answers with an error frame and returns its code.
-func (v *viewer) sendError(ctx context.Context, replyTo string, err error) port.Code {
-	body := v.h.errorBody(ctx, err, v.requestID)
-	_ = v.writeJSON(ctx, errorFrame{Type: "error", ReplyTo: replyTo, errorBody: body})
-
-	return body.Code
-}
-
-func (v *viewer) writeJSON(ctx context.Context, frame any) error {
-	data, err := json.Marshal(frame)
-	if err != nil {
-		return fmt.Errorf("encode %T: %w", frame, err)
-	}
-
-	return v.write(ctx, websocket.MessageText, data)
-}
-
-// write sends one frame. A failed write leaves the socket closed.
-func (v *viewer) write(ctx context.Context, typ websocket.MessageType, data []byte) error {
-	ctx, cancel := context.WithTimeout(ctx, viewerWriteTimeout)
-	defer cancel()
-
-	if err := v.conn.Write(ctx, typ, data); err != nil {
-		return fmt.Errorf("%w: %w", errGone, err)
-	}
-
-	return nil
 }
 
 // budgetOf returns the budget a message of kind draws on.
