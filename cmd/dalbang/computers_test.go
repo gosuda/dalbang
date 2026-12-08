@@ -14,6 +14,7 @@ import (
 	nethttp "net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -143,6 +144,54 @@ func TestComputer_endToEnd(t *testing.T) {
 	wantMoves(t, payloads[port.ComputerStateChanged](t, events, port.KindComputerStateChanged),
 		"absent>provisioning", "provisioning>booting", "booting>ready", "ready>hibernated", "hibernated>booting", "booting>ready")
 	wantHandOff(t, events)
+}
+
+// TestComputer_signOutEndsLiveScreen: a sign-out ends the screen socket the
+// session opened before it, though the socket authenticated while the
+// session was live. The socket gets an error frame with code
+// unauthenticated and a 1008 close, the server lets go of the key its lease
+// held and logs the lease's end, and the signed-out token opens no new
+// socket. The account's other session keeps its screen and takes the lease.
+func TestComputer_signOutEndsLiveScreen(t *testing.T) {
+	const shiftL = 0xffe1
+
+	desktop := testDesktop()
+	host := computer.NewHost(desktop, nil)
+	s := startInProcess(t, t.TempDir(), app.Computers{Host: host, Screens: rfb.Dialer{}})
+	ada, laptop := s.claim(t)
+	phone := decodeAnswer[sessionBody](t, s.expect(t, post("/v1/sessions", ada), nethttp.StatusCreated))
+	owner := s.me(t, laptop).ID
+
+	s.change(t, laptop, "wake", computerBody{State: "ready"})
+	booted := running(t, host, owner)
+
+	onPhone := watch(t, s, phone)
+	onPhone.paintUntil(t, desktop)
+	onLaptop := watch(t, s, laptop)
+	onLaptop.paintUntil(t, desktop)
+	onLaptop.acquire(t)
+	onLaptop.send(t, keyMessage{Type: "key", Keysym: shiftL, Down: true})
+	waitKeys(t, booted, shiftL, true)
+
+	s.expect(t, request{method: nethttp.MethodDelete, path: "/v1/sessions/current"}.as(laptop.AccessToken), nethttp.StatusNoContent)
+
+	onLaptop.wantError(t, "", "unauthenticated")
+	onLaptop.wantClose(t, websocket.StatusPolicyViolation)
+	waitKeys(t, booted, shiftL, true, false)
+
+	again := watch(t, s, laptop)
+	again.wantError(t, "auth", "unauthenticated")
+
+	onPhone.acquire(t)
+
+	released := payloads[port.ScreenLeaseReleased](t, s.events(t), port.KindScreenLeaseReleased)
+	if len(released) != 1 || released[0].Reason != port.ReleasedOnSessionEnd {
+		t.Errorf("screen.lease_released %+v, want one with reason %s", released, port.ReleasedOnSessionEnd)
+	}
+
+	if logged := s.logs.String(); strings.Contains(logged, "release the lease of a closed screen socket") {
+		t.Errorf("the server logged a failed release for the signed-out socket:\n%s", logged)
+	}
 }
 
 // wantMoves compares the moves of changes, each "from>to", with want.

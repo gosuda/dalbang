@@ -117,6 +117,17 @@ type (
 // unauthenticated, or expired, which means refresh the session and connect
 // again.
 //
+// # Session
+//
+// The socket lives as long as the session its token belongs to, not as long
+// as the access token: an access token that expires while the socket is open
+// ends nothing. When the session ends, by a sign-out, a refresh-token reuse
+// that revokes it, or its refresh expiry passing, the server ends the
+// socket's lease, letting go of the keys and buttons it held, sends an error
+// frame with code unauthenticated and no reply_to, and closes the socket with
+// status 1008. A message that races the end gets an error frame with code
+// unauthenticated too.
+//
 // # Server to client
 //
 // A binary frame is one tile, a rectangle of the screen. Its header is 9
@@ -556,6 +567,8 @@ func (v *viewer) keepAlive(ctx context.Context) {
 
 // releaseLease ends the lease the socket holds, as closing the socket
 // promises. ctx has ended by now, so the release gets a deadline of its own.
+// A session that has ended has had its lease ended by the app, and the
+// release fails as unauthenticated with nothing left to do.
 func (v *viewer) releaseLease(ctx context.Context) {
 	if v.lease == "" {
 		return
@@ -564,7 +577,8 @@ func (v *viewer) releaseLease(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaseReleaseTimeout)
 	defer cancel()
 
-	if err := v.h.app.ReleaseScreen(ctx, v.principal, v.lease); err != nil {
+	err := v.h.app.ReleaseScreen(ctx, v.principal, v.lease)
+	if err != nil && !errors.Is(err, port.ErrUnauthenticated) {
 		v.h.logger.LogAttrs(ctx, slog.LevelError, "release the lease of a closed screen socket",
 			slog.String("request_id", v.requestID),
 			slog.Any("error", err),

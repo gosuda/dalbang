@@ -480,6 +480,10 @@ func TestWakeComputer_concurrentWakesStartOneComputer(t *testing.T) {
 		r.host.DelayNext(computer.OpBoot, time.Minute)
 
 		statuses := make([]port.ComputerStatus, 8)
+		sessions := make([]port.Principal, len(statuses))
+		for i := range sessions {
+			sessions[i] = r.otherSession(ada, fmt.Sprintf("ses-%d", i))
+		}
 
 		var wakes errgroup.Group
 		wakes.SetLimit(len(statuses))
@@ -488,7 +492,7 @@ func TestWakeComputer_concurrentWakesStartOneComputer(t *testing.T) {
 			wakes.Go(func() error {
 				var err error
 
-				statuses[i], err = r.app.WakeComputer(t.Context(), otherSession(ada, fmt.Sprintf("ses-%d", i)))
+				statuses[i], err = r.app.WakeComputer(t.Context(), sessions[i])
 
 				return err
 			})

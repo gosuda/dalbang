@@ -36,6 +36,9 @@ type computers struct {
 	host    port.ComputerHost
 	screens port.ScreenDialer
 	opts    port.ComputerOptions
+	// lives tells which sessions may still act; every LiveView use case
+	// asks it, and each use ends with its session.
+	lives *liveness
 
 	// work tracks every goroutine that changes a computer or watches for
 	// its end, so a shutdown can wait for the last of them.
@@ -49,7 +52,7 @@ type computers struct {
 }
 
 func newComputers(repo port.Repo, host port.ComputerHost, screens port.ScreenDialer, opts port.ComputerOptions) *computers {
-	return &computers{repo: repo, host: host, screens: screens, opts: opts, machines: map[port.AccountID]*machine{}}
+	return &computers{repo: repo, host: host, screens: screens, opts: opts, lives: newLiveness(), machines: map[port.AccountID]*machine{}}
 }
 
 func (c *computers) machine(owner port.AccountID) *machine {

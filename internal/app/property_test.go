@@ -225,7 +225,7 @@ func TestScreenLease_nothingHeldAfterAnyHandoff(t *testing.T) {
 	seeds(t, func(t *testing.T, rng *rand.Rand) {
 		r := newRig(t)
 		owner := r.person("ada")
-		sessions := []port.Principal{owner, otherSession(owner, "ses-b"), otherSession(owner, "ses-c")}
+		sessions := []port.Principal{owner, r.otherSession(owner, "ses-b"), r.otherSession(owner, "ses-c")}
 		r.wake(owner)
 
 		model := &leaseModel{ended: map[port.LeaseID]endedAs{}}

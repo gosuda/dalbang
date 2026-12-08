@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"image"
 	"slices"
@@ -55,8 +57,8 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-// person stores an account named id and returns a principal for one of its
-// sessions.
+// person stores an account named id and returns a principal for its
+// session "ses-<id>".
 func (r *rig) person(id string) port.Principal {
 	r.t.Helper()
 
@@ -68,14 +70,53 @@ func (r *rig) person(id string) port.Principal {
 		r.t.Fatalf("CreateAccount %s: %v", id, err)
 	}
 
-	return port.Principal{Account: acc, SessionID: port.SessionID("ses-" + id)}
-}
-
-// otherSession is a second session of p's account.
-func otherSession(p port.Principal, id string) port.Principal {
-	p.SessionID = port.SessionID(id)
+	p, _ := r.session(acc.ID, port.SessionID("ses-"+id))
 
 	return p
+}
+
+// otherSession starts session id for p's account and returns its principal.
+func (r *rig) otherSession(p port.Principal, id string) port.Principal {
+	r.t.Helper()
+
+	other, _ := r.session(p.Account.ID, port.SessionID(id))
+
+	return other
+}
+
+// session stores session id of account with fresh tokens, as a sign-in
+// would without argon2id's cost, and authenticates it: a principal comes
+// only from Authenticate, which lets its session act.
+func (r *rig) session(account port.AccountID, id port.SessionID) (port.Principal, port.Session) {
+	r.t.Helper()
+
+	now := time.Now()
+	sess := port.Session{
+		AccessToken:      rand.Text(),
+		AccessExpiresAt:  now.Add(time.Hour),
+		RefreshToken:     rand.Text(),
+		RefreshExpiresAt: now.Add(30 * 24 * time.Hour),
+	}
+	rec := port.SessionRecord{ID: id, AccountID: account, Current: port.SessionHashes{
+		AccessHash:       sha256.Sum256([]byte(sess.AccessToken)),
+		AccessExpiresAt:  sess.AccessExpiresAt,
+		RefreshHash:      sha256.Sum256([]byte(sess.RefreshToken)),
+		RefreshExpiresAt: sess.RefreshExpiresAt,
+	}}
+
+	err := r.repo.Tx(r.t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return tx.CreateSession(ctx, rec)
+	})
+	if err != nil {
+		r.t.Fatalf("CreateSession %s: %v", id, err)
+	}
+
+	p, err := r.app.Authenticate(r.t.Context(), sess.AccessToken)
+	if err != nil {
+		r.t.Fatalf("Authenticate %s: %v", id, err)
+	}
+
+	return p, sess
 }
 
 func (r *rig) wake(p port.Principal) port.ComputerStatus {

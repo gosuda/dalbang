@@ -89,11 +89,13 @@ func (a *App) Refresh(ctx context.Context, refreshToken string) (port.Session, e
 
 	var (
 		sess   port.Session
+		id     port.SessionID
 		reused bool
 	)
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		rec, err := tx.SessionByRefresh(ctx, presented)
+		id = rec.ID
 		now := time.Now()
 
 		switch {
@@ -120,13 +122,18 @@ func (a *App) Refresh(ctx context.Context, refreshToken string) (port.Session, e
 	case err != nil:
 		return port.Session{}, fmt.Errorf("refresh: %w", err)
 	case reused:
+		a.lives.end(id)
+
 		return port.Session{}, fmt.Errorf("refresh: reused token revoked its session: %w", port.ErrUnauthenticated)
 	default:
+		a.lives.bind(id, sess.RefreshExpiresAt)
+
 		return sess, nil
 	}
 }
 
-// SignOut revokes p's session. A session p names but storage lacks is an
+// SignOut revokes p's session and ends every use bound to it. A session p
+// names but storage lacks is an
 // internal fault, not a not_found for the client. When something else
 // revoked the session after p was authenticated, SignOut fails with
 // ErrUnauthenticated, the answer the client would get a moment later.
@@ -143,14 +150,21 @@ func (a *App) SignOut(ctx context.Context, p port.Principal) error {
 	case err != nil:
 		return fmt.Errorf("sign out: %w", err)
 	default:
+		a.lives.end(p.SessionID)
+
 		return nil
 	}
 }
 
-// Authenticate resolves accessToken. An account its session names but
-// storage lacks is an internal fault, not a not_found for the client.
+// Authenticate resolves accessToken and binds its session in a.lives until
+// the session's refresh expiry, so the uses the principal starts end with
+// the session. An account its session names but storage lacks is an
+// internal fault, not a not_found for the client.
 func (a *App) Authenticate(ctx context.Context, accessToken string) (port.Principal, error) {
-	var p port.Principal
+	var (
+		p     port.Principal
+		until time.Time
+	)
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		rec, err := tx.SessionByAccess(ctx, hashToken(accessToken))
@@ -173,13 +187,15 @@ func (a *App) Authenticate(ctx context.Context, accessToken string) (port.Princi
 			return err
 		}
 
-		p = port.Principal{Account: account, SessionID: rec.ID}
+		p, until = port.Principal{Account: account, SessionID: rec.ID}, rec.Current.RefreshExpiresAt
 
 		return nil
 	})
 	if err != nil {
 		return port.Principal{}, fmt.Errorf("authenticate: %w", err)
 	}
+
+	a.lives.bind(p.SessionID, until)
 
 	return p, nil
 }

@@ -130,6 +130,15 @@ func (c *computers) WatchScreen(ctx context.Context, p port.Principal, send func
 		return fmt.Errorf("watch the screen: %w", err)
 	}
 
+	if err := c.lives.check(p); err != nil {
+		return fmt.Errorf("watch the screen: %w", err)
+	}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	defer c.lives.onEnd(p, func() { cancel(errSessionEnded) })()
+
 	m := c.machine(p.Account.ID)
 
 	r, err := m.watch()

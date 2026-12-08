@@ -32,6 +32,8 @@ type lease struct {
 	keys    map[uint32]bool
 	buttons uint8
 	pointer image.Point
+	// unbind stops the lease ending with its holder's session.
+	unbind func() bool
 }
 
 // holder names the lease's holder as Event.Actor names who caused an event.
@@ -72,6 +74,7 @@ const (
 	endByHolder leaseEnd = iota
 	endOnExpiry
 	endByTakeover
+	endBySessionEnd
 	endByLeavingReady
 )
 
@@ -84,6 +87,12 @@ func (c *computers) AcquireScreen(ctx context.Context, p port.Principal) (port.S
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	// Checked under m.mu, so a session that ends after the check finds the
+	// lease in place when its ending takes m.mu.
+	if err := c.lives.check(p); err != nil {
+		return port.ScreenLease{}, fmt.Errorf("acquire the screen: %w", err)
+	}
 
 	if m.run == nil {
 		return port.ScreenLease{}, fmt.Errorf("acquire the screen: %w", errNotReady)
@@ -111,6 +120,7 @@ func (c *computers) AcquireScreen(ctx context.Context, p port.Principal) (port.S
 	m.endLease(ctx, endByTakeover)
 	timedOut := context.WithoutCancel(ctx)
 	next.timer = time.AfterFunc(c.opts.LeaseTimeout, func() { m.leaseTimedOut(timedOut, next) })
+	next.unbind = c.lives.onEnd(p, func() { m.sessionEnded(timedOut, next) })
 	m.lease = next
 	m.touch()
 
@@ -126,6 +136,10 @@ func (c *computers) RenewScreen(ctx context.Context, p port.Principal, id port.L
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if err := c.lives.check(p); err != nil {
+		return port.ScreenLease{}, fmt.Errorf("renew the screen lease: %w", err)
+	}
 
 	if m.run == nil {
 		return port.ScreenLease{}, fmt.Errorf("renew the screen lease: %w", errNotReady)
@@ -154,6 +168,10 @@ func (c *computers) ReleaseScreen(ctx context.Context, p port.Principal, id port
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if err := c.lives.check(p); err != nil {
+		return fmt.Errorf("release the screen: %w", err)
+	}
 
 	m.expireDue(ctx)
 
@@ -193,6 +211,10 @@ func (c *computers) SendScreenInput(ctx context.Context, p port.Principal, id po
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if err := c.lives.check(p); err != nil {
+		return fmt.Errorf("send screen input: %w", err)
+	}
 
 	if m.run == nil {
 		return fmt.Errorf("send screen input: %w", errNotReady)
@@ -271,6 +293,24 @@ func (m *machine) leaseTimedOut(ctx context.Context, l *lease) {
 	}
 }
 
+// sessionEnded ends l when its holder's session ends, as a release would,
+// unless l ended first.
+func (m *machine) sessionEnded(ctx context.Context, l *lease) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.lease != l {
+		return
+	}
+
+	holder := l.holder()
+	if err := m.log(ctx, holder, append([]fact{m.released(holder, port.ReleasedOnSessionEnd)}, m.humanChanged(holder)...)...); err != nil {
+		slog.ErrorContext(ctx, "the end of a screen lease with its session could not be logged", "owner", m.owner, "err", err)
+	}
+
+	m.endLease(ctx, endBySessionEnd)
+}
+
 // endLease ends the lease, if any: it lets go of every key and button its
 // holder holds and remembers how the lease ended. It returns the holder,
 // empty when there was no lease.
@@ -283,6 +323,7 @@ func (m *machine) endLease(ctx context.Context, how leaseEnd) string {
 	}
 
 	l.timer.Stop()
+	l.unbind()
 	m.letGo(ctx, l)
 
 	m.ended = append(m.ended, endedLease{id: l.id, session: l.session, expired: how == endOnExpiry})

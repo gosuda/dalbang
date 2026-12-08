@@ -251,7 +251,7 @@ func TestScreenLease_holderRules(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		phone := r.person("ada")
-		laptop := otherSession(phone, "ses-laptop")
+		laptop := r.otherSession(phone, "ses-laptop")
 		r.wake(phone)
 		key := port.KeyInput{Keysym: 'a', Down: true}
 
@@ -295,7 +295,7 @@ func TestScreenLease_logsHandoffs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		phone := r.person("ada")
-		laptop := otherSession(phone, "ses-laptop")
+		laptop := r.otherSession(phone, "ses-laptop")
 		r.wake(phone)
 		logged := len(storedEvents(t, r.repo))
 
