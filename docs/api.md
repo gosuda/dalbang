@@ -368,15 +368,15 @@ runs only after `allow_once` on that card. A card that lapses at its
 
 ### `GET /v1/images/{ref}` (auth)
 
-This returns an image that the caller's bots name: a bot's `avatar`, or an
-image in its chat. A ref that none of the caller's bots names answers
-`not_found`.
+This returns an image that the caller's bots name. A ref that none of the
+caller's bots names answers `not_found`. Today only a bot's `avatar` carries a
+ref. No route uploads an image yet, so a client cannot get a ref to set as
+`avatar` and sends `""`.
 
 - 200: the PNG bytes, with these headers:
   - `Content-Type: image/png`
   - `Content-Length`
   - `Cache-Control: private, max-age=31536000, immutable`
-  - `Vary: Authorization`
   - `X-Content-Type-Options: nosniff`
 - A ref always names the same bytes, so a client may cache an image for a
   year under its ref. `Range` requests are served too.
@@ -396,8 +396,9 @@ those of the screen socket.
    `after`, before the upgrade.
 2. Send `{"type":"auth","access_token":"..."}` within 5 seconds. A message
    longer than 4 KiB closes the socket with status 1009.
-3. Send nothing after that. Any frame gets an error frame with code
-   `invalid`, field `frame`, and a close.
+3. Send no more messages. Any text or binary message gets an error frame
+   with code `invalid`, field `frame`, and a close. Control frames, such as
+   the pong to a server ping, are fine.
 
 ### Event frames
 
@@ -426,7 +427,11 @@ The server sends every event whose `seq` is greater than `after`, in
 
 Decode `payload` by `kind` and `kind_version` together. A client skips a
 kind or a version it does not know. No payload holds a tool call's arguments
-or result. Every kind is at version 1.
+or result.
+
+The table lists the kinds that the server defines about a bot's work, each at
+version 1. The server decides which of them a bot's stream carries, so a
+client must not rely on any one kind arriving.
 
 | kind | payload |
 |---|---|
