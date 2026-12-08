@@ -6,12 +6,15 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	nethttp "net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/acme/autocert"
@@ -39,7 +42,11 @@ type Config struct {
 	// Addr is the address of the API. In loopback and proxy mode it is a
 	// host:port whose host resolves to loopback addresses only, and in proxy
 	// mode it may instead be the absolute path of a Unix socket; it
-	// defaults to 127.0.0.1:8080. In acme mode it is the HTTPS address,
+	// defaults to 127.0.0.1:8080. A socket file that a crashed server left
+	// behind is replaced. The socket takes its permissions from the process
+	// umask, and connecting needs write permission, so a reverse proxy that
+	// runs as another user in the server's group needs a umask that leaves
+	// the group write access, such as UMask=0007 in a systemd unit. In acme mode it is the HTTPS address,
 	// :443 by default.
 	Addr string
 	// ACMEHosts are the only host names acme mode gets certificates for.
@@ -235,7 +242,7 @@ func listen(ctx context.Context, cfg Config, lookup lookupNetIP) (*Listeners, er
 			return nil, errors.Join(err, ls.api.Close())
 		}
 	case cfg.Mode == ModeProxy && isSocketPath(cfg.apiAddr()):
-		ls.api, err = bind(ctx, "unix", cfg.apiAddr(), "addr")
+		ls.api, err = bindUnix(ctx, cfg.apiAddr())
 	default:
 		ls.api, err = listenLoopback(ctx, cfg.apiAddr(), lookup)
 	}
@@ -269,6 +276,46 @@ func listenLoopback(ctx context.Context, addr string, lookup lookupNetIP) (net.L
 	}
 
 	return bind(ctx, "tcp", net.JoinHostPort(ips[0].Unmap().String(), port), "addr")
+}
+
+// bindUnix binds the Unix socket at path once no stale socket holds it.
+func bindUnix(ctx context.Context, path string) (net.Listener, error) {
+	if err := removeStaleSocket(ctx, path); err != nil {
+		return nil, &FieldError{Field: "addr", Err: err}
+	}
+
+	return bind(ctx, "unix", path, "addr")
+}
+
+// removeStaleSocket removes the socket at path when nothing listens on it:
+// a server that dies before it closes its listener leaves the file, which
+// would fail every later bind. A socket that answers, or a file that is no
+// socket, stays where it is.
+func removeStaleSocket(ctx context.Context, path string) error {
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case info.Mode().Type() != fs.ModeSocket:
+		return fmt.Errorf("%s exists and is not a socket, so it is not replaced", path)
+	}
+
+	var d net.Dialer
+
+	conn, err := d.DialContext(ctx, "unix", path)
+
+	switch {
+	case err == nil:
+		// A server listens there; the bind reports the address in use.
+		return conn.Close()
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return os.Remove(path)
+	default:
+		return nil
+	}
 }
 
 // bind listens on addr and blames field when it cannot.

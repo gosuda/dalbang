@@ -3,17 +3,27 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
 	"sync"
+	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"gosuda.org/dalbang/internal/port"
 )
 
-// maxDirtyRects bounds what a slow watcher has waiting: past it, the
-// waiting rectangles merge into the one that bounds them all.
-const maxDirtyRects = 64
+const (
+	// maxDirtyRects bounds what a slow watcher has waiting: past it, the
+	// waiting rectangles merge into the one that bounds them all.
+	maxDirtyRects = 64
+	// screenDialTimeout bounds a dial of the screen, handshake included: a
+	// screen server that accepts the connection and never greets, as a
+	// frozen Xvnc does, must not hold up whoever dials.
+	screenDialTimeout = 10 * time.Second
+)
 
 // running is a Ready computer with its one screen connection, which the
 // watchers and the lease holder share. connect dials the screen with the
@@ -23,6 +33,10 @@ type running struct {
 	comp  port.Computer
 	life  context.Context
 	leave context.CancelFunc
+
+	// input is held by the one goroutine that writes to the screen or ends
+	// the lease; see takeInput.
+	input *semaphore.Weighted
 
 	dial sync.Mutex
 	// +checklocks:dial
@@ -38,8 +52,11 @@ type running struct {
 }
 
 // screenFor returns the screen connection, dialling it when there is none
-// or the last one ended. ctx bounds the dial; the connection lasts until
-// closeScreen, which leaving Ready calls.
+// or the last one ended. The dial ends with ctx, with the computer's life or
+// after screenDialTimeout, whichever comes first; the connection lasts until
+// closeScreen, which leaving Ready calls. When the dial fails because ctx
+// ended with the caller's session, screenFor reports the session's end, not
+// an unavailable screen.
 func (r *running) screenFor(ctx context.Context) (port.Screen, error) {
 	r.dial.Lock()
 	defer r.dial.Unlock()
@@ -52,24 +69,51 @@ func (r *running) screenFor(ctx context.Context) (port.Screen, error) {
 		return nil, errNotReady
 	}
 
+	dialing, cancel := context.WithTimeout(ctx, screenDialTimeout)
+	defer cancel()
+
+	defer r.onLeave(cancel)()
+
 	lifetime, end := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, end)
+	stop := context.AfterFunc(dialing, end)
 
 	screen, err := r.connect(lifetime, r.onChange)
 	if !stop() && err == nil {
 		_ = screen.Close()
-		err = context.Cause(ctx)
+		err = context.Cause(dialing)
 	}
 
 	if err != nil {
 		end()
 
-		return nil, fmt.Errorf("the computer's screen does not answer: %w: %w", port.ErrUnavailable, err)
+		return nil, r.dialFailure(ctx, err)
 	}
 
 	r.screen, r.endScreen = screen, end
 
 	return screen, nil
+}
+
+// onLeave runs fn once the computer leaves Ready, unless the stop it
+// returns runs first.
+func (r *running) onLeave(fn func()) (stop func() bool) {
+	return context.AfterFunc(r.life, fn)
+}
+
+// dialFailure maps a failed screen dial to what its caller acts on: leaving
+// Ready ends every use as a conflict, then the end of the caller's session
+// ends its use as unauthenticated, and anything else is a screen that does
+// not answer.
+func (r *running) dialFailure(ctx context.Context, err error) error {
+	if r.life.Err() != nil {
+		return errNotReady
+	}
+
+	if cause := context.Cause(ctx); errors.Is(cause, errSessionEnded) {
+		return cause
+	}
+
+	return fmt.Errorf("the computer's screen does not answer: %w: %w", port.ErrUnavailable, err)
 }
 
 func screenEnded(s port.Screen) bool {
@@ -129,6 +173,15 @@ func (c *computers) WatchScreen(ctx context.Context, p port.Principal, send func
 	if err := c.backend(); err != nil {
 		return fmt.Errorf("watch the screen: %w", err)
 	}
+
+	if err := c.lives.check(p); err != nil {
+		return fmt.Errorf("watch the screen: %w", err)
+	}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	defer c.lives.onEnd(p, func() { cancel(errSessionEnded) })()
 
 	m := c.machine(p.Account.ID)
 

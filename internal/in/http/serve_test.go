@@ -436,6 +436,87 @@ func TestServe_proxyUnixSocket(t *testing.T) {
 	})
 }
 
+// TestListen_proxySocketFile: a socket file left by a server that died
+// without closing its listener is replaced. A socket a server still listens on, and a file that
+// is no socket, stay untouched and fail the bind.
+func TestListen_proxySocketFile(t *testing.T) {
+	t.Parallel()
+
+	listen := func(socket string) (*http.Listeners, error) {
+		return http.Listen(t.Context(), http.Config{Mode: http.ModeProxy, Addr: socket})
+	}
+
+	t.Run("left by a crash", func(t *testing.T) {
+		t.Parallel()
+
+		socket := filepath.Join(t.TempDir(), "api.sock")
+		crashed := listenUnix(t, socket)
+		crashed.SetUnlinkOnClose(false)
+		_ = crashed.Close()
+
+		ls, err := listen(socket)
+		if err != nil {
+			t.Fatalf("Listen over a stale socket: %v", err)
+		}
+
+		_ = ls.Close()
+	})
+
+	t.Run("in use", func(t *testing.T) {
+		t.Parallel()
+
+		socket := filepath.Join(t.TempDir(), "api.sock")
+		live := listenUnix(t, socket)
+		defer func() { _ = live.Close() }()
+
+		_, err := listen(socket)
+		wantFieldError(t, err, "addr")
+
+		var d net.Dialer
+
+		conn, err := d.DialContext(t.Context(), "unix", socket)
+		if err != nil {
+			t.Fatalf("the live socket no longer answers: %v", err)
+		}
+
+		_ = conn.Close()
+	})
+
+	t.Run("not a socket", func(t *testing.T) {
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "api.sock")
+		if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := listen(path)
+		wantFieldError(t, err, "addr")
+
+		if data, err := os.ReadFile(path); err != nil || string(data) != "keep" {
+			t.Errorf("the file holds %q (%v), want it untouched", data, err)
+		}
+	})
+}
+
+func listenUnix(t *testing.T, path string) *net.UnixListener {
+	t.Helper()
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unix, ok := ln.(*net.UnixListener)
+	if !ok {
+		t.Fatalf("listener %T is not a *net.UnixListener", ln)
+	}
+
+	return unix
+}
+
 func TestListen_acmeNeedsHostsAndCache(t *testing.T) {
 	t.Parallel()
 

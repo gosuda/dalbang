@@ -26,6 +26,8 @@ type fakeComputer struct {
 	lease    port.ScreenLease
 	// leaseErr fails every live view use case but WatchScreen.
 	leaseErr error
+	// releaseErr, when set, fails ReleaseScreen in place of leaseErr.
+	releaseErr error
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -147,6 +149,10 @@ func (f *fakeComputer) RenewScreen(_ context.Context, p port.Principal, lease po
 
 func (f *fakeComputer) ReleaseScreen(_ context.Context, p port.Principal, lease port.LeaseID) error {
 	f.record(releaseCall{p: p, lease: lease})
+
+	if f.releaseErr != nil {
+		return f.releaseErr
+	}
 
 	return f.leaseErr
 }

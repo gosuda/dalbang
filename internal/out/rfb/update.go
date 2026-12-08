@@ -120,7 +120,7 @@ func (c *Client) readRectHeader() (rectHeader, error) {
 // pixels decodes a rectangle that carries picture data.
 func (c *Client) pixels(up *update, h rectHeader) error {
 	r := h.rect()
-	if bounds := c.fb.bounds(); !r.In(bounds) {
+	if bounds := c.fb.bounds(); !fits(r, bounds) {
 		return fmt.Errorf("%w: rectangle %v outside the %v desktop", ErrProtocol, r, bounds)
 	}
 
@@ -145,6 +145,14 @@ func (c *Client) pixels(up *update, h rectHeader) error {
 	return err
 }
 
+// fits reports whether every corner of r lies inside bounds. It is not
+// image.Rectangle.In, which holds for an empty rectangle wherever it sits, so a
+// zero-width rectangle far below the desktop would pass and then paint rows
+// past the end of the frame.
+func fits(r, bounds image.Rectangle) bool {
+	return r.Min.X >= bounds.Min.X && r.Min.Y >= bounds.Min.Y && r.Max.X <= bounds.Max.X && r.Max.Y <= bounds.Max.Y
+}
+
 func (c *Client) rawRect(r image.Rectangle) error {
 	data, err := c.readScratch(r.Dx() * r.Dy() * 4)
 	if err != nil {
@@ -167,7 +175,7 @@ func (c *Client) copyRect(r image.Rectangle) error {
 	from := image.Pt(int(binary.BigEndian.Uint16(b[0:])), int(binary.BigEndian.Uint16(b[2:])))
 
 	return c.fb.paint(func(img *image.RGBA) error {
-		if source := r.Sub(r.Min).Add(from); !source.In(img.Rect) {
+		if source := r.Sub(r.Min).Add(from); !fits(source, img.Rect) {
 			return fmt.Errorf("%w: CopyRect source %v outside the %v desktop", ErrProtocol, source, img.Rect)
 		}
 

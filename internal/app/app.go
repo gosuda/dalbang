@@ -22,7 +22,8 @@ const (
 )
 
 // App keeps its data in a port.Repo, and its brute-force counters, argon2id
-// slots and running computers in memory, so one App serves the whole process.
+// slots, live sessions and running computers in memory, so one App serves the
+// whole process.
 type App struct {
 	repo      port.Repo
 	signIns   *limiter
