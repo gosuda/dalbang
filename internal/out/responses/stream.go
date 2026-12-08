@@ -5,12 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 
 	sdk "github.com/openai/openai-go/v4/responses"
 
+	"gosuda.org/dalbang/internal/out/reach"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -305,7 +304,7 @@ func (m *Model) failure(ctx context.Context, err error) error {
 		return fmt.Errorf("responses: %s answered %d: %s", m.provider, apiErr.StatusCode, apiErr.Message)
 	}
 
-	if _, ok := errors.AsType[net.Error](err); ok || errors.Is(err, io.ErrUnexpectedEOF) {
+	if reach.Failed(err) {
 		return fmt.Errorf("%w: %s: %w", port.ErrUnavailable, m.provider, err)
 	}
 

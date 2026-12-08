@@ -27,6 +27,7 @@ import (
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
+	"gosuda.org/dalbang/internal/out/reach"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -96,6 +97,7 @@ func New(cfg Config, blobs port.BlobStore) (*Model, error) {
 		option.WithoutEnvironmentDefaults(),
 		option.WithAPIKey(cfg.APIKey),
 		option.WithMaxRetries(0),
+		option.WithMiddleware(reach.Mark),
 	}
 	if cfg.BaseURL != "" {
 		opts = append(opts, option.WithBaseURL(cfg.BaseURL))

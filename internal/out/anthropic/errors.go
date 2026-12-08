@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 
+	"gosuda.org/dalbang/internal/out/reach"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -49,7 +48,5 @@ func unavailable(err error) bool {
 		}
 	}
 
-	_, isNet := errors.AsType[net.Error](err)
-
-	return isNet || errors.Is(err, io.ErrUnexpectedEOF)
+	return reach.Failed(err)
 }

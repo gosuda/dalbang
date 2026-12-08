@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
@@ -134,6 +135,38 @@ func TestGenerate_failures(t *testing.T) {
 				t.Errorf("code = %s, want %s: %v", code, tc.want, last)
 			}
 		})
+	}
+}
+
+// TestGenerate_streamReset: a stream the API resets over HTTP/2 after it
+// began, as an edge does when it drops a connection, is ErrUnavailable.
+func TestGenerate_streamReset(t *testing.T) {
+	t.Parallel()
+
+	api := &fakeAPI{reply: func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("the request came over %s, want HTTP/2", r.Proto)
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n"))
+		_ = http.NewResponseController(w).Flush()
+
+		panic(http.ErrAbortHandler)
+	}}
+	srv := httptest.NewUnstartedServer(api)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	m, err := anthropic.New(anthropic.Config{APIKey: rand.Text(), BaseURL: srv.URL, HTTPClient: srv.Client(), Models: table()}, blobStore{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	_, err = collect(t.Context(), m, request(opus, userText("hi")))
+	if code, _ := port.Classify(err); code != port.CodeUnavailable {
+		t.Errorf("failed with %v (code %s), want code unavailable", err, code)
 	}
 }
 

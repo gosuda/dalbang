@@ -20,6 +20,7 @@ import (
 	"github.com/openai/openai-go/v4/packages/param"
 	sdk "github.com/openai/openai-go/v4/responses"
 
+	"gosuda.org/dalbang/internal/out/reach"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -79,6 +80,7 @@ func New(cfg Config, blobs port.BlobStore) (*Model, error) {
 		option.WithBaseURL(base),
 		option.WithAPIKey(cfg.APIKey),
 		option.WithMaxRetries(0),
+		option.WithMiddleware(reach.Mark),
 	}
 	if cfg.HTTPClient != nil {
 		opts = append(opts, option.WithHTTPClient(cfg.HTTPClient))

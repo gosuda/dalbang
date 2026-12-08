@@ -3,11 +3,13 @@ package responses_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -454,6 +456,40 @@ func TestGenerate_failures(t *testing.T) {
 		if code, _ := port.Classify(err); err == nil || code != tc.code {
 			t.Errorf("%s: failed with %v (code %s), want code %s", tc.name, err, code, tc.code)
 		}
+	}
+}
+
+// TestGenerate_streamReset: a stream the provider resets over HTTP/2 after
+// it began, as an edge does when it drops a connection, may be tried again.
+func TestGenerate_streamReset(t *testing.T) {
+	reset := func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("the request came over %s, want HTTP/2", r.Proto)
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"m\",\"output_index\":0,\"content_index\":0,\"delta\":\"Hel\"}\n\n"))
+		_ = http.NewResponseController(w).Flush()
+
+		panic(http.ErrAbortHandler)
+	}
+
+	fake := &provider{t: t, key: rand.Text(), reply: reset}
+	srv := httptest.NewUnstartedServer(fake)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	m, err := responses.New(responses.Config{
+		Provider: port.ProviderOpenAI, APIKey: fake.key, BaseURL: srv.URL + "/v1", HTTPClient: srv.Client(), Models: configOf(port.ProviderOpenAI),
+	}, memrepo.New())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	_, err = collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: []port.Message{userText("Go.")}}))
+	if code, _ := port.Classify(err); code != port.CodeUnavailable {
+		t.Errorf("failed with %v (code %s), want code unavailable", err, code)
 	}
 }
 
