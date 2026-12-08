@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 
 	gvxsdk "z.gfire.dev/gvx/pkg/gvx"
+
+	"gosuda.org/dalbang/internal/port"
 )
 
 // ErrInvalidConfig marks a Config that Validate rejects.
@@ -61,6 +63,10 @@ type Config struct {
 	// the CheckpointRef it returns. Only Start uses it: the worker streams
 	// the bundle and never writes it.
 	CheckpointDir string `json:"-"`
+	// Checkpoints seals each bundle Checkpoint saves, with the key of the
+	// computer's owner. Start refuses a Config without it, so no bundle is
+	// written in plaintext.
+	Checkpoints port.CheckpointSealer `json:"-"`
 	// onExit, when set, runs once: after the worker Start launched has
 	// exited, or before Start returns when it launched none.
 	onExit func()

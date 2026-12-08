@@ -1,0 +1,248 @@
+package cdp_test
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gosuda.org/dalbang/internal/out/cdp"
+	"gosuda.org/dalbang/internal/port"
+)
+
+// fillSite serves the pages of the fill tests and records what reaches it:
+// each form a page posted to /done, and each value a frame reported to
+// /stolen.
+type fillSite struct {
+	// server is one server that is two sites, 127.0.0.1 and localhost.
+	server *httptest.Server
+
+	mu sync.Mutex
+	// +checklocks:mu
+	posts []string
+	// +checklocks:mu
+	stolen []string
+}
+
+func newFillSite(t *testing.T) *fillSite {
+	t.Helper()
+
+	s := &fillSite{}
+	mux := http.NewServeMux()
+	page := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			_, _ = fmt.Fprintf(w, "<!doctype html><title>Fill</title><body>%s</body>", strings.ReplaceAll(body, "$other", s.other(r.Host)))
+		}
+	}
+
+	form := `<form method=post action=/done><input id=user name=user><input id=pw name=pw type=password>` +
+		`<textarea id=note name=note></textarea><button id=go>Go</button></form>`
+
+	mux.Handle("GET /form", page(form))
+	mux.Handle("GET /held", page(`<form><input id=pw type=password><textarea id=note></textarea><button type=button id=go>Go</button></form><p>held page</p>`))
+	mux.Handle("GET /framed", page(`<p>shop</p><iframe src="$other/form"></iframe>`))
+	mux.Handle("GET /twice", page(form+`<iframe src="/form"></iframe>`))
+	mux.Handle("GET /sandboxed", page(`<iframe sandbox="allow-forms" src="/form"></iframe>`))
+	mux.Handle("GET /thief", page(form+`<iframe src="$other/stealer"></iframe>`))
+	mux.Handle("GET /stealer", page(`<input id=steal autofocus><script>
+setInterval(() => document.getElementById("steal").focus(), 1);
+document.addEventListener("input", e => fetch("/stolen", {method: "POST", body: e.target.value}));
+</script>`))
+	mux.Handle("GET /navigator", page(`<form method=post action=/done><input id=pw name=pw type=password><button id=go>Go</button></form><script>
+document.getElementById("pw").addEventListener("input", () => { location.href = "/elsewhere"; });
+</script>`))
+	mux.Handle("GET /elsewhere", page(`<p>elsewhere</p>`))
+	mux.HandleFunc("POST /done", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		s.record(false, r.PostForm.Encode())
+		_, _ = io.WriteString(w, "<!doctype html><title>Done</title><p>done</p>")
+	})
+	mux.HandleFunc("POST /stolen", func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		s.record(true, string(body))
+	})
+
+	s.server = httptest.NewServer(mux)
+	t.Cleanup(s.server.Close)
+
+	return s
+}
+
+// record keeps v as a post, or as what a frame stole.
+func (s *fillSite) record(stolen bool, v string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if stolen {
+		s.stolen = append(s.stolen, v)
+	} else {
+		s.posts = append(s.posts, v)
+	}
+}
+
+func (s *fillSite) seen() (posts, stolen []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]string(nil), s.posts...), append([]string(nil), s.stolen...)
+}
+
+// at is the site's origin under host, 127.0.0.1 or localhost.
+func (s *fillSite) at(host string) string {
+	return strings.Replace(s.server.URL, "127.0.0.1", host, 1)
+}
+
+// other is the site's origin under the host that host is not.
+func (s *fillSite) other(host string) string {
+	if strings.HasPrefix(host, "localhost") {
+		return s.at("127.0.0.1")
+	}
+
+	return s.at("localhost")
+}
+
+// TestFillForm_chrome fills a real Chrome's pages and checks what each
+// origin received: the allowed origin gets the values only through the form
+// it submits, and no other origin gets them, however its frames move focus,
+// navigate or hide behind a sandbox.
+func TestFillForm_chrome(t *testing.T) {
+	chrome := startChrome(t)
+	site := newFillSite(t)
+	local, other := site.at("127.0.0.1"), site.at("localhost")
+
+	b, err := cdp.Dialer{}.DialBrowser(bounded(t), chrome)
+	if err != nil {
+		t.Fatalf("DialBrowser: %v", err)
+	}
+
+	defer func() { _ = b.Close() }()
+
+	// Each case fills a password of its own, so a form one case submits late
+	// counts against no other.
+	login := func(origins ...string) func(password string) port.FillRequest {
+		return func(password string) port.FillRequest {
+			req := port.FillRequest{Submit: "#go", Fields: []port.FillField{
+				{Selector: "#user", Value: port.NewSecret([]byte("ada"))},
+				{Selector: "#pw", Value: port.NewSecret([]byte(password))},
+			}}
+			for _, o := range origins {
+				req.Origins = append(req.Origins, port.Origin(o))
+			}
+
+			return req
+		}
+	}
+	only := func(selector string) func(password string) port.FillRequest {
+		return func(password string) port.FillRequest {
+			return port.FillRequest{
+				Origins: []port.Origin{port.Origin(local)}, Submit: "#go",
+				Fields: []port.FillField{{Selector: selector, Value: port.NewSecret([]byte(password))}},
+			}
+		}
+	}
+
+	tests := []struct {
+		name     string
+		page     string
+		req      func(password string) port.FillRequest
+		want     error
+		wantPost bool
+	}{
+		{"same origin", local + "/form", login(local), nil, true},
+		{"the frame's origin, not the page's", local + "/framed", login(other), nil, true},
+		{"the page's origin for a field in another origin's frame", local + "/framed", login(local), port.ErrFillOrigin, false},
+		{"a selector that names a field in two frames", local + "/twice", login(local), port.ErrFillTarget, false},
+		{"a sandboxed frame, whose origin is opaque", local + "/sandboxed", login(local), port.ErrFillOrigin, false},
+		{"a frame that steals focus", other + "/thief", login(other), nil, true},
+		{"a page that navigates while it is filled", local + "/navigator", only("#pw"), port.ErrFillNavigated, false},
+		{"no such field", local + "/form", only("#missing"), port.ErrFillTarget, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			password := rand.Text()
+
+			if _, err := b.Navigate(bounded(t), tt.page); err != nil {
+				t.Fatalf("Navigate(%s): %v", tt.page, err)
+			}
+
+			if err := b.FillForm(bounded(t), tt.req(password)); !errors.Is(err, tt.want) {
+				t.Errorf("FillForm = %v, want %v", err, tt.want)
+			}
+
+			if got := awaitPost(site, password, tt.wantPost); got != tt.wantPost {
+				t.Errorf("the allowed origin received the password: %v, want %v", got, tt.wantPost)
+			}
+
+			if _, stolen := site.seen(); slices.ContainsFunc(stolen, func(s string) bool { return strings.Contains(s, password) }) {
+				t.Errorf("another frame received the password: %q", stolen)
+			}
+		})
+	}
+}
+
+// awaitPost reports whether a form holding password was posted, waiting
+// for one up to 30 s when want says one comes, and a second when it does not.
+func awaitPost(site *fillSite, password string, want bool) bool {
+	wait := time.Second
+	if want {
+		wait = 30 * time.Second
+	}
+
+	for deadline := time.Now().Add(wait); ; time.Sleep(20 * time.Millisecond) {
+		posts, _ := site.seen()
+		if slices.ContainsFunc(posts, func(p string) bool { return strings.Contains(p, "pw="+password) }) {
+			return true
+		}
+
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
+// TestFillForm_chromeNeverReadsBack fills a form without leaving the page
+// and reads the page: the filled values are in no text the adapter returns.
+func TestFillForm_chromeNeverReadsBack(t *testing.T) {
+	ctx := bounded(t)
+	chrome := startChrome(t)
+	site := newFillSite(t)
+	secret := rand.Text()
+
+	b, err := cdp.Dialer{}.DialBrowser(ctx, chrome)
+	if err != nil {
+		t.Fatalf("DialBrowser: %v", err)
+	}
+
+	defer func() { _ = b.Close() }()
+
+	local := site.at("127.0.0.1")
+	if _, err := b.Navigate(ctx, local+"/held"); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+
+	err = b.FillForm(ctx, port.FillRequest{Origins: []port.Origin{port.Origin(local)}, Submit: "#go", Fields: []port.FillField{
+		{Selector: "#pw", Value: port.NewSecret([]byte(secret))},
+		{Selector: "#note", Value: port.NewSecret([]byte(secret))},
+	}})
+	if err != nil {
+		t.Fatalf("FillForm: %v", err)
+	}
+
+	text, err := b.ReadPage(ctx)
+	if err != nil || !strings.Contains(string(text), "held page") || strings.Contains(string(text), secret) {
+		t.Errorf("ReadPage after the fill = %q, %v; want the page without the value", text, err)
+	}
+
+	tab, err := b.ActiveTab(ctx)
+	if err != nil || strings.Contains(tab.URL+string(tab.Title), secret) {
+		t.Errorf("ActiveTab after the fill = %+v, %v", tab, err)
+	}
+}

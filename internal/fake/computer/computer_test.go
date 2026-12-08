@@ -3,6 +3,7 @@ package computer_test
 import (
 	"errors"
 	"image"
+	"io"
 	"testing"
 
 	"gosuda.org/dalbang/internal/fake/computer"
@@ -10,7 +11,32 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-var spec = port.ComputerSpec{Owner: "acc-ada", ScreenPassword: "pa$$w0rd"}
+var spec = port.ComputerSpec{Owner: "acc-ada", ScreenPassword: "pa$w0rd", Checkpoints: plainSealer{}}
+
+// plainSealer seals by prefixing an age header, which is enough for the
+// host to store and restore with.
+type plainSealer struct{}
+
+func (plainSealer) Seal(dst io.Writer) (io.WriteCloser, error) {
+	_, err := io.WriteString(dst, sealedPrefix)
+
+	return nopCloser{dst}, err
+}
+
+func (plainSealer) Open(src io.Reader) (io.Reader, error) {
+	head := make([]byte, len(sealedPrefix))
+	if _, err := io.ReadFull(src, head); err != nil || string(head) != sealedPrefix {
+		return nil, errors.New("not sealed")
+	}
+
+	return src, nil
+}
+
+const sealedPrefix = "sealed\n"
+
+type nopCloser struct{ io.Writer }
+
+func (nopCloser) Close() error { return nil }
 
 func boot(t *testing.T, h *computer.Host, s port.ComputerSpec) port.Computer {
 	t.Helper()

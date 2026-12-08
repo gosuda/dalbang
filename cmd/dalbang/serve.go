@@ -55,6 +55,8 @@ func openServer(cfg config, computers app.Computers, agent agentFor, logger *slo
 		return nil, errors.Join(err, repo.Close())
 	}
 
+	ag.VaultIdentity = cfg.Vault.identity
+
 	a, err := app.New(repo, computers, ag)
 	if err != nil {
 		return nil, errors.Join(err, repo.Close())

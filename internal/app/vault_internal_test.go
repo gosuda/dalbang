@@ -1,0 +1,221 @@
+package app
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"math/big"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"filippo.io/age"
+
+	"gosuda.org/dalbang/internal/port"
+)
+
+func identity(t *testing.T) *age.HybridIdentity {
+	t.Helper()
+
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return id
+}
+
+func randomBytes(t *testing.T, n int) []byte {
+	t.Helper()
+
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+
+	return b
+}
+
+func randomInt(t *testing.T, n int) int {
+	t.Helper()
+
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return int(v.Int64())
+}
+
+// TestSealValues_opensOnlyWithItsKey: for random values of every shape,
+// what sealValues stores is an age file that holds no value, opens with the
+// owner's key to exactly the values, and does not open with another key.
+func TestSealValues_opensOnlyWithItsKey(t *testing.T) {
+	owner, other := identity(t), identity(t)
+
+	for range 50 {
+		want := map[port.VaultField][]byte{}
+		values := port.VaultValues{}
+
+		for _, f := range port.VaultCard.Fields()[:1+randomInt(t, 5)] {
+			// Long enough that ciphertext cannot hold one by chance.
+			want[f] = randomBytes(t, 16+randomInt(t, 300))
+			values[f] = port.NewSecret(want[f])
+		}
+
+		sealed, err := sealValues(values, owner)
+		if err != nil || sealed.Validate() != nil || slices.ContainsFunc(slices.Collect(maps.Values(want)), func(v []byte) bool { return bytes.Contains(sealed, v) }) {
+			t.Fatalf("sealValues = %v; want an age file without the values in plaintext", err)
+		}
+
+		wantOpens(t, sealed, owner, want)
+
+		if _, err := openValues(sealed, other); err == nil {
+			t.Fatal("another key opened the values")
+		}
+	}
+}
+
+// wantOpens fails the test unless sealed opens with id to want.
+func wantOpens(t *testing.T, sealed port.Sealed, id *age.HybridIdentity, want map[port.VaultField][]byte) {
+	t.Helper()
+
+	opened, err := openValues(sealed, id)
+	if err != nil || len(opened) != len(want) {
+		t.Fatalf("openValues = %d values, %v; want %d", len(opened), err, len(want))
+	}
+
+	for f, v := range want {
+		if !opened[f].Equal(port.NewSecret(v)) {
+			t.Errorf("field %s opened to another value", f)
+		}
+	}
+}
+
+// leaks reports whether text gives away secret: in plaintext, reversed, URL
+// escaped, or in hex or base64 that decodes to bytes holding it. It decodes
+// every run of hex or base64 characters at every alignment, so it finds the
+// secret inside a longer encoded text, and it does not reuse the scrubber.
+func leaks(text string, secret []byte) bool {
+	reversed := slices.Clone(secret)
+	slices.Reverse(reversed)
+
+	for _, form := range [][]byte{secret, reversed, []byte(url.QueryEscape(string(secret))), []byte(url.PathEscape(string(secret)))} {
+		if strings.Contains(text, string(form)) {
+			return true
+		}
+	}
+
+	b64 := strings.NewReplacer("-", "+", "_", "/").Replace(text)
+
+	return hexText.decodesTo(text, secret) || base64Text.decodesTo(b64, secret)
+}
+
+// textEncoding is an encoding of bytes as text: its alphabet, how many
+// characters a whole group takes, and its decoder.
+type textEncoding struct {
+	alphabet string
+	width    int
+	decode   func(string) ([]byte, error)
+}
+
+var (
+	hexText    = textEncoding{"0123456789abcdefABCDEF", 2, hex.DecodeString}
+	base64Text = textEncoding{"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 4, base64.RawStdEncoding.DecodeString}
+)
+
+// decodesTo reports whether some run of text's characters in e's alphabet,
+// decoded from any offset within its first group, holds secret.
+func (e textEncoding) decodesTo(text string, secret []byte) bool {
+	for _, run := range strings.FieldsFunc(text, func(r rune) bool { return !strings.ContainsRune(e.alphabet, r) }) {
+		for off := range min(e.width, len(run)) {
+			s := run[off:]
+			if decoded, err := e.decode(s[:len(s)/e.width*e.width]); err == nil && bytes.Contains(decoded, secret) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// encodeAt is one way a command prints a value: an independent list of the
+// encodings the scrubber must catch, with lead and trail bytes the encoding
+// sees around the value.
+var encodeAt = []func(lead, v, trail []byte) string{
+	func(lead, v, trail []byte) string { return string(v) },
+	func(lead, v, trail []byte) string { r := slices.Clone(v); slices.Reverse(r); return string(r) },
+	func(lead, v, trail []byte) string { return hex.EncodeToString(slices.Concat(lead, v, trail)) },
+	func(lead, v, trail []byte) string {
+		return strings.ToUpper(hex.EncodeToString(slices.Concat(lead, v, trail)))
+	},
+	func(lead, v, trail []byte) string { return url.QueryEscape(string(v)) },
+	func(lead, v, trail []byte) string { return url.PathEscape(string(v)) },
+	func(lead, v, trail []byte) string {
+		return base64.StdEncoding.EncodeToString(slices.Concat(lead, v, trail))
+	},
+	func(lead, v, trail []byte) string {
+		return base64.RawURLEncoding.EncodeToString(slices.Concat(lead, v, trail))
+	},
+	func(lead, v, trail []byte) string {
+		return base64.URLEncoding.EncodeToString(slices.Concat(lead, v, trail))
+	},
+	func(lead, v, trail []byte) string {
+		return base64.RawStdEncoding.EncodeToString(slices.Concat(lead, v, trail))
+	},
+}
+
+// TestScrubber_masksEveryEncoding: whatever encoding a command prints a
+// value in, with other bytes before and after it inside the encoding and
+// other text around it, the scrubbed text gives the value away in none of
+// them, and text that holds no value passes unchanged.
+func TestScrubber_masksEveryEncoding(t *testing.T) {
+	for i := range 2000 {
+		secret := []byte(rand.Text()[:8+randomInt(t, 18)])
+		s := newScrubber([]port.Secret{port.NewSecret(secret)})
+
+		lead, trail := randomBytes(t, randomInt(t, 5)), []byte("\n")[:randomInt(t, 2)]
+		printed := encodeAt[i%len(encodeAt)](lead, secret, trail)
+		text := fmt.Sprintf("exit status 0\n%s\n%s done", rand.Text()[:randomInt(t, 20)], printed)
+
+		out, shown := s.scrub([]byte(text), len(text))
+		if shown != len(text) || leaks(string(out), secret) {
+			t.Fatalf("encoding %d: %q scrubbed to %q, which still holds %q", i%len(encodeAt), text, out, secret)
+		}
+
+		plain := "exit status 0\nnothing secret here\n"
+		if got, _ := s.scrub([]byte(plain), len(plain)); string(got) != plain {
+			t.Fatalf("text without the value changed to %q", got)
+		}
+	}
+}
+
+// TestCappedBuffer_cutNeverSplitsAValue: when a command prints past the cap
+// with a value across it, the output shows no part of the value, wherever
+// the value falls.
+func TestCappedBuffer_cutNeverSplitsAValue(t *testing.T) {
+	secret := []byte(rand.Text())
+	s := newScrubber([]port.Secret{port.NewSecret(secret)})
+
+	for at := maxGuestOutput - len(secret) - 2; at <= maxGuestOutput+2; at++ {
+		b := &cappedBuffer{}
+		_, _ = b.Write(bytes.Repeat([]byte("."), at))
+		_, _ = b.Write(secret)
+		_, _ = b.Write(bytes.Repeat([]byte("."), 4096))
+
+		out := b.text(s)
+		shown, _, _ := strings.Cut(out, "\n[")
+
+		if len(shown) > maxGuestOutput+len(scrubMask) || !strings.HasSuffix(out, "bytes of output were cut]") {
+			t.Fatalf("value at %d: the output is %d bytes, cut as %q", at, len(shown), out[len(out)-40:])
+		}
+
+		for n := 4; n <= len(secret); n++ {
+			if strings.Contains(shown, string(secret[:n])) {
+				t.Fatalf("value at %d: the output shows %d bytes of it", at, n)
+			}
+		}
+	}
+}

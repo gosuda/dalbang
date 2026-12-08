@@ -50,15 +50,26 @@ type toolInfo struct {
 	targets port.TargetKind
 }
 
-// prepared is a decoded call: what runs it, what its card says, its tool's
+// prepared is a decoded call: what runs it, what its card says, its
 // effect, and what rules know of it. call sets its digest, which freezes it.
 type prepared struct {
-	run            func(ctx context.Context, env *taskEnv) (toolResult, error)
+	run            func(ctx context.Context, env *taskEnv, g granted) (toolResult, error)
 	action, target string
+	vaultItem      port.VaultItemName
 	effect         port.EffectClass
 	scope          port.CallScope
 	digest         port.CallDigest
 }
+
+// granted is what a frozen call runs with: the grant its card made, the zero
+// Grant for a call that needed none, and the digest that froze it. A tool that
+// uses vault values checks it covers the call before it opens any.
+type granted struct {
+	grant  approval.Grant
+	digest port.CallDigest
+}
+
+func (g granted) covers() bool { return g.grant.Covers(g.digest) }
 
 // toolResult is what a call returns to the model: text and images, and
 // their size in bytes.
@@ -81,16 +92,21 @@ func textResult(text string) toolResult {
 	return toolResult{parts: []port.Part{port.TextPart{Text: text}}, bytes: int64(len(text))}
 }
 
-// typedTool runs a port.Tool[A] with run. describe says what a call does and
-// where, for its card; a tool without one is described by its name. target
-// returns the raw text of what a call acts on, a path or a URL as targets
-// says, for rules; a tool without one acts on nothing a rule names.
+// typedTool runs a port.Tool[A] with run, or with useVault when its calls
+// use vault values, which runs with the call's grant. describe says what a
+// call does and where, for its card; a tool without one is described by its
+// name. target returns the raw text of what a call acts on, a path or a URL
+// as targets says, for rules; a tool without one acts on nothing a rule
+// names. vaultItem names the vault item a call uses, and a call that names
+// one is gated, whatever the tool's Effect, so it asks first.
 type typedTool[A port.ToolArgs] struct {
 	port.Tool[A]
-	run      func(ctx context.Context, env *taskEnv, args A) (toolResult, error)
-	describe func(args A) (action, target string)
-	targets  port.TargetKind
-	target   func(args A) string
+	run       func(ctx context.Context, env *taskEnv, args A) (toolResult, error)
+	useVault  func(ctx context.Context, env *taskEnv, args A, g granted) (toolResult, error)
+	describe  func(args A) (action, target string)
+	targets   port.TargetKind
+	target    func(args A) string
+	vaultItem func(args A) port.VaultItemName
 }
 
 func (t typedTool[A]) info() toolInfo {
@@ -104,11 +120,21 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 	}
 
 	p := prepared{
-		run:    func(ctx context.Context, env *taskEnv) (toolResult, error) { return t.run(ctx, env, args) },
+		run:    func(ctx context.Context, env *taskEnv, _ granted) (toolResult, error) { return t.run(ctx, env, args) },
 		action: fmt.Sprintf("Use the %s tool", t.Name),
 		effect: t.Effect,
-		scope:  port.CallScope{Tool: t.Name, Effect: t.Effect},
 	}
+	if t.useVault != nil {
+		p.run = func(ctx context.Context, env *taskEnv, g granted) (toolResult, error) {
+			return t.useVault(ctx, env, args, g)
+		}
+	}
+	if t.vaultItem != nil {
+		if p.vaultItem = t.vaultItem(args); p.vaultItem != "" {
+			p.effect = port.EffectGated
+		}
+	}
+	p.scope = port.CallScope{Tool: t.Name, Effect: p.effect}
 	if t.describe != nil {
 		p.action, p.target = t.describe(args)
 	}
@@ -161,6 +187,11 @@ func (a *agent) toolsFor(caps port.ModelCapabilities) toolbox {
 		tb.add(fetchTool)
 	}
 
+	if a.keys.server != nil {
+		tb.add(vaultItemsTool)
+		tb.add(secureFormTool)
+	}
+
 	if a.media != nil {
 		for _, t := range mediaTools {
 			if a.media.Offers(t.kind) {
@@ -192,6 +223,10 @@ func (a *agent) addComputerTools(tb *toolbox, caps port.ModelCapabilities) {
 	if a.browsers != nil {
 		tb.add(browserTool)
 	}
+
+	if a.browsers != nil && a.keys.server != nil {
+		tb.add(fillFormTool)
+	}
 }
 
 // digest freezes call: the HMAC, under the server's key, of the tool's name
@@ -215,7 +250,7 @@ func (p prepared) execute(ctx context.Context, env *taskEnv, g approval.Grant) (
 		return toolResult{}, errNoGrant
 	}
 
-	return p.run(ctx, env)
+	return p.run(ctx, env, granted{g, p.digest})
 }
 
 // call runs one tool call and returns its result for the model. An error
@@ -246,7 +281,7 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 		return failedResult(call.ID, err.Error(), false), r.storeCall(ctx, rec, true)
 	}
 
-	p.digest = rec.Digest
+	p.digest, rec.Effect = rec.Digest, p.effect
 
 	g, err := r.admit(ctx, rec, p)
 
@@ -262,8 +297,8 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 		return port.ToolResultPart{}, err
 	}
 
-	if err != nil {
-		out = toolResult{parts: []port.Part{port.TextPart{Text: err.Error()}}, bytes: int64(len(err.Error())), failed: true}
+	if out, err = r.env.scrubResult(ctx, out, err); err != nil {
+		return port.ToolResultPart{}, err
 	}
 
 	rec.Status, rec.ResultBytes = out.status(), out.bytes
@@ -336,6 +371,7 @@ func (r *runner) approve(ctx context.Context, rec port.ToolCallRecord, p prepare
 		Digest:    rec.Digest,
 		Action:    p.action,
 		Target:    p.target,
+		VaultItem: p.vaultItem,
 		ExpiresAt: time.Now().Add(approvalLifetime),
 	}
 	if r.tainted {

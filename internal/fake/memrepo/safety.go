@@ -271,6 +271,26 @@ func (t *tx) SecureForm(_ context.Context, id port.SecureFormID) (port.SecureFor
 	return rec, err
 }
 
+func (t *tx) WaitingSecureForms(_ context.Context, task port.TaskID) ([]port.SecureFormRequest, error) {
+	d, err := t.live()
+	if err != nil {
+		return nil, err
+	}
+
+	var reqs []port.SecureFormRequest
+	for _, rec := range d.forms {
+		if rec.Request.Task == task && rec.Closure == nil {
+			req := rec.Request
+			req.Origins = slices.Clone(req.Origins)
+			reqs = append(reqs, req)
+		}
+	}
+
+	slices.SortFunc(reqs, func(a, b port.SecureFormRequest) int { return cmp.Compare(a.ID, b.ID) })
+
+	return reqs, nil
+}
+
 func (t *tx) CloseSecureForm(_ context.Context, c port.SecureFormClosure) error {
 	d, err := t.live()
 	if err != nil {

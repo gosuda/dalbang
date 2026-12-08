@@ -58,7 +58,7 @@ func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
 	p := prepared{
 		effect: port.EffectGated,
 		digest: digest,
-		run: func(context.Context, *taskEnv) (toolResult, error) {
+		run: func(context.Context, *taskEnv, granted) (toolResult, error) {
 			ran = true
 
 			return toolResult{}, nil
@@ -73,7 +73,7 @@ func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
 // allTools returns every tool the app can offer a task, by name.
 func allTools() map[port.ToolName]tool {
 	tools := map[port.ToolName]tool{}
-	for _, t := range []tool{computerTool, shellTool, readFilesTool, writeFileTool, browserTool, fetchTool} {
+	for _, t := range []tool{computerTool, shellTool, readFilesTool, writeFileTool, browserTool, fetchTool, vaultItemsTool, fillFormTool, secureFormTool} {
 		tools[t.info().spec.Name] = t
 	}
 

@@ -65,6 +65,7 @@ type Computer struct {
 	stopping    atomic.Bool
 	saving      atomic.Bool
 	checkpoints string
+	sealer      port.CheckpointSealer
 }
 
 var _ port.Computer = (*Computer)(nil)
@@ -128,7 +129,7 @@ func startWorker(ctx context.Context, cfg Config) (*Computer, error) {
 		return nil, fmt.Errorf("gvx: start worker: %w", err)
 	}
 
-	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), output: output, checkpoints: cfg.CheckpointDir}
+	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), output: output, checkpoints: cfg.CheckpointDir, sealer: cfg.Checkpoints}
 	c.reaper.Go(func() {
 		c.waitErr = cmd.Wait()
 		output.flush(life)
@@ -178,6 +179,10 @@ func validateStart(cfg Config) error {
 
 	if !filepath.IsAbs(cfg.CheckpointDir) || filepath.Clean(cfg.CheckpointDir) != cfg.CheckpointDir {
 		return fmt.Errorf("%w: checkpoint dir %q is not a clean absolute path", ErrInvalidConfig, cfg.CheckpointDir)
+	}
+
+	if cfg.Checkpoints == nil {
+		return fmt.Errorf("%w: no checkpoint sealer", ErrInvalidConfig)
 	}
 
 	return nil
@@ -516,7 +521,14 @@ func (c *Computer) Import(ctx context.Context, guestDir string, r io.Reader) err
 func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	c.saving.Store(true)
 
-	ref, err := storeBundle(c.checkpoints, func(w io.Writer) error { return c.streamCheckpoint(ctx, w) })
+	ref, err := storeBundle(c.checkpoints, func(w io.Writer) error {
+		sealed, err := c.sealer.Seal(w)
+		if err != nil {
+			return err
+		}
+
+		return errors.Join(c.streamCheckpoint(ctx, sealed), sealed.Close())
+	})
 	if err != nil {
 		c.saving.Store(false)
 		return "", fmt.Errorf("gvx: checkpoint: %w", err)
@@ -525,7 +537,9 @@ func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	return ref, nil
 }
 
-// streamCheckpoint copies the checkpoint stream, a tar bundle, to w.
+// streamCheckpoint copies the checkpoint stream, a tar bundle, to w, which
+// seals it: the guest's memory is in it, and with it whatever its commands
+// held, command variables included.
 func (c *Computer) streamCheckpoint(ctx context.Context, w io.Writer) error {
 	stream, err := c.client.OpenStream(ctx, control.MethodCheckpointStream, control.CheckpointStreamRequest{})
 	if err != nil {

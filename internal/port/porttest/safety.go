@@ -28,6 +28,7 @@ var safetyChecks = []check{
 	{"SecureFormFirstClosureWins", checkSecureFormFirstClosureWins},
 	{"SecureFormRefusesBadClosure", checkSecureFormRefusesBadClosure},
 	{"RaceToCloseSecureForm", checkRaceToCloseSecureForm},
+	{"WaitingSecureFormsOfTask", checkWaitingSecureFormsOfTask},
 }
 
 // sealed returns fresh bytes shaped as an age v1 file, which storage takes
@@ -464,6 +465,63 @@ func checkSecureFormFirstClosureWins(t *testing.T, repo port.Repo) {
 	refused(t, repo, "CreateSecureForm for a missing task", func(ctx context.Context, tx port.RepoTx) error {
 		return tx.CreateSecureForm(ctx, orphan)
 	})
+}
+
+// checkWaitingSecureFormsOfTask: a task's waiting requests come back in the
+// byte order of ID, without its closed ones or another task's, and a task
+// with none, stored or not, has an empty list.
+func checkWaitingSecureFormsOfTask(t *testing.T, repo port.Repo) {
+	first := addTask(t, repo)
+	task, otherTask := first.ID, port.TaskID("task-2")
+	commit(t, repo, createTask(newTask(otherTask, first.Bot, port.TaskDone)))
+
+	forms := make([]port.SecureFormRequest, 4)
+	for i, id := range []port.SecureFormID{"form-c", "form-a", "form-b", "form-d"} {
+		forms[i] = newForm(task)
+		forms[i].ID = id
+	}
+	forms[3].Task = otherTask
+
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		var errs []error
+		for _, req := range forms {
+			errs = append(errs, tx.CreateSecureForm(ctx, req))
+		}
+
+		return errors.Join(errs...)
+	})
+	commit(t, repo, closeForm(port.SecureFormClosure{ID: "form-b", Task: task, Outcome: port.FormDeclined, At: created}))
+
+	waiting := func(task port.TaskID) []flatSecureForm {
+		reqs := read(t, repo, func(ctx context.Context, tx port.RepoTx) ([]port.SecureFormRequest, error) {
+			return tx.WaitingSecureForms(ctx, task)
+		})
+
+		flat := make([]flatSecureForm, len(reqs))
+		for i, req := range reqs {
+			flat[i] = flatForm(port.SecureFormRecord{Request: req})
+		}
+
+		return flat
+	}
+
+	for _, tt := range []struct {
+		task port.TaskID
+		want []port.SecureFormRequest
+	}{
+		{task, []port.SecureFormRequest{forms[1], forms[0]}},
+		{otherTask, []port.SecureFormRequest{forms[3]}},
+		{"task-missing", nil},
+	} {
+		want := make([]flatSecureForm, len(tt.want))
+		for i, req := range tt.want {
+			want[i] = flatForm(port.SecureFormRecord{Request: req})
+		}
+
+		if got := waiting(tt.task); !slices.Equal(got, want) {
+			t.Errorf("WaitingSecureForms(%s) = %+v, want %+v", tt.task, got, want)
+		}
+	}
 }
 
 // checkSecureFormRefusesBadClosure: storage refuses a closure that breaks

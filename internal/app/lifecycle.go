@@ -67,7 +67,17 @@ type resumption struct {
 func (m *machine) boot(ctx context.Context, rec port.ComputerRecord, actor string, resume resumption) (port.ComputerStatus, error) {
 	spec := port.ComputerSpec{Owner: m.owner, ScreenPassword: newScreenPassword()}
 
-	comp, detail, err := m.start(ctx, spec, resume)
+	sealer, err := m.c.keys.checkpoints(ctx, m.c.repo, m.owner)
+	spec.Checkpoints = sealer
+
+	var (
+		comp   port.Computer
+		detail port.StatusDetail
+	)
+	if err == nil {
+		comp, detail, err = m.start(ctx, spec, resume)
+	}
+
 	if err != nil {
 		slog.ErrorContext(ctx, "the computer did not start", "owner", m.owner, "err", err)
 

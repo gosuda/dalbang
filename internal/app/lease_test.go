@@ -21,7 +21,7 @@ import (
 // the person a second time.
 func TestLeaveReady_overdueLeaseEndsByExpiry(t *testing.T) {
 	repo := memrepo.New()
-	m := newComputers(repo, nil, nil, port.ComputerOptions{IdleTimeout: time.Hour, LeaseTimeout: time.Second}).machine("ada")
+	m := newComputers(repo, Computers{Options: port.ComputerOptions{IdleTimeout: time.Hour, LeaseTimeout: time.Second}}, keyring{}).machine("ada")
 
 	life, leave := context.WithCancel(t.Context())
 	overdue := &lease{

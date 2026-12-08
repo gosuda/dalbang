@@ -139,6 +139,7 @@ func (h *Host) config(spec port.ComputerSpec, restoreDir string) Config {
 	cfg.ControlSocket = filepath.Join(h.sockets, rand.Text()[:12]+".sock")
 	cfg.VNCPassword = spec.ScreenPassword
 	cfg.RestoreDir = restoreDir
+	cfg.Checkpoints = spec.Checkpoints
 	cfg.Log = h.log.With("owner", spec.Owner)
 
 	return cfg
@@ -165,8 +166,9 @@ func (h *Host) Boot(ctx context.Context, spec port.ComputerSpec) (port.Computer,
 // Restore resumes spec.Owner's computer from ref. The bundle file is gone
 // before anything can fail, which uses ref up as the port requires. A ref
 // that another owner's computer saved is not found, and its bundle stays.
+// The bundle opens only with the owner's key, spec.Checkpoints.
 func (h *Host) Restore(ctx context.Context, spec port.ComputerSpec, ref port.CheckpointRef) (port.Computer, error) {
-	dir, err := h.unpack(h.checkpointDir(spec.Owner), ref)
+	dir, err := h.unpack(h.checkpointDir(spec.Owner), ref, spec.Checkpoints)
 	if err != nil {
 		return nil, fmt.Errorf("gvx: restore: %w", err)
 	}
@@ -174,9 +176,12 @@ func (h *Host) Restore(ctx context.Context, spec port.ComputerSpec, ref port.Che
 	return h.start(ctx, spec, dir)
 }
 
-// unpack moves ref's bundle out of checkpoints into a fresh restore
-// directory and returns that directory.
-func (h *Host) unpack(checkpoints string, ref port.CheckpointRef) (string, error) {
+// unpack moves ref's bundle out of checkpoints, opens it with sealer, and
+// unpacks it into a fresh restore directory, which it returns.
+//
+// shortcut: the restore directory holds the unpacked bundle in plaintext
+// while the restored computer runs, since gvx restores only from files.
+func (h *Host) unpack(checkpoints string, ref port.CheckpointRef, sealer port.CheckpointSealer) (string, error) {
 	name, err := bundleName(ref)
 	if err != nil {
 		return "", err
@@ -193,12 +198,21 @@ func (h *Host) unpack(checkpoints string, ref port.CheckpointRef) (string, error
 		return "", err
 	}
 
+	if sealer == nil {
+		return "", errors.New("no checkpoint sealer to open the bundle")
+	}
+
+	bundle, err := sealer.Open(f)
+	if err != nil {
+		return "", err
+	}
+
 	dir, err := os.MkdirTemp(h.restores, "r")
 	if err != nil {
 		return "", err
 	}
 
-	if err := UnpackBundle(f, dir); err != nil {
+	if err := UnpackBundle(bundle, dir); err != nil {
 		return "", errors.Join(err, os.RemoveAll(dir))
 	}
 
@@ -234,6 +248,11 @@ func (h *Host) start(ctx context.Context, spec port.ComputerSpec, restoreDir str
 		}
 
 		return nil, fmt.Errorf("gvx: the computer of %s is running", spec.Owner)
+	}
+
+	if spec.Checkpoints == nil {
+		free()
+		return nil, fmt.Errorf("%w: the computer of %s has no checkpoint sealer", ErrInvalidConfig, spec.Owner)
 	}
 
 	cfg := h.config(spec, restoreDir)

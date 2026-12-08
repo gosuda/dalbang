@@ -27,7 +27,7 @@ func TestHost_hibernateAndWake(t *testing.T) {
 	defer cancel()
 
 	h := e2eHost(t)
-	first := port.ComputerSpec{Owner: "e2e", ScreenPassword: rand.Text()[:8]}
+	first := port.ComputerSpec{Owner: "e2e", ScreenPassword: rand.Text()[:8], Checkpoints: gvx.NewSealer(t)}
 
 	comp, err := h.Boot(ctx, first)
 	if err != nil {
@@ -51,7 +51,7 @@ func TestHost_hibernateAndWake(t *testing.T) {
 
 	endsCleanly(ctx, t, comp)
 
-	wake := port.ComputerSpec{Owner: first.Owner, ScreenPassword: rand.Text()[:8]}
+	wake := port.ComputerSpec{Owner: first.Owner, ScreenPassword: rand.Text()[:8], Checkpoints: first.Checkpoints}
 
 	restored, err := h.Restore(ctx, wake, ref)
 	if err != nil {

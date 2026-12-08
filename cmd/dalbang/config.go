@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"filippo.io/age"
 	"github.com/pelletier/go-toml/v2"
 
 	httpin "gosuda.org/dalbang/internal/in/http"
@@ -36,6 +37,19 @@ type config struct {
 	Providers          providers        `toml:"providers"`
 	Media              mediaModels      `toml:"media"`
 	Computers          computers        `toml:"computers"`
+	Vault              vault            `toml:"vault"`
+}
+
+// vault is the server's identity, which wraps every account's vault key: an
+// age post-quantum identity, AGE-SECRET-KEY-PQ-1..., as age-keygen writes
+// it, given inline or by the name of the environment variable that holds it,
+// as a provider's API key is. Without it the server keeps no vault and runs
+// no computers, whose checkpoints it seals.
+type vault struct {
+	Identity    string `toml:"identity"`
+	IdentityEnv string `toml:"identity_env"`
+	// identity is what resolve read from Identity.
+	identity *age.HybridIdentity
 }
 
 // computers turns on the gvx computer backend: without an image the server
@@ -154,6 +168,8 @@ func (c *config) settings() []setting {
 		text("media.video", &c.Media.Video),
 		text("computers.image", &c.Computers.Image),
 		text("computers.platform", &c.Computers.Platform),
+		{"vault.identity", func(v string) error { c.Vault.Identity, c.Vault.IdentityEnv = v, ""; return nil }},
+		{"vault.identity_env", func(v string) error { c.Vault.Identity, c.Vault.IdentityEnv = "", v; return nil }},
 	}
 
 	for _, n := range c.Providers.named() {
@@ -256,10 +272,8 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	for _, n := range c.Providers.named() {
-		if err := n.p.readKey(n.name, lookupEnv); err != nil {
-			return config{}, err
-		}
+	if err := c.Providers.readKeys(lookupEnv); err != nil {
+		return config{}, err
 	}
 
 	if err := c.Providers.checkModels(); err != nil {
@@ -271,6 +285,10 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 	}
 
 	if err := c.Computers.resolve(); err != nil {
+		return config{}, err
+	}
+
+	if err := c.Vault.resolve(lookupEnv, c.Computers.Image != ""); err != nil {
 		return config{}, err
 	}
 
@@ -291,6 +309,40 @@ func (c *computers) resolve() error {
 		return fmt.Errorf("computers.platform (%s) is set but computers.image (%s) is not; set the image to run computers",
 			envName("computers.platform"), envName("computers.image"))
 	}
+
+	return nil
+}
+
+// resolve reads the identity, from identity_env when it names a variable.
+// Its errors never quote the identity, which is a secret. Computers need one.
+func (v *vault) resolve(lookupEnv func(string) (string, bool), computers bool) error {
+	switch {
+	case v.Identity != "" && v.IdentityEnv != "":
+		return errors.New("vault sets both identity and identity_env; keep one")
+	case v.IdentityEnv != "":
+		identity, ok := lookupEnv(v.IdentityEnv)
+		if !ok || identity == "" {
+			return fmt.Errorf("vault.identity_env names %s, which is not set; set it to the vault identity", v.IdentityEnv)
+		}
+
+		v.Identity = identity
+	}
+
+	if v.Identity == "" {
+		if computers {
+			return fmt.Errorf("computers need the vault identity, which seals their checkpoints: set vault.identity (%s) "+
+				"or vault.identity_env (%s) to a key that age-keygen makes", envName("vault.identity"), envName("vault.identity_env"))
+		}
+
+		return nil
+	}
+
+	identity, err := age.ParseHybridIdentity(strings.TrimSpace(v.Identity))
+	if err != nil {
+		return fmt.Errorf("vault.identity (%s) must be an AGE-SECRET-KEY-PQ-1 key as age-keygen makes it", envName("vault.identity"))
+	}
+
+	v.identity = identity
 
 	return nil
 }
@@ -348,6 +400,17 @@ func (l listen) explain(err error) error {
 	return fmt.Errorf("%w; use %s or %s, and to serve other hosts set listen.mode (%s) to %q behind a TLS reverse proxy "+
 		"on this host, or to %q for HTTPS with certificates from Let's Encrypt", named,
 		ip, name, envName("listen.mode"), httpin.ModeProxy, httpin.ModeACME)
+}
+
+// readKeys reads each provider's api_key_env.
+func (ps *providers) readKeys(lookupEnv func(string) (string, bool)) error {
+	for _, n := range ps.named() {
+		if err := n.p.readKey(n.name, lookupEnv); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (p *provider) readKey(name string, lookupEnv func(string) (string, bool)) error {

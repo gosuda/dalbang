@@ -114,6 +114,7 @@ func newWave0(t *testing.T) *wave0 {
 			MemoryBytes:   6 << 30,
 			VNCPassword:   rand.Text()[:8],
 			CheckpointDir: checkpoints,
+			Checkpoints:   gvx.NewSealer(t),
 			Log:           testLog(t),
 		},
 		receipts: filepath.Join(repoRoot(t), ".cache", "spikes", "wave0"),

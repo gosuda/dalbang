@@ -517,6 +517,11 @@ type SecureFormStore interface {
 
 	SecureForm(ctx context.Context, id SecureFormID) (SecureFormRecord, error)
 
+	// WaitingSecureForms returns task's requests that have not closed, in the
+	// byte order of ID, so a task that ends or resumes closes the ones it no
+	// longer waits for. A task with none, stored or not, has an empty list.
+	WaitingSecureForms(ctx context.Context, task TaskID) ([]SecureFormRequest, error)
+
 	// CloseSecureForm records c as how request c.ID closed. It fails with
 	// ErrConflict when the request closed before, keeping that closure, and
 	// with a storage failure when c fails its Validate or names another

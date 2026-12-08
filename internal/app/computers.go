@@ -37,6 +37,7 @@ type computers struct {
 	host    port.ComputerHost
 	screens port.ScreenDialer
 	opts    port.ComputerOptions
+	keys    keyring
 	// lives tells which sessions may still act; every LiveView use case
 	// asks it, and each use ends with its session.
 	lives *liveness
@@ -52,8 +53,9 @@ type computers struct {
 	closing bool
 }
 
-func newComputers(repo port.Repo, host port.ComputerHost, screens port.ScreenDialer, opts port.ComputerOptions) *computers {
-	return &computers{repo: repo, host: host, screens: screens, opts: opts, lives: newLiveness(), machines: map[port.AccountID]*machine{}}
+// newComputers returns the computers of c, whose Options are resolved.
+func newComputers(repo port.Repo, c Computers, keys keyring) *computers {
+	return &computers{repo: repo, host: c.Host, screens: c.Screens, opts: c.Options, keys: keys, lives: newLiveness(), machines: map[port.AccountID]*machine{}}
 }
 
 func (c *computers) machine(owner port.AccountID) *machine {

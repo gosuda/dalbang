@@ -95,23 +95,36 @@ func (env *taskEnv) wake(ctx context.Context) error {
 // exec runs argv in the guest as the desktop user and returns its exit
 // status and its output, cut at maxGuestOutput.
 func (env *taskEnv) exec(ctx context.Context, argv ...string) (int, string, error) {
+	return env.run(ctx, port.ExecSpec{Argv: argv})
+}
+
+// run runs spec in /home/ubuntu with its output captured, and returns its
+// exit status and its output with every vault value masked, cut at
+// maxGuestOutput.
+func (env *taskEnv) run(ctx context.Context, spec port.ExecSpec) (int, string, error) {
 	_, r, err := env.computer(ctx)
 	if err != nil {
 		return 0, "", err
 	}
 
 	out := &cappedBuffer{}
+	spec.WorkDir, spec.Stdout, spec.Stderr = "/home/ubuntu", out, out
 
-	status, err := r.comp.Exec(ctx, port.ExecSpec{Argv: argv, WorkDir: "/home/ubuntu", Stdout: out, Stderr: out})
+	status, runErr := r.comp.Exec(ctx, spec)
+
+	// The command's context may have ended; the scrub still runs.
+	s, err := env.scrubber(context.WithoutCancel(ctx))
 	if err != nil {
-		return 0, out.String(), err
+		return 0, "", err
 	}
 
-	return status, out.String(), nil
+	return status, out.text(s), runErr
 }
 
-// cappedBuffer keeps the first maxGuestOutput bytes written to it and
-// counts the rest. A command's stdout and stderr may write at once.
+// cappedBuffer keeps the first maxGuestOutput bytes written to it, and
+// scrubMargin more so a vault value that starts before the cap is whole when
+// text masks it, and counts the rest. A command's stdout and stderr may
+// write at once.
 type cappedBuffer struct {
 	mu sync.Mutex
 	// +checklocks:mu
@@ -124,31 +137,38 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	keep := min(len(p), maxGuestOutput-b.buf.Len())
+	keep := min(len(p), maxGuestOutput+scrubMargin-b.buf.Len())
 	b.buf.Write(p[:keep])
 	b.dropped += len(p) - keep
 
 	return len(p), nil
 }
 
-func (b *cappedBuffer) String() string {
+// text returns the output with s's values masked, cut at maxGuestOutput.
+func (b *cappedBuffer) text(s scrubber) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.dropped > 0 {
-		return fmt.Sprintf("%s\n[%d more bytes of output were cut]", b.buf.String(), b.dropped)
+	raw := b.buf.Bytes()
+	out, shown := s.scrub(raw, maxGuestOutput)
+
+	if cut := len(raw) - shown + b.dropped; cut > 0 {
+		return fmt.Sprintf("%s\n[%d more bytes of output were cut]", out, cut)
 	}
 
-	return b.buf.String()
+	return string(out)
 }
 
 type shellArgs struct {
 	Command        string `json:"command"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+	// Variable names a command variable of the vault that the command gets
+	// in its environment.
+	Variable port.VaultItemName `json:"variable,omitempty"`
 }
 
 func (shellArgs) JSONSchema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"A bash command line, run as the desktop user in /home/ubuntu."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"Kill the command after this many seconds; 60 when left out."}},"required":["command"],"additionalProperties":false}`)
+	return json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"A bash command line, run as the desktop user in /home/ubuntu."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"Kill the command after this many seconds; 60 when left out."},"variable":{"type":"string","description":"The name of a command variable in the vault. The command gets its value in the environment variable the vault names, and you never see it; the owner allows such a command first."}},"required":["command"],"additionalProperties":false}`)
 }
 
 func (a shellArgs) Validate() error {
@@ -157,6 +177,8 @@ func (a shellArgs) Validate() error {
 		return &port.InvalidError{Field: "command", Reason: "must be a command line without NUL bytes"}
 	case a.TimeoutSeconds < 0 || time.Duration(a.TimeoutSeconds)*time.Second > maxShellTimeout:
 		return &port.InvalidError{Field: "timeout_seconds", Reason: "must be 1 to 600"}
+	case a.Variable != "":
+		return a.Variable.Validate()
 	default:
 		return nil
 	}
@@ -168,16 +190,27 @@ var shellTool = typedTool[shellArgs]{
 	Effect:      port.EffectWrite,
 	// Its output can carry the text of files and pages.
 	Untrusted: true,
-	run: func(ctx context.Context, env *taskEnv, a shellArgs) (toolResult, error) {
+	useVault: func(ctx context.Context, env *taskEnv, a shellArgs, g granted) (toolResult, error) {
 		timeout := defaultShellTimeout
 		if a.TimeoutSeconds > 0 {
 			timeout = time.Duration(a.TimeoutSeconds) * time.Second
 		}
 
+		spec := port.ExecSpec{Argv: []string{"bash", "-lc", a.Command}}
+
+		if a.Variable != "" {
+			secret, err := env.commandVariable(ctx, a.Variable, g)
+			if err != nil {
+				return toolResult{}, err
+			}
+
+			spec.Secrets = []port.SecretVar{secret}
+		}
+
 		cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
-		status, out, err := env.exec(cmdCtx, "bash", "-lc", a.Command)
+		status, out, err := env.run(cmdCtx, spec)
 
 		switch {
 		case ctx.Err() == nil && errors.Is(cmdCtx.Err(), context.DeadlineExceeded):
@@ -188,6 +221,8 @@ var shellTool = typedTool[shellArgs]{
 			return textResult(fmt.Sprintf("exit status %d\n%s", status, out)), nil
 		}
 	},
+	describe:  func(a shellArgs) (string, string) { return "Run a command", a.Command },
+	vaultItem: func(a shellArgs) port.VaultItemName { return a.Variable },
 }
 
 // checkFilePath accepts an absolute path inside one of fileRoots, after
