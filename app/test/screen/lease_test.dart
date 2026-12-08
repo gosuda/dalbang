@@ -115,6 +115,47 @@ void main() {
     },
   );
 
+  test(
+    'taking control again before the release is answered holds the new lease',
+    () {
+      fakeAsync((time) {
+        final sent = <ScreenMessage>[];
+        final lease = LeaseKeeper(sent.add)..takeControl();
+        lease
+          ..onLease(heldFor(const Duration(seconds: 15)))
+          ..done()
+          ..takeControl();
+        expect(typesOf(sent), ['acquire', 'release', 'acquire']);
+
+        // The server answers the release, then the new acquire, in order.
+        lease.onLease(const LeaseFrame(held: false));
+        expect(lease.wanted, isTrue);
+        lease.onLease(heldFor(const Duration(seconds: 15)));
+        expect(lease.held, isTrue);
+        time.elapse(const Duration(seconds: 5));
+        expect(typesOf(sent), ['acquire', 'release', 'acquire', 'renew']);
+      });
+    },
+  );
+
+  test('a grant that crosses a release is not taken for the next request', () {
+    fakeAsync((time) {
+      final sent = <ScreenMessage>[];
+      final lease = LeaseKeeper(sent.add)..takeControl();
+      lease
+        ..done()
+        ..takeControl();
+
+      // The answer to the first acquire, which the release gives back.
+      lease.onLease(heldFor(const Duration(seconds: 15)));
+      expect(lease.held, isFalse);
+      lease.onLease(const LeaseFrame(held: false));
+      expect(lease.held, isFalse);
+      lease.onLease(heldFor(const Duration(seconds: 15)));
+      expect(lease.held, isTrue);
+    });
+  });
+
   test('an invalid message leaves the lease held and beating', () {
     fakeAsync((time) {
       final sent = <ScreenMessage>[];

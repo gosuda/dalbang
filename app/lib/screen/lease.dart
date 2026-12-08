@@ -21,6 +21,11 @@ final class LeaseKeeper extends ChangeNotifier {
   _Lease _lease = _Lease.free;
   Timer? _heartbeat;
 
+  /// The releases sent and not yet answered. The server answers requests in
+  /// order, so while one is pending, a grant answers a request sent before
+  /// the release, which gives that grant back.
+  int _releasing = 0;
+
   /// Whether input may be sent: the server has granted the lease.
   bool get held => _lease == _Lease.held;
 
@@ -43,12 +48,19 @@ final class LeaseKeeper extends ChangeNotifier {
     }
     _stopHeartbeat();
     _send(const ReleaseLease());
+    _releasing++;
     _set(_Lease.free);
   }
 
   /// onLease takes the server's answer to acquire, renew or release.
   void onLease(LeaseFrame frame) {
     final expiresAt = frame.expiresAt;
+    if (_releasing > 0) {
+      if (!frame.held && --_releasing == 0 && !wanted) {
+        _drop();
+      }
+      return;
+    }
     if (!frame.held || expiresAt == null) {
       _drop();
       return;
@@ -71,13 +83,23 @@ final class LeaseKeeper extends ChangeNotifier {
   /// message, means the lease is gone: taken over, expired, or ended with
   /// the session or the computer.
   void onError(ErrorFrame frame) {
+    if (frame.replyTo == 'release' && _releasing > 0) {
+      _releasing--;
+      if (wanted) {
+        return;
+      }
+    }
     if (frame.error.code != ErrorCode.invalid) {
       _drop();
     }
   }
 
-  /// onClosed takes the end of the socket, which releases its lease.
-  void onClosed() => _drop();
+  /// onClosed takes the end of the socket, which releases its lease and
+  /// leaves no request to answer.
+  void onClosed() {
+    _releasing = 0;
+    _drop();
+  }
 
   void _drop() {
     _stopHeartbeat();
