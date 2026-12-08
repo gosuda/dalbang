@@ -42,7 +42,7 @@ func newRig(t *testing.T) *rig {
 	r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), nil)}
 	r.app = appOn(t, r.repo, app.Computers{
 		Host:    r.host,
-		Screens: rfbScreens{},
+		Screens: rfb.Dialer{},
 		Options: port.ComputerOptions{IdleTimeout: idleTimeout, LeaseTimeout: leaseTimeout},
 	})
 	t.Cleanup(func() {
@@ -202,32 +202,3 @@ func picture(w, h int, seed byte) *image.RGBA {
 
 	return img
 }
-
-// rfbScreens reaches a computer's screen with the RFB client of
-// internal/out/rfb over DialGuest.
-type rfbScreens struct{}
-
-func (rfbScreens) DialScreen(ctx context.Context, guest port.GuestDialer, password string, onChange func(port.ScreenChange)) (port.Screen, error) {
-	conn, err := guest.DialGuest(ctx, port.GuestScreenPort)
-	if err != nil {
-		return nil, err
-	}
-
-	client, err := rfb.Connect(ctx, conn, rfb.Config{Password: password, OnEvent: func(ev rfb.Event) {
-		switch ev := ev.(type) {
-		case rfb.Update:
-			onChange(port.ScreenDirty{Rects: ev.Rects})
-		case rfb.Resize:
-			onChange(port.ScreenResize{Width: ev.Width, Height: ev.Height})
-		}
-	}})
-	if err != nil {
-		return nil, err
-	}
-
-	return rfbScreen{client}, nil
-}
-
-type rfbScreen struct{ *rfb.Client }
-
-func (s rfbScreen) SetClipboard(text string) error { return s.ClientCutText(text) }
