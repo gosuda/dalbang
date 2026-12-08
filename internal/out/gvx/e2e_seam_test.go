@@ -42,6 +42,9 @@ type seamReceipt struct {
 	NoVNCListeners []netip.AddrPort `json:"listeners_6080"`
 	Access         guestAccess      `json:"access"`
 	Env            desktopEnv       `json:"env"`
+	// An exec without a User, as the agent's commands run, creates a file
+	// in /workspace on a fresh computer.
+	WorkspaceWritable bool `json:"workspace_writable_by_agent"`
 }
 
 type bootFileCheck struct {
@@ -76,7 +79,12 @@ func (w *wave0) seam(ctx context.Context, comp *gvx.Computer) {
 	rec.NoVNCListeners = w.listeners(ctx, comp, 6080)
 	rec.Access = w.access(ctx, comp)
 	rec.Env = w.desktopEnv(ctx, comp)
+	rec.WorkspaceWritable = succeeds(ctx, comp, "", "sh", "-c", `touch /workspace/probe && rm /workspace/probe`)
 	w.writeReceipt("seam", rec)
+
+	if !rec.WorkspaceWritable {
+		w.t.Error("the desktop user cannot create a file in /workspace")
+	}
 
 	exposed := func(a netip.AddrPort) bool { return !a.Addr().IsLoopback() }
 	if len(rec.VNCListeners) == 0 || slices.ContainsFunc(rec.VNCListeners, exposed) || len(rec.NoVNCListeners) > 0 {

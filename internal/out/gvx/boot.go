@@ -59,6 +59,8 @@ func desktopEnv() []string {
 // bootDesktop starts the desktop of a cold guest in place of the image's
 // entrypoint, whose TigerVNC wrapper kills Xtigervnc under gvx
 // v0.35.10002026113000 because a port probe passes there that should fail.
+// gfire-sigs/gvx#412 makes that probe fail; once a gvx release with it is
+// pinned, delete this boot and start the image's entrypoint instead.
 // Xtigervnc runs as root so that its password file and X cookie can stay
 // root's; the XFCE session runs as ubuntu, started by the image's xstartup,
 // and reaches the display with ubuntu's copy of the cookie.
