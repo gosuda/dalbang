@@ -249,6 +249,10 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		}
 	}
 
+	if err := c.Providers.checkComputers(); err != nil {
+		return config{}, err
+	}
+
 	if err := c.MonthlyTokenBudget.Validate(); err != nil {
 		return config{}, fmt.Errorf("%w (%s)", err, envName("monthly_token_budget"))
 	}
@@ -400,4 +404,23 @@ func (ps *providers) of(p port.Provider) *provider {
 	}
 
 	return &provider{}
+}
+
+// checkComputers refuses a model offered a provider's built-in computer
+// tool. The agent loop answers a failed or denied call with text and
+// decodes one action per call, while OpenAI's computer tool takes several
+// actions per call and only a screenshot as its answer, and Anthropic's
+// toolset has members of its own; until the port defines the computer
+// tool's arguments for both, the computer is offered as a function.
+func (ps *providers) checkComputers() error {
+	for _, n := range ps.named() {
+		for i, m := range n.p.Models {
+			if m.Computer != "" && m.Computer != port.ComputerFunctions {
+				return fmt.Errorf("providers.%s.models[%d].computer is %q, which this build does not run; use %q",
+					n.name, i, m.Computer, port.ComputerFunctions)
+			}
+		}
+	}
+
+	return nil
 }

@@ -137,6 +137,45 @@ func TestAgent_stopMidTask(t *testing.T) {
 	}
 }
 
+// TestAgent_resumesAfterRestart: a task under way when the server stops is
+// left open, and the next start on the same data takes it up without a new
+// message: the task asks the model again and ends Done with its answer.
+func TestAgent_resumesAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	m := scripted()
+	first := startInProcess(t, dir, app.Computers{}, withModel(m))
+	_, ada := first.claim(t)
+	bot := first.createBot(t, ada)
+
+	m.Script(model.Hold())
+	asked := m.Asked()
+	task := first.post(t, ada, bot, "open example.com and tell me the heading")
+
+	select {
+	case <-asked:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the model was not asked within 30 seconds")
+	}
+
+	if err := first.stop(t); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+
+	const answer = "The heading is Example Domain."
+	m.Script(model.Text(answer))
+
+	second := startInProcess(t, dir, app.Computers{}, withModel(m))
+	seen := watchBot(t, second, bot, ada).until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })
+
+	if end := stateChanges(t, seen, task); end[len(end)-1].To != port.TaskDone {
+		t.Errorf("the task ended %+v, want done", end[len(end)-1])
+	}
+
+	if said := assistantText(t, seen, task); !slices.Equal(said, []string{answer}) {
+		t.Errorf("the bot said %q after the restart, want %q", said, answer)
+	}
+}
+
 // TestAgent_noProviderKey: a server whose config gives no provider a key
 // starts and serves, offers no model, and refuses a new bot with an invalid
 // model whose message tells the operator's fix.
@@ -166,7 +205,7 @@ func TestConfig_agent(t *testing.T) {
 	key := rand.Text()
 	grok := modelConfig{ID: "grok-5", ImageInput: true, Computer: port.ComputerFunctions, ScreenshotLongEdge: 1280, ScreenshotPixels: 1 << 20, XSearch: true}
 	mini := modelConfig{ID: "grok-5-mini"}
-	claude := modelConfig{ID: "claude-opus-5-5", ImageInput: true, Computer: port.ComputerToolset, ScreenshotLongEdge: 1568, ScreenshotPixels: 1150000}
+	claude := modelConfig{ID: "claude-opus-5-5", ImageInput: true, Computer: port.ComputerFunctions, ScreenshotLongEdge: 1568, ScreenshotPixels: 1150000}
 
 	var c config
 	c.Providers.XAI = provider{APIKey: key, Models: []modelConfig{grok, mini}}

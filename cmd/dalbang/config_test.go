@@ -57,7 +57,7 @@ func TestLoadConfig(t *testing.T) {
 			file: "default_model = \"anthropic/claude-opus-5-5\"\nmonthly_token_budget = 1000\n" +
 				"[media]\nimage = \"openai/gpt-image-2\"\n" +
 				"[providers.anthropic]\nbase_url = \"https://gateway.example/anthropic\"\n" +
-				"[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\nimage_input = true\ncomputer = \"toolset\"\n" +
+				"[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\nimage_input = true\ncomputer = \"functions\"\n" +
 				"screenshot_long_edge = 1568\nscreenshot_pixels = 1150000\nweb_search = true\n",
 			env: map[string]string{
 				"DALBANG_PROVIDERS_ANTHROPIC_API_KEY":  key,
@@ -68,7 +68,7 @@ func TestLoadConfig(t *testing.T) {
 			check: func(t *testing.T, c config) {
 				p := c.Providers.Anthropic
 				want := port.ModelCapabilities{
-					ImageInput: true, Computer: port.ComputerToolset,
+					ImageInput: true, Computer: port.ComputerFunctions,
 					Screenshot: port.ScreenshotLimit{LongEdge: 1568, Pixels: 1150000}, Search: port.SearchSources{Web: true},
 				}
 				if p.APIKey != key || p.BaseURL != "https://other.example" || len(p.Models) != 1 || p.Models[0].capabilities() != want {
@@ -79,6 +79,16 @@ func TestLoadConfig(t *testing.T) {
 					t.Errorf("config %+v, want the file's default model and image model, the environment's budget and video model", c)
 				}
 			},
+		},
+		{
+			name:    "the computer toolset",
+			file:    "[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\ncomputer = \"toolset\"\n",
+			wantErr: []string{"providers.anthropic.models[0].computer", `"toolset"`, `use "functions"`},
+		},
+		{
+			name:    "the built-in computer tool",
+			file:    "[[providers.openai.models]]\nid = \"gpt-6\"\n[[providers.openai.models]]\nid = \"computer-use\"\ncomputer = \"actions\"\n",
+			wantErr: []string{"providers.openai.models[1].computer", `"actions"`, `use "functions"`},
 		},
 		{
 			name:    "default model not listed",
