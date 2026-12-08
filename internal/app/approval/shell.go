@@ -4,6 +4,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // ShellAsksFirst reports whether command does what the shell's Ask-first
@@ -16,12 +17,13 @@ import (
 // variables, aliases and encoded text hide a command from it. Auto Review
 // still judges every shell call it lets through.
 func ShellAsksFirst(command string) bool {
-	segments := strings.FieldsFunc(unquote.Replace(command), func(r rune) bool { return strings.ContainsRune(separators, r) })
+	line := unquote.Replace(strings.ReplaceAll(command, "\\\n", ""))
+	segments := strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(separators, r) })
 
 	var downloads, interprets bool
 
 	for _, seg := range segments {
-		words := strings.Fields(seg)
+		words := strings.FieldsFunc(seg, func(r rune) bool { return unicode.IsSpace(r) || r == '<' || r == '>' })
 		for i := range words {
 			words[i] = path.Base(words[i])
 		}
@@ -31,7 +33,7 @@ func ShellAsksFirst(command string) bool {
 		}
 
 		downloads = downloads || slices.ContainsFunc(words, func(w string) bool { return w == "curl" || w == "wget" })
-		interprets = interprets || slices.ContainsFunc(words, func(w string) bool { return slices.Contains(interpreters, w) })
+		interprets = interprets || slices.ContainsFunc(words, interpreter)
 	}
 
 	return downloads && interprets
@@ -42,6 +44,8 @@ func ShellAsksFirst(command string) bool {
 const separators = ";&|(){}\n\x60"
 
 // unquote drops quoting, so "r"m and 'git' push read as the words bash runs.
+// A backslash and newline, which continue a line, go before it, so the
+// words they join stay one command.
 var unquote = strings.NewReplacer("\"", "", "'", "", "\\", "")
 
 // packageManagers are the commands that install packages with an install,
@@ -51,7 +55,18 @@ var packageManagers = []string{
 	"npm", "pnpm", "yarn", "bun", "cargo", "go", "gem", "brew",
 }
 
-var interpreters = []string{"sh", "bash", "dash", "zsh", "ksh", "fish", "python", "python3", "perl", "ruby", "node"}
+var interpreters = []string{"sh", "bash", "dash", "zsh", "ksh", "fish", "python", "perl", "ruby", "node"}
+
+// interpreter reports whether w names one of interpreters, with or without
+// a version, as python3.12, perl5.36 and node22 do.
+func interpreter(w string) bool {
+	return slices.Contains(interpreters, strings.TrimRight(w, "0123456789."))
+}
+
+// valueFlags are the options of the package managers that take the next
+// word as their value, as apt-get -o Dpkg::Options::=--force-confold and
+// go -C dir do, so that word is not the verb.
+var valueFlags = []string{"-o", "--option", "-c", "--config-file", "-t", "--target-release", "-C"}
 
 func installs(words []string) bool {
 	for i, w := range words {
@@ -98,10 +113,14 @@ func pushes(words []string) bool {
 	return i >= 0 && slices.Contains(words[i+1:], "push")
 }
 
-// firstOperand returns the first of words that is not a flag.
+// firstOperand returns the first of words that is neither a flag nor the
+// value of one of valueFlags.
 func firstOperand(words []string) string {
-	for _, w := range words {
-		if !strings.HasPrefix(w, "-") {
+	for i := 0; i < len(words); i++ {
+		switch w := words[i]; {
+		case slices.Contains(valueFlags, w):
+			i++
+		case !strings.HasPrefix(w, "-"):
 			return w
 		}
 	}
