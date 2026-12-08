@@ -32,7 +32,7 @@ summary: strictness=standard ... findings=0 blocker=0 critical=0 major=0 minor=0
 
 ## Install
 
-dalbang has no release and no public repository yet, so it runs from a source checkout. You need:
+dalbang has no release yet, so it runs from a source checkout. To run your own instance, follow [docs/self-host.md](docs/self-host.md): host requirements, the desktop image, TLS, the first admin, invites, upgrades, backups and troubleshooting. To work on dalbang, you need:
 
 - Go 1.27.4 or newer, as `go.mod` says.
 - On Linux, a C compiler, gcc or clang: `go test -race` needs cgo there. macOS needs none.
@@ -263,6 +263,7 @@ The layout follows a hexagonal service: business decisions in `internal/app`, co
 | `internal/fake/model` | A scripted model for tests |
 | `app` | The Flutter client; `scripts/client-gates.sh` is its gate |
 | `docs/api.md` | The HTTP and WebSocket API for clients |
+| `docs/self-host.md` | Running an instance: requirements, install, TLS, upgrades, backups and troubleshooting |
 | `internal/fake/rfbserver` | An in-process RFB server for tests |
 | `internal/fake/memrepo` | In-memory storage for tests |
 | `internal/fake/computer` | An in-process computer host for tests, whose computers serve `internal/fake/rfbserver` |
