@@ -201,8 +201,9 @@ func (c *Computer) connect(ctx context.Context) error {
 
 		select {
 		case <-c.exited:
-			// The worker serves control before its guest runs, so the last
-			// line is the worker's own: why it failed.
+			// A worker that fails prints why as its last line before it
+			// exits. Until it serves control, its guest has run no more than
+			// its init's boot or a restore that did not complete.
 			return fmt.Errorf("gvx: worker exited before serving control: %w, %s", c.waitErr, c.output.lastWords())
 		case <-ctx.Done():
 			return fmt.Errorf("gvx: connect to worker: %w (last dial: %w)", context.Cause(ctx), err)
