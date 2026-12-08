@@ -105,6 +105,12 @@ func (b *browser) Close() error {
 // opened in the background comes first until it is shown; its document is
 // hidden, so the visibility check passes over it.
 func (b *browser) frontTab(ctx context.Context) (*tab, error) {
+	// A Browser that has ended dials the guest no more: a checkpoint can
+	// follow its end.
+	if err := b.conn.failure(); err != nil {
+		return nil, err
+	}
+
 	var targets []struct {
 		ID   target.ID `json:"id"`
 		Type string    `json:"type"`

@@ -127,9 +127,7 @@ func closeBrowser(t *testing.T, fc *fakeChrome) error {
 		t.Fatalf("Close: %v", err)
 	}
 
-	_, err := b.ActiveTab(t.Context())
-
-	return err
+	return activeTabAfterTheEnd(t, fc, b)
 }
 
 func cancelBrowser(t *testing.T, fc *fakeChrome) error {
@@ -144,7 +142,20 @@ func cancelBrowser(t *testing.T, fc *fakeChrome) error {
 	cancel()
 	synctest.Wait()
 
-	_, err = b.ActiveTab(t.Context())
+	return activeTabAfterTheEnd(t, fc, b)
+}
+
+// activeTabAfterTheEnd calls ActiveTab on a Browser that has ended, which
+// must not dial the guest again.
+func activeTabAfterTheEnd(t *testing.T, fc *fakeChrome, b port.Browser) error {
+	t.Helper()
+
+	dialled := len(fc.dialedPorts())
+	_, err := b.ActiveTab(t.Context())
+
+	if again := len(fc.dialedPorts()) - dialled; again != 0 {
+		t.Errorf("the ended Browser dialled the guest %d more times", again)
+	}
 
 	return err
 }
