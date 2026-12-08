@@ -1,6 +1,6 @@
 // Package http serves port.App over HTTP: the /v1 JSON API with its version
-// handshake, bearer authentication and error contract, the live screen over a
-// WebSocket, the liveness and readiness probes, and the listeners that keep
+// handshake, bearer authentication and error contract, the live screen and
+// each bot's events over WebSockets, the liveness and readiness probes, and the listeners that keep
 // plain HTTP on loopback or get certificates through ACME.
 package http
 
@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"log/slog"
 	nethttp "net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,30 +25,68 @@ const requestIDHeader = "X-Request-Id"
 
 type handler struct {
 	app port.App
-	// publicOrigin is the one origin whose pages may open the live view;
+	// agent is app itself when NewWithAgent built the handler.
+	agent AgentApp
+	// publicOrigin is the one origin whose pages may open a WebSocket;
 	// empty, none may.
 	publicOrigin string
 	version      string
 	logger       *slog.Logger
 }
 
+// AgentApp is port.App with the use cases of bots, chats, approvals, models
+// and images, which port.App does not embed while internal/app lacks them.
+type AgentApp interface {
+	port.App
+	port.Bots
+	port.Chat
+	port.Approvals
+	port.Models
+	port.Images
+}
+
+type route struct {
+	method, path string
+	serve        nethttp.HandlerFunc
+}
+
 // New returns the handler of the API. version is the build version of the
-// server, which GET /v1/version reports. The live view admits browser pages
+// server, which GET /v1/version reports. The WebSockets admit browser pages
 // of cfg's public origin only, and New fails on a PublicOrigin that Validate
 // refuses.
 func New(app port.App, cfg Config, version string, logger *slog.Logger) (nethttp.Handler, error) {
+	h, err := newHandler(app, cfg, version, logger)
+	if err != nil {
+		return nil, err
+	}
+
+	return h.serve(h.appRoutes()), nil
+}
+
+// NewWithAgent is New serving the bots of each account too: their models,
+// settings, chats, events, approvals and images.
+func NewWithAgent(app AgentApp, cfg Config, version string, logger *slog.Logger) (nethttp.Handler, error) {
+	h, err := newHandler(app, cfg, version, logger)
+	if err != nil {
+		return nil, err
+	}
+
+	h.agent = app
+
+	return h.serve(slices.Concat(h.appRoutes(), h.agentRoutes())), nil
+}
+
+func newHandler(app port.App, cfg Config, version string, logger *slog.Logger) (*handler, error) {
 	origin, err := cfg.browserOrigin()
 	if err != nil {
 		return nil, err
 	}
 
-	h := &handler{app: app, publicOrigin: origin, version: version, logger: logger}
+	return &handler{app: app, publicOrigin: origin, version: version, logger: logger}, nil
+}
 
-	mux := nethttp.NewServeMux()
-	for _, route := range []struct {
-		method, path string
-		serve        nethttp.HandlerFunc
-	}{
+func (h *handler) appRoutes() []route {
+	return []route{
 		{nethttp.MethodGet, "/healthz", h.health},
 		{nethttp.MethodGet, "/readyz", h.ready},
 		{nethttp.MethodGet, "/v1/version", h.versionInfo},
@@ -58,22 +97,36 @@ func New(app port.App, cfg Config, version string, logger *slog.Logger) (nethttp
 		{nethttp.MethodGet, "/v1/me", h.authenticated(h.me)},
 		{nethttp.MethodPost, "/v1/invites", h.authenticated(h.createInvite)},
 		{nethttp.MethodPost, "/v1/invites/accept", h.acceptInvite},
-		{nethttp.MethodGet, "/v1/computer", h.authenticated(h.computer(app.ComputerStatus))},
-		{nethttp.MethodPost, "/v1/computer/wake", h.authenticated(h.computer(app.WakeComputer))},
-		{nethttp.MethodPost, "/v1/computer/hibernate", h.authenticated(h.computer(app.HibernateComputer))},
-		{nethttp.MethodPost, "/v1/computer/reset", h.authenticated(h.computer(app.ResetComputer))},
-		{nethttp.MethodPost, "/v1/computer/recover", h.authenticated(h.computer(app.RecoverComputer))},
+		{nethttp.MethodGet, "/v1/computer", h.authenticated(h.computer(h.app.ComputerStatus))},
+		{nethttp.MethodPost, "/v1/computer/wake", h.authenticated(h.computer(h.app.WakeComputer))},
+		{nethttp.MethodPost, "/v1/computer/hibernate", h.authenticated(h.computer(h.app.HibernateComputer))},
+		{nethttp.MethodPost, "/v1/computer/reset", h.authenticated(h.computer(h.app.ResetComputer))},
+		{nethttp.MethodPost, "/v1/computer/recover", h.authenticated(h.computer(h.app.RecoverComputer))},
 		{nethttp.MethodGet, "/v1/computer/screen", h.viewScreen},
-	} {
+	}
+}
+
+// serve routes each request to its route. A path served with other methods
+// answers with the error contract and an Allow header that lists them, and
+// a path no route serves with not_found.
+func (h *handler) serve(routes []route) nethttp.Handler {
+	mux := nethttp.NewServeMux()
+	methods := map[string][]string{}
+
+	for _, route := range routes {
 		mux.Handle(route.method+" "+route.path, route.serve)
-		mux.Handle(route.path, h.wrongMethod(route.method))
+		methods[route.path] = append(methods[route.path], route.method)
+	}
+
+	for path, allowed := range methods {
+		mux.Handle(path, h.wrongMethod(allowed))
 	}
 
 	mux.HandleFunc("/", func(w nethttp.ResponseWriter, r *nethttp.Request) {
 		h.writeError(w, r, port.ErrNotFound)
 	})
 
-	return h.observe(h.checkAPIVersion(mux)), nil
+	return h.observe(h.checkAPIVersion(mux))
 }
 
 // observe gives each request a random ID, returned in X-Request-Id, and logs
@@ -132,10 +185,10 @@ func (h *handler) checkAPIVersion(next nethttp.Handler) nethttp.Handler {
 	})
 }
 
-func (h *handler) wrongMethod(allowed string) nethttp.HandlerFunc {
+func (h *handler) wrongMethod(allowed []string) nethttp.HandlerFunc {
 	return func(w nethttp.ResponseWriter, r *nethttp.Request) {
-		w.Header().Set("Allow", allowed)
-		h.writeError(w, r, &port.InvalidError{Field: "method", Reason: "must be " + allowed})
+		w.Header().Set("Allow", strings.Join(allowed, ", "))
+		h.writeError(w, r, &port.InvalidError{Field: "method", Reason: "must be " + strings.Join(allowed, " or ")})
 	}
 }
 
