@@ -56,10 +56,6 @@ func TestAgent_onGVX(t *testing.T) {
 		model.Calls(model.Call("read", "browser", map[string]string{"action": "read_page"})),
 		model.Calls(computerCall("type", map[string]any{"actions": []map[string]any{
 			{"type": "click", "at": map[string]int{"x": 24, "y": 15}},
-			// xfwm4 keeps a window launched from a shell out of focus, and
-			// the click that focuses it reaches no page.
-			{"type": "wait", "seconds": 1},
-			{"type": "click"},
 			{"type": "type", "text": "dal"},
 			{"type": "key", "keys": []string{"End"}},
 			{"type": "wait", "seconds": 1},

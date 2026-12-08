@@ -169,11 +169,20 @@ func acts(a port.ComputerArgs) bool {
 
 // perform runs steps in order and returns how many ran. It stops at the
 // first that fails, and before an action when a person used the screen
-// since the agent last looked.
+// since the agent last looked. After a step that sends input, the next waits
+// for the screen to settle, as a person waits to see a click land: the
+// desktop takes input as it comes, so keys typed right after a click reach
+// whatever had the focus before the click.
 func (env *taskEnv) perform(ctx context.Context, m *machine, r *running, steps []screenStep) (int, error) {
 	for i, s := range steps {
 		if m.humanChanges.Load() != env.view.seen {
 			return i, errPersonUsed
+		}
+
+		if i > 0 && len(steps[i-1].inputs) > 0 {
+			if err := settleAfter(ctx, r); err != nil {
+				return i, err
+			}
 		}
 
 		if err := env.runStep(ctx, m, r, s); err != nil {
@@ -182,6 +191,18 @@ func (env *taskEnv) perform(ctx context.Context, m *machine, r *running, steps [
 	}
 
 	return len(steps), nil
+}
+
+// settleAfter waits for r's screen to settle after the last input.
+func settleAfter(ctx context.Context, r *running) error {
+	screen, err := r.screenFor(ctx)
+	if err != nil {
+		return err
+	}
+
+	_, err = settle(ctx, screen)
+
+	return err
 }
 
 func (env *taskEnv) runStep(ctx context.Context, m *machine, r *running, s screenStep) error {

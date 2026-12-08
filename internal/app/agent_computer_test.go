@@ -292,6 +292,42 @@ func wantFailedCall(t *testing.T, res port.ToolResultPart, says ...string) {
 	}
 }
 
+// TestComputer_nextActionWaitsForTheScreen: keys typed right after a click
+// would reach what had the focus before it, so an action after one that
+// sent input waits for the screen to rest, 300 ms at least.
+func TestComputer_nextActionWaitsForTheScreen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		b.model.Script(
+			model.Calls(computerCall("call-1", look)),
+			model.Calls(computerCall("call-2", clickAt(16, 12), map[string]any{"type": "type", "text": "a"})),
+			model.Text("Typed."),
+		)
+
+		b.post("Click and type")
+		sees := func(event string) time.Time {
+			for start := time.Now(); time.Since(start) < time.Minute; time.Sleep(10 * time.Millisecond) {
+				if slices.Contains(screenEvents(b.running(b.p).Inputs()), event) {
+					return time.Now()
+				}
+			}
+
+			t.Fatalf("the screen never got %q", event)
+
+			return time.Time{}
+		}
+
+		clicked := sees("pointer 1 32 24")
+		typed := sees("key down 61")
+
+		if waited := typed.Sub(clicked); waited < 300*time.Millisecond {
+			t.Errorf("the key followed the click after %s, want the screen's rest of 300 ms at least", waited)
+		}
+	})
+}
+
 // TestComputer_aKeyTheDesktopLacksRunsNothing: every action resolves before
 // the first runs, so a call naming a key the desktop has none for fails
 // whole and its click does not land.
