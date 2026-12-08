@@ -47,6 +47,16 @@ const (
 	cacheRevalidate = "no-cache"
 )
 
+// A file's answer may take writeFloor plus the time its bytes take at
+// slowestReader, 256 kbit/s, a weak mobile link. The server's fixed write
+// timeout would cut CanvasKit's 7 MB off a link below 2 Mbit/s, and a cut
+// wasm or main.dart.js leaves the page blank. The bound still frees the
+// connection of a reader slower than that.
+const (
+	writeFloor    = 30 * time.Second
+	slowestReader = 32 << 10 // bytes a second
+)
+
 // contentTypes names the type of each extension the build holds, so the
 // answer never depends on the host's MIME tables. Any other file is
 // application/octet-stream, which nosniff keeps from being read as a script.
@@ -67,6 +77,7 @@ var contentTypes = map[string]string{
 
 type file struct {
 	contentType, cacheControl, etag string
+	size                            int64
 }
 
 type site struct {
@@ -116,12 +127,12 @@ func New(files fs.FS) (nethttp.Handler, error) {
 			return nil
 		}
 
-		etag, err := contentTag(files, name)
+		etag, size, err := contentTag(files, name)
 		if err != nil {
 			return err
 		}
 
-		f := file{contentType: "application/octet-stream", cacheControl: cacheRevalidate, etag: etag}
+		f := file{contentType: "application/octet-stream", cacheControl: cacheRevalidate, etag: etag, size: size}
 		if t, ok := contentTypes[path.Ext(name)]; ok {
 			f.contentType = t
 		}
@@ -173,19 +184,22 @@ func hashedURLs(files fs.FS) (map[string]bool, error) {
 	return hashed, nil
 }
 
-func contentTag(files fs.FS, name string) (string, error) {
+// contentTag returns the ETag of the file name and its size.
+func contentTag(files fs.FS, name string) (string, int64, error) {
 	f, err := files.Open(name)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer f.Close()
 
 	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil {
-		return "", err
+
+	size, err := io.Copy(sum, f)
+	if err != nil {
+		return "", 0, err
 	}
 
-	return `"` + hex.EncodeToString(sum.Sum(nil)[:16]) + `"`, nil
+	return `"` + hex.EncodeToString(sum.Sum(nil)[:16]) + `"`, size, nil
 }
 
 // ServeHTTP answers a path the client has with that file and an
@@ -231,5 +245,9 @@ func (s *site) ServeHTTP(w nethttp.ResponseWriter, r *nethttp.Request) {
 	h.Set("Content-Type", f.contentType)
 	h.Set("Cache-Control", f.cacheControl)
 	h.Set("ETag", f.etag)
+
+	// A writer without a deadline to move, such as a test's recorder, has
+	// no timeout to outlast.
+	_ = nethttp.NewResponseController(w).SetWriteDeadline(time.Now().Add(writeFloor + time.Duration(f.size)*time.Second/slowestReader))
 	nethttp.ServeContent(w, r, name, time.Time{}, seeker)
 }

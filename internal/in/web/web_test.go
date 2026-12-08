@@ -3,6 +3,7 @@ package web_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	nethttp "net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"gosuda.org/dalbang/internal/in/web"
 )
@@ -125,6 +127,54 @@ func TestNew_revalidatesByContent(t *testing.T) {
 
 	if rec := get(t, newSite(t, changed), "/flutter_bootstrap.js", "If-None-Match", etag); rec.Code != nethttp.StatusOK {
 		t.Errorf("GET of changed content with the old ETag = %d, want 200", rec.Code)
+	}
+}
+
+// TestNew_outlastsTheServersWriteTimeout: a large file reaches a reader
+// too slow to take it within the server's write timeout, as CanvasKit's
+// wasm reaches a browser on a weak link, whole.
+func TestNew_outlastsTheServersWriteTimeout(t *testing.T) {
+	wasm := bytes.Repeat([]byte("\x00asm"), 4<<20)
+	files := build()
+	files["canvaskit/canvaskit.wasm"] = &fstest.MapFile{Data: wasm}
+
+	srv := httptest.NewUnstartedServer(newSite(t, files))
+	srv.Config.WriteTimeout = 200 * time.Millisecond
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	req, err := nethttp.NewRequestWithContext(t.Context(), nethttp.MethodGet, srv.URL+"/canvaskit/canvaskit.wasm", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	// 64 reads of 256 KiB, 20 ms apart: over a second for 16 MiB.
+	var got bytes.Buffer
+
+	chunk := make([]byte, 256<<10)
+	for {
+		n, err := io.ReadFull(resp.Body, chunk)
+		got.Write(chunk[:n])
+
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) && got.Len() == len(wasm) {
+			break
+		}
+
+		if err != nil {
+			t.Fatalf("after %d of %d bytes: %v", got.Len(), len(wasm), err)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if !bytes.Equal(got.Bytes(), wasm) {
+		t.Errorf("the reader got %d of %d bytes", got.Len(), len(wasm))
 	}
 }
 
