@@ -7,6 +7,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gosuda.org/dalbang/internal/fake/rfbserver"
@@ -127,6 +128,25 @@ func TestClient_serverHangUp(t *testing.T) {
 	if err := c.Key(rfb.KeyReturn, true); err == nil {
 		t.Error("Key after the server hung up returned no error")
 	}
+}
+
+// TestClient_serverStopsReading: a message the server does not take, because
+// it stopped reading but keeps the connection open, stops the Client with
+// ErrStalled instead of blocking its sender for good.
+func TestClient_serverStopsReading(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, err := rfb.Connect(t.Context(), scripted(t, noneHandshake()...), rfb.Config{})
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		defer func() { _ = c.Close() }()
+
+		if err := c.Key(rfb.KeyReturn, true); !errors.Is(err, rfb.ErrStalled) {
+			t.Errorf("Key to a server that stopped reading = %v, want ErrStalled", err)
+		}
+
+		wait(t, c.Done(), "the client to stop")
+	})
 }
 
 // TestClient_closeWaitsForOnEvent: Close returns only after the OnEvent that

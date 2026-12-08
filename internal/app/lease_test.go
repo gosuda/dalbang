@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -14,7 +16,7 @@ import (
 // TestLeaveReady_overdueLeaseEndsByExpiry: a lease whose heartbeat deadline
 // has passed when its computer leaves Ready ended first by expiry, even
 // though its expiry timer has not run yet, as it would not while it waits for
-// m.mu. The holder then hears expired, the release is logged as an expiry,
+// the computer's input. The holder then hears expired, the release is logged as an expiry,
 // and leaveReady names no holder, so its caller does not tell the agent of
 // the person a second time.
 func TestLeaveReady_overdueLeaseEndsByExpiry(t *testing.T) {
@@ -32,7 +34,7 @@ func TestLeaveReady_overdueLeaseEndsByExpiry(t *testing.T) {
 	}
 
 	m.mu.Lock()
-	m.run = &running{life: life, leave: leave, watchers: map[*watcher]struct{}{}}
+	m.run = &running{life: life, leave: leave, input: semaphore.NewWeighted(1), watchers: map[*watcher]struct{}{}}
 	m.lease = overdue
 	m.mu.Unlock()
 

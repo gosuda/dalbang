@@ -225,6 +225,39 @@ func TestSendScreenInput_screenThatNeverAnswers(t *testing.T) {
 	})
 }
 
+// TestSendScreenInput_screenThatStopsReading: input stuck in a write to a
+// screen that stopped reading, as a hung Xvnc that keeps its connection open
+// does, fails once the screen's write timeout passes, and holds up neither a
+// takeover of the lease nor a hibernate beyond that.
+func TestSendScreenInput_screenThatStopsReading(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+		l := r.acquire(ada)
+		r.input(ada, l, port.KeyInput{Keysym: 'a', Down: true})
+
+		r.screens.freeze()
+
+		stuck := make(chan error, 1)
+		r.watchers.Go(func() { stuck <- r.app.SendScreenInput(t.Context(), ada, l.ID, port.TextInput{Text: "hello"}) })
+		synctest.Wait()
+
+		start := time.Now()
+
+		if _, err := r.app.AcquireScreen(t.Context(), r.otherSession(ada, "ses-ada-2")); err != nil {
+			t.Fatalf("AcquireScreen while input is stuck: %v", err)
+		}
+
+		if waited := time.Since(start); waited > time.Minute {
+			t.Errorf("the takeover waited %v", waited)
+		}
+
+		wantCode(t, "the input stuck in its write", <-stuck, port.CodeUnavailable)
+		wantState(t, "HibernateComputer after the stuck input", r.hibernate(ada), to(port.StateHibernated))
+	})
+}
+
 // TestWatchScreen_returnsSendError: a watcher whose client is gone stops
 // with the error of its send, whether a size or a tile failed to go out.
 func TestWatchScreen_returnsSendError(t *testing.T) {

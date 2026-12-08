@@ -23,7 +23,8 @@ const maxEndedLeases = 64
 
 // lease is the one screen lease of a Ready computer: who holds it, until
 // when, and what its holder holds down on the screen, so that whoever ends
-// the lease can let go of it.
+// the lease can let go of it. keys, buttons and pointer change only while
+// the computer's input is held (see takeInput).
 type lease struct {
 	id      port.LeaseID
 	session port.SessionID
@@ -85,6 +86,12 @@ func (c *computers) AcquireScreen(ctx context.Context, p port.Principal) (port.S
 
 	m := c.machine(p.Account.ID)
 
+	r, err := m.takeInput(ctx)
+	if err != nil {
+		return port.ScreenLease{}, fmt.Errorf("acquire the screen: %w", err)
+	}
+	defer m.giveInput(ctx, r)
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -94,7 +101,7 @@ func (c *computers) AcquireScreen(ctx context.Context, p port.Principal) (port.S
 		return port.ScreenLease{}, fmt.Errorf("acquire the screen: %w", err)
 	}
 
-	if m.run == nil {
+	if r == nil || m.run != r {
 		return port.ScreenLease{}, fmt.Errorf("acquire the screen: %w", errNotReady)
 	}
 
@@ -117,7 +124,7 @@ func (c *computers) AcquireScreen(ctx context.Context, p port.Principal) (port.S
 		return port.ScreenLease{}, fmt.Errorf("acquire the screen: %w", err)
 	}
 
-	m.endLease(ctx, endByTakeover)
+	m.endLease(endByTakeover)
 	timedOut := context.WithoutCancel(ctx)
 	next.timer = time.AfterFunc(c.opts.LeaseTimeout, func() { m.leaseTimedOut(timedOut, next) })
 	next.unbind = c.lives.onEnd(p, func() { m.sessionEnded(timedOut, next) })
@@ -134,6 +141,12 @@ func (c *computers) RenewScreen(ctx context.Context, p port.Principal, id port.L
 
 	m := c.machine(p.Account.ID)
 
+	r, err := m.takeInput(ctx)
+	if err != nil {
+		return port.ScreenLease{}, fmt.Errorf("renew the screen lease: %w", err)
+	}
+	defer m.giveInput(ctx, r)
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -141,7 +154,7 @@ func (c *computers) RenewScreen(ctx context.Context, p port.Principal, id port.L
 		return port.ScreenLease{}, fmt.Errorf("renew the screen lease: %w", err)
 	}
 
-	if m.run == nil {
+	if r == nil || m.run != r {
 		return port.ScreenLease{}, fmt.Errorf("renew the screen lease: %w", errNotReady)
 	}
 
@@ -165,6 +178,12 @@ func (c *computers) ReleaseScreen(ctx context.Context, p port.Principal, id port
 	}
 
 	m := c.machine(p.Account.ID)
+
+	r, err := m.takeInput(ctx)
+	if err != nil {
+		return fmt.Errorf("release the screen: %w", err)
+	}
+	defer m.giveInput(ctx, r)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -190,14 +209,15 @@ func (c *computers) ReleaseScreen(ctx context.Context, p port.Principal, id port
 		return fmt.Errorf("release the screen: %w", err)
 	}
 
-	m.endLease(ctx, endByHolder)
+	m.endLease(endByHolder)
 
 	return nil
 }
 
-// SendScreenInput sends under m.mu, which ending the lease takes too, so a
-// key pressed under a lease is always in its record by the time an ending
-// lets go of what it holds.
+// SendScreenInput sends while it holds the computer's input, which every
+// ending of a lease holds too, so a key pressed under a lease is in its
+// record before an ending lets go of what it holds, and the let-go comes
+// before the next holder's input. It writes to the screen without m.mu.
 func (c *computers) SendScreenInput(ctx context.Context, p port.Principal, id port.LeaseID, in port.ScreenInput) error {
 	if err := in.Validate(); err != nil {
 		return fmt.Errorf("send screen input: %w", err)
@@ -209,36 +229,100 @@ func (c *computers) SendScreenInput(ctx context.Context, p port.Principal, id po
 
 	m := c.machine(p.Account.ID)
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	r, err := m.takeInput(ctx)
+	if err != nil {
+		return fmt.Errorf("send screen input: %w", err)
+	}
+	defer m.giveInput(ctx, r)
 
-	if err := c.lives.check(p); err != nil {
+	l, err := m.inputLease(ctx, p, id, r)
+	if err != nil {
 		return fmt.Errorf("send screen input: %w", err)
 	}
 
-	if m.run == nil {
-		return fmt.Errorf("send screen input: %w", errNotReady)
+	screen, err := r.screenFor(ctx)
+	if err != nil {
+		return fmt.Errorf("send screen input: %w", err)
+	}
+
+	if err := l.send(screen, in); err != nil {
+		return fmt.Errorf("send screen input: the screen connection failed: %w: %w", port.ErrUnavailable, err)
+	}
+
+	return nil
+}
+
+// inputLease returns p's lease named id when it is the current lease of r,
+// the Ready computer whose input the caller holds, and records the use.
+func (m *machine) inputLease(ctx context.Context, p port.Principal, id port.LeaseID, r *running) (*lease, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.c.lives.check(p); err != nil {
+		return nil, err
+	}
+
+	if r == nil || m.run != r {
+		return nil, errNotReady
 	}
 
 	m.expireDue(ctx)
 
 	l, s := m.held(p, id)
 	if s != leaseHeld {
-		return fmt.Errorf("send screen input: %w", s.err())
-	}
-
-	screen, err := m.run.screenFor(ctx)
-	if err != nil {
-		return fmt.Errorf("send screen input: %w", err)
+		return nil, s.err()
 	}
 
 	m.touch()
 
-	if err := l.send(screen, in); err != nil {
-		return fmt.Errorf("send screen input: %w", err)
+	return l, nil
+}
+
+// takeInput waits for the input of m's Ready computer, which one goroutine
+// at a time holds to write to its screen or to end its lease, and lets go
+// of what the leases that ended without it held. It returns nil when no
+// computer is Ready. Take the input before m.mu, never while holding it, so
+// a screen that stops reading never holds up m.mu.
+func (m *machine) takeInput(ctx context.Context) (*running, error) {
+	m.mu.Lock()
+	r := m.run
+	m.mu.Unlock()
+
+	if r == nil {
+		return nil, nil
 	}
 
-	return nil
+	if err := r.input.Acquire(ctx, 1); err != nil {
+		return nil, context.Cause(ctx)
+	}
+
+	m.letGoEnded(ctx, r)
+
+	return r, nil
+}
+
+// giveInput lets go of what the leases that ended meanwhile held and frees
+// r's input. It writes to the screen, so the caller has released m.mu.
+func (m *machine) giveInput(ctx context.Context, r *running) {
+	if r == nil {
+		return
+	}
+
+	m.letGoEnded(ctx, r)
+	r.input.Release(1)
+}
+
+// letGoEnded lets go of what each ended lease still holds, on r's screen.
+// The caller holds r's input.
+func (m *machine) letGoEnded(ctx context.Context, r *running) {
+	m.mu.Lock()
+	ended := m.unheld
+	m.unheld = nil
+	m.mu.Unlock()
+
+	for _, l := range ended {
+		m.letGo(context.WithoutCancel(ctx), r, l)
+	}
 }
 
 // held returns where the lease named id stands for p's session, and the
@@ -281,10 +365,13 @@ func (m *machine) expireDue(ctx context.Context) {
 		slog.ErrorContext(ctx, "the expiry of a screen lease could not be logged", "owner", m.owner, "err", err)
 	}
 
-	m.endLease(ctx, endOnExpiry)
+	m.endLease(endOnExpiry)
 }
 
 func (m *machine) leaseTimedOut(ctx context.Context, l *lease) {
+	r, _ := m.takeInput(ctx) // ctx never ends
+	defer m.giveInput(ctx, r)
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -296,6 +383,9 @@ func (m *machine) leaseTimedOut(ctx context.Context, l *lease) {
 // sessionEnded ends l when its holder's session ends, as a release would,
 // unless l ended first.
 func (m *machine) sessionEnded(ctx context.Context, l *lease) {
+	r, _ := m.takeInput(ctx) // ctx never ends
+	defer m.giveInput(ctx, r)
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -308,15 +398,15 @@ func (m *machine) sessionEnded(ctx context.Context, l *lease) {
 		slog.ErrorContext(ctx, "the end of a screen lease with its session could not be logged", "owner", m.owner, "err", err)
 	}
 
-	m.endLease(ctx, endBySessionEnd)
+	m.endLease(endBySessionEnd)
 }
 
-// endLease ends the lease, if any: it lets go of every key and button its
-// holder holds and remembers how the lease ended. It returns the holder,
-// empty when there was no lease.
+// endLease ends the lease, if any: it remembers how the lease ended and
+// leaves what its holder holds for the holder of the input to let go of. It
+// returns the holder, empty when there was no lease.
 //
 // +checklocks:m.mu
-func (m *machine) endLease(ctx context.Context, how leaseEnd) string {
+func (m *machine) endLease(how leaseEnd) string {
 	l := m.lease
 	if l == nil {
 		return ""
@@ -324,7 +414,7 @@ func (m *machine) endLease(ctx context.Context, how leaseEnd) string {
 
 	l.timer.Stop()
 	l.unbind()
-	m.letGo(ctx, l)
+	m.unheld = append(m.unheld, l)
 
 	m.ended = append(m.ended, endedLease{id: l.id, session: l.session, expired: how == endOnExpiry})
 	if len(m.ended) > maxEndedLeases {
@@ -338,15 +428,14 @@ func (m *machine) endLease(ctx context.Context, how leaseEnd) string {
 }
 
 // letGo releases every key and button l's holder still holds, so neither
-// the next holder nor a restored computer inherits them.
-//
-// +checklocks:m.mu
-func (m *machine) letGo(ctx context.Context, l *lease) {
+// the next holder nor a restored computer inherits them. The caller holds
+// r's input.
+func (m *machine) letGo(ctx context.Context, r *running, l *lease) {
 	if len(l.keys) == 0 && l.buttons == 0 {
 		return
 	}
 
-	screen, err := m.run.screenFor(ctx)
+	screen, err := r.screenFor(ctx)
 	if err == nil {
 		err = l.release(screen)
 	}

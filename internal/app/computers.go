@@ -116,6 +116,8 @@ type machine struct {
 	// +checklocks:mu
 	ended []endedLease // oldest first
 	// +checklocks:mu
+	unheld []*lease // ended, with what their holders held still to let go of
+	// +checklocks:mu
 	watchers int
 	// +checklocks:mu
 	idle *time.Timer // set while Ready
@@ -486,6 +488,7 @@ func (m *machine) enterReady(ctx context.Context, comp port.Computer, password s
 		},
 		life:     life,
 		leave:    leave,
+		input:    semaphore.NewWeighted(1),
 		watchers: map[*watcher]struct{}{},
 	}
 
@@ -505,16 +508,6 @@ func (m *machine) enterReady(ctx context.Context, comp port.Computer, password s
 func (m *machine) leaveReady(ctx context.Context) (port.Computer, string) {
 	m.mu.Lock()
 	r := m.run
-	// Ending r's life first ends a screen dial under way, so neither a dial
-	// that hangs nor a redial to let go of what the lease holds can keep
-	// the computer Ready: letting go uses a live connection or none.
-	if r != nil {
-		r.leave()
-	}
-	// A lease whose deadline has passed ended by expiry, though its timer
-	// may still wait for m.mu: the first end decides.
-	m.expireDue(ctx)
-	holder := m.endLease(ctx, endByLeavingReady)
 	m.run = nil
 	if m.idle != nil {
 		m.idle.Stop()
@@ -526,6 +519,23 @@ func (m *machine) leaveReady(ctx context.Context) (port.Computer, string) {
 		return nil, ""
 	}
 
+	// Ending r's life first ends a screen dial under way, so neither a dial
+	// that hangs nor a redial to let go of what the lease holds can keep
+	// the computer Ready: letting go uses a live connection or none.
+	r.leave()
+
+	// A writer that holds the input frees it once its write ends, within
+	// the screen's write timeout; without a cancel, the wait cannot fail.
+	_ = r.input.Acquire(context.WithoutCancel(ctx), 1)
+
+	m.mu.Lock()
+	// A lease whose deadline has passed ended by expiry, though its timer
+	// may still wait for the input: the first end decides.
+	m.expireDue(ctx)
+	holder := m.endLease(endByLeavingReady)
+	m.mu.Unlock()
+
+	m.giveInput(ctx, r)
 	r.closeScreen()
 
 	return r.comp, holder

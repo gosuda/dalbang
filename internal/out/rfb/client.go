@@ -7,9 +7,15 @@ import (
 	"image"
 	"io"
 	"sync"
+	"time"
+
+	"golang.org/x/sync/semaphore"
 )
 
-const readBuffer = 1 << 16
+const (
+	readBuffer   = 1 << 16
+	writeTimeout = 10 * time.Second
+)
 
 // Client is a connection to an RFB server. Its methods are safe for
 // concurrent use. One reader goroutine decodes everything the server sends;
@@ -23,7 +29,12 @@ type Client struct {
 	zrle    zrleStream // reader goroutine only
 	scratch []byte     // reader goroutine only
 
-	wmu sync.Mutex // one message at a time on the stream
+	// wmu is held by the one sender of a message on the stream. A sender
+	// waiting for it gives up once the stream is closed, which stopped
+	// marks.
+	wmu     *semaphore.Weighted
+	stopped context.Context
+	stop    context.CancelFunc
 
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -55,7 +66,9 @@ func Connect(ctx context.Context, rwc io.ReadWriteCloser, cfg Config) (*Client, 
 		onEvent: cfg.OnEvent,
 		done:    make(chan struct{}),
 		tick:    make(chan struct{}),
+		wmu:     semaphore.NewWeighted(1),
 	}
+	c.stopped, c.stop = context.WithCancel(context.WithoutCancel(ctx))
 
 	c.stopCtx = context.AfterFunc(ctx, func() { c.abort(context.Cause(ctx)) })
 
@@ -176,15 +189,31 @@ func (c *Client) abort(cause error) {
 }
 
 func (c *Client) shutdown() {
-	c.closeOnce.Do(func() { c.closeErr = c.rwc.Close() })
+	c.closeOnce.Do(func() {
+		c.closeErr = c.rwc.Close()
+		c.stop()
+	})
 }
 
-// send writes one whole message, so concurrent senders never interleave.
+// send writes one whole message, so concurrent senders never interleave. A
+// message the server has not taken within writeTimeout, its wait for the
+// stream included, stops the Client: the server has stopped reading, and a
+// message cut short would leave the stream out of step.
 func (c *Client) send(b []byte) error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
+	stall := time.AfterFunc(writeTimeout, func() {
+		c.abort(fmt.Errorf("rfb: the server took no data for %v: %w", writeTimeout, ErrStalled))
+	})
+	defer stall.Stop()
+
+	if err := c.wmu.Acquire(c.stopped, 1); err != nil {
+		return c.Err()
+	}
+	defer c.wmu.Release(1)
 
 	_, err := c.rwc.Write(b)
+	if err != nil && !stall.Stop() {
+		return c.Err()
+	}
 
 	return err
 }

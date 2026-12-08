@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -30,6 +32,10 @@ type running struct {
 	comp  port.Computer
 	life  context.Context
 	leave context.CancelFunc
+
+	// input is held by the one goroutine that writes to the screen or ends
+	// the lease; see takeInput.
+	input *semaphore.Weighted
 
 	dial sync.Mutex
 	// +checklocks:dial

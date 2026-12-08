@@ -2,8 +2,9 @@
 // protocol of VNC) that runs over any io.ReadWriteCloser and keeps the remote
 // desktop in an *image.RGBA.
 //
-// The transport needs no deadlines: a Client stops when its stream fails or
-// when the context given to Connect ends, which closes the stream.
+// The transport needs no deadlines: a Client stops when its stream fails,
+// when the context given to Connect ends, which closes the stream, or when
+// the server takes no data of a message for ten seconds.
 //
 // The handshake order, the ZRLE tile decoder and the CopyRect and cursor
 // handling derive from github.com/gen2brain/rfb (MIT); NOTICE has the licence.
@@ -24,6 +25,9 @@ var (
 	// encoding this client cannot decode. The stream cannot be resynchronized
 	// after that, so the Client closes it.
 	ErrProtocol = errors.New("rfb: protocol violation")
+	// ErrStalled means the server stopped reading: a message the Client
+	// sent was not taken within the write timeout.
+	ErrStalled = errors.New("rfb: the server stopped reading")
 	// ErrClosed is the Err of a Client that was closed by its owner.
 	ErrClosed = errors.New("rfb: client closed")
 	// ErrNotLatin1 means ClientCutText was given text that ISO 8859-1, the
