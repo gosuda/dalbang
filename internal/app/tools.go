@@ -209,7 +209,7 @@ func (r *runner) call(ctx context.Context, call port.ToolCall, tools toolbox) (p
 		return port.ToolResultPart{}, err
 	}
 
-	return r.withScreen(ctx, call, res, tools), nil
+	return r.withScreen(ctx, call, res), nil
 }
 
 func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox) (port.ToolResultPart, error) {
@@ -430,4 +430,22 @@ func (r *runner) lapse(ctx context.Context, id port.ApprovalID) error {
 
 		return appendEvents(ctx, tx, botStream(r.bot), decided...)
 	})
+}
+
+// appendResults appends the tool message of results, and keeps the images
+// they show as the owner's: the only ones a bot's avatar may name.
+func (r *runner) appendResults(ctx context.Context, tx port.RepoTx, results []port.ToolResultPart) error {
+	parts := make([]port.Part, len(results))
+
+	for i, res := range results {
+		for _, ref := range imagesOf(res) {
+			if err := tx.KeepImage(ctx, r.env.owner, ref); err != nil {
+				return err
+			}
+		}
+
+		parts[i] = res
+	}
+
+	return tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageTool, Parts: parts})
 }

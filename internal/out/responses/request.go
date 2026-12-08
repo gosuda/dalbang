@@ -370,7 +370,10 @@ func (b *inputBuilder) screenshotURL(ctx context.Context, id port.ToolCallID, im
 }
 
 // note keeps text of the result of computer call id for the message after
-// the tool message's outputs.
+// the tool message's outputs. That message is a user's, the role a tool's
+// output is nearest to: a developer or system message would give text the
+// result may echo from the model or the screen the authority of
+// instructions. The call's ID marks it as the call's result.
 func (b *inputBuilder) note(id port.ToolCallID, text string) error {
 	note, err := json.Marshal(inputText{Type: "input_text", Text: fmt.Sprintf("Computer call %s: %s", id, text)})
 	b.notes = append(b.notes, note)

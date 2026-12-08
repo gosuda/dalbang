@@ -125,13 +125,11 @@ func TestComputerArgs_schemaNamesWhatDecodes(t *testing.T) {
 		Properties struct {
 			Actions struct {
 				Items struct {
-					OneOf []struct {
-						Properties struct {
-							Type struct {
-								Const string `json:"const"`
-							} `json:"type"`
-						} `json:"properties"`
-					} `json:"oneOf"`
+					Properties struct {
+						Type struct {
+							Enum []string `json:"enum"`
+						} `json:"type"`
+					} `json:"properties"`
 				} `json:"items"`
 			} `json:"actions"`
 		} `json:"properties"`
@@ -141,12 +139,7 @@ func TestComputerArgs_schemaNamesWhatDecodes(t *testing.T) {
 		t.Fatalf("the schema is not JSON: %v", err)
 	}
 
-	var offered []string
-	for _, v := range schema.Properties.Actions.Items.OneOf {
-		offered = append(offered, v.Properties.Type.Const)
-	}
-
-	slices.Sort(offered)
+	offered := slices.Sorted(slices.Values(schema.Properties.Actions.Items.Properties.Type.Enum))
 
 	want := []string{"click", "drag", "key", "move", "screenshot", "scroll", "type", "wait"}
 	if !slices.Equal(offered, want) {

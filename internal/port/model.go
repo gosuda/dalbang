@@ -217,9 +217,11 @@ const (
 	// of actions, as OpenAI's computer tool, whose output is one screenshot
 	// and nothing else. A result's text, such as why the call failed, goes
 	// to the model after the outputs. The agent loop adds the screen to a
-	// result that holds no image, as for a call that failed or never ran,
-	// when the computer is Ready; for one that is not, the provider's
-	// required screenshot is a blank image, and the text says why.
+	// result that holds no image, as for a call that failed, was cut short
+	// or was stopped, when the computer is Ready. Any result still without an
+	// image, as when the computer is not Ready or the server stopped, is
+	// answered with a blank image, since the output must hold one, and its
+	// text says why.
 	ComputerActions ComputerUse = "actions"
 	// ComputerFunctions: no built-in tool, so the computer tool is offered
 	// as a function named ComputerToolName, as for xAI.

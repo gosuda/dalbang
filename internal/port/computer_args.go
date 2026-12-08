@@ -375,6 +375,10 @@ func (ComputerArgs) JSONSchema() json.RawMessage {
 	return json.RawMessage(computerSchema)
 }
 
+// computerSchema lists every action's fields in one object, each saying
+// which types take it, as the other tools' flat schemas do: a provider that
+// reads function schemas need not support oneOf. Decoding refuses a field
+// the action's type does not take.
 const computerSchema = `{
 	"type": "object",
 	"properties": {
@@ -383,47 +387,27 @@ const computerSchema = `{
 			"minItems": 1,
 			"maxItems": 20,
 			"description": "The actions to run in order. The call stops at the first that fails and answers with one screenshot taken after the last it ran.",
-			"items": {"oneOf": [
-				{"type": "object", "properties": {"type": {"const": "screenshot"}}, "required": ["type"], "additionalProperties": false,
-					"description": "Only look: the call's screenshot shows the screen."},
-				{"type": "object", "properties": {
-					"type": {"const": "click"},
-					"at": {"$ref": "#/$defs/point", "description": "Where; where the pointer is when left out."},
-					"button": {"type": "string", "enum": ["left", "middle", "right"], "description": "left when left out."},
-					"count": {"type": "integer", "minimum": 1, "maximum": 3, "description": "2 double clicks, 3 triple clicks; 1 when left out."},
-					"hold": {"$ref": "#/$defs/keys", "description": "Keys held while clicking, such as shift."}
-				}, "required": ["type"], "additionalProperties": false},
-				{"type": "object", "properties": {
-					"type": {"const": "move"},
-					"at": {"$ref": "#/$defs/point"},
-					"hold": {"$ref": "#/$defs/keys"}
-				}, "required": ["type", "at"], "additionalProperties": false},
-				{"type": "object", "properties": {
-					"type": {"const": "drag"},
-					"path": {"type": "array", "items": {"$ref": "#/$defs/point"}, "minItems": 2, "maxItems": 32, "description": "Press at the first point, move through the others, let go at the last."},
-					"hold": {"$ref": "#/$defs/keys"}
-				}, "required": ["type", "path"], "additionalProperties": false},
-				{"type": "object", "properties": {
-					"type": {"const": "key"},
-					"keys": {"$ref": "#/$defs/keys", "description": "A key or chord pressed together, such as [\"Return\"] or [\"ctrl\", \"shift\", \"t\"]."},
-					"repeat": {"type": "integer", "minimum": 1, "maximum": 20, "description": "How often; once when left out."}
-				}, "required": ["type", "keys"], "additionalProperties": false},
-				{"type": "object", "properties": {
-					"type": {"const": "type"},
-					"text": {"type": "string", "description": "The text to type, any language."}
-				}, "required": ["type", "text"], "additionalProperties": false},
-				{"type": "object", "properties": {
-					"type": {"const": "scroll"},
-					"at": {"$ref": "#/$defs/point", "description": "Where; where the pointer is when left out."},
-					"down": {"type": "integer", "minimum": -20, "maximum": 20, "description": "Wheel clicks down; negative scrolls up."},
-					"right": {"type": "integer", "minimum": -20, "maximum": 20, "description": "Wheel clicks right; negative scrolls left."},
-					"hold": {"$ref": "#/$defs/keys"}
-				}, "required": ["type"], "additionalProperties": false},
-				{"type": "object", "properties": {
-					"type": {"const": "wait"},
-					"seconds": {"type": "integer", "minimum": 1, "maximum": 10, "description": "1 when left out."}
-				}, "required": ["type"], "additionalProperties": false}
-			]}
+			"items": {
+				"type": "object",
+				"properties": {
+					"type": {"type": "string", "enum": ["screenshot", "click", "move", "drag", "key", "type", "scroll", "wait"],
+						"description": "screenshot only looks: every call answers with a screenshot. Each other field names the types that take it; a field another type takes is refused."},
+					"at": {"$ref": "#/$defs/point", "description": "click, scroll: where, the pointer's place when left out; move: where to, required."},
+					"button": {"type": "string", "enum": ["left", "middle", "right"], "description": "click: the button; left when left out."},
+					"count": {"type": "integer", "minimum": 1, "maximum": 3, "description": "click: 2 double clicks, 3 triple clicks; 1 when left out."},
+					"hold": {"$ref": "#/$defs/keys", "description": "click, move, drag, scroll: keys held meanwhile, such as [\"shift\"]."},
+					"path": {"type": "array", "items": {"$ref": "#/$defs/point"}, "minItems": 2, "maxItems": 32,
+						"description": "drag, required: press at the first point, move through the others, let go at the last."},
+					"keys": {"$ref": "#/$defs/keys", "description": "key, required: a key or keys pressed together, such as [\"Return\"] or [\"ctrl\", \"shift\", \"t\"]."},
+					"repeat": {"type": "integer", "minimum": 1, "maximum": 20, "description": "key: how often; once when left out."},
+					"text": {"type": "string", "description": "type, required: the text to type, any language."},
+					"down": {"type": "integer", "minimum": -20, "maximum": 20, "description": "scroll: wheel clicks down; negative scrolls up."},
+					"right": {"type": "integer", "minimum": -20, "maximum": 20, "description": "scroll: wheel clicks right; negative scrolls left."},
+					"seconds": {"type": "integer", "minimum": 1, "maximum": 10, "description": "wait: how long; 1 when left out."}
+				},
+				"required": ["type"],
+				"additionalProperties": false
+			}
 		}
 	},
 	"required": ["actions"],

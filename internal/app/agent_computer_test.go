@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"image/png"
 	"slices"
 	"strings"
@@ -348,6 +349,118 @@ func TestComputer_builtinToolAnswersEveryCallWithTheScreen(t *testing.T) {
 			}
 
 			wantScreenshot(t, b, res)
+			wantOwnersImage(t, b, res)
 		}
+	})
+}
+
+// TestComputer_builtinToolAnswersAStoppedCallWithTheScreen: a call the
+// owner stops while it runs is answered with the screen as well, when the
+// model's built-in computer tool takes nothing else.
+func TestComputer_builtinToolAnswersAStoppedCallWithTheScreen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBotsUsing(t, nil, 0, port.ComputerActions)
+		b.wake(b.p)
+
+		b.model.Script(model.Calls(computerCall("call-1", map[string]any{"type": "wait", "seconds": 10})))
+
+		task := b.post("Wait")
+		time.Sleep(5 * time.Second)
+		b.stop(task)
+		time.Sleep(time.Minute)
+
+		if got := b.status(task); got.State != port.TaskDone || !got.Stopped {
+			t.Fatalf("the task is %+v, want done and stopped", got)
+		}
+
+		res, ok := lastResult(b.transcript(), "call-1")
+		if !ok {
+			t.Fatal("the stopped call has no result")
+		}
+
+		wantFailedCall(t, res, "stopped")
+		wantScreenshot(t, b, res)
+		wantOwnersImage(t, b, res)
+	})
+}
+
+// wantOwnersImage checks that the image of res is kept as the owner's, as a
+// screenshot the model was shown, so the owner's bot may take it as avatar.
+func wantOwnersImage(t *testing.T, b *bots, res port.ToolResultPart) {
+	t.Helper()
+
+	for _, p := range res.Parts {
+		if img, ok := p.(port.ImagePart); ok {
+			settings := port.BotSettings{Name: "Dal", Avatar: img.PNG, Model: testModel}
+			if _, err := b.app.UpdateBot(t.Context(), b.p, b.bot.ID, settings); err != nil {
+				t.Errorf("the screenshot of %s as the owner's avatar: %v", res.CallID, err)
+			}
+		}
+	}
+}
+
+// screenEvents writes the key and pointer events of msgs as "key down
+// ffe3" and "pointer 1 4 6".
+func screenEvents(msgs [][]byte) []string {
+	var out []string
+
+	for _, msg := range msgs {
+		switch msg[0] {
+		case 4:
+			out = append(out, fmt.Sprintf("key %s %x", map[byte]string{0: "up", 1: "down"}[msg[1]], binary.BigEndian.Uint32(msg[4:8])))
+		case 5:
+			out = append(out, fmt.Sprintf("pointer %d %d %d", msg[1], binary.BigEndian.Uint16(msg[2:4]), binary.BigEndian.Uint16(msg[4:6])))
+		}
+	}
+
+	return out
+}
+
+// TestComputer_actionsBecomeTheirInputs: each action sends the RFB events
+// it means, on the desktop's pixels, which are twice the screenshot's: held
+// keys go down first and up last, a click without a point lands where the
+// pointer is, a drag follows its path, a scroll turns each wheel its way,
+// and a letter pressed with ctrl is the letter's own key.
+func TestComputer_actionsBecomeTheirInputs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		pt := func(x, y int) map[string]int { return map[string]int{"x": x, "y": y} }
+
+		b.model.Script(
+			model.Calls(computerCall("call-1", look)),
+			model.Calls(computerCall("call-2",
+				map[string]any{"type": "click", "at": pt(2, 3), "count": 2, "hold": []string{"ctrl", "shift"}},
+				map[string]any{"type": "click", "button": "right"},
+				map[string]any{"type": "drag", "path": []map[string]int{pt(1, 1), pt(2, 2), pt(3, 3)}},
+				map[string]any{"type": "scroll", "down": -1, "right": 2},
+				map[string]any{"type": "key", "keys": []string{"CTRL", "S"}, "repeat": 2},
+			)),
+			model.Text("Done."),
+		)
+
+		b.post("Do it all")
+		time.Sleep(time.Minute)
+
+		want := []string{
+			"key down ffe3", "key down ffe1",
+			"pointer 0 4 6", "pointer 1 4 6", "pointer 0 4 6", "pointer 1 4 6", "pointer 0 4 6",
+			"key up ffe1", "key up ffe3",
+			"pointer 0 4 6", "pointer 4 4 6", "pointer 0 4 6",
+			"pointer 0 2 2", "pointer 1 2 2", "pointer 1 4 4", "pointer 1 6 6", "pointer 0 6 6",
+			"pointer 0 6 6", "pointer 8 6 6", "pointer 0 6 6", "pointer 64 6 6", "pointer 0 6 6", "pointer 64 6 6", "pointer 0 6 6",
+			"key down ffe3", "key down 73", "key up 73", "key up ffe3", "key down ffe3", "key down 73", "key up 73", "key up ffe3",
+		}
+		if got := screenEvents(b.running(b.p).Inputs()); !slices.Equal(got, want) {
+			t.Errorf("the screen got\n%v\nwant\n%v", got, want)
+		}
+
+		res, _ := lastResult(b.transcript(), "call-2")
+		if res.Failed {
+			t.Errorf("call-2 failed: %s", resultText(res))
+		}
+
+		wantScreenshot(t, b, res)
 	})
 }

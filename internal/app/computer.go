@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/port"
@@ -251,20 +252,50 @@ func (env *taskEnv) stopped(ctx context.Context, steps []screenStep, ran int, ca
 	}, nil
 }
 
-// withScreen adds the screen as it is now to res, the result of call when
-// it holds no image and the model's built-in computer tool takes nothing but
-// a screenshot as an answer (port.ComputerActions), so a call that failed or
-// never ran is answered with the screen too. It takes the screenshot only
-// from a Ready computer and wakes none, so a result for a computer that is
-// not Ready stays as it is, and the model adapter answers it as
-// port.ComputerActions says.
-func (r *runner) withScreen(ctx context.Context, call port.ToolCall, res port.ToolResultPart, tools toolbox) port.ToolResultPart {
+// needsScreen reports whether the result of call must hold a screenshot:
+// the model's built-in computer tool takes nothing else as an answer
+// (port.ComputerActions), so a call that failed or never ran is answered
+// with the screen too.
+func (r *runner) needsScreen(call port.ToolCall) bool {
+	return call.Name == port.ComputerToolName && r.env != nil && r.env.screenAnswers
+}
+
+// screenForUnanswered returns the screen for the calls a task that ends
+// leaves without results, when one of them needs it.
+func (r *runner) screenForUnanswered(ctx context.Context) []port.Part {
+	var transcript []port.Message
+
+	err := r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		transcript, err = tx.Transcript(ctx, r.bot)
+
+		return err
+	})
+	if err != nil || !slices.ContainsFunc(unanswered(transcript), r.needsScreen) {
+		return nil
+	}
+
+	return r.screenNow(ctx)
+}
+
+// withScreen adds the screen as it is now to res, the result of call, when
+// call needs one and res holds no image.
+func (r *runner) withScreen(ctx context.Context, call port.ToolCall, res port.ToolResultPart) port.ToolResultPart {
 	isImage := func(p port.Part) bool { _, ok := p.(port.ImagePart); return ok }
-	if call.Name != port.ComputerToolName || !tools.builtinComputer || r.env.caps.Computer != port.ComputerActions ||
-		slices.ContainsFunc(res.Parts, isImage) {
+	if !r.needsScreen(call) || slices.ContainsFunc(res.Parts, isImage) {
 		return res
 	}
 
+	res.Parts = append(slices.Clone(res.Parts), r.screenNow(ctx)...)
+
+	return res
+}
+
+// screenNow returns a screenshot of a Ready computer, and nothing for one
+// that is not Ready, which it does not wake: the model adapter answers a
+// result without an image as port.ComputerActions says.
+func (r *runner) screenNow(ctx context.Context) []port.Part {
 	m := r.a.computers.machine(r.env.owner)
 
 	m.mu.Lock()
@@ -272,19 +303,17 @@ func (r *runner) withScreen(ctx context.Context, call port.ToolCall, res port.To
 	m.mu.Unlock()
 
 	if run == nil {
-		return res
+		return nil
 	}
 
 	shot, err := r.env.screenshot(ctx, m, run)
 	if err != nil {
-		slog.WarnContext(ctx, "no screenshot answers a computer call that did not run", "bot", r.bot, "call", call.ID, "err", err)
+		slog.WarnContext(ctx, "no screenshot answers a computer call that did not run", "bot", r.bot, "err", err)
 
-		return res
+		return nil
 	}
 
-	res.Parts = append(slices.Clone(res.Parts), shot.parts...)
-
-	return res
+	return shot.parts
 }
 
 // lookAgain answers an action on a screen the agent has not seen as it is
@@ -444,11 +473,13 @@ func (pl *planner) pointerStep(name string, at *port.ScreenPoint, hold []string,
 	}
 
 	pl.view.pointer, pl.view.pointed = p, true
-	inputs := act(p)
 
+	inputs := make([]port.ScreenInput, 0, len(held))
 	for _, k := range held {
-		inputs = slices.Insert(inputs, 0, port.ScreenInput(port.KeyInput{Keysym: k, Down: true}))
+		inputs = append(inputs, port.KeyInput{Keysym: k, Down: true})
 	}
+
+	inputs = append(inputs, act(p)...)
 
 	for _, k := range slices.Backward(held) {
 		inputs = append(inputs, port.KeyInput{Keysym: k, Down: false})
@@ -513,7 +544,9 @@ var namedKeys = map[string]uint32{
 }
 
 // chord resolves key names or single characters into keysyms in the order
-// they are pressed. field names the list in an error.
+// they are pressed. field names the list in an error. A letter pressed with
+// other keys is the key's own, lower-case keysym, as ctrl+S is ctrl+s: an
+// upper-case keysym would press shift too.
 func chord(field string, keys []string) ([]uint32, error) {
 	syms := make([]uint32, 0, len(keys))
 
@@ -525,6 +558,10 @@ func chord(field string, keys []string) ([]uint32, error) {
 		}
 
 		if r, size := utf8.DecodeRuneInString(name); size == len(name) && r != utf8.RuneError && r > ' ' {
+			if len(keys) > 1 {
+				r = unicode.ToLower(r)
+			}
+
 			syms = append(syms, textKeysym(r))
 
 			continue
