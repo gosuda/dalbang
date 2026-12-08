@@ -191,6 +191,21 @@ func checkName(s string) error {
 	}
 }
 
+// checkText accepts UTF-8 text of at most maxRunes characters with no
+// control characters but newline and tab.
+func checkText(field, s string, maxRunes int) error {
+	control := func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }
+
+	switch {
+	case !utf8.ValidString(s) || strings.ContainsFunc(s, control):
+		return &InvalidError{Field: field, Reason: "must be text without control characters other than newline and tab"}
+	case utf8.RuneCountInString(s) > maxRunes:
+		return &InvalidError{Field: field, Reason: fmt.Sprintf("must be at most %d characters", maxRunes)}
+	default:
+		return nil
+	}
+}
+
 func checkPassword(s string, minRunes int) error {
 	if n := utf8.RuneCountInString(s); n < minRunes || n > maxPasswordRunes {
 		return &InvalidError{
