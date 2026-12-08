@@ -365,6 +365,35 @@ void main() {
     await h.close();
   });
 
+  testWidgets('6, 7 and 9 with the chat in front: deciding or closing still '
+      'takes the notice away', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.emit(card());
+    await h.emit(form);
+    expect(notifier.shown.keys, ['card:ap-1', 'form:form-1']);
+
+    await h.select('Scout');
+    await h.emit(
+      const ApprovalDecided(
+        approvalId: 'ap-1',
+        verdict: Verdict.allowOnce,
+        source: DecisionSource.person,
+      ),
+    );
+    await h.emit(
+      const SecureFormClosed(
+        formId: 'form-1',
+        taskId: 'task-1',
+        outcome: FormOutcome.expired,
+      ),
+    );
+
+    expect(notifier.dismissed, ['card:ap-1', 'form:form-1']);
+    expect(notifier.shown, isEmpty);
+    await h.close();
+  });
+
   /// A task row: the task's state, its badge, its banner and its notice.
   Future<void> taskRow(
     WidgetTester tester, {

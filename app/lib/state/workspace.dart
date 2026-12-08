@@ -92,7 +92,7 @@ final class Workspace extends ChangeNotifier {
       chat: api,
       vault: api,
       marks: marks,
-      onUnseen: _onUnseen,
+      notice: _notice,
     )..addListener(notifyListeners);
     feeds[bot.id] = feed;
     feed.inFront = _inFront(bot.id);
@@ -143,16 +143,19 @@ final class Workspace extends ChangeNotifier {
     }
   }
 
-  void _onUnseen(BotFeed feed, BotEvent event) {
-    if (clock.now().difference(event.time) > _noticeAge) {
-      return;
-    }
+  /// _notice applies what event does to the notifications. A dismissal
+  /// applies whether or not the bot's chat is in front, so a card decided
+  /// or a form closed while the person reads the chat leaves no notice
+  /// behind; a notice shows only for a recent event this device has not
+  /// shown.
+  void _notice(BotFeed feed, BotEvent event, {required bool unseen}) {
+    final recent = clock.now().difference(event.time) <= _noticeAge;
     switch (noticeFor(feed.bot, event.payload)) {
-      case ShowNotice(:final notice):
+      case ShowNotice(:final notice) when unseen && recent:
         notifier?.show(notice);
       case DismissNotice(:final id):
         notifier?.dismiss(id);
-      case null:
+      case ShowNotice() || null:
     }
   }
 

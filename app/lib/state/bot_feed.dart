@@ -59,8 +59,13 @@ final class FormEntry extends FeedEntry {
   bool get open => closed == null && !closedHere;
 }
 
-/// Takes an event this device has not shown, with the bot it came from.
-typedef FeedEventHandler = void Function(BotFeed feed, BotEvent event);
+/// Takes each event of a bot as it comes, with the bot it came from and
+/// whether this device has not shown it.
+typedef FeedEventHandler = void Function(
+  BotFeed feed,
+  BotEvent event, {
+  required bool unseen,
+});
 
 /// BotFeed holds one bot's chat as its event stream builds it, and the
 /// seq of the last event this device showed.
@@ -70,7 +75,7 @@ final class BotFeed extends ChangeNotifier {
     required this._chat,
     required this._vault,
     required this._marks,
-    required this._onUnseen,
+    required this._notice,
   });
 
   Bot bot;
@@ -78,7 +83,7 @@ final class BotFeed extends ChangeNotifier {
   final VaultApi _vault;
   final DeviceMarks _marks;
   var _decidedHere = <String>{};
-  final FeedEventHandler _onUnseen;
+  final FeedEventHandler _notice;
   StreamSubscription<BotEvent>? _events;
   final _cards = <String, CardEntry>{};
   final _forms = <String, FormEntry>{};
@@ -168,11 +173,11 @@ final class BotFeed extends ChangeNotifier {
         }
     }
     _lastSeq = event.seq;
+    final unseen = !_inFront && event.seq > _shownSeq;
     if (_inFront) {
       _markShown();
-    } else if (event.seq > _shownSeq) {
-      _onUnseen(this, event);
     }
+    _notice(this, event, unseen: unseen);
     notifyListeners();
   }
 
