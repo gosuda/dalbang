@@ -210,11 +210,27 @@ func (a ComputerArgs) MarshalJSON() ([]byte, error) {
 	}{actions})
 }
 
+// UntranslatedComputerArgs are the arguments of a call of a provider's
+// built-in computer tool whose input the adapter cannot translate into
+// actions, as a call cut short or a model's slip leaves it. They never
+// decode: Decode refuses them with reason, so the call is answered Failed
+// and the model reads why, while the task goes on.
+func UntranslatedComputerArgs(reason string) json.RawMessage {
+	out, err := json.Marshal(map[string]string{"untranslated": reason})
+	if err != nil {
+		panic(err) // a map of strings always encodes
+	}
+
+	return out
+}
+
 // UnmarshalJSON reads what MarshalJSON writes. An action of an unknown type,
-// or with a field its type does not have, fails.
+// or with a field its type does not have, fails, and so do
+// UntranslatedComputerArgs, with their reason.
 func (a *ComputerArgs) UnmarshalJSON(data []byte) error {
 	var wire struct {
-		Actions []map[string]json.RawMessage `json:"actions"`
+		Actions      []map[string]json.RawMessage `json:"actions"`
+		Untranslated *string                      `json:"untranslated"`
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -222,6 +238,10 @@ func (a *ComputerArgs) UnmarshalJSON(data []byte) error {
 
 	if err := dec.Decode(&wire); err != nil {
 		return err
+	}
+
+	if wire.Untranslated != nil {
+		return errors.New(*wire.Untranslated)
 	}
 
 	actions := make([]ComputerAction, len(wire.Actions))

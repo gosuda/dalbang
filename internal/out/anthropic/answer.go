@@ -272,11 +272,19 @@ var members = map[string]member{
 }
 
 // computerArgsOf translates a call of the member named name into the
-// computer tool's arguments: one action.
+// computer tool's arguments: one action. A member no request offers, or a
+// field it lacks, is the toolset changing under the adapter and fails the
+// answer. Input whose values make no action, such as the {} the SDK leaves
+// of a call cut short, becomes arguments the agent loop refuses with why,
+// so the call is answered Failed and the task goes on.
 func computerArgsOf(name string, input json.RawMessage) (json.RawMessage, error) {
 	action, err := actionOf(name, input)
-	if err != nil {
-		return nil, fmt.Errorf("%w: computer member %q with input %s: %w", errProtocol, name, input, err)
+
+	switch {
+	case errors.Is(err, errProtocol):
+		return nil, fmt.Errorf("%w: computer member %q with input %s", err, name, input)
+	case err != nil:
+		return port.UntranslatedComputerArgs(fmt.Sprintf("the %s call with input %s makes no action: %v", name, input, err)), nil
 	}
 
 	out, err := json.Marshal(port.ComputerArgs{Actions: []port.ComputerAction{action}})
@@ -290,7 +298,7 @@ func computerArgsOf(name string, input json.RawMessage) (json.RawMessage, error)
 func actionOf(name string, input json.RawMessage) (port.ComputerAction, error) {
 	m, ok := members[name]
 	if !ok {
-		return nil, errors.New("no request offers this member")
+		return nil, fmt.Errorf("%w: no request offers this member", errProtocol)
 	}
 
 	var fields map[string]json.RawMessage
@@ -300,7 +308,7 @@ func actionOf(name string, input json.RawMessage) (port.ComputerAction, error) {
 
 	for field := range maps.Keys(fields) {
 		if !slices.Contains(m.fields, field) {
-			return nil, fmt.Errorf("the member takes no field %q", field)
+			return nil, fmt.Errorf("%w: the member takes no field %q", errProtocol, field)
 		}
 	}
 
