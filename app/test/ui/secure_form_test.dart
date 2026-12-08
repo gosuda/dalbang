@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dalbang/api/api.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -36,6 +37,49 @@ void main() {
     await tester.tap(find.text('Open form'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('a value pastes in, and never copies out', (tester) async {
+    final value = randomSecret();
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async => switch (call.method) {
+        'Clipboard.getData' => {'text': value},
+        'Clipboard.hasStrings' => {'value': true},
+        'Clipboard.setData' => () {
+          copied = (call.arguments as Map)['text'] as String?;
+        }(),
+        _ => null,
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await openScout(tester);
+    await h.emit(request(VaultKind.login));
+    await openForm(tester);
+
+    final field = find.widgetWithText(TextField, 'Password');
+    await tester.tap(field);
+    await tester.pump();
+    Future<void> chord(LogicalKeyboardKey key) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+      await tester.pump();
+    }
+
+    await chord(LogicalKeyboardKey.keyV);
+    expect(tester.widget<TextField>(field).controller!.text, value);
+
+    await chord(LogicalKeyboardKey.keyA);
+    await chord(LogicalKeyboardKey.keyC);
+    expect(copied, isNull);
+    await h.close();
+  });
 
   testWidgets('a login form sends the typed values, which never show again', (
     tester,

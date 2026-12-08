@@ -19,7 +19,10 @@ String fieldLabel(String field) => switch (field) {
 
 /// SecretFields holds the value fields of one vault kind. Every field is
 /// obscured, and take empties them as it hands their values over, so a
-/// value stays on screen no longer than the person takes to send it.
+/// value stays on screen no longer than the person takes to send it. An
+/// obscured field takes a paste, so a value can come from a password
+/// manager, and gives no copy or cut. It holds one line, as Flutter
+/// obscures no other kind of field.
 final class SecretFields {
   SecretFields(this.kind)
     : _controllers = {for (final f in kind.fields) f: TextEditingController()};
@@ -63,7 +66,6 @@ final class SecretFields {
           obscureText: true,
           autocorrect: false,
           enableSuggestions: false,
-          enableInteractiveSelection: false,
           maxLines: 1,
           decoration: InputDecoration(
             labelText: fieldLabel(field),
