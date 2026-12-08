@@ -13,6 +13,9 @@ import (
 // version, so each payload type must stamp its own kind at version 1, carry
 // its fields as JSON and leave the envelope alone.
 func TestEvent_setPayloadStampsKind(t *testing.T) {
+	var digest port.CallDigest
+	copy(digest[:], "a digest of thirty-two bytes....")
+
 	cases := []struct {
 		payload port.EventPayload
 		kind    string
@@ -34,6 +37,21 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 		{port.ScreenLeaseAcquired{Holder: "session/ses-1"}, "screen.lease_acquired"},
 		{port.ScreenLeaseReleased{Holder: "session/ses-1", Reason: port.ReleasedByTakeover}, "screen.lease_released"},
 		{port.ScreenHumanChanged{Holder: "session/ses-1"}, "screen.human_changed"},
+		{port.MessagePosted{Task: "task-1", From: port.MessageUser, Text: "열어 줘: example.com"}, "message.posted"},
+		{port.TaskStateChanged{Task: "task-1", From: port.TaskWorking, To: port.TaskDone, Stopped: true}, "task.state_changed"},
+		{port.TaskStateChanged{Task: "task-1", From: port.TaskThinking, To: port.TaskBlocked, Problem: port.ProblemModel}, "task.state_changed"},
+		{port.ToolCalled{Task: "task-1", Call: "call-1", Tool: "browser", Effect: port.EffectRead, Digest: digest}, "tool.called"},
+		{port.ToolFinished{Task: "task-1", Call: "call-1", Status: port.CallSucceeded, ResultBytes: 48213}, "tool.finished"},
+		{port.ApprovalCard{
+			ID: "apr-1", Task: "task-1", Call: "call-2", Tool: "mail_send", Digest: digest,
+			Action: "Send an email", Target: "ada@example.com", ExpiresAt: time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC),
+		}, "approval.requested"},
+		{port.ApprovalDecided{Approval: "apr-1", Digest: digest, Verdict: port.VerdictDeny, Source: port.DecidedOnExpiry}, "approval.decided"},
+		{port.UsageRecord{
+			Bot: "bot-1", Account: "acc-1", Task: "task-1",
+			Model:  port.ModelRef{Provider: port.ProviderAnthropic, ID: "claude-opus-5-5"},
+			Tokens: port.TokenUsage{Input: 12045, CachedInput: 11000, Output: 812},
+		}, "usage.recorded"},
 	}
 
 	for _, tc := range cases {

@@ -25,12 +25,20 @@ const (
 	KindScreenLeaseAcquired  EventKind = "screen.lease_acquired"
 	KindScreenLeaseReleased  EventKind = "screen.lease_released"
 	KindScreenHumanChanged   EventKind = "screen.human_changed"
+	KindMessagePosted        EventKind = "message.posted"
+	KindTaskStateChanged     EventKind = "task.state_changed"
+	KindToolCalled           EventKind = "tool.called"
+	KindToolFinished         EventKind = "tool.finished"
+	KindApprovalRequested    EventKind = "approval.requested"
+	KindApprovalDecided      EventKind = "approval.decided"
+	KindUsageRecorded        EventKind = "usage.recorded"
 )
 
 // Event is one entry of the append-only event log. Storage assigns Seq on
 // append, increasing in commit order, so a reader that resumes after the
 // largest Seq it has seen misses no event that commits later. Payload never
-// holds a secret or token material, raw or hashed.
+// holds a secret or token material, raw or hashed, except as a CallDigest,
+// whose key keeps guesses from being tested against it.
 type Event struct {
 	Seq         int64
 	ID          EventID
@@ -156,6 +164,54 @@ type ScreenHumanChanged struct {
 	Holder string `json:"holder"`
 }
 
+// MessagePosted is the payload of message.posted: a message of a bot's chat,
+// from its owner (MessageUser) or from the bot (MessageAssistant). Task is
+// the task the message started or joined, or the task whose answer it is.
+type MessagePosted struct {
+	Task TaskID      `json:"task_id"`
+	From MessageRole `json:"from"`
+	Text string      `json:"text"`
+}
+
+// TaskStateChanged is the payload of task.state_changed. Problem and Stopped
+// are those of the new TaskStatus.
+type TaskStateChanged struct {
+	Task    TaskID      `json:"task_id"`
+	From    TaskState   `json:"from"`
+	To      TaskState   `json:"to"`
+	Problem TaskProblem `json:"problem,omitempty"`
+	Stopped bool        `json:"stopped,omitempty"`
+}
+
+// ToolCalled is the payload of tool.called. It names the call by its digest
+// and never carries the arguments, which can hold secrets.
+type ToolCalled struct {
+	Task   TaskID      `json:"task_id"`
+	Call   ToolCallID  `json:"call_id"`
+	Tool   ToolName    `json:"tool"`
+	Effect EffectClass `json:"effect"`
+	Digest CallDigest  `json:"digest"`
+}
+
+// ToolFinished is the payload of tool.finished, logged once for each
+// tool.called: how the call ended and the size of its result, never the
+// result.
+type ToolFinished struct {
+	Task        TaskID         `json:"task_id"`
+	Call        ToolCallID     `json:"call_id"`
+	Status      ToolCallStatus `json:"status"`
+	ResultBytes int64          `json:"result_bytes"`
+}
+
+// ApprovalDecided is the payload of approval.decided. Only the first one for
+// a card counts.
+type ApprovalDecided struct {
+	Approval ApprovalID     `json:"approval_id"`
+	Digest   CallDigest     `json:"digest"`
+	Verdict  Verdict        `json:"verdict"`
+	Source   DecisionSource `json:"source"`
+}
+
 func (SetupClaimed) kindVersion() (EventKind, int)         { return KindSetupClaimed, 1 }
 func (AccountCreated) kindVersion() (EventKind, int)       { return KindAccountCreated, 1 }
 func (SessionStarted) kindVersion() (EventKind, int)       { return KindSessionStarted, 1 }
@@ -166,3 +222,10 @@ func (ComputerStateChanged) kindVersion() (EventKind, int) { return KindComputer
 func (ScreenLeaseAcquired) kindVersion() (EventKind, int)  { return KindScreenLeaseAcquired, 1 }
 func (ScreenLeaseReleased) kindVersion() (EventKind, int)  { return KindScreenLeaseReleased, 1 }
 func (ScreenHumanChanged) kindVersion() (EventKind, int)   { return KindScreenHumanChanged, 1 }
+func (MessagePosted) kindVersion() (EventKind, int)        { return KindMessagePosted, 1 }
+func (TaskStateChanged) kindVersion() (EventKind, int)     { return KindTaskStateChanged, 1 }
+func (ToolCalled) kindVersion() (EventKind, int)           { return KindToolCalled, 1 }
+func (ToolFinished) kindVersion() (EventKind, int)         { return KindToolFinished, 1 }
+func (ApprovalCard) kindVersion() (EventKind, int)         { return KindApprovalRequested, 1 }
+func (ApprovalDecided) kindVersion() (EventKind, int)      { return KindApprovalDecided, 1 }
+func (UsageRecord) kindVersion() (EventKind, int)          { return KindUsageRecorded, 1 }

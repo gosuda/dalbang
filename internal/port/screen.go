@@ -6,10 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 // ScreenDialer connects to the screen of a running computer, implemented by
@@ -181,18 +178,7 @@ func checkPosition(field string, v int) error {
 // Validate accepts UTF-8 text with no control characters but newline and
 // tab.
 func (t TextInput) Validate() error {
-	control := func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }
-
-	switch {
-	case t.Text == "":
-		return &InvalidError{Field: "text", Reason: "must not be empty"}
-	case !utf8.ValidString(t.Text) || strings.ContainsFunc(t.Text, control):
-		return &InvalidError{Field: "text", Reason: "must be text without control characters other than newline and tab"}
-	case utf8.RuneCountInString(t.Text) > maxTextRunes:
-		return &InvalidError{Field: "text", Reason: fmt.Sprintf("must be at most %d characters", maxTextRunes)}
-	default:
-		return nil
-	}
+	return errors.Join(required("text", t.Text), checkText("text", t.Text, maxTextRunes))
 }
 
 func (KeyInput) screenInput()     {}
