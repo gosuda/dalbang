@@ -26,8 +26,10 @@ const maxEndedLeases = 64
 // the lease can let go of it. keys, buttons and pointer change only while
 // the computer's input is held (see takeInput).
 type lease struct {
-	id      port.LeaseID
+	id port.LeaseID
+	// The holder is a person's session or, with session empty, a bot.
 	session port.SessionID
+	bot     port.BotID
 	expires time.Time
 	timer   *time.Timer
 	keys    map[uint32]bool
@@ -38,7 +40,13 @@ type lease struct {
 }
 
 // holder names the lease's holder as Event.Actor names who caused an event.
-func (l *lease) holder() string { return sessionStream(l.session) }
+func (l *lease) holder() string {
+	if l.bot != "" {
+		return botStream(l.bot)
+	}
+
+	return sessionStream(l.session)
+}
 
 type endedLease struct {
 	id      port.LeaseID
@@ -205,7 +213,7 @@ func (c *computers) ReleaseScreen(ctx context.Context, p port.Principal, id port
 	}
 
 	holder := l.holder()
-	if err := m.log(ctx, holder, append([]fact{m.released(holder, port.ReleasedByHolder)}, m.humanChanged(holder)...)...); err != nil {
+	if err := m.log(ctx, holder, append([]fact{m.released(holder, port.ReleasedByHolder)}, m.humanChanged(l)...)...); err != nil {
 		return fmt.Errorf("release the screen: %w", err)
 	}
 
@@ -361,7 +369,7 @@ func (m *machine) expireDue(ctx context.Context) {
 	}
 
 	holder := l.holder()
-	if err := m.log(context.WithoutCancel(ctx), holder, append([]fact{m.released(holder, port.ReleasedOnExpiry)}, m.humanChanged(holder)...)...); err != nil {
+	if err := m.log(context.WithoutCancel(ctx), holder, append([]fact{m.released(holder, port.ReleasedOnExpiry)}, m.humanChanged(l)...)...); err != nil {
 		slog.ErrorContext(ctx, "the expiry of a screen lease could not be logged", "owner", m.owner, "err", err)
 	}
 
@@ -394,22 +402,28 @@ func (m *machine) sessionEnded(ctx context.Context, l *lease) {
 	}
 
 	holder := l.holder()
-	if err := m.log(ctx, holder, append([]fact{m.released(holder, port.ReleasedOnSessionEnd)}, m.humanChanged(holder)...)...); err != nil {
+	if err := m.log(ctx, holder, append([]fact{m.released(holder, port.ReleasedOnSessionEnd)}, m.humanChanged(l)...)...); err != nil {
 		slog.ErrorContext(ctx, "the end of a screen lease with its session could not be logged", "owner", m.owner, "err", err)
 	}
 
 	m.endLease(endBySessionEnd)
 }
 
-// endLease ends the lease, if any: it remembers how the lease ended and
-// leaves what its holder holds for the holder of the input to let go of. It
-// returns the holder, empty when there was no lease.
+// endLease ends the lease, if any: it remembers how the lease ended,
+// leaves what its holder holds for the holder of the input to let go of,
+// and wakes whoever waits for the screen. It returns the lease, nil when
+// there was none.
 //
 // +checklocks:m.mu
-func (m *machine) endLease(how leaseEnd) string {
+func (m *machine) endLease(how leaseEnd) *lease {
 	l := m.lease
 	if l == nil {
-		return ""
+		return nil
+	}
+
+	if m.freed != nil {
+		close(m.freed)
+		m.freed = nil
 	}
 
 	l.timer.Stop()
@@ -424,7 +438,7 @@ func (m *machine) endLease(how leaseEnd) string {
 	m.lease = nil
 	m.touch()
 
-	return l.holder()
+	return l
 }
 
 // letGo releases every key and button l's holder still holds, so neither
@@ -459,13 +473,16 @@ func (m *machine) released(holder string, why port.LeaseReleaseReason) fact {
 }
 
 // humanChanged tells the agent that a person controlled the screen until
-// now, so it looks again before it acts. Every holder is a person's session.
-func (m *machine) humanChanged(holder string) []fact {
-	if holder == "" {
+// now, when l, the lease that ended, was a person's, so it looks again
+// before it acts.
+func (m *machine) humanChanged(l *lease) []fact {
+	if l == nil || l.bot != "" {
 		return nil
 	}
 
-	return []fact{{computerStream(m.owner), port.ScreenHumanChanged{Holder: holder}}}
+	m.humanChanges.Add(1)
+
+	return []fact{{computerStream(m.owner), port.ScreenHumanChanged{Holder: l.holder()}}}
 }
 
 // send sends in to screen and keeps l's record of what stays held.
@@ -549,4 +566,117 @@ func textKeysym(r rune) uint32 {
 	default:
 		return keysymUnicode | unicode.ReplacementChar
 	}
+}
+
+// screenHeld refuses the agent the screen while a person or another bot
+// holds its lease; freed is closed when that lease ends.
+type screenHeld struct {
+	holder string
+	freed  <-chan struct{}
+}
+
+func (e *screenHeld) Error() string { return "the screen is held by " + e.holder }
+
+// agentInput sends inputs to the screen of r, m's Ready computer, under
+// bot's lease, which it takes when nobody holds the lease and renews when bot
+// holds it already. The agent never takes the screen from another holder:
+// it fails with a *screenHeld to wait on, and with errNotReady when r is no
+// longer Ready.
+func (m *machine) agentInput(ctx context.Context, r *running, bot port.BotID, inputs ...port.ScreenInput) error {
+	got, err := m.takeInput(ctx)
+	if err != nil {
+		return err
+	}
+	defer m.giveInput(ctx, got)
+
+	if got != r {
+		return errNotReady
+	}
+
+	l, err := m.agentLease(ctx, r, bot)
+	if err != nil {
+		return err
+	}
+
+	screen, err := r.screenFor(ctx)
+	if err != nil {
+		return err
+	}
+
+	for _, in := range inputs {
+		if err := l.send(screen, in); err != nil {
+			return fmt.Errorf("the screen connection failed: %w: %w", port.ErrUnavailable, err)
+		}
+	}
+
+	return nil
+}
+
+// agentLease returns bot's lease of r's screen, renewed or new. The caller
+// holds r's input.
+func (m *machine) agentLease(ctx context.Context, r *running, bot port.BotID) (*lease, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.run != r {
+		return nil, errNotReady
+	}
+
+	m.expireDue(ctx)
+
+	if l := m.lease; l != nil {
+		if l.bot != bot {
+			if m.freed == nil {
+				m.freed = make(chan struct{})
+			}
+
+			return nil, &screenHeld{holder: l.holder(), freed: m.freed}
+		}
+
+		l.expires = time.Now().Add(m.c.opts.LeaseTimeout)
+		l.timer.Reset(m.c.opts.LeaseTimeout)
+		m.touch()
+
+		return l, nil
+	}
+
+	next := &lease{
+		id:      port.LeaseID(rand.Text()),
+		bot:     bot,
+		expires: time.Now().Add(m.c.opts.LeaseTimeout),
+		keys:    map[uint32]bool{},
+		unbind:  func() bool { return true },
+	}
+
+	if err := m.log(ctx, next.holder(), fact{computerStream(m.owner), port.ScreenLeaseAcquired{Holder: next.holder()}}); err != nil {
+		return nil, err
+	}
+
+	timedOut := context.WithoutCancel(ctx)
+	next.timer = time.AfterFunc(m.c.opts.LeaseTimeout, func() { m.leaseTimedOut(timedOut, next) })
+	m.lease = next
+	m.touch()
+
+	return next, nil
+}
+
+// releaseAgent ends bot's lease, if it holds one, once its task is done
+// with the screen.
+func (m *machine) releaseAgent(ctx context.Context, bot port.BotID) {
+	r, _ := m.takeInput(ctx)
+	defer m.giveInput(ctx, r)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	l := m.lease
+	if l == nil || l.bot != bot {
+		return
+	}
+
+	if err := m.log(ctx, l.holder(), m.released(l.holder(), port.ReleasedByHolder)); err != nil {
+		slog.ErrorContext(ctx, "the release of the agent's screen lease could not be logged", "owner", m.owner, "err", err)
+	}
+
+	m.endLease(endByHolder)
 }

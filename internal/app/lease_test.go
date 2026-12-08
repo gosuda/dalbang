@@ -38,8 +38,8 @@ func TestLeaveReady_overdueLeaseEndsByExpiry(t *testing.T) {
 	m.lease = overdue
 	m.mu.Unlock()
 
-	if _, holder := m.leaveReady(t.Context(), leaveNow); holder != "" {
-		t.Errorf("leaveReady ended the lease of %q, want the expiry to have ended it", holder)
+	if _, ended := m.leaveReady(t.Context(), leaveNow); ended != nil {
+		t.Errorf("leaveReady ended the lease of %q, want the expiry to have ended it", ended.holder())
 	}
 
 	m.mu.Lock()

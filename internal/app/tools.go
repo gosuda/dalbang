@@ -1,0 +1,414 @@
+package app
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"gosuda.org/dalbang/internal/app/approval"
+	"gosuda.org/dalbang/internal/port"
+)
+
+// approvalLifetime is how long a card waits for a decision before it lapses
+// and denies its call.
+const approvalLifetime = 30 * time.Minute
+
+var (
+	// errNoGrant refuses a gated call that holds no grant for its digest.
+	errNoGrant = errors.New("a gated call runs only with a grant for its exact arguments")
+	// errNotGranted marks a gated call whose card did not allow it.
+	errNotGranted = errors.New("the call did not run")
+)
+
+// tool is a port.Tool[A] with what runs it, for the loop to hold tools of
+// every argument type together.
+type tool interface {
+	info() toolInfo
+	// prepare decodes a call's arguments into a call ready to run, or fails
+	// with an *InvalidError the model gets back.
+	prepare(args json.RawMessage) (prepared, error)
+}
+
+type toolInfo struct {
+	spec      port.ToolSpec
+	effect    port.EffectClass
+	untrusted bool
+}
+
+// prepared is a decoded call: what runs it, and what its card says. call
+// sets its effect and digest, which freeze it.
+type prepared struct {
+	run            func(ctx context.Context, env *taskEnv) (toolResult, error)
+	action, target string
+	effect         port.EffectClass
+	digest         port.CallDigest
+}
+
+// toolResult is what a call returns to the model: text and images, and
+// their size in bytes.
+type toolResult struct {
+	parts []port.Part
+	bytes int64
+}
+
+func textResult(text string) toolResult {
+	return toolResult{parts: []port.Part{port.TextPart{Text: text}}, bytes: int64(len(text))}
+}
+
+// typedTool runs a port.Tool[A] with run. describe says what a call does and
+// where, for its card; a tool without one is described by its name.
+type typedTool[A port.ToolArgs] struct {
+	port.Tool[A]
+	run      func(ctx context.Context, env *taskEnv, args A) (toolResult, error)
+	describe func(args A) (action, target string)
+}
+
+func (t typedTool[A]) info() toolInfo {
+	return toolInfo{spec: t.Spec(), effect: t.Effect, untrusted: t.Untrusted}
+}
+
+func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
+	args, err := t.Decode(raw)
+	if err != nil {
+		return prepared{}, err
+	}
+
+	p := prepared{
+		run:    func(ctx context.Context, env *taskEnv) (toolResult, error) { return t.run(ctx, env, args) },
+		action: fmt.Sprintf("Use the %s tool", t.Name),
+	}
+	if t.describe != nil {
+		p.action, p.target = t.describe(args)
+	}
+
+	return p, nil
+}
+
+// toolbox is the tools one task offers its model.
+type toolbox struct {
+	tools map[port.ToolName]tool
+	order []port.ToolName
+	// builtinComputer offers the computer through the provider's built-in
+	// tool rather than as a function.
+	builtinComputer bool
+}
+
+func (tb *toolbox) add(t tool) {
+	name := t.info().spec.Name
+	tb.tools[name] = t
+	tb.order = append(tb.order, name)
+}
+
+func (tb toolbox) specs() []port.ToolSpec {
+	specs := make([]port.ToolSpec, 0, len(tb.order))
+	for _, name := range tb.order {
+		if name == port.ComputerToolName && tb.builtinComputer {
+			continue
+		}
+
+		specs = append(specs, tb.tools[name].info().spec)
+	}
+
+	return specs
+}
+
+// toolsFor returns the tools a task on a model with caps gets: those whose
+// backend the server has, and the computer only for a model that can see
+// the screen.
+func (a *agent) toolsFor(caps port.ModelCapabilities) toolbox {
+	tb := toolbox{tools: map[port.ToolName]tool{}}
+
+	if a.computers.backend() == nil {
+		a.addComputerTools(&tb, caps)
+	}
+
+	if a.web != nil {
+		tb.add(fetchTool)
+	}
+
+	if a.media != nil {
+		for _, t := range mediaTools {
+			if a.media.Offers(t.kind) {
+				tb.add(t.tool)
+			}
+		}
+	}
+
+	a.mu.Lock()
+	for _, t := range a.extra {
+		tb.add(t)
+	}
+	a.mu.Unlock()
+
+	return tb
+}
+
+// addComputerTools adds the tools that use the computer.
+func (a *agent) addComputerTools(tb *toolbox, caps port.ModelCapabilities) {
+	if caps.ImageInput && caps.Computer != "" {
+		tb.add(computerTool)
+		tb.builtinComputer = caps.Computer != port.ComputerFunctions
+	}
+
+	tb.add(shellTool)
+	tb.add(readFilesTool)
+	tb.add(writeFileTool)
+
+	if a.browsers != nil {
+		tb.add(browserTool)
+	}
+}
+
+// digest freezes call: the HMAC, under the server's key, of the tool's name
+// and the exact argument bytes.
+func (a *agent) digest(call port.ToolCall) port.CallDigest {
+	mac := hmac.New(sha256.New, a.digestKey)
+	mac.Write([]byte(call.Name))
+	mac.Write([]byte{0})
+	mac.Write(call.Args)
+
+	var d port.CallDigest
+	mac.Sum(d[:0])
+
+	return d
+}
+
+// execute runs the frozen call p. A gated call runs only with g covering
+// its digest (Invariant 3).
+func (p prepared) execute(ctx context.Context, env *taskEnv, g approval.Grant) (toolResult, error) {
+	if p.effect == port.EffectGated && !g.Covers(p.digest) {
+		return toolResult{}, errNoGrant
+	}
+
+	return p.run(ctx, env)
+}
+
+// call runs one tool call and returns its result for the model. An error
+// it returns ends the task; a call that fails is a failed result.
+func (r *runner) call(ctx context.Context, call port.ToolCall, tools toolbox) (port.ToolResultPart, error) {
+	t, ok := tools.tools[call.Name]
+	if !ok {
+		return failedResult(call.ID, fmt.Sprintf("no tool is named %q", call.Name), false), nil
+	}
+
+	info := t.info()
+	rec := port.ToolCallRecord{Task: r.task, ID: call.ID, Tool: call.Name, Effect: info.effect, Digest: r.a.digest(call)}
+
+	p, err := t.prepare(call.Args)
+	if err != nil {
+		rec.Status = port.CallFailed
+
+		return failedResult(call.ID, err.Error(), false), r.storeCall(ctx, rec, true)
+	}
+
+	p.effect, p.digest = rec.Effect, rec.Digest
+
+	g, err := r.admit(ctx, rec, p)
+
+	switch {
+	case errors.Is(err, errNotGranted):
+		return failedResult(call.ID, err.Error(), false), nil
+	case err != nil:
+		return port.ToolResultPart{}, err
+	}
+
+	out, err := p.execute(ctx, r.env, g)
+	if err != nil && (ctx.Err() != nil || errors.As(err, new(*taskEnd))) {
+		return port.ToolResultPart{}, err
+	}
+
+	res := port.ToolResultPart{CallID: call.ID, Parts: out.parts, Untrusted: info.untrusted}
+	rec.Status, rec.ResultBytes = port.CallSucceeded, out.bytes
+
+	if err != nil {
+		res = failedResult(call.ID, err.Error(), info.untrusted)
+		rec.Status, rec.ResultBytes = port.CallFailed, int64(len(err.Error()))
+	}
+
+	return res, r.finishCall(ctx, rec)
+}
+
+// admit records the call as running, after its card allowed it when it is
+// gated, and returns the grant the card made.
+func (r *runner) admit(ctx context.Context, rec port.ToolCallRecord, p prepared) (approval.Grant, error) {
+	if p.effect == port.EffectGated {
+		return r.approve(ctx, rec, p)
+	}
+
+	rec.Status = port.CallRunning
+
+	return approval.Grant{}, r.storeCall(ctx, rec, false)
+}
+
+func failedResult(id port.ToolCallID, text string, untrusted bool) port.ToolResultPart {
+	return port.ToolResultPart{CallID: id, Parts: []port.Part{port.TextPart{Text: text}}, Untrusted: untrusted, Failed: true}
+}
+
+// storeCall stores a new call and logs tool.called, and tool.finished too
+// when it ended before it ran.
+func (r *runner) storeCall(ctx context.Context, rec port.ToolCallRecord, ended bool) error {
+	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.CreateToolCall(ctx, rec); err != nil {
+			return err
+		}
+
+		facts := []fact{called(r.bot, rec)}
+		if ended {
+			facts = append(facts, finished(r.bot, rec))
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), facts...)
+	})
+}
+
+// finishCall stores how a call ended and logs tool.finished.
+func (r *runner) finishCall(ctx context.Context, rec port.ToolCallRecord) error {
+	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.UpdateToolCall(ctx, rec); err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), finished(r.bot, rec))
+	})
+}
+
+func called(bot port.BotID, rec port.ToolCallRecord) fact {
+	return fact{botStream(bot), port.ToolCalled{Task: rec.Task, Call: rec.ID, Tool: rec.Tool, Effect: rec.Effect, Digest: rec.Digest}}
+}
+
+func finished(bot port.BotID, rec port.ToolCallRecord) fact {
+	return fact{botStream(bot), port.ToolFinished{Task: rec.Task, Call: rec.ID, Status: rec.Status, ResultBytes: rec.ResultBytes}}
+}
+
+// approve freezes the gated call rec, raises a card for it and waits in
+// Waiting for its first decision. It returns the grant that decision makes,
+// or an error wrapping errNotGranted, with the call recorded as denied, when
+// it makes none.
+func (r *runner) approve(ctx context.Context, rec port.ToolCallRecord, p prepared) (approval.Grant, error) {
+	card := port.ApprovalCard{
+		ID:        port.ApprovalID(rand.Text()),
+		Task:      r.task,
+		Call:      rec.ID,
+		Tool:      rec.Tool,
+		Digest:    rec.Digest,
+		Action:    p.action,
+		Target:    p.target,
+		ExpiresAt: time.Now().Add(approvalLifetime),
+	}
+	rec.Status, rec.Approval = port.CallAwaitingApproval, card.ID
+
+	err := r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.CreateToolCall(ctx, rec); err != nil {
+			return err
+		}
+
+		if err := tx.CreateApproval(ctx, card); err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), called(r.bot, rec), fact{botStream(r.bot), card})
+	})
+	if err != nil {
+		return approval.Grant{}, err
+	}
+
+	if r.tainted {
+		// shortcut: the card has no field for the taint, so the mark goes to
+		// the server log beside the card's ID.
+		slog.WarnContext(ctx, "an approval card follows a turn that read outside content", "card", card.ID, "task", r.task, "tainted", true)
+	}
+
+	stored, err := r.awaitDecision(ctx, card)
+	if err != nil {
+		return approval.Grant{}, err
+	}
+
+	g, refused := approval.FromDecision(stored, rec.Digest)
+	if refused != nil {
+		rec.Status = port.CallDenied
+		refused = fmt.Errorf("%w: %w", errNotGranted, refused)
+	} else {
+		rec.Status = port.CallRunning
+	}
+
+	err = r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.UpdateToolCall(ctx, rec); err != nil || refused == nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), finished(r.bot, rec))
+	})
+
+	return g, errors.Join(err, refused)
+}
+
+// awaitDecision waits in Waiting for the first decision on card and returns
+// the card as stored with it. A card that lapses is denied by its expiry.
+func (r *runner) awaitDecision(ctx context.Context, card port.ApprovalCard) (port.ApprovalRecord, error) {
+	if err := r.move(ctx, port.TaskStatus{State: port.TaskWaiting}, botStream(r.bot)); err != nil {
+		return port.ApprovalRecord{}, err
+	}
+
+	lapse := time.NewTimer(time.Until(card.ExpiresAt))
+	defer lapse.Stop()
+
+	for {
+		rec, err := r.card(ctx, card.ID)
+		if err != nil {
+			return port.ApprovalRecord{}, err
+		}
+
+		if rec.Decision != nil {
+			return rec, r.move(ctx, port.TaskStatus{State: port.TaskWorking}, botStream(r.bot))
+		}
+
+		if err := r.awaitChange(ctx, lapse.C, card.ID); err != nil {
+			return port.ApprovalRecord{}, err
+		}
+	}
+}
+
+// awaitChange waits until a card of the task is decided or card id lapses,
+// which it records.
+func (r *runner) awaitChange(ctx context.Context, lapse <-chan time.Time, id port.ApprovalID) error {
+	select {
+	case <-r.decided:
+		return nil
+	case <-lapse:
+		return r.lapse(ctx, id)
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
+func (r *runner) card(ctx context.Context, id port.ApprovalID) (port.ApprovalRecord, error) {
+	var rec port.ApprovalRecord
+
+	err := r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		rec, err = tx.Approval(ctx, id)
+
+		return err
+	})
+
+	return rec, err
+}
+
+// lapse denies card id by its expiry, unless a decision came first.
+func (r *runner) lapse(ctx context.Context, id port.ApprovalID) error {
+	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		decided, err := r.denyCard(ctx, tx, id, port.DecidedOnExpiry)
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), decided...)
+	})
+}

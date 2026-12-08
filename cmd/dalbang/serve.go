@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/app/fetch"
 	"gosuda.org/dalbang/internal/dal"
 	httpin "gosuda.org/dalbang/internal/in/http"
 	"gosuda.org/dalbang/internal/port"
@@ -47,7 +48,7 @@ func openServer(cfg config, computers app.Computers, logger *slog.Logger) (*serv
 		return nil, err
 	}
 
-	a, err := app.New(repo, computers)
+	a, err := app.New(repo, computers, app.Agent{Web: fetch.New()})
 	if err != nil {
 		return nil, errors.Join(err, repo.Close())
 	}

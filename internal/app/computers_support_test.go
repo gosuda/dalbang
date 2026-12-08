@@ -47,13 +47,21 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
-	r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), nil), screens: &freezingScreens{frozen: make(chan struct{})}}
+	return newRigWith(t, nil, app.Agent{})
+}
+
+// newRigWith returns a rig as newRig does, whose computers answer Exec with
+// exec and whose bots run with ag.
+func newRigWith(t *testing.T, exec computer.Exec, ag app.Agent) *rig {
+	t.Helper()
+
+	r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), exec), screens: &freezingScreens{frozen: make(chan struct{})}}
 	r.store = &flakyRepo{Repo: r.repo}
-	r.app = appOn(t, r.store, app.Computers{
+	r.app = appWith(t, r.store, app.Computers{
 		Host:    r.host,
 		Screens: r.screens,
 		Options: port.ComputerOptions{IdleTimeout: idleTimeout, LeaseTimeout: leaseTimeout},
-	})
+	}, ag)
 	t.Cleanup(func() {
 		if err := r.app.Shutdown(context.Background()); err != nil {
 			t.Errorf("Shutdown: %v", err)

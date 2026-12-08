@@ -33,7 +33,13 @@ func newApp(t *testing.T) (*app.App, *memrepo.Repo) {
 func appOn(t *testing.T, repo port.Repo, c app.Computers) *app.App {
 	t.Helper()
 
-	a, err := app.New(repo, c)
+	return appWith(t, repo, c, app.Agent{})
+}
+
+func appWith(t *testing.T, repo port.Repo, c app.Computers, ag app.Agent) *app.App {
+	t.Helper()
+
+	a, err := app.New(repo, c, ag)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

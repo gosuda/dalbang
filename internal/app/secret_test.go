@@ -180,7 +180,7 @@ func codeOnceCanceled(t *testing.T, call func(context.Context) error) (port.Code
 func withoutComputers(t *testing.T) *App {
 	t.Helper()
 
-	a, err := New(memrepo.New(), Computers{})
+	a, err := New(memrepo.New(), Computers{}, Agent{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
