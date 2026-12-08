@@ -386,8 +386,10 @@ const (
 
 // textKeysym is the keysym that types r: Latin-1 characters are their own
 // keysyms, newline and tab are the Return and Tab keys, and every other
-// character is its Unicode keysym, which Xvnc binds to a free keycode on
-// first use. TextInput.Validate lets no other control character through.
+// character is its Unicode keysym. That rests on Xvnc binding a keysym its
+// keymap lacks to a free keycode, which no test against the desktop image
+// has checked yet. TextInput.Validate lets no other control character
+// through.
 func textKeysym(r rune) uint32 {
 	switch {
 	case r == '\n':
