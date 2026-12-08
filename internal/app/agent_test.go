@@ -109,7 +109,7 @@ func TestTask_stepLimitHoldsAcrossRestarts(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 
 		for i := range 30 {
@@ -781,7 +781,7 @@ func TestTask_resumesAfterRestart(t *testing.T) {
 			t.Fatalf("the task is %s after the shutdown, want it left waiting", got)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 		app.AddGatedTool(next)
 		b.model.Script(model.Text("The server restarted; I did not send it."))
@@ -811,7 +811,7 @@ func TestResumeTasks_goesOnWithoutAMessage(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 		app.AddGatedTool(next)
 		b.model.Script(model.Text("The server restarted; I did not send it."))
@@ -856,7 +856,7 @@ func TestResumeTasks_deniesTheCardOfTheCutCall(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 		sent := app.AddGatedTool(next)
 		b.model.Script(model.Text("The server restarted; I did not send it."))
@@ -903,7 +903,7 @@ func TestShutdown_keepsAJoinedMessage(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 		app.AddGatedTool(next)
 		b.model.Script(model.Text("The server restarted; I did not send it."))
@@ -938,7 +938,7 @@ func TestResumeTasks_staysTainted(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 		app.AddGatedTool(next)
 		b.model.Script(model.Calls(model.Call("call-2", "send", map[string]string{"to": "bob"})))

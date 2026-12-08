@@ -1,7 +1,9 @@
 // Package approval decides which tool calls may run (Invariant 3 of the
-// design plan): it holds dalbang's built-in rules and the grant that lets a
-// gated call run. Only this package makes a grant, and only from a card's
-// first decision, so no other code can let a gated call run.
+// design plan): it holds dalbang's built-in rules, the decision table and
+// the grant every call needs to run. Only this package makes a grant: from
+// the table's Run, which it never rules for a gated call, or from a person's
+// allow as a card's first decision. So no other code lets a call run, and a
+// gated call runs only on a person's allow.
 package approval
 
 import (

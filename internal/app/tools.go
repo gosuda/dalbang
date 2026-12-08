@@ -26,10 +26,15 @@ const approvalLifetime = port.BackgroundCardLifetime
 const taintReason = "this turn read outside content, such as a page, a file or a search result"
 
 var (
-	// errNoGrant refuses a gated call that holds no grant for its digest.
-	errNoGrant = errors.New("a gated call runs only with a grant for its exact arguments")
-	// errNotGranted marks a gated call whose card did not allow it.
+	// errNoGrant refuses a call that holds no grant for its digest.
+	errNoGrant = errors.New("a call runs only with a grant for its exact arguments")
+	// errNotGranted marks a call that the decision table or its card did
+	// not allow.
 	errNotGranted = errors.New("the call did not run")
+	// errReviewDenied is what the model learns of a call Auto Review
+	// denied. Auto Review's reason stays out of the transcript: a tainted
+	// turn may have written it.
+	errReviewDenied = fmt.Errorf("%w: Auto Review judged it must not run", errNotGranted)
 )
 
 // tool is a port.Tool[A] with what runs it, for the loop to hold tools of
@@ -84,13 +89,16 @@ func textResult(text string) toolResult {
 // typedTool runs a port.Tool[A] with run. describe says what a call does and
 // where, for its card; a tool without one is described by its name. target
 // returns the raw text of what a call acts on, a path or a URL as targets
-// says, for rules; a tool without one acts on nothing a rule names.
+// says, for rules; a tool without one acts on nothing a rule names. gated
+// makes the calls it holds for EffectGated whatever the tool's effect, so a
+// call can only be made stricter than its tool.
 type typedTool[A port.ToolArgs] struct {
 	port.Tool[A]
 	run      func(ctx context.Context, env *taskEnv, args A) (toolResult, error)
 	describe func(args A) (action, target string)
 	targets  port.TargetKind
 	target   func(args A) string
+	gated    func(args A) bool
 }
 
 func (t typedTool[A]) info() toolInfo {
@@ -103,11 +111,16 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 		return prepared{}, err
 	}
 
+	effect := t.Effect
+	if t.gated != nil && t.gated(args) {
+		effect = port.EffectGated
+	}
+
 	p := prepared{
 		run:    func(ctx context.Context, env *taskEnv) (toolResult, error) { return t.run(ctx, env, args) },
 		action: fmt.Sprintf("Use the %s tool", t.Name),
-		effect: t.Effect,
-		scope:  port.CallScope{Tool: t.Name, Effect: t.Effect},
+		effect: effect,
+		scope:  port.CallScope{Tool: t.Name, Effect: effect},
 	}
 	if t.describe != nil {
 		p.action, p.target = t.describe(args)
@@ -208,10 +221,10 @@ func (a *agent) digest(call port.ToolCall) port.CallDigest {
 	return d
 }
 
-// execute runs the frozen call p. A gated call runs only with g covering
-// its digest (Invariant 3).
+// execute runs the frozen call p, only with g covering its digest
+// (Invariant 3).
 func (p prepared) execute(ctx context.Context, env *taskEnv, g approval.Grant) (toolResult, error) {
-	if p.effect == port.EffectGated && !g.Covers(p.digest) {
+	if !g.Covers(p.digest) {
 		return toolResult{}, errNoGrant
 	}
 
@@ -246,9 +259,9 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 		return failedResult(call.ID, err.Error(), false), r.storeCall(ctx, rec, true)
 	}
 
-	p.digest = rec.Digest
+	p.digest, rec.Effect = rec.Digest, p.effect
 
-	g, err := r.admit(ctx, rec, p)
+	g, err := r.admit(ctx, call, rec, p)
 
 	switch {
 	case errors.Is(err, errNotGranted):
@@ -271,16 +284,65 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 	return port.ToolResultPart{CallID: call.ID, Parts: out.parts, Untrusted: info.untrusted, Failed: out.failed}, r.finishCall(ctx, rec)
 }
 
-// admit records the call as running, after its card allowed it when it is
-// gated, and returns the grant the card made.
-func (r *runner) admit(ctx context.Context, rec port.ToolCallRecord, p prepared) (approval.Grant, error) {
-	if p.effect == port.EffectGated {
-		return r.approve(ctx, rec, p)
+// admit rules on call by the decision table and returns the grant that lets
+// it run, with the call recorded as running. A call the table denies, or
+// whose card allows nothing, is recorded as denied and fails with an error
+// wrapping errNotGranted.
+func (r *runner) admit(ctx context.Context, call port.ToolCall, rec port.ToolCallRecord, p prepared) (approval.Grant, error) {
+	match, err := r.match(ctx, p.scope)
+	if err != nil {
+		return approval.Grant{}, err
 	}
 
-	rec.Status = port.CallRunning
+	c := approval.Call{Digest: p.digest, Effect: p.effect, Match: match.Kind, Tainted: r.tainted}
 
-	return approval.Grant{}, r.storeCall(ctx, rec, false)
+	var review *port.AutoReview
+	if c.Reviewed() {
+		if review, err = r.review(ctx, call, p); err != nil {
+			return approval.Grant{}, err
+		}
+	}
+
+	ruling := approval.Rule(c, review)
+
+	switch ruling.Outcome {
+	case approval.Run:
+		rec.Status = port.CallRunning
+
+		return ruling.Grant, r.storeCall(ctx, rec, false)
+	case approval.Deny:
+		rec.Status = port.CallDenied
+		if err := r.storeCall(ctx, rec, true); err != nil {
+			return approval.Grant{}, err
+		}
+
+		return approval.Grant{}, errReviewDenied
+	default:
+		card := r.cardFor(rec, p)
+		card.Review = review
+
+		if ruling.Offer {
+			card.Scope = offeredScope(p.scope)
+		}
+
+		return r.approve(ctx, rec, card)
+	}
+}
+
+// match returns what the built-in rules and the task owner's rules say of
+// the call scope.
+func (r *runner) match(ctx context.Context, scope port.CallScope) (port.RuleMatch, error) {
+	var rules []port.Rule
+
+	err := r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		rules, err = rulesOf(ctx, tx, r.env.owner)
+
+		return err
+	})
+
+	return port.MatchRules(rules, scope), err
 }
 
 func failedResult(id port.ToolCallID, text string, untrusted bool) port.ToolResultPart {
@@ -323,11 +385,8 @@ func finished(bot port.BotID, rec port.ToolCallRecord) fact {
 	return fact{botStream(bot), port.ToolFinished{Task: rec.Task, Call: rec.ID, Status: rec.Status, ResultBytes: rec.ResultBytes}}
 }
 
-// approve freezes the gated call rec, raises a card for it and waits in
-// Waiting for its first decision. It returns the grant that decision makes,
-// or an error wrapping errNotGranted, with the call recorded as denied, when
-// it makes none.
-func (r *runner) approve(ctx context.Context, rec port.ToolCallRecord, p prepared) (approval.Grant, error) {
+// cardFor returns a new card for the frozen call rec, prepared as p.
+func (r *runner) cardFor(rec port.ToolCallRecord, p prepared) port.ApprovalCard {
 	card := port.ApprovalCard{
 		ID:        port.ApprovalID(rand.Text()),
 		Task:      r.task,
@@ -341,6 +400,15 @@ func (r *runner) approve(ctx context.Context, rec port.ToolCallRecord, p prepare
 	if r.tainted {
 		card.Taint = taintReason
 	}
+
+	return card
+}
+
+// approve raises card for the frozen call rec and waits in Waiting for its
+// first decision. It returns the grant that decision makes, or an error
+// wrapping errNotGranted, with the call recorded as denied, when it makes
+// none.
+func (r *runner) approve(ctx context.Context, rec port.ToolCallRecord, card port.ApprovalCard) (approval.Grant, error) {
 	rec.Status, rec.Approval = port.CallAwaitingApproval, card.ID
 
 	err := r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {

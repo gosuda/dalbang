@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// maxSteps bounds the model calls of one task, so a model that never
-	// finishes cannot spend without end.
+	// maxSteps bounds the model calls of one task, Auto Reviews included,
+	// so a model that never finishes cannot spend without end.
 	maxSteps = 50
 	// maxCutAnswers is how many answers in a row the output cap may cut
 	// before the task fails: the model keeps writing more than fits.
@@ -61,10 +61,13 @@ type runner struct {
 
 	// Only the runner's goroutine uses these.
 	status port.TaskStatus
-	// tainted is whether the next card follows a turn that read outside
+	// tainted is whether the next call follows a turn that read outside
 	// content (Invariant 5).
 	tainted bool
-	env     *taskEnv
+	// steps counts the task's model calls that answered, its Auto Reviews
+	// included, as TaskModelCalls counts them, for maxSteps.
+	steps int
+	env   *taskEnv
 	// ran holds the results of the calls of the answer being acted on that
 	// have run, until runCalls stores them as one tool message. A task cut
 	// short in between answers those calls with them, so the transcript
@@ -260,12 +263,13 @@ func (r *runner) drive(ctx context.Context) error {
 		return err
 	}
 
-	r.env = &taskEnv{r: r, owner: b.Owner, caps: caps}
+	r.env = &taskEnv{r: r, owner: b.Owner, model: b.Model, caps: caps}
 	tools := r.a.toolsFor(caps)
 	r.env.screenAnswers = tools.builtinComputer && caps.Computer == port.ComputerActions
+	r.steps = taken
 
-	for steps, cut := taken, 0; ; steps++ {
-		if steps == maxSteps {
+	for cut := 0; ; {
+		if r.steps >= maxSteps {
 			return failed(port.ProblemStepLimit)
 		}
 
@@ -325,7 +329,7 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 		return answer{}, err
 	}
 
-	return ans, r.keepAnswer(ctx, b, ans)
+	return ans, r.keepAnswer(ctx, ans)
 }
 
 // act runs the tool calls of ans and returns how many answers in a row the
@@ -517,16 +521,14 @@ func (r *runner) checkBudget(ctx context.Context, owner port.AccountID) error {
 
 // keepAnswer stores the answer and its usage, and posts its text to the
 // chat.
-func (r *runner) keepAnswer(ctx context.Context, b port.Bot, ans answer) error {
-	usage := port.UsageRecord{Bot: r.bot, Account: b.Owner, Task: r.task, Model: b.Model, Tokens: ans.usage}
-	actor := botStream(r.bot)
-
-	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if err := tx.RecordUsage(ctx, time.Now(), usage); err != nil {
+func (r *runner) keepAnswer(ctx context.Context, ans answer) error {
+	return r.countModelCall(r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		usage, err := r.recordUsage(ctx, tx, ans.usage)
+		if err != nil {
 			return err
 		}
 
-		facts := []fact{{botStream(r.bot), usage}}
+		facts := []fact{usage}
 
 		if len(ans.parts) > 0 {
 			if err := tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageAssistant, Parts: ans.parts}); err != nil {
@@ -538,8 +540,39 @@ func (r *runner) keepAnswer(ctx context.Context, b port.Bot, ans answer) error {
 			facts = append(facts, posted(r.bot, r.task, port.MessageAssistant, text))
 		}
 
-		return appendEvents(ctx, tx, actor, facts...)
-	})
+		return appendEvents(ctx, tx, botStream(r.bot), facts...)
+	}))
+}
+
+// keepUsage stores the usage of a model call whose answer the task keeps
+// nowhere else, as an Auto Review's.
+func (r *runner) keepUsage(ctx context.Context, tokens port.TokenUsage) error {
+	return r.countModelCall(r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		usage, err := r.recordUsage(ctx, tx, tokens)
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), usage)
+	}))
+}
+
+// recordUsage stores tokens as the usage of a model call of the task and
+// returns the fact to log.
+func (r *runner) recordUsage(ctx context.Context, tx port.RepoTx, tokens port.TokenUsage) (fact, error) {
+	usage := port.UsageRecord{Bot: r.bot, Account: r.env.owner, Task: r.task, Model: r.env.model, Tokens: tokens}
+
+	return fact{botStream(r.bot), usage}, tx.RecordUsage(ctx, time.Now(), usage)
+}
+
+// countModelCall counts a model call toward maxSteps once stored is nil, its
+// usage stored, as TaskModelCalls counts it on a resume.
+func (r *runner) countModelCall(stored error) error {
+	if stored == nil {
+		r.steps++
+	}
+
+	return stored
 }
 
 // move makes s the task's status, as CheckTaskTransition allows, and logs

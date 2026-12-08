@@ -24,6 +24,7 @@ type App interface {
 	Bots
 	Chat
 	Approvals
+	Rules
 	Images
 	Models
 

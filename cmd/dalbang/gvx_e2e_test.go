@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/rand"
 	"log/slog"
+	nethttp "net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,25 +49,38 @@ func TestAgent_onGVX(t *testing.T) {
 
 	m.Script(
 		model.Calls(computerCall("look", map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
+		allowReview,
 		model.Calls(model.Call("write", "write_file", map[string]string{"path": "/workspace/site/index.html", "content": page})),
+		allowReview,
 		model.Calls(model.Call("serve", "shell", map[string]string{
 			"command": "setsid -f python3 -m http.server 8000 --bind 127.0.0.1 --directory /workspace/site </dev/null >/dev/null 2>&1; sleep 2; cat /workspace/site/index.html",
 		})),
+		allowReview,
 		model.Calls(model.Call("open", "browser", map[string]string{"action": "navigate", "url": "http://127.0.0.1:8000/"})),
 		model.Calls(model.Call("read", "browser", map[string]string{"action": "read_page"})),
+		allowReview,
 		model.Calls(computerCall("type", map[string]any{"actions": []map[string]any{
 			{"type": "click", "at": map[string]int{"x": 24, "y": 15}},
 			{"type": "type", "text": "dal"},
 			{"type": "key", "keys": []string{"End"}},
 			{"type": "wait", "seconds": 1},
 		}})),
+		allowReview,
 		model.Calls(model.Call("title", "browser", map[string]string{"action": "active_tab"})),
+		allowReview,
 		model.Calls(model.Call("list", "files", map[string]string{"action": "list", "path": "/workspace/site"})),
+		allowReview,
 		model.Text("Done."),
 	)
 
 	task := s.post(t, ada, bot, "check every tool on the computer")
-	seen := events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })
+
+	// A page addressed by IP has no canonical target, so opening it asks
+	// first, without Auto Review; ada allows it on its card.
+	seen := events.until(t, func(e eventFrame) bool { return e.Kind == port.KindApprovalRequested })
+	card := decodePayload[port.ApprovalCard](t, seen[len(seen)-1])
+	s.expect(t, post("/v1/approvals/"+string(card.ID)+"/decision", map[string]string{"verdict": "allow_once"}).as(ada.AccessToken), nethttp.StatusNoContent)
+	seen = append(seen, events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })...)
 
 	reqs := m.Requests()
 	results, images := toolResults(reqs[len(reqs)-1])

@@ -50,6 +50,44 @@ func AddGatedTool(a *App) *atomic.Int32 {
 	return &ran
 }
 
+// probeArgs are the arguments of the tool AddProbeTool adds.
+type probeArgs struct {
+	URL string `json:"url"`
+}
+
+func (probeArgs) JSONSchema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}`)
+}
+
+func (probeArgs) Validate() error { return nil }
+
+// AddProbeTool gives a's tasks a tool named probe of effect, whose calls
+// act on the domain of their url, and returns the count of its calls that
+// ran.
+func AddProbeTool(a *App, effect port.EffectClass) *atomic.Int32 {
+	var ran atomic.Int32
+
+	probe := typedTool[probeArgs]{
+		Name:        "probe",
+		Description: "Probe a page.",
+		Effect:      effect,
+		run: func(context.Context, *taskEnv, probeArgs) (toolResult, error) {
+			ran.Add(1)
+
+			return textResult("probed"), nil
+		},
+		describe: func(a probeArgs) (string, string) { return "Probe a page", a.URL },
+		targets:  port.TargetDomain,
+		target:   func(a probeArgs) string { return a.URL },
+	}
+
+	a.agent.mu.Lock()
+	a.agent.extra = append(a.agent.extra, probe)
+	a.agent.mu.Unlock()
+
+	return &ran
+}
+
 // GatedCallRuns reports whether a gated call frozen as digest runs once its
 // card, as storage keeps it, reads rec.
 func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
@@ -69,6 +107,10 @@ func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
 
 	return ran && err == nil
 }
+
+// ReviewInstructions is Auto Review's fixed prompt, by which a test model
+// tells a review from a turn.
+const ReviewInstructions = reviewInstructions
 
 // allTools returns every tool the app can offer a task, by name.
 func allTools() map[port.ToolName]tool {
