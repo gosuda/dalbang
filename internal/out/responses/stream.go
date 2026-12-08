@@ -82,8 +82,10 @@ func (a answer) finish(incomplete bool, resp sdk.Response) ([]port.ModelEvent, e
 
 	var calls, refused bool
 
+	cut := incomplete && resp.IncompleteDetails.Reason == maxOutputTokens
+
 	for i, item := range resp.Output {
-		part, refusal, err := a.part(item)
+		part, refusal, err := a.part(item, cut)
 		if err != nil {
 			return nil, fmt.Errorf("output item %d: %w", i, err)
 		}
@@ -109,9 +111,12 @@ func (a answer) finish(incomplete bool, resp sdk.Response) ([]port.ModelEvent, e
 	return append(events, usage, stop), nil
 }
 
+// maxOutputTokens is the reason of a response the output cap cut short.
+const maxOutputTokens = "max_output_tokens"
+
 func stopReason(incomplete bool, reason string, calls, refused bool) (port.StopReason, error) {
 	switch {
-	case incomplete && reason == "max_output_tokens":
+	case incomplete && reason == maxOutputTokens:
 		return port.StopMaxTokens, nil
 	case incomplete && reason == "content_filter":
 		return port.StopRefusal, nil
@@ -155,8 +160,9 @@ type (
 )
 
 // part turns one output item into the part that keeps it, and reports
-// whether it is the model's refusal.
-func (a answer) part(item sdk.ResponseOutputItemUnion) (port.ModelEvent, bool, error) {
+// whether it is the model's refusal. cut is whether the output cap cut the
+// response short.
+func (a answer) part(item sdk.ResponseOutputItemUnion, cut bool) (port.ModelEvent, bool, error) {
 	raw := []byte(item.RawJSON())
 	native := port.Continuation{Producer: a.model, Data: raw}
 
@@ -174,8 +180,9 @@ func (a answer) part(item sdk.ResponseOutputItemUnion) (port.ModelEvent, bool, e
 
 		return native, false, nil
 	case "function_call":
-		call, err := functionCallOf(raw)
-		return port.ToolCallPart{Call: call, Native: native}, false, err
+		call, err := functionCallOf(raw, native, cut)
+
+		return call, false, err
 	case "computer_call":
 		if !a.computer {
 			return nil, false, fmt.Errorf("%w: a computer call, but the computer tool was not offered", errProtocol)
@@ -189,17 +196,30 @@ func (a answer) part(item sdk.ResponseOutputItemUnion) (port.ModelEvent, bool, e
 	}
 }
 
-func functionCallOf(raw []byte) (port.ToolCall, error) {
+// functionCallOf reads a function call item. The output cap can cut a call
+// in its arguments; such a call keeps empty arguments and leaves out its
+// item, which is not valid to send back, since the agent loop answers it
+// as not run anyway.
+func functionCallOf(raw []byte, native port.Continuation, cut bool) (port.ToolCallPart, error) {
 	var fc functionCallItem
 	if err := json.Unmarshal(raw, &fc); err != nil {
-		return port.ToolCall{}, fmt.Errorf("%w: function call: %w", errProtocol, err)
+		return port.ToolCallPart{}, fmt.Errorf("%w: function call: %w", errProtocol, err)
 	}
 
-	if fc.CallID == "" || !json.Valid([]byte(fc.Arguments)) {
-		return port.ToolCall{}, fmt.Errorf("%w: function call %q has no call ID or arguments that are not JSON", errProtocol, fc.CallID)
-	}
+	call := port.ToolCall{ID: port.ToolCallID(fc.CallID), Name: port.ToolName(fc.Name), Args: json.RawMessage(fc.Arguments)}
 
-	return port.ToolCall{ID: port.ToolCallID(fc.CallID), Name: port.ToolName(fc.Name), Args: json.RawMessage(fc.Arguments)}, nil
+	switch {
+	case fc.CallID == "":
+		return port.ToolCallPart{}, fmt.Errorf("%w: a function call has no call ID", errProtocol)
+	case json.Valid(call.Args):
+		return port.ToolCallPart{Call: call, Native: native}, nil
+	case cut:
+		call.Args = json.RawMessage(`{}`)
+
+		return port.ToolCallPart{Call: call}, nil
+	default:
+		return port.ToolCallPart{}, fmt.Errorf("%w: function call %q has arguments that are not JSON", errProtocol, fc.CallID)
+	}
 }
 
 func (a answer) message(raw []byte, native port.Continuation) (port.ModelEvent, bool, error) {

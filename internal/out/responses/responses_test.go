@@ -145,6 +145,30 @@ func TestGenerate_stopReasons(t *testing.T) {
 	}
 }
 
+// TestGenerate_cutFunctionCall: a function call that the output cap cut in
+// its arguments is kept with empty arguments and without its item, which
+// is not valid to send back, and the answer stops on the cap, so the agent
+// loop answers the call as not run.
+func TestGenerate_cutFunctionCall(t *testing.T) {
+	item := `{"id":"fc_c","type":"function_call","call_id":"call_1","name":"read_file","arguments":"{\"path\":\"/ho","status":"incomplete"}`
+	stream := "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"sequence_number\":1,\"response\":" +
+		"{\"id\":\"resp_c\",\"object\":\"response\",\"created_at\":1765180800,\"model\":\"grok-5\",\"status\":\"incomplete\"," +
+		"\"output\":[" + item + "],\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":5," +
+		"\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":15},\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"
+	m, _ := newModel(t, port.ProviderXAI, memrepo.New(), streamOf(stream))
+
+	events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: grok, Transcript: []port.Message{userText("Read my notes.")}}))
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+
+	checkEvents(t, events, []port.ModelEvent{
+		port.ToolCallPart{Call: port.ToolCall{ID: "call_1", Name: "read_file", Args: json.RawMessage(`{}`)}},
+		port.TokenUsage{Input: 10, Output: 5},
+		port.StopMaxTokens,
+	})
+}
+
 // TestGenerate_xSearch: xAI's X and web searches run on the provider and are
 // kept as continuations, and the post the model cites comes back as a
 // citation of its text.
