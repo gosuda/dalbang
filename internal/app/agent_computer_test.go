@@ -349,8 +349,13 @@ func TestComputer_nextActionWaitsForTheScreen(t *testing.T) {
 		)
 
 		b.post("Click and type")
+
+		// A sighting lags its event by less than one poll, so the gap seen
+		// is within a poll of the real one.
+		const poll = time.Millisecond
+
 		sees := func(event string) time.Time {
-			for start := time.Now(); time.Since(start) < time.Minute; time.Sleep(10 * time.Millisecond) {
+			for start := time.Now(); time.Since(start) < time.Minute; time.Sleep(poll) {
 				if slices.Contains(screenEvents(b.running(b.p).Inputs()), event) {
 					return time.Now()
 				}
@@ -364,7 +369,7 @@ func TestComputer_nextActionWaitsForTheScreen(t *testing.T) {
 		clicked := sees("pointer 1 32 24")
 		typed := sees("key down 61")
 
-		if waited := typed.Sub(clicked); waited < 300*time.Millisecond {
+		if waited := typed.Sub(clicked); waited < 300*time.Millisecond-poll {
 			t.Errorf("the key followed the click after %s, want the screen's rest of 300 ms at least", waited)
 		}
 	})
