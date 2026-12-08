@@ -12,8 +12,10 @@ import "context"
 // failure wraps a port error, so Classify gives its code: bad input is an
 // *InvalidError, and each method names its other codes. ErrUnavailable means
 // storage cannot serve, ctx ended while the call waited for an argon2id slot
-// to hash or check a password, the server runs no computers or is shutting
-// down, or a computer's screen does not answer. Anything else is internal.
+// to hash or check a password, the server is shutting down, or a computer's
+// screen does not answer. On a server without a computer backend, every use
+// case of ComputerLifecycle and LiveView fails with ErrNoComputerBackend.
+// Anything else is internal.
 type App interface {
 	Enrollment
 	Sessions

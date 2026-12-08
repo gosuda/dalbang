@@ -26,6 +26,7 @@ func TestClassify_codeSurvivesWrapping(t *testing.T) {
 		{port.ErrExpired, "expired"},
 		{port.ErrRateLimited, "rate_limited"},
 		{port.ErrUnavailable, "unavailable"},
+		{port.ErrNoComputerBackend, "unavailable"},
 		{&port.TransitionError{From: port.StateBooting, To: port.StateResetting}, "conflict"},
 	}
 

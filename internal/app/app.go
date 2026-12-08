@@ -35,8 +35,8 @@ var _ port.App = (*App)(nil)
 
 // Computers is what the app runs computers with: Host and Screens together,
 // or neither. A server without a computer backend leaves both nil and runs
-// no computers, so every use case that would start or change one fails with
-// port.ErrUnavailable.
+// no computers, so every computer use case fails with
+// port.ErrNoComputerBackend.
 type Computers struct {
 	Host    port.ComputerHost
 	Screens port.ScreenDialer

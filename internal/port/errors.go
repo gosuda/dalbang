@@ -35,6 +35,14 @@ var (
 	ErrExpired         error = &codeError{code: CodeExpired, text: "expired"}
 	ErrRateLimited     error = &codeError{code: CodeRateLimited, text: "too many requests"}
 	ErrUnavailable     error = &codeError{code: CodeUnavailable, text: "temporarily unavailable"}
+
+	// ErrNoComputerBackend refuses a computer use case on a server built
+	// without a computer backend. It has the code of ErrUnavailable but is not
+	// one: no retry gets past it, so its text names the fix.
+	ErrNoComputerBackend error = &codeError{
+		code: CodeUnavailable,
+		text: "this server runs no computers because it has no computer backend; the operator must run a dalbang build that includes one",
+	}
 )
 
 // InvalidError rejects one input field. Field names it as the API does, in

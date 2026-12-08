@@ -76,6 +76,10 @@ const (
 )
 
 func (c *computers) AcquireScreen(ctx context.Context, p port.Principal) (port.ScreenLease, error) {
+	if err := c.backend(); err != nil {
+		return port.ScreenLease{}, fmt.Errorf("acquire the screen: %w", err)
+	}
+
 	m := c.machine(p.Account.ID)
 
 	m.mu.Lock()
@@ -114,6 +118,10 @@ func (c *computers) AcquireScreen(ctx context.Context, p port.Principal) (port.S
 }
 
 func (c *computers) RenewScreen(ctx context.Context, p port.Principal, id port.LeaseID) (port.ScreenLease, error) {
+	if err := c.backend(); err != nil {
+		return port.ScreenLease{}, fmt.Errorf("renew the screen lease: %w", err)
+	}
+
 	m := c.machine(p.Account.ID)
 
 	m.mu.Lock()
@@ -138,6 +146,10 @@ func (c *computers) RenewScreen(ctx context.Context, p port.Principal, id port.L
 }
 
 func (c *computers) ReleaseScreen(ctx context.Context, p port.Principal, id port.LeaseID) error {
+	if err := c.backend(); err != nil {
+		return fmt.Errorf("release the screen: %w", err)
+	}
+
 	m := c.machine(p.Account.ID)
 
 	m.mu.Lock()
@@ -170,6 +182,10 @@ func (c *computers) ReleaseScreen(ctx context.Context, p port.Principal, id port
 // lets go of what it holds.
 func (c *computers) SendScreenInput(ctx context.Context, p port.Principal, id port.LeaseID, in port.ScreenInput) error {
 	if err := in.Validate(); err != nil {
+		return fmt.Errorf("send screen input: %w", err)
+	}
+
+	if err := c.backend(); err != nil {
 		return fmt.Errorf("send screen input: %w", err)
 	}
 

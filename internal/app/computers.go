@@ -18,7 +18,6 @@ import (
 )
 
 var (
-	errNoHost       = fmt.Errorf("this server runs no computers: %w", port.ErrUnavailable)
 	errShuttingDown = fmt.Errorf("the server is shutting down: %w", port.ErrUnavailable)
 	errNotReady     = fmt.Errorf("the computer is not ready: %w", port.ErrConflict)
 )
@@ -64,6 +63,15 @@ func (c *computers) machine(owner port.AccountID) *machine {
 	}
 
 	return m
+}
+
+// backend fails with port.ErrNoComputerBackend on a server without one.
+func (c *computers) backend() error {
+	if c.host == nil {
+		return port.ErrNoComputerBackend
+	}
+
+	return nil
 }
 
 func (c *computers) isClosing() bool {
@@ -118,8 +126,8 @@ type step func(ctx context.Context, m *machine) (port.ComputerStatus, error)
 // has a host and is not shutting down. A change that waited for its turn
 // while the shutdown began is refused then.
 func (c *computers) change(ctx context.Context, owner port.AccountID, fn step) (port.ComputerStatus, error) {
-	if c.host == nil {
-		return port.ComputerStatus{}, errNoHost
+	if err := c.backend(); err != nil {
+		return port.ComputerStatus{}, err
 	}
 
 	m := c.machine(owner)
@@ -169,6 +177,10 @@ func (m *machine) exclusive(ctx context.Context, fn step) (port.ComputerStatus, 
 }
 
 func (c *computers) ComputerStatus(ctx context.Context, p port.Principal) (port.ComputerStatus, error) {
+	if err := c.backend(); err != nil {
+		return port.ComputerStatus{}, fmt.Errorf("computer status: %w", err)
+	}
+
 	rec, err := c.record(ctx, p.Account.ID)
 	if err != nil {
 		return port.ComputerStatus{}, fmt.Errorf("computer status: %w", err)

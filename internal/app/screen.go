@@ -126,6 +126,10 @@ func (r *running) unsubscribe(w *watcher) {
 }
 
 func (c *computers) WatchScreen(ctx context.Context, p port.Principal, send func(port.ScreenView) error) error {
+	if err := c.backend(); err != nil {
+		return fmt.Errorf("watch the screen: %w", err)
+	}
+
 	m := c.machine(p.Account.ID)
 
 	r, err := m.watch()

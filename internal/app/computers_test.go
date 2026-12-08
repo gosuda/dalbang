@@ -532,21 +532,55 @@ func TestWakeComputer_runsOnPastItsContext(t *testing.T) {
 	})
 }
 
-// TestApp_withoutComputers: a server without a computer backend reports no
-// computer and refuses to start one as unavailable.
+// TestApp_withoutComputers: on a server without a computer backend every
+// computer use case fails with ErrNoComputerBackend, whose message tells the
+// client why and what the operator does about it, where a status of Absent or
+// a conflict would send the client to wake a computer that cannot exist.
 func TestApp_withoutComputers(t *testing.T) {
 	a, _ := newApp(t)
 	p := port.Principal{Account: port.Account{ID: "ada"}, SessionID: "ses-ada"}
+	ctx := t.Context()
 
-	if s, err := a.ComputerStatus(t.Context(), p); err != nil || s.State != port.StateAbsent {
-		t.Errorf("ComputerStatus: %+v, %v; want absent", s, err)
+	status := func(use func(context.Context, port.Principal) (port.ComputerStatus, error)) func() error {
+		return func() error {
+			_, err := use(ctx, p)
+
+			return err
+		}
+	}
+	useCases := map[string]func() error{
+		"ComputerStatus":    status(a.ComputerStatus),
+		"WakeComputer":      status(a.WakeComputer),
+		"HibernateComputer": status(a.HibernateComputer),
+		"ResetComputer":     status(a.ResetComputer),
+		"RecoverComputer":   status(a.RecoverComputer),
+		"AcquireScreen": func() error {
+			_, err := a.AcquireScreen(ctx, p)
+
+			return err
+		},
+		"RenewScreen": func() error {
+			_, err := a.RenewScreen(ctx, p, "lease")
+
+			return err
+		},
+		"ReleaseScreen": func() error { return a.ReleaseScreen(ctx, p, "lease") },
+		"SendScreenInput": func() error {
+			return a.SendScreenInput(ctx, p, "lease", port.KeyInput{Keysym: 'a', Down: true})
+		},
+		"WatchScreen": func() error {
+			return a.WatchScreen(ctx, p, func(port.ScreenView) error { return nil })
+		},
 	}
 
-	_, err := a.WakeComputer(t.Context(), p)
-	wantCode(t, "WakeComputer", err, port.CodeUnavailable)
+	for name, call := range useCases {
+		err := call()
+		code, message := port.Classify(err)
 
-	_, err = a.AcquireScreen(t.Context(), p)
-	wantCode(t, "AcquireScreen", err, port.CodeConflict)
+		if !errors.Is(err, port.ErrNoComputerBackend) || code != port.CodeUnavailable || message != port.ErrNoComputerBackend.Error() {
+			t.Errorf("%s: error %v (code %q, message %q), want %v", name, err, code, message, port.ErrNoComputerBackend)
+		}
+	}
 }
 
 // TestComputer_screenPasswordFreshAndUnlogged: each boot and restore gets
