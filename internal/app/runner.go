@@ -691,7 +691,7 @@ func (r *runner) settleCalls(ctx context.Context, tx port.RepoTx, unrun unrunAns
 		for i, call := range calls {
 			results[i] = unrunResult(call, unrun.why)
 			if r.needsScreen(call) {
-				results[i].Parts = append(results[i].Parts, unrun.screen...)
+				results[i] = showScreen(results[i], unrun.screen)
 			}
 		}
 

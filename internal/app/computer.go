@@ -309,7 +309,19 @@ func (r *runner) withScreen(ctx context.Context, call port.ToolCall, res port.To
 		return res
 	}
 
-	res.Parts = append(slices.Clone(res.Parts), r.screenNow(ctx)...)
+	return showScreen(res, r.screenNow(ctx))
+}
+
+// showScreen adds screen to res. The screen shows pages, mail and files, so
+// a result that holds it carries outside content (Invariant 5), whatever
+// the call's own result was.
+func showScreen(res port.ToolResultPart, screen []port.Part) port.ToolResultPart {
+	if len(screen) == 0 {
+		return res
+	}
+
+	res.Parts = append(slices.Clone(res.Parts), screen...)
+	res.Untrusted = true
 
 	return res
 }

@@ -462,6 +462,74 @@ func TestComputer_builtinToolAnswersAStoppedCallWithTheScreen(t *testing.T) {
 	})
 }
 
+// TestComputer_screenOfAnUnrunCallTaints: the screen that answers a
+// built-in computer call that failed to decode, was cut short or was
+// stopped is outside content too, so a gated call after it raises a card
+// marked as following outside content (Invariant 5).
+func TestComputer_screenOfAnUnrunCallTaints(t *testing.T) {
+	marks := captureTaintMarks(t)
+
+	wantMarked := func(t *testing.T, b *bots) {
+		t.Helper()
+
+		cards := b.cards()
+		if len(cards) != 1 {
+			t.Fatalf("the cards are %v, want the gated call's", cards)
+		}
+
+		if !slices.Contains(marks.cards(), string(cards[0].ID)) {
+			t.Errorf("card %s is not marked as following the screen", cards[0].ID)
+		}
+	}
+
+	sendToBob := model.Call("call-9", "send", map[string]string{"to": "bob"})
+
+	t.Run("not decoded", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBotsUsing(t, nil, 0, port.ComputerActions)
+			b.wake(b.p)
+			b.model.Script(model.Calls(computerCall("call-1")), model.Calls(sendToBob))
+
+			b.post("Look")
+			time.Sleep(time.Minute)
+			wantMarked(t, b)
+		})
+	})
+
+	t.Run("cut short", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBotsUsing(t, nil, 0, port.ComputerActions)
+			b.wake(b.p)
+
+			cut := model.Calls(computerCall("call-1", look))
+			cut.Events[len(cut.Events)-1] = port.StopMaxTokens
+			b.model.Script(cut, model.Calls(sendToBob))
+
+			b.post("Look")
+			time.Sleep(time.Minute)
+			wantMarked(t, b)
+		})
+	})
+
+	t.Run("stopped", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBotsUsing(t, nil, 0, port.ComputerActions)
+			b.wake(b.p)
+			b.model.Script(model.Calls(computerCall("call-1", map[string]any{"type": "wait", "seconds": 10})))
+
+			task := b.post("Wait")
+			time.Sleep(5 * time.Second)
+			b.stop(task)
+			time.Sleep(time.Minute)
+
+			b.model.Script(model.Calls(sendToBob))
+			b.post("Send it")
+			time.Sleep(time.Minute)
+			wantMarked(t, b)
+		})
+	})
+}
+
 // wantOwnersImage checks that the image of res is kept as the owner's, as a
 // screenshot the model was shown, so the owner's bot may take it as avatar.
 func wantOwnersImage(t *testing.T, b *bots, res port.ToolResultPart) {
