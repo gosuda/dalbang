@@ -50,7 +50,8 @@ type Computer struct {
 
 	reaper   sync.WaitGroup
 	exited   chan struct{}
-	waitErr  error // the worker's exit, set before exited closes
+	waitErr  error      // the worker's exit, set before exited closes
+	output   *outputLog // read only once exited closes
 	released sync.Once
 
 	// stopping is set once Stop is called and saving while a Checkpoint
@@ -123,7 +124,7 @@ func startWorker(ctx context.Context, cfg Config) (*Computer, error) {
 		return nil, fmt.Errorf("gvx: start worker: %w", err)
 	}
 
-	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), checkpoints: cfg.CheckpointDir}
+	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), output: output, checkpoints: cfg.CheckpointDir}
 	c.reaper.Go(func() {
 		c.waitErr = cmd.Wait()
 		output.flush(life)
@@ -195,7 +196,9 @@ func (c *Computer) connect(ctx context.Context) error {
 
 		select {
 		case <-c.exited:
-			return fmt.Errorf("gvx: worker exited before serving control: %w", c.waitErr)
+			// The worker serves control before its guest runs, so the last
+			// line is the worker's own: why it failed.
+			return fmt.Errorf("gvx: worker exited before serving control: %w, %s", c.waitErr, c.output.lastWords())
 		case <-ctx.Done():
 			return fmt.Errorf("gvx: connect to worker: %w (last dial: %w)", context.Cause(ctx), err)
 		case <-pause.C:

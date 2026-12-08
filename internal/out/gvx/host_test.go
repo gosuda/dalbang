@@ -387,6 +387,23 @@ func TestHost_logsWorkerOutput(t *testing.T) {
 	}
 }
 
+// TestHost_bootErrorSaysWhyTheWorkerFailed: a worker that fails before it
+// serves control prints why and exits; the error of the start carries that
+// line, since the output itself reaches only the debug log.
+func TestHost_bootErrorSaysWhyTheWorkerFailed(t *testing.T) {
+	h, dir := newHost(t, nil)
+
+	run := filepath.Join(dir, "run")
+	if err := os.Chmod(run, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := h.Boot(t.Context(), spec("ada"))
+	if err == nil || !strings.Contains(err.Error(), "worker: ") || !strings.Contains(err.Error(), run) {
+		t.Errorf("Boot() with a shared socket dir = %v, want the worker's refusal of %s", err, run)
+	}
+}
+
 // TestLogOutput_splitsLines: each line is one record whatever the writes
 // cut it into, an endless line is cut at 4 KiB, and a last line without a
 // newline still comes out.
