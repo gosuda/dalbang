@@ -7,13 +7,20 @@ import (
 	"image"
 	"image/png"
 	"sync"
+	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
 
-// maxDirtyRects bounds what a slow watcher has waiting: past it, the
-// waiting rectangles merge into the one that bounds them all.
-const maxDirtyRects = 64
+const (
+	// maxDirtyRects bounds what a slow watcher has waiting: past it, the
+	// waiting rectangles merge into the one that bounds them all.
+	maxDirtyRects = 64
+	// screenDialTimeout bounds a dial of the screen, handshake included: a
+	// screen server that accepts the connection and never greets, as a
+	// frozen Xvnc does, must not hold up whoever dials.
+	screenDialTimeout = 10 * time.Second
+)
 
 // running is a Ready computer with its one screen connection, which the
 // watchers and the lease holder share. connect dials the screen with the
@@ -38,7 +45,8 @@ type running struct {
 }
 
 // screenFor returns the screen connection, dialling it when there is none
-// or the last one ended. ctx bounds the dial; the connection lasts until
+// or the last one ended. The dial ends with ctx, with the computer's life or
+// after screenDialTimeout, whichever comes first; the connection lasts until
 // closeScreen, which leaving Ready calls.
 func (r *running) screenFor(ctx context.Context) (port.Screen, error) {
 	r.dial.Lock()
@@ -52,16 +60,26 @@ func (r *running) screenFor(ctx context.Context) (port.Screen, error) {
 		return nil, errNotReady
 	}
 
+	dialing, cancel := context.WithTimeout(ctx, screenDialTimeout)
+	defer cancel()
+
+	defer r.onLeave(cancel)()
+
 	lifetime, end := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, end)
+	stop := context.AfterFunc(dialing, end)
 
 	screen, err := r.connect(lifetime, r.onChange)
 	if !stop() && err == nil {
 		_ = screen.Close()
-		err = context.Cause(ctx)
+		err = context.Cause(dialing)
 	}
 
-	if err != nil {
+	switch {
+	case err != nil && r.life.Err() != nil:
+		end()
+
+		return nil, errNotReady
+	case err != nil:
 		end()
 
 		return nil, fmt.Errorf("the computer's screen does not answer: %w: %w", port.ErrUnavailable, err)
@@ -70,6 +88,12 @@ func (r *running) screenFor(ctx context.Context) (port.Screen, error) {
 	r.screen, r.endScreen = screen, end
 
 	return screen, nil
+}
+
+// onLeave runs fn once the computer leaves Ready, unless the stop it
+// returns runs first.
+func (r *running) onLeave(fn func()) (stop func() bool) {
+	return context.AfterFunc(r.life, fn)
 }
 
 func screenEnded(s port.Screen) bool {

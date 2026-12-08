@@ -505,6 +505,12 @@ func (m *machine) enterReady(ctx context.Context, comp port.Computer, password s
 func (m *machine) leaveReady(ctx context.Context) (port.Computer, string) {
 	m.mu.Lock()
 	r := m.run
+	// Ending r's life first ends a screen dial under way, so neither a dial
+	// that hangs nor a redial to let go of what the lease holds can keep
+	// the computer Ready: letting go uses a live connection or none.
+	if r != nil {
+		r.leave()
+	}
 	// A lease whose deadline has passed ended by expiry, though its timer
 	// may still wait for m.mu: the first end decides.
 	m.expireDue(ctx)
@@ -520,7 +526,6 @@ func (m *machine) leaveReady(ctx context.Context) (port.Computer, string) {
 		return nil, ""
 	}
 
-	r.leave()
 	r.closeScreen()
 
 	return r.comp, holder

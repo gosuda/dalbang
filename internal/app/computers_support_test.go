@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"image"
+	"io"
+	"net"
 	"slices"
 	"sync"
 	"testing"
@@ -31,6 +33,8 @@ type rig struct {
 	app  *app.App
 	repo *memrepo.Repo
 	host *computer.Host
+	// screens can freeze every guest screen connection.
+	screens *freezingScreens
 	// watchers runs the test's WatchScreen calls, which the shutdown at the
 	// end of the test ends.
 	watchers sync.WaitGroup
@@ -41,10 +45,10 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
-	r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), nil)}
+	r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), nil), screens: &freezingScreens{frozen: make(chan struct{})}}
 	r.app = appOn(t, r.repo, app.Computers{
 		Host:    r.host,
-		Screens: rfb.Dialer{},
+		Screens: r.screens,
 		Options: port.ComputerOptions{IdleTimeout: idleTimeout, LeaseTimeout: leaseTimeout},
 	})
 	t.Cleanup(func() {
@@ -229,6 +233,76 @@ func wantFailure(t *testing.T, what string, s port.ComputerStatus, cause port.Fa
 	if s.State != port.StateFailed || s.Failure == nil || s.Failure.Cause != cause || s.Failure.Fix == "" {
 		t.Errorf("%s: status %+v, want failed with cause %s and a fix", what, s, cause)
 	}
+}
+
+// freezingScreens dials screens with rfb.Dialer through guest connections
+// that freeze on demand: once frozen, a connection neither reads nor writes
+// until it is closed, as one to a hung Xvnc that keeps it open.
+type freezingScreens struct {
+	frozen chan struct{}
+	once   sync.Once
+}
+
+// freeze freezes every screen connection, open now or dialled later.
+func (s *freezingScreens) freeze() { s.once.Do(func() { close(s.frozen) }) }
+
+func (s *freezingScreens) DialScreen(ctx context.Context, guest port.GuestDialer, password string, onChange func(port.ScreenChange)) (port.Screen, error) {
+	return rfb.Dialer{}.DialScreen(ctx, freezingGuest{GuestDialer: guest, frozen: s.frozen}, password, onChange)
+}
+
+type freezingGuest struct {
+	port.GuestDialer
+	frozen <-chan struct{}
+}
+
+func (g freezingGuest) DialGuest(ctx context.Context, guestPort uint16) (io.ReadWriteCloser, error) {
+	rwc, err := g.GuestDialer.DialGuest(ctx, guestPort)
+	if err != nil {
+		return nil, err
+	}
+
+	return &freezingConn{rwc: rwc, frozen: g.frozen, closed: make(chan struct{})}, nil
+}
+
+type freezingConn struct {
+	rwc    io.ReadWriteCloser
+	frozen <-chan struct{}
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *freezingConn) Read(p []byte) (int, error) {
+	if err := c.stall(); err != nil {
+		return 0, err
+	}
+
+	return c.rwc.Read(p)
+}
+
+func (c *freezingConn) Write(p []byte) (int, error) {
+	if err := c.stall(); err != nil {
+		return 0, err
+	}
+
+	return c.rwc.Write(p)
+}
+
+// stall waits for the close of a frozen connection.
+func (c *freezingConn) stall() error {
+	select {
+	case <-c.frozen:
+		<-c.closed
+
+		return net.ErrClosed
+	default:
+		return nil
+	}
+}
+
+func (c *freezingConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+
+	return c.rwc.Close()
 }
 
 // picture is a w by h image whose pixels differ by position and seed, so

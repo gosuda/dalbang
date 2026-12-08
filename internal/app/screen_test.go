@@ -169,6 +169,62 @@ func TestWatchScreen_leavingReadyWhileSending(t *testing.T) {
 	}
 }
 
+// TestShutdown_endsAScreenDialThatNeverAnswers: a watcher whose dial hangs
+// on a screen server that never greets, under a client that stays
+// connected, must not keep Shutdown from hibernating the computer.
+func TestShutdown_endsAScreenDialThatNeverAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+
+		r.screens.freeze()
+		done := r.watch(t.Context(), ada, discard)
+		synctest.Wait()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+
+		if err := r.app.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown with a screen dial under way: %v", err)
+		}
+
+		wantState(t, "after Shutdown", r.record(ada.Account.ID).Status, to(port.StateHibernated))
+
+		if _, runs := r.host.Running(ada.Account.ID); runs {
+			t.Errorf("the computer still runs after Shutdown")
+		}
+
+		wantCode(t, "the watch whose dial Shutdown ended", <-done, port.CodeConflict)
+	})
+}
+
+// TestSendScreenInput_screenThatNeverAnswers: input that must dial a screen
+// server that never greets fails as unavailable within the dial's bound,
+// though its caller would wait an hour.
+func TestSendScreenInput_screenThatNeverAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+		l := r.acquire(ada)
+
+		r.screens.freeze()
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+
+		start := time.Now()
+		err := r.app.SendScreenInput(ctx, ada, l.ID, port.KeyInput{Keysym: 'a', Down: true})
+
+		wantCode(t, "SendScreenInput to a screen that never answers", err, port.CodeUnavailable)
+
+		if waited := time.Since(start); waited > time.Minute {
+			t.Errorf("SendScreenInput waited %v for the screen", waited)
+		}
+	})
+}
+
 // TestWatchScreen_returnsSendError: a watcher whose client is gone stops
 // with the error of its send, whether a size or a tile failed to go out.
 func TestWatchScreen_returnsSendError(t *testing.T) {
