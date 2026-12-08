@@ -351,11 +351,6 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 	}
 	defer stream.Close()
 
-	var started control.ExecStartResponse
-	if err := stream.WaitResponse(ctx, &started); err != nil {
-		return -1, fmt.Errorf("gvx: exec %q: %w", spec.Argv, err)
-	}
-
 	status, err := awaitExec(ctx, streamCtx, stream, spec)
 	if err != nil {
 		return -1, fmt.Errorf("gvx: exec %q: %w", spec.Argv, err)
@@ -364,7 +359,12 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 	return status, nil
 }
 
-// awaitExec copies the output of a started command and waits for its exit.
+// awaitExec waits for the start of the command requested on stream, copies
+// its output and waits for its exit. The start is awaited on streamCtx, not
+// ctx: WaitResponse cancels the stream when its context ends, and gvx lets a
+// command whose stream is gone run on, so a command still starting when ctx
+// ends must get the kill on a live stream too. gvx reads the kill once the
+// command has started.
 func awaitExec(ctx, streamCtx context.Context, stream *control.Stream, spec port.ExecSpec) (int, error) {
 	var tasks sync.WaitGroup
 
@@ -373,7 +373,7 @@ func awaitExec(ctx, streamCtx context.Context, stream *control.Stream, spec port
 
 	exited := make(chan execExit, 1)
 
-	tasks.Go(func() { exited <- recvExit(streamCtx, stream) })
+	tasks.Go(func() { exited <- startThenExit(streamCtx, stream) })
 
 	defer tasks.Wait()
 
@@ -410,6 +410,15 @@ func copyChannel(ctx context.Context, stream *control.Stream, ch control.Channel
 type execExit struct {
 	status int
 	err    error
+}
+
+// startThenExit waits for the command's start, then for its exit.
+func startThenExit(ctx context.Context, stream *control.Stream) execExit {
+	if err := stream.WaitResponse(ctx, nil); err != nil {
+		return execExit{err: err}
+	}
+
+	return recvExit(ctx, stream)
 }
 
 func recvExit(ctx context.Context, stream *control.Stream) execExit {
