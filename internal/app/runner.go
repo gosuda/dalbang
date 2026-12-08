@@ -254,6 +254,7 @@ func (r *runner) drive(ctx context.Context) error {
 
 	r.env = &taskEnv{r: r, owner: b.Owner, caps: caps}
 	tools := r.a.toolsFor(caps)
+	r.env.screenAnswers = tools.builtinComputer && caps.Computer == port.ComputerActions
 
 	for steps, cut := taken, 0; ; steps++ {
 		if steps == maxSteps {
@@ -352,9 +353,7 @@ func (r *runner) runCalls(ctx context.Context, calls []port.ToolCall, tools tool
 		return err
 	}
 
-	results := make([]port.Part, 0, len(calls))
-
-	var images []port.BlobRef
+	results := make([]port.ToolResultPart, 0, len(calls))
 
 	for _, call := range calls {
 		res, err := r.call(ctx, call, tools)
@@ -364,18 +363,10 @@ func (r *runner) runCalls(ctx context.Context, calls []port.ToolCall, tools tool
 
 		r.tainted = r.tainted || res.Untrusted
 		results = append(results, res)
-		images = append(images, imagesOf(res)...)
 	}
 
 	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		// The owner's images are the only ones a bot's avatar may name.
-		for _, ref := range images {
-			if err := tx.KeepImage(ctx, r.env.owner, ref); err != nil {
-				return err
-			}
-		}
-
-		return tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageTool, Parts: results})
+		return r.appendResults(ctx, tx, results)
 	})
 }
 
@@ -392,14 +383,20 @@ func imagesOf(res port.ToolResultPart) []port.BlobRef {
 }
 
 // answerUnrun answers each call of ans with a failed result that says why it
-// did not run, since a call cut short can still parse.
+// did not run, since a call cut short can still parse, with the screen when
+// the model's built-in computer tool needs one.
 func (r *runner) answerUnrun(ctx context.Context, ans answer, why string) error {
 	if len(ans.calls) == 0 {
 		return nil
 	}
 
+	results := make([]port.ToolResultPart, len(ans.calls))
+	for i, call := range ans.calls {
+		results[i] = r.withScreen(ctx, call, unrunResult(call, why))
+	}
+
 	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		return tx.AppendMessages(ctx, r.bot, unrunResults(ans.calls, why))
+		return r.appendResults(ctx, tx, results)
 	})
 }
 
@@ -419,10 +416,14 @@ func (r *runner) goOnAfterCut(ctx context.Context, ans answer) error {
 func unrunResults(calls []port.ToolCall, why string) port.Message {
 	parts := make([]port.Part, len(calls))
 	for i, c := range calls {
-		parts[i] = port.ToolResultPart{CallID: c.ID, Parts: []port.Part{port.TextPart{Text: why}}, Failed: true}
+		parts[i] = unrunResult(c, why)
 	}
 
 	return port.Message{Role: port.MessageTool, Parts: parts}
+}
+
+func unrunResult(c port.ToolCall, why string) port.ToolResultPart {
+	return port.ToolResultPart{CallID: c.ID, Parts: []port.Part{port.TextPart{Text: why}}, Failed: true}
 }
 
 // serverStopped says why a call cut short by a restart did not finish.
@@ -465,7 +466,7 @@ func (r *runner) resume(ctx context.Context) (port.Bot, int, error) {
 			return nil
 		}
 
-		return r.settleCalls(ctx, tx, serverStopped, false)
+		return r.settleCalls(ctx, tx, unrunAnswer{why: serverStopped}, false)
 	})
 
 	return b, taken, err
@@ -640,6 +641,8 @@ func (r *runner) finish(status port.TaskStatus, actor string) {
 		why = "the task was stopped before the call finished"
 	}
 
+	unrun := unrunAnswer{why: why, screen: r.screenForUnanswered(ctx)}
+
 	err := r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		rec, err := tx.Task(ctx, r.task)
 		if err != nil || rec.Status.State.Ended() {
@@ -650,7 +653,7 @@ func (r *runner) finish(status port.TaskStatus, actor string) {
 			return err
 		}
 
-		if err := r.settleCalls(ctx, tx, why, status.Stopped); err != nil {
+		if err := r.settleCalls(ctx, tx, unrun, status.Stopped); err != nil {
 			return err
 		}
 
@@ -665,18 +668,34 @@ func (r *runner) finish(status port.TaskStatus, actor string) {
 	}
 }
 
+// unrunAnswer answers calls that will not run: why they did not, and the
+// screen for those that need it.
+type unrunAnswer struct {
+	why    string
+	screen []port.Part
+}
+
 // settleCalls answers the calls of the transcript's last message that have
-// no results, and records every call of the task still waiting or running as
-// ended: denied by stop when stopped, failed otherwise. The card of a call
-// that waited is denied either way, since the call can no longer run.
-func (r *runner) settleCalls(ctx context.Context, tx port.RepoTx, why string, stopped bool) error {
+// no results with unrun, and records every call of the
+// task still waiting or running as ended: denied by stop when stopped,
+// failed otherwise. The card of a call that waited is denied either way,
+// since the call can no longer run.
+func (r *runner) settleCalls(ctx context.Context, tx port.RepoTx, unrun unrunAnswer, stopped bool) error {
 	transcript, err := tx.Transcript(ctx, r.bot)
 	if err != nil {
 		return err
 	}
 
 	if calls := unanswered(transcript); len(calls) > 0 {
-		if err := tx.AppendMessages(ctx, r.bot, unrunResults(calls, why)); err != nil {
+		results := make([]port.ToolResultPart, len(calls))
+		for i, call := range calls {
+			results[i] = unrunResult(call, unrun.why)
+			if r.needsScreen(call) {
+				results[i].Parts = append(results[i].Parts, unrun.screen...)
+			}
+		}
+
+		if err := r.appendResults(ctx, tx, results); err != nil {
 			return err
 		}
 	}

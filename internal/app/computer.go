@@ -3,15 +3,16 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	"image/png"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/port"
@@ -19,218 +20,300 @@ import (
 
 const (
 	// The settle rule of a screenshot: it waits for the screen to rest for
-	// settleQuiet after the action, at most settleLimit.
+	// settleQuiet after the last action, at most settleLimit.
 	settleQuiet = 300 * time.Millisecond
 	settleLimit = 3 * time.Second
-	// maxScrollClicks bounds one scroll, a few screens' worth.
-	maxScrollClicks = 20
+	// defaultWait is the pause of a wait action that names none.
+	defaultWait = time.Second
 )
 
-// The computer tool's actions.
-type computerAction string
+// errPersonUsed stops a call whose next action would act on a screen a
+// person changed after the agent last looked.
+var errPersonUsed = errors.New("a person used the screen")
 
-const (
-	actionScreenshot  computerAction = "screenshot"
-	actionClick       computerAction = "click"
-	actionDoubleClick computerAction = "double_click"
-	actionType        computerAction = "type"
-	actionKey         computerAction = "key"
-	actionScroll      computerAction = "scroll"
-	actionDrag        computerAction = "drag"
-)
-
-// screenPoint is a point on the last screenshot, in its pixels.
-type screenPoint struct {
-	X int `json:"x"`
-	Y int `json:"y"`
+var computerTool = typedTool[port.ComputerArgs]{
+	Name: port.ComputerToolName,
+	Description: "See and use the computer's screen: click, move the pointer, drag, press keys, type text, scroll " +
+		"and wait, as a list of actions run in order. Every call answers with a screenshot taken after its last " +
+		"action; a call stops at the first action that fails and says which. Points are in the pixels of the last " +
+		"screenshot. Look before you act: a call after a person used the screen returns a fresh screenshot instead " +
+		"of acting.",
+	Effect:    port.EffectWrite,
+	Untrusted: true,
+	run: func(ctx context.Context, env *taskEnv, a port.ComputerArgs) (toolResult, error) {
+		return env.useComputer(ctx, a)
+	},
 }
 
-// computerArgs are the computer tool's arguments. A provider's built-in
-// computer tool has its calls translated into them.
-type computerArgs struct {
-	Action computerAction `json:"action"`
-	// At is where a click, double click or scroll happens and where a drag
-	// starts.
-	At *screenPoint `json:"at,omitempty"`
-	// To is where a drag ends.
-	To *screenPoint `json:"to,omitempty"`
-	// Button is the button a click presses: left, middle or right; left when
-	// empty.
-	Button string `json:"button,omitempty"`
-	// Text is what type types.
-	Text string `json:"text,omitempty"`
-	// Keys is the key or chord key presses, such as Return or ctrl+shift+t.
-	Keys string `json:"keys,omitempty"`
-	// Direction and Clicks say how a scroll turns the wheel.
-	Direction string `json:"direction,omitempty"`
-	Clicks    int    `json:"clicks,omitempty"`
+// view is what the agent last saw of the screen: the scale from desktop
+// pixels to the screenshot's, the count of people's leases that had ended
+// by then, and where the agent left the pointer, in desktop pixels.
+type view struct {
+	looked  bool
+	scaleX  float64
+	scaleY  float64
+	seen    uint64
+	pointer image.Point
+	pointed bool
 }
 
-func (computerArgs) JSONSchema() json.RawMessage {
-	return json.RawMessage(`{
-		"type": "object",
-		"properties": {
-			"action": {"type": "string", "enum": ["screenshot", "click", "double_click", "type", "key", "scroll", "drag"]},
-			"at": {"$ref": "#/$defs/point", "description": "click, double_click and scroll: where; drag: where it starts."},
-			"to": {"$ref": "#/$defs/point", "description": "drag: where it ends."},
-			"button": {"type": "string", "enum": ["left", "middle", "right"], "description": "click: the button; left when left out."},
-			"text": {"type": "string", "description": "type: the text to type, any language."},
-			"keys": {"type": "string", "description": "key: a key or chord such as Return, Escape or ctrl+shift+t."},
-			"direction": {"type": "string", "enum": ["up", "down", "left", "right"], "description": "scroll: which way."},
-			"clicks": {"type": "integer", "minimum": 1, "maximum": 20, "description": "scroll: how far, in wheel clicks; 3 when left out."}
-		},
-		"required": ["action"],
-		"additionalProperties": false,
-		"$defs": {
-			"point": {
-				"type": "object",
-				"properties": {"x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0}},
-				"required": ["x", "y"],
-				"additionalProperties": false
-			}
+// toDesktop maps p from the last screenshot's pixels to the desktop's.
+func (v view) toDesktop(p port.ScreenPoint) image.Point {
+	return image.Pt(int(math.Round(float64(p.X)*v.scaleX)), int(math.Round(float64(p.Y)*v.scaleY)))
+}
+
+// screenStep is one action resolved into what the screen gets: inputs, or a pause.
+type screenStep struct {
+	name   string
+	inputs []port.ScreenInput
+	pause  time.Duration
+	// pointer is where the step leaves the pointer, when it moves it.
+	pointer *image.Point
+}
+
+// useComputer runs a's actions in order and answers with a screenshot taken
+// once the screen settles after the last. Actions on a screen the agent has
+// not seen since a person used it are not run: a fresh screenshot answers
+// instead. Nothing runs before every action has resolved, so a call fails
+// whole on an action the desktop cannot perform.
+func (env *taskEnv) useComputer(ctx context.Context, a port.ComputerArgs) (toolResult, error) {
+	for {
+		res, again, err := env.tryComputer(ctx, a)
+		if !again {
+			return res, err
 		}
-	}`)
+	}
 }
 
-// Validate checks that each action has what it needs and nothing another
-// action takes.
-func (a computerArgs) Validate() error {
-	rule, ok := actionRules[a.Action]
+// tryComputer runs a once. It reports again when a stopped before its first
+// action changed anything, so the call starts over: on a screen it must look
+// at first, or once the computer is Ready again.
+func (env *taskEnv) tryComputer(ctx context.Context, a port.ComputerArgs) (toolResult, bool, error) {
+	m, r, err := env.computer(ctx)
+	if err != nil {
+		return toolResult{}, false, err
+	}
+
+	if acts(a) && !env.seesScreen(m) {
+		res, err := env.lookAgain(ctx, m, r)
+
+		return res, false, err
+	}
+
+	steps, err := env.plan(a)
+	if err != nil {
+		return toolResult{}, false, err
+	}
+
+	ran, cause := env.perform(ctx, m, r, steps)
+	if cause == nil {
+		res, err := env.screenshot(ctx, m, r)
+
+		return res, false, err
+	}
+
+	if err := env.yieldScreen(ctx, cause); err != nil {
+		return toolResult{}, false, err
+	}
+
+	if ran == 0 && interrupted(cause) {
+		return toolResult{}, true, nil
+	}
+
+	res, err := env.stopped(ctx, steps, ran, cause)
+
+	return res, false, err
+}
+
+// seesScreen reports whether the agent has seen the screen since a person
+// last used it.
+func (env *taskEnv) seesScreen(m *machine) bool {
+	return env.view.looked && m.humanChanges.Load() == env.view.seen
+}
+
+// interrupted reports whether cause stopped a call from outside it, so the
+// call may start over if it changed nothing yet.
+func interrupted(cause error) bool {
+	return errors.Is(cause, errNotReady) || errors.Is(cause, errPersonUsed) || errors.As(cause, new(*screenHeld))
+}
+
+// yieldScreen follows a call stopped by cause: it fails with the cause of
+// ctx when ctx ended, and waits while a person holds the screen, which they
+// may have changed.
+func (env *taskEnv) yieldScreen(ctx context.Context, cause error) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+
+	held, ok := errors.AsType[*screenHeld](cause)
 	if !ok {
-		return &port.InvalidError{Field: "action", Reason: "must be screenshot, click, double_click, type, key, scroll or drag"}
-	}
-
-	given := []struct {
-		field string
-		set   bool
-	}{
-		{"at", a.At != nil},
-		{"to", a.To != nil},
-		{"button", a.Button != ""},
-		{"text", a.Text != ""},
-		{"keys", a.Keys != ""},
-		{"direction", a.Direction != ""},
-		{"clicks", a.Clicks != 0},
-	}
-	for _, g := range given {
-		if g.set && !slices.Contains(rule.fields, g.field) {
-			return &port.InvalidError{Field: g.field, Reason: fmt.Sprintf("is not for %s", a.Action)}
-		}
-	}
-
-	if rule.check == nil {
 		return nil
 	}
 
-	return rule.check(a)
+	env.view.looked = false
+
+	return env.waitScreen(ctx, held.freed)
 }
 
-// actionRule is what one action takes, and what its values must be.
-type actionRule struct {
-	fields []string
-	check  func(a computerArgs) error
+// acts reports whether a holds an action that changes the screen.
+func acts(a port.ComputerArgs) bool {
+	return slices.ContainsFunc(a.Actions, func(act port.ComputerAction) bool {
+		switch act.(type) {
+		case port.ScreenshotAction, port.WaitAction:
+			return false
+		default:
+			return true
+		}
+	})
 }
 
-var actionRules = map[computerAction]actionRule{
-	actionScreenshot: {},
-	actionClick: {[]string{"at", "button"}, func(a computerArgs) error {
-		if a.Button != "" && buttonMask(a.Button) == 0 {
-			return &port.InvalidError{Field: "button", Reason: "must be left, middle or right"}
+// perform runs steps in order and returns how many ran. It stops at the
+// first that fails, and before an action when a person used the screen
+// since the agent last looked.
+func (env *taskEnv) perform(ctx context.Context, m *machine, r *running, steps []screenStep) (int, error) {
+	for i, s := range steps {
+		if m.humanChanges.Load() != env.view.seen {
+			return i, errPersonUsed
 		}
 
-		return needPoint("at", a.At)
-	}},
-	actionDoubleClick: {[]string{"at"}, func(a computerArgs) error { return needPoint("at", a.At) }},
-	actionType:        {[]string{"text"}, func(a computerArgs) error { return port.TextInput{Text: a.Text}.Validate() }},
-	actionKey: {[]string{"keys"}, func(a computerArgs) error {
-		_, err := chord(a.Keys)
-
-		return err
-	}},
-	actionScroll: {[]string{"at", "direction", "clicks"}, func(a computerArgs) error {
-		if wheelMask(a.Direction) == 0 {
-			return &port.InvalidError{Field: "direction", Reason: "must be up, down, left or right"}
+		if err := env.runStep(ctx, m, r, s); err != nil {
+			return i, err
 		}
+	}
 
-		if a.Clicks < 0 || a.Clicks > maxScrollClicks {
-			return &port.InvalidError{Field: "clicks", Reason: fmt.Sprintf("must be 1 to %d", maxScrollClicks)}
-		}
-
-		return needPoint("at", a.At)
-	}},
-	actionDrag: {[]string{"at", "to"}, func(a computerArgs) error {
-		return errors.Join(needPoint("at", a.At), needPoint("to", a.To))
-	}},
+	return len(steps), nil
 }
 
-func needPoint(field string, p *screenPoint) error {
-	if p == nil || p.X < 0 || p.Y < 0 {
-		return &port.InvalidError{Field: field, Reason: "must be a point with x and y of 0 or more"}
+func (env *taskEnv) runStep(ctx context.Context, m *machine, r *running, s screenStep) error {
+	if s.pause > 0 {
+		return pause(ctx, s.pause)
+	}
+
+	if len(s.inputs) > 0 {
+		if err := m.agentInput(ctx, r, env.r.bot, s.inputs...); err != nil {
+			return err
+		}
+	}
+
+	if s.pointer != nil {
+		env.view.pointer, env.view.pointed = *s.pointer, true
 	}
 
 	return nil
 }
 
-var computerTool = typedTool[computerArgs]{
-	Name: port.ComputerToolName,
-	Description: "See and use the computer's screen: take a screenshot, click, double click, type text, press keys, " +
-		"scroll and drag. Points are in the pixels of the last screenshot. Look before you act: an action after a " +
-		"person used the screen returns a fresh screenshot instead of acting.",
-	Effect:    port.EffectWrite,
-	Untrusted: true,
-	run: func(ctx context.Context, env *taskEnv, a computerArgs) (toolResult, error) {
-		return env.useScreen(ctx, a)
-	},
-}
+func pause(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
 
-// view is what the agent last saw of the screen: the scale from desktop
-// pixels to the screenshot's, and the count of people's leases that had
-// ended by then.
-type view struct {
-	looked bool
-	scaleX float64
-	scaleY float64
-	seen   uint64
-}
-
-// toDesktop maps p from the last screenshot's pixels to the desktop's.
-func (v view) toDesktop(p screenPoint) image.Point {
-	return image.Pt(int(math.Round(float64(p.X)*v.scaleX)), int(math.Round(float64(p.Y)*v.scaleY)))
-}
-
-// useScreen runs a; an action that needs the screen waits while a person
-// holds it. An action that would act on a screen the agent has not seen
-// since a person used it takes a fresh screenshot instead.
-func (env *taskEnv) useScreen(ctx context.Context, a computerArgs) (toolResult, error) {
-	for {
-		m, r, err := env.computer(ctx)
-		if err != nil {
-			return toolResult{}, err
-		}
-
-		if a.Action == actionScreenshot {
-			return env.screenshot(ctx, m, r)
-		}
-
-		if !env.view.looked || m.humanChanges.Load() != env.view.seen {
-			return env.lookAgain(ctx, m, r)
-		}
-
-		acted, err := env.act(ctx, m, r, a)
-		if err != nil {
-			return toolResult{}, err
-		}
-
-		if !acted {
-			continue
-		}
-
-		if env.caps.Computer == port.ComputerToolset {
-			return textResult("done"), nil
-		}
-
-		return env.screenshot(ctx, m, r)
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
 	}
+}
+
+// stopped answers a call that stopped at steps[ran], which failed with
+// cause: the screen as it is now, after a note of which actions ran.
+func (env *taskEnv) stopped(ctx context.Context, steps []screenStep, ran int, cause error) (toolResult, error) {
+	var reason string
+
+	switch {
+	case errors.Is(cause, errNotReady):
+		reason = "the computer stopped being ready"
+	case errors.As(cause, new(*screenHeld)):
+		reason = "a person took the screen"
+	default:
+		reason = cause.Error()
+	}
+
+	note := fmt.Sprintf("Action %d (%s) failed: %s. ", ran+1, steps[ran].name, reason)
+	if ran == 0 {
+		note += "No action ran."
+	} else {
+		note += fmt.Sprintf("Actions 1 to %d ran; none after it did. The screenshot shows the screen now.", ran)
+	}
+
+	m, r, err := env.computer(ctx)
+	if err != nil {
+		return toolResult{}, fmt.Errorf("%s %w", note, err)
+	}
+
+	shot, err := env.screenshot(ctx, m, r)
+	if err != nil {
+		return toolResult{}, fmt.Errorf("%s %w", note, err)
+	}
+
+	return toolResult{
+		parts:  append([]port.Part{port.TextPart{Text: note}}, shot.parts...),
+		bytes:  shot.bytes + int64(len(note)),
+		failed: true,
+	}, nil
+}
+
+// needsScreen reports whether the result of call must hold a screenshot:
+// the model's built-in computer tool takes nothing else as an answer
+// (port.ComputerActions), so a call that failed or never ran is answered
+// with the screen too.
+func (r *runner) needsScreen(call port.ToolCall) bool {
+	return call.Name == port.ComputerToolName && r.env != nil && r.env.screenAnswers
+}
+
+// screenForUnanswered returns the screen for the calls a task that ends
+// leaves without results, when one of them needs it.
+func (r *runner) screenForUnanswered(ctx context.Context) []port.Part {
+	var transcript []port.Message
+
+	err := r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		transcript, err = tx.Transcript(ctx, r.bot)
+
+		return err
+	})
+	if err != nil || !slices.ContainsFunc(unanswered(transcript), r.needsScreen) {
+		return nil
+	}
+
+	return r.screenNow(ctx)
+}
+
+// withScreen adds the screen as it is now to res, the result of call, when
+// call needs one and res holds no image.
+func (r *runner) withScreen(ctx context.Context, call port.ToolCall, res port.ToolResultPart) port.ToolResultPart {
+	isImage := func(p port.Part) bool { _, ok := p.(port.ImagePart); return ok }
+	if !r.needsScreen(call) || slices.ContainsFunc(res.Parts, isImage) {
+		return res
+	}
+
+	res.Parts = append(slices.Clone(res.Parts), r.screenNow(ctx)...)
+
+	return res
+}
+
+// screenNow returns a screenshot of a Ready computer, and nothing for one
+// that is not Ready, which it does not wake: the model adapter answers a
+// result without an image as port.ComputerActions says.
+func (r *runner) screenNow(ctx context.Context) []port.Part {
+	m := r.a.computers.machine(r.env.owner)
+
+	m.mu.Lock()
+	run := m.run
+	m.mu.Unlock()
+
+	if run == nil {
+		return nil
+	}
+
+	shot, err := r.env.screenshot(ctx, m, run)
+	if err != nil {
+		slog.WarnContext(ctx, "no screenshot answers a computer call that did not run", "bot", r.bot, "err", err)
+
+		return nil
+	}
+
+	return shot.parts
 }
 
 // lookAgain answers an action on a screen the agent has not seen as it is
@@ -244,27 +327,6 @@ func (env *taskEnv) lookAgain(ctx context.Context, m *machine, r *running) (tool
 	note := "Nothing was done: you have not seen the screen since a person used it, or at all. Here it is now; act on it."
 
 	return toolResult{parts: append([]port.Part{port.TextPart{Text: note}}, shot.parts...), bytes: shot.bytes + int64(len(note))}, nil
-}
-
-// act sends a's inputs under the agent's lease. It reports false when it
-// did not act and the caller goes again: the computer left Ready, or the
-// screen was held and has been freed.
-func (env *taskEnv) act(ctx context.Context, m *machine, r *running, a computerArgs) (bool, error) {
-	err := m.agentInput(ctx, r, env.r.bot, env.inputs(a)...)
-
-	var held *screenHeld
-
-	switch {
-	case errors.Is(err, errNotReady):
-		return false, nil
-	case errors.As(err, &held):
-		// Whoever held the screen may have changed it.
-		env.view.looked = false
-
-		return false, env.waitScreen(ctx, held.freed)
-	default:
-		return err == nil, err
-	}
 }
 
 // waitScreen waits in Waiting until the lease another holder has ends.
@@ -282,111 +344,230 @@ func (env *taskEnv) waitScreen(ctx context.Context, freed <-chan struct{}) error
 	return env.r.move(ctx, port.TaskStatus{State: port.TaskWorking}, botStream(env.r.bot))
 }
 
-// inputs turns a, which Validate accepted, into screen inputs on the
-// desktop.
-func (env *taskEnv) inputs(a computerArgs) []port.ScreenInput {
-	switch a.Action {
-	case actionClick, actionDoubleClick:
-		at := env.view.toDesktop(*a.At)
-		mask := buttonMask(a.Button)
-		if a.Button == "" {
-			mask = buttonMask("left")
+// plan resolves a's actions, which Validate accepted, into steps on the
+// desktop, following the pointer from action to action. It fails with an
+// *InvalidError on a key the desktop has no keysym for, or an action that
+// needs the pointer before the agent has placed it.
+func (env *taskEnv) plan(a port.ComputerArgs) ([]screenStep, error) {
+	pl := planner{view: env.view}
+	steps := make([]screenStep, len(a.Actions))
+
+	for i, act := range a.Actions {
+		s, err := pl.step(act)
+
+		if invalid, ok := errors.AsType[*port.InvalidError](err); ok {
+			return nil, &port.InvalidError{Field: fmt.Sprintf("actions[%d].%s", i, invalid.Field), Reason: invalid.Reason}
 		}
 
-		click := []port.ScreenInput{pointer(0, at), pointer(mask, at), pointer(0, at)}
-		if a.Action == actionDoubleClick {
-			click = append(click, pointer(mask, at), pointer(0, at))
+		if err != nil {
+			return nil, err
 		}
 
-		return click
-	case actionType:
-		return []port.ScreenInput{port.TextInput{Text: a.Text}}
-	case actionKey:
-		keys, _ := chord(a.Keys)
-
-		return pressChord(keys)
-	case actionScroll:
-		return scroll(env.view.toDesktop(*a.At), wheelMask(a.Direction), max(a.Clicks, 1))
-	default:
-		from, to := env.view.toDesktop(*a.At), env.view.toDesktop(*a.To)
-
-		return []port.ScreenInput{pointer(0, from), pointer(1, from), pointer(1, to), pointer(0, to)}
+		steps[i] = s
 	}
+
+	return steps, nil
+}
+
+// planner follows the pointer through the actions it resolves.
+type planner struct {
+	view view
+}
+
+func (pl *planner) step(act port.ComputerAction) (screenStep, error) {
+	switch act := act.(type) {
+	case port.ScreenshotAction:
+		return screenStep{name: "screenshot"}, nil
+	case port.WaitAction:
+		return screenStep{name: "wait", pause: max(time.Duration(act.Seconds)*time.Second, defaultWait)}, nil
+	case port.TypeAction:
+		return screenStep{name: "type", inputs: []port.ScreenInput{port.TextInput(act)}}, nil
+	case port.KeyAction:
+		keys, err := chord("keys", act.Keys)
+		if err != nil {
+			return screenStep{}, err
+		}
+
+		var inputs []port.ScreenInput
+		for range max(act.Repeat, 1) {
+			inputs = append(inputs, pressChord(keys)...)
+		}
+
+		return screenStep{name: "key", inputs: inputs}, nil
+	default:
+		return pl.pointerAction(act)
+	}
+}
+
+// pointerAction resolves an action that uses the pointer.
+func (pl *planner) pointerAction(act port.ComputerAction) (screenStep, error) {
+	switch act := act.(type) {
+	case port.ClickAction:
+		return pl.click(act)
+	case port.MoveAction:
+		return pl.pointerStep("move", act.At, act.Hold, func(at image.Point) []port.ScreenInput {
+			return []port.ScreenInput{pointer(0, at)}
+		})
+	case port.DragAction:
+		return pl.drag(act)
+	case port.ScrollAction:
+		return pl.pointerStep("scroll", act.At, act.Hold, func(at image.Point) []port.ScreenInput {
+			return scroll(at, act.Right, act.Down)
+		})
+	default:
+		return screenStep{}, fmt.Errorf("the computer tool has no action %T", act)
+	}
+}
+
+func (pl *planner) click(c port.ClickAction) (screenStep, error) {
+	mask := buttonMask(c.Button)
+
+	return pl.pointerStep("click", c.At, c.Hold, func(at image.Point) []port.ScreenInput {
+		inputs := []port.ScreenInput{pointer(0, at)}
+		for range max(c.Count, 1) {
+			inputs = append(inputs, pointer(mask, at), pointer(0, at))
+		}
+
+		return inputs
+	})
+}
+
+func (pl *planner) drag(d port.DragAction) (screenStep, error) {
+	path := make([]image.Point, len(d.Path))
+	for i, p := range d.Path {
+		path[i] = pl.view.toDesktop(p)
+	}
+
+	start := &port.ScreenPoint{X: d.Path[0].X, Y: d.Path[0].Y}
+
+	return pl.pointerStep("drag", start, d.Hold, func(image.Point) []port.ScreenInput {
+		inputs := []port.ScreenInput{pointer(0, path[0])}
+		for _, p := range path {
+			inputs = append(inputs, pointer(1, p))
+		}
+
+		end := path[len(path)-1]
+		pl.view.pointer = end
+
+		return append(inputs, pointer(0, end))
+	})
+}
+
+// pointerStep resolves an action at at, or where the pointer is when at is
+// nil, into the inputs of act with the keys of hold held around them.
+func (pl *planner) pointerStep(name string, at *port.ScreenPoint, hold []string, act func(image.Point) []port.ScreenInput) (screenStep, error) {
+	held, err := chord("hold", hold)
+	if err != nil {
+		return screenStep{}, err
+	}
+
+	var p image.Point
+
+	switch {
+	case at != nil:
+		p = pl.view.toDesktop(*at)
+	case pl.view.pointed:
+		p = pl.view.pointer
+	default:
+		return screenStep{}, &port.InvalidError{Field: "at", Reason: "is needed: the pointer has not been placed since you last saw the screen"}
+	}
+
+	pl.view.pointer, pl.view.pointed = p, true
+
+	inputs := make([]port.ScreenInput, 0, len(held))
+	for _, k := range held {
+		inputs = append(inputs, port.KeyInput{Keysym: k, Down: true})
+	}
+
+	inputs = append(inputs, act(p)...)
+
+	for _, k := range slices.Backward(held) {
+		inputs = append(inputs, port.KeyInput{Keysym: k, Down: false})
+	}
+
+	end := pl.view.pointer
+
+	return screenStep{name: name, inputs: inputs, pointer: &end}, nil
 }
 
 func pointer(buttons uint8, at image.Point) port.ScreenInput {
 	return port.PointerInput{Buttons: buttons, X: min(max(at.X, 0), math.MaxUint16), Y: min(max(at.Y, 0), math.MaxUint16)}
 }
 
-func scroll(at image.Point, wheel uint8, clicks int) []port.ScreenInput {
+// scroll turns the wheel at at by right clicks to the right and down clicks
+// down, RFB buttons 4 to 7.
+func scroll(at image.Point, right, down int64) []port.ScreenInput {
 	inputs := []port.ScreenInput{pointer(0, at)}
-	for range clicks {
-		inputs = append(inputs, pointer(wheel, at), pointer(0, at))
+
+	turn := func(clicks int64, forward, back uint8) {
+		wheel := forward
+		if clicks < 0 {
+			wheel = back
+		}
+
+		for range max(clicks, -clicks) {
+			inputs = append(inputs, pointer(wheel, at), pointer(0, at))
+		}
 	}
+
+	turn(down, 1<<4, 1<<3)
+	turn(right, 1<<6, 1<<5)
 
 	return inputs
 }
 
-// buttonMask is the RFB button mask of a button name, 0 for none.
-func buttonMask(name string) uint8 {
-	switch name {
-	case "left":
-		return 1
-	case "middle":
+// buttonMask is the RFB button mask of a button, the left one when empty.
+func buttonMask(b port.MouseButton) uint8 {
+	switch b {
+	case port.ButtonMiddle:
 		return 2
-	case "right":
+	case port.ButtonRight:
 		return 4
 	default:
-		return 0
-	}
-}
-
-// wheelMask is the RFB button of a wheel direction: buttons 4 to 7.
-func wheelMask(direction string) uint8 {
-	switch direction {
-	case "up":
-		return 1 << 3
-	case "down":
-		return 1 << 4
-	case "left":
-		return 1 << 5
-	case "right":
-		return 1 << 6
-	default:
-		return 0
+		return 1
 	}
 }
 
 // namedKeys are the X11 keysyms (keysymdef.h) of the keys a chord names
-// beyond single characters.
+// beyond single characters, by their names in lower case without
+// underscores. The names cover those the providers' built-in computer tools
+// use, such as Page_Down and ARROWLEFT.
 var namedKeys = map[string]uint32{
-	"ctrl": 0xffe3, "control": 0xffe3, "shift": 0xffe1, "alt": 0xffe9, "super": 0xffeb, "meta": 0xffeb,
+	"ctrl": 0xffe3, "control": 0xffe3, "shift": 0xffe1, "alt": 0xffe9, "option": 0xffe9,
+	"super": 0xffeb, "meta": 0xffeb, "cmd": 0xffeb, "win": 0xffeb,
 	"return": keysymReturn, "enter": keysymReturn, "tab": keysymTab, "escape": 0xff1b, "esc": 0xff1b,
-	"backspace": 0xff08, "delete": 0xffff, "insert": 0xff63, "home": 0xff50, "end": 0xff57,
+	"backspace": 0xff08, "delete": 0xffff, "insert": 0xff63, "home": 0xff50, "end": 0xff57, "capslock": 0xffe5,
 	"pageup": 0xff55, "pagedown": 0xff56, "left": 0xff51, "up": 0xff52, "right": 0xff53, "down": 0xff54,
+	"arrowleft": 0xff51, "arrowup": 0xff52, "arrowright": 0xff53, "arrowdown": 0xff54,
 	"space": 0x20, "f1": 0xffbe, "f2": 0xffbf, "f3": 0xffc0, "f4": 0xffc1, "f5": 0xffc2, "f6": 0xffc3,
 	"f7": 0xffc4, "f8": 0xffc5, "f9": 0xffc6, "f10": 0xffc7, "f11": 0xffc8, "f12": 0xffc9,
 }
 
-// chord parses keys, names or single characters joined by +, such as
-// ctrl+shift+t, into keysyms in the order they are pressed.
-func chord(keys string) ([]uint32, error) {
-	var syms []uint32
+// chord resolves key names or single characters into keysyms in the order
+// they are pressed. field names the list in an error. A letter pressed with
+// other keys is the key's own, lower-case keysym, as ctrl+S is ctrl+s: an
+// upper-case keysym would press shift too.
+func chord(field string, keys []string) ([]uint32, error) {
+	syms := make([]uint32, 0, len(keys))
 
-	for name := range strings.SplitSeq(keys, "+") {
-		if sym, ok := namedKeys[strings.ToLower(name)]; ok {
+	for _, name := range keys {
+		if sym, ok := namedKeys[strings.ReplaceAll(strings.ToLower(name), "_", "")]; ok {
 			syms = append(syms, sym)
 
 			continue
 		}
 
 		if r, size := utf8.DecodeRuneInString(name); size == len(name) && r != utf8.RuneError && r > ' ' {
+			if len(keys) > 1 {
+				r = unicode.ToLower(r)
+			}
+
 			syms = append(syms, textKeysym(r))
 
 			continue
 		}
 
-		return nil, &port.InvalidError{Field: "keys", Reason: fmt.Sprintf("%q names no key; use a character or a key such as Return, Escape or ctrl", name)}
+		return nil, &port.InvalidError{Field: field, Reason: fmt.Sprintf("%q names no key; use a character or a key such as Return, Escape or ctrl", name)}
 	}
 
 	return syms, nil
@@ -435,11 +616,16 @@ func (env *taskEnv) screenshot(ctx context.Context, m *machine, r *running) (too
 	}
 
 	src, dst := img.Rect.Size(), scaled.Rect.Size()
+	// A person who used the screen since the agent last looked may have
+	// moved the pointer.
+	pointed := env.view.pointed && env.view.seen == seen
 	env.view = view{
-		looked: true,
-		scaleX: float64(src.X) / float64(dst.X),
-		scaleY: float64(src.Y) / float64(dst.Y),
-		seen:   seen,
+		looked:  true,
+		scaleX:  float64(src.X) / float64(dst.X),
+		scaleY:  float64(src.Y) / float64(dst.Y),
+		seen:    seen,
+		pointer: env.view.pointer,
+		pointed: pointed,
 	}
 	m.used()
 

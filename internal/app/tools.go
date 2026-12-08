@@ -55,6 +55,16 @@ type prepared struct {
 type toolResult struct {
 	parts []port.Part
 	bytes int64
+	// failed marks a call that ran in part and failed, whose parts say how.
+	failed bool
+}
+
+func (t toolResult) status() port.ToolCallStatus {
+	if t.failed {
+		return port.CallFailed
+	}
+
+	return port.CallSucceeded
 }
 
 func textResult(text string) toolResult {
@@ -191,8 +201,18 @@ func (p prepared) execute(ctx context.Context, env *taskEnv, g approval.Grant) (
 }
 
 // call runs one tool call and returns its result for the model. An error
-// it returns ends the task; a call that fails is a failed result.
+// it returns ends the task; a call that fails is a failed result, with the
+// screen when the model's built-in computer tool needs one.
 func (r *runner) call(ctx context.Context, call port.ToolCall, tools toolbox) (port.ToolResultPart, error) {
+	res, err := r.runCall(ctx, call, tools)
+	if err != nil {
+		return port.ToolResultPart{}, err
+	}
+
+	return r.withScreen(ctx, call, res), nil
+}
+
+func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox) (port.ToolResultPart, error) {
 	t, ok := tools.tools[call.Name]
 	if !ok {
 		return failedResult(call.ID, fmt.Sprintf("no tool is named %q", call.Name), false), nil
@@ -224,15 +244,13 @@ func (r *runner) call(ctx context.Context, call port.ToolCall, tools toolbox) (p
 		return port.ToolResultPart{}, err
 	}
 
-	res := port.ToolResultPart{CallID: call.ID, Parts: out.parts, Untrusted: info.untrusted}
-	rec.Status, rec.ResultBytes = port.CallSucceeded, out.bytes
-
 	if err != nil {
-		res = failedResult(call.ID, err.Error(), info.untrusted)
-		rec.Status, rec.ResultBytes = port.CallFailed, int64(len(err.Error()))
+		out = toolResult{parts: []port.Part{port.TextPart{Text: err.Error()}}, bytes: int64(len(err.Error())), failed: true}
 	}
 
-	return res, r.finishCall(ctx, rec)
+	rec.Status, rec.ResultBytes = out.status(), out.bytes
+
+	return port.ToolResultPart{CallID: call.ID, Parts: out.parts, Untrusted: info.untrusted, Failed: out.failed}, r.finishCall(ctx, rec)
 }
 
 // admit records the call as running, after its card allowed it when it is
@@ -412,4 +430,22 @@ func (r *runner) lapse(ctx context.Context, id port.ApprovalID) error {
 
 		return appendEvents(ctx, tx, botStream(r.bot), decided...)
 	})
+}
+
+// appendResults appends the tool message of results, and keeps the images
+// they show as the owner's: the only ones a bot's avatar may name.
+func (r *runner) appendResults(ctx context.Context, tx port.RepoTx, results []port.ToolResultPart) error {
+	parts := make([]port.Part, len(results))
+
+	for i, res := range results {
+		for _, ref := range imagesOf(res) {
+			if err := tx.KeepImage(ctx, r.env.owner, ref); err != nil {
+				return err
+			}
+		}
+
+		parts[i] = res
+	}
+
+	return tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageTool, Parts: parts})
 }

@@ -34,9 +34,16 @@ type bots struct {
 func newBots(t *testing.T, exec computer.Exec, budget port.TokenBudget) *bots {
 	t.Helper()
 
+	return newBotsUsing(t, exec, budget, port.ComputerFunctions)
+}
+
+// newBotsUsing is newBots with a model offered the computer as use says.
+func newBotsUsing(t *testing.T, exec computer.Exec, budget port.TokenBudget, use port.ComputerUse) *bots {
+	t.Helper()
+
 	m := model.New(port.ModelCapabilities{
 		ImageInput: true,
-		Computer:   port.ComputerFunctions,
+		Computer:   use,
 		Screenshot: port.ScreenshotLimit{LongEdge: 32, Pixels: 32 * 24},
 	}, testModel)
 	r := newRigWith(t, exec, app.Agent{Model: m, Budget: budget})

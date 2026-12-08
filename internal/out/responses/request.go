@@ -205,6 +205,9 @@ type inputBuilder struct {
 	// calls holds every call sent so far, true for one sent as a call of the
 	// built-in computer tool, whose result must go back as its output.
 	calls map[port.ToolCallID]bool
+	// notes holds the text of the computer results of the tool message being
+	// built, which goes after them in a message of its own.
+	notes []json.RawMessage
 }
 
 func (b *inputBuilder) add(item any) error {
@@ -243,7 +246,14 @@ func (b *inputBuilder) message(ctx context.Context, msg port.Message) error {
 		}
 	}
 
-	return nil
+	if len(b.notes) == 0 {
+		return nil
+	}
+
+	notes := b.notes
+	b.notes = nil
+
+	return b.add(userMessage{Type: "message", Role: "user", Content: notes})
 }
 
 // assistantPart sends what the model made back to it as it came, and what
@@ -286,9 +296,9 @@ func (b *inputBuilder) assistantPart(p port.Part) error {
 	}
 }
 
-// result answers a call sent earlier: a call of the built-in computer tool
-// with its screenshot, which must be the result's only part, and a function
-// call with the result's text and images.
+// result answers a call sent earlier: a function call with the result's
+// text and images, and a call of the built-in computer tool with
+// computerOutput.
 func (b *inputBuilder) result(ctx context.Context, p port.Part) error {
 	r, ok := p.(port.ToolResultPart)
 	if !ok {
@@ -309,12 +319,33 @@ func (b *inputBuilder) result(ctx context.Context, p port.Part) error {
 		return b.add(functionCallOutput{Type: "function_call_output", CallID: string(r.CallID), Output: content})
 	}
 
-	img, ok := onlyImage(r.Parts)
-	if !ok {
-		return fmt.Errorf("the result of computer call %q must be one screenshot and nothing else", r.CallID)
+	return b.computerOutput(ctx, r)
+}
+
+// computerOutput answers a call of the built-in computer tool. Its
+// computer_call_output (openai-go v4 responses.
+// ResponseInputItemComputerCallOutputParam) holds one screenshot and no
+// text, so the result's text, such as why the call failed, goes in a user
+// message after the tool message's outputs, naming the call. A result
+// without an image, one for a call the computer was not Ready to answer, is
+// answered with a blank screenshot, as port.ComputerActions says.
+func (b *inputBuilder) computerOutput(ctx context.Context, r port.ToolResultPart) error {
+	var images []port.ImagePart
+
+	for _, p := range r.Parts {
+		switch p := p.(type) {
+		case port.ImagePart:
+			images = append(images, p)
+		case port.TextPart:
+			if err := b.note(r.CallID, p.Text); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("the result of computer call %q holds a %T", r.CallID, p)
+		}
 	}
 
-	url, err := b.dataURL(ctx, img.PNG)
+	url, err := b.screenshotURL(ctx, r.CallID, images)
 	if err != nil {
 		return err
 	}
@@ -325,15 +356,34 @@ func (b *inputBuilder) result(ctx context.Context, p port.Part) error {
 	})
 }
 
-func onlyImage(parts []port.Part) (port.ImagePart, bool) {
-	if len(parts) != 1 {
-		return port.ImagePart{}, false
+// screenshotURL returns the one screenshot of the result of computer call
+// id as a data URL, and a blank one when the result holds none.
+func (b *inputBuilder) screenshotURL(ctx context.Context, id port.ToolCallID, images []port.ImagePart) (string, error) {
+	switch len(images) {
+	case 0:
+		return blankScreenshot, nil
+	case 1:
+		return b.dataURL(ctx, images[0].PNG)
+	default:
+		return "", fmt.Errorf("the result of computer call %q holds %d screenshots, not one", id, len(images))
 	}
-
-	img, ok := parts[0].(port.ImagePart)
-
-	return img, ok
 }
+
+// note keeps text of the result of computer call id for the message after
+// the tool message's outputs. That message is a user's, the role a tool's
+// output is nearest to: a developer or system message would give text the
+// result may echo from the model or the screen the authority of
+// instructions. The call's ID marks it as the call's result.
+func (b *inputBuilder) note(id port.ToolCallID, text string) error {
+	note, err := json.Marshal(inputText{Type: "input_text", Text: fmt.Sprintf("Computer call %s: %s", id, text)})
+	b.notes = append(b.notes, note)
+
+	return err
+}
+
+// blankScreenshot is a PNG of one black pixel, as a data URL: the
+// screenshot of a computer that could show none.
+const blankScreenshot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
 
 func (b *inputBuilder) content(ctx context.Context, parts []port.Part) ([]json.RawMessage, error) {
 	out := make([]json.RawMessage, 0, len(parts))

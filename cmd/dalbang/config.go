@@ -438,23 +438,12 @@ func (ps *providers) of(p port.Provider) *provider {
 }
 
 // checkModels refuses a provider with a key and no models, which would
-// offer nothing the key pays for, and a model offered a provider's built-in
-// computer tool. The agent loop answers a failed or denied call with text and
-// decodes one action per call, while OpenAI's computer tool takes several
-// actions per call and only a screenshot as its answer, and Anthropic's
-// toolset has members of its own; until the port defines the computer
-// tool's arguments for both, the computer is offered as a function.
+// offer nothing the key pays for. Which computer use each provider offers is
+// its model adapter's to check.
 func (ps *providers) checkModels() error {
 	for _, n := range ps.named() {
 		if n.p.APIKey != "" && len(n.p.Models) == 0 {
 			return fmt.Errorf("providers.%s has an API key but no models: list them under [[providers.%s.models]]", n.name, n.name)
-		}
-
-		for i, m := range n.p.Models {
-			if m.Computer != "" && m.Computer != port.ComputerFunctions {
-				return fmt.Errorf("providers.%s.models[%d].computer is %q, which this build does not run; use %q",
-					n.name, i, m.Computer, port.ComputerFunctions)
-			}
 		}
 	}
 

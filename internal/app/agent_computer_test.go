@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"image/png"
 	"slices"
 	"strings"
@@ -17,8 +18,18 @@ import (
 )
 
 func click(id string, x, y int) port.ToolCall {
-	return model.Call(port.ToolCallID(id), port.ComputerToolName, map[string]any{"action": "click", "at": map[string]int{"x": x, "y": y}})
+	return model.Call(port.ToolCallID(id), port.ComputerToolName, map[string]any{"actions": []map[string]any{{"type": "click", "at": map[string]int{"x": x, "y": y}}}})
 }
+
+func computerCall(id string, actions ...map[string]any) port.ToolCall {
+	return model.Call(port.ToolCallID(id), port.ComputerToolName, map[string]any{"actions": actions})
+}
+
+func clickAt(x, y int) map[string]any {
+	return map[string]any{"type": "click", "at": map[string]int{"x": x, "y": y}}
+}
+
+var look = map[string]any{"type": "screenshot"}
 
 type pointerEvent struct {
 	buttons uint8
@@ -131,7 +142,7 @@ func TestComputer_screenIsOutsideContent(t *testing.T) {
 		b.wake(b.p)
 
 		b.model.Script(
-			model.Calls(model.Call("call-1", port.ComputerToolName, map[string]any{"action": "screenshot"})),
+			model.Calls(model.Call("call-1", port.ComputerToolName, map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
 			model.Text("Seen."),
 		)
 
@@ -159,7 +170,7 @@ func TestAvatar_onlyAnImageOfTheAccount(t *testing.T) {
 		b.wake(b.p)
 
 		b.model.Script(
-			model.Calls(model.Call("call-1", port.ComputerToolName, map[string]any{"action": "screenshot"})),
+			model.Calls(model.Call("call-1", port.ComputerToolName, map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
 			model.Text("Seen."),
 		)
 
@@ -196,5 +207,260 @@ func TestAvatar_onlyAnImageOfTheAccount(t *testing.T) {
 		if _, err := b.app.Image(t.Context(), bob, shot); !errors.Is(err, port.ErrNotFound) {
 			t.Errorf("Image of ada's screenshot for bob: %v, want ErrNotFound", err)
 		}
+	})
+}
+
+// TestComputer_runsActionsInOrderAndStopsAtTheFirstFailure: a call's actions
+// run in order with one screenshot after them; when a person takes the
+// screen in the middle of a call, the actions after it do not run and the
+// call fails, saying which action failed and how many ran, with the screen
+// as it is once the person lets go.
+func TestComputer_runsActionsInOrderAndStopsAtTheFirstFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		b.model.Script(
+			model.Calls(computerCall("call-1", look)),
+			model.Calls(computerCall("call-2", clickAt(16, 12), map[string]any{"type": "wait", "seconds": 5}, clickAt(1, 1))),
+			model.Text("Stopped."),
+		)
+
+		task := b.post("Click twice")
+
+		// The first click lands, then the wait holds the call for 5 seconds.
+		awaitPointerEvents(b, 3)
+
+		lease, err := b.app.AcquireScreen(t.Context(), b.p)
+		if err != nil {
+			t.Fatalf("AcquireScreen: %v", err)
+		}
+
+		time.Sleep(10 * time.Second)
+
+		if got := b.status(task).State; got != port.TaskWaiting {
+			t.Fatalf("the task is %s while Ada holds the screen, want waiting", got)
+		}
+
+		if err := b.app.ReleaseScreen(t.Context(), b.p, lease.ID); err != nil {
+			t.Fatalf("ReleaseScreen: %v", err)
+		}
+
+		time.Sleep(time.Minute)
+
+		if got := b.status(task).State; got != port.TaskDone {
+			t.Fatalf("the task is %s, want done", got)
+		}
+
+		want := []pointerEvent{{0, 32, 24}, {1, 32, 24}, {0, 32, 24}}
+		if got := pointerEvents(b.running(b.p).Inputs()); !slices.Equal(got, want) {
+			t.Errorf("the screen got pointer events %v, want only the first click %v", got, want)
+		}
+
+		res, _ := lastResult(b.transcript(), "call-2")
+		wantFailedCall(t, res, "Action 3 (click) failed: a person took the screen", "Actions 1 to 2 ran")
+		wantScreenshot(t, b, res)
+	})
+}
+
+// awaitPointerEvents waits, for 10 seconds at most, until the screen has
+// got n pointer events.
+func awaitPointerEvents(b *bots, n int) {
+	for range 100 {
+		if len(pointerEvents(b.running(b.p).Inputs())) >= n {
+			return
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// wantFailedCall checks that res is a failed result whose text holds each of
+// says.
+func wantFailedCall(t *testing.T, res port.ToolResultPart, says ...string) {
+	t.Helper()
+
+	text := resultText(res)
+	if !res.Failed {
+		t.Errorf("%s answered %q, want a failure", res.CallID, text)
+	}
+
+	for _, s := range says {
+		if !strings.Contains(text, s) {
+			t.Errorf("%s answered %q, want it to say %q", res.CallID, text, s)
+		}
+	}
+}
+
+// TestComputer_aKeyTheDesktopLacksRunsNothing: every action resolves before
+// the first runs, so a call naming a key the desktop has none for fails
+// whole and its click does not land.
+func TestComputer_aKeyTheDesktopLacksRunsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		b.model.Script(
+			model.Calls(computerCall("call-1", look)),
+			model.Calls(computerCall("call-2", clickAt(16, 12), map[string]any{"type": "key", "keys": []string{"ctrl", "hyper-x"}})),
+			model.Text("No."),
+		)
+
+		b.post("Press it")
+		time.Sleep(time.Minute)
+
+		res, _ := lastResult(b.transcript(), "call-2")
+		wantFailedCall(t, res, "actions[1].keys")
+
+		if got := pointerEvents(b.running(b.p).Inputs()); len(got) != 0 {
+			t.Errorf("the screen got pointer events %v, want none", got)
+		}
+	})
+}
+
+// TestComputer_builtinToolAnswersEveryCallWithTheScreen: a model whose
+// built-in computer tool takes only a screenshot as an answer gets the
+// screen with a call that did not decode and with one its cut answer never
+// ran, beside the text that says why.
+func TestComputer_builtinToolAnswersEveryCallWithTheScreen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBotsUsing(t, nil, 0, port.ComputerActions)
+		b.wake(b.p)
+
+		cut := model.Calls(computerCall("call-2", look))
+		cut.Events[len(cut.Events)-1] = port.StopMaxTokens
+
+		b.model.Script(
+			model.Calls(computerCall("call-1")),
+			cut,
+			model.Text("Done."),
+		)
+
+		b.post("Look")
+		time.Sleep(time.Minute)
+
+		msgs := b.transcript()
+		for _, id := range []port.ToolCallID{"call-1", "call-2"} {
+			res, ok := lastResult(msgs, id)
+			if !ok || !res.Failed || resultText(res) == "" {
+				t.Errorf("%s answered %+v, want a failure that says why", id, res)
+
+				continue
+			}
+
+			wantScreenshot(t, b, res)
+			wantOwnersImage(t, b, res)
+		}
+	})
+}
+
+// TestComputer_builtinToolAnswersAStoppedCallWithTheScreen: a call the
+// owner stops while it runs is answered with the screen as well, when the
+// model's built-in computer tool takes nothing else.
+func TestComputer_builtinToolAnswersAStoppedCallWithTheScreen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBotsUsing(t, nil, 0, port.ComputerActions)
+		b.wake(b.p)
+
+		b.model.Script(model.Calls(computerCall("call-1", map[string]any{"type": "wait", "seconds": 10})))
+
+		task := b.post("Wait")
+		time.Sleep(5 * time.Second)
+		b.stop(task)
+		time.Sleep(time.Minute)
+
+		if got := b.status(task); got.State != port.TaskDone || !got.Stopped {
+			t.Fatalf("the task is %+v, want done and stopped", got)
+		}
+
+		res, ok := lastResult(b.transcript(), "call-1")
+		if !ok {
+			t.Fatal("the stopped call has no result")
+		}
+
+		wantFailedCall(t, res, "stopped")
+		wantScreenshot(t, b, res)
+		wantOwnersImage(t, b, res)
+	})
+}
+
+// wantOwnersImage checks that the image of res is kept as the owner's, as a
+// screenshot the model was shown, so the owner's bot may take it as avatar.
+func wantOwnersImage(t *testing.T, b *bots, res port.ToolResultPart) {
+	t.Helper()
+
+	for _, p := range res.Parts {
+		if img, ok := p.(port.ImagePart); ok {
+			settings := port.BotSettings{Name: "Dal", Avatar: img.PNG, Model: testModel}
+			if _, err := b.app.UpdateBot(t.Context(), b.p, b.bot.ID, settings); err != nil {
+				t.Errorf("the screenshot of %s as the owner's avatar: %v", res.CallID, err)
+			}
+		}
+	}
+}
+
+// screenEvents writes the key and pointer events of msgs as "key down
+// ffe3" and "pointer 1 4 6".
+func screenEvents(msgs [][]byte) []string {
+	var out []string
+
+	for _, msg := range msgs {
+		switch msg[0] {
+		case 4:
+			out = append(out, fmt.Sprintf("key %s %x", map[byte]string{0: "up", 1: "down"}[msg[1]], binary.BigEndian.Uint32(msg[4:8])))
+		case 5:
+			out = append(out, fmt.Sprintf("pointer %d %d %d", msg[1], binary.BigEndian.Uint16(msg[2:4]), binary.BigEndian.Uint16(msg[4:6])))
+		}
+	}
+
+	return out
+}
+
+// TestComputer_actionsBecomeTheirInputs: each action sends the RFB events
+// it means, on the desktop's pixels, which are twice the screenshot's: held
+// keys go down first and up last, a click without a point lands where the
+// pointer is, a drag follows its path, a scroll turns each wheel its way,
+// and a letter pressed with ctrl is the letter's own key.
+func TestComputer_actionsBecomeTheirInputs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		pt := func(x, y int) map[string]int { return map[string]int{"x": x, "y": y} }
+
+		b.model.Script(
+			model.Calls(computerCall("call-1", look)),
+			model.Calls(computerCall("call-2",
+				map[string]any{"type": "click", "at": pt(2, 3), "count": 2, "hold": []string{"ctrl", "shift"}},
+				map[string]any{"type": "click", "button": "right"},
+				map[string]any{"type": "drag", "path": []map[string]int{pt(1, 1), pt(2, 2), pt(3, 3)}},
+				map[string]any{"type": "scroll", "down": -1, "right": 2},
+				map[string]any{"type": "key", "keys": []string{"CTRL", "S"}, "repeat": 2},
+			)),
+			model.Text("Done."),
+		)
+
+		b.post("Do it all")
+		time.Sleep(time.Minute)
+
+		want := []string{
+			"key down ffe3", "key down ffe1",
+			"pointer 0 4 6", "pointer 1 4 6", "pointer 0 4 6", "pointer 1 4 6", "pointer 0 4 6",
+			"key up ffe1", "key up ffe3",
+			"pointer 0 4 6", "pointer 4 4 6", "pointer 0 4 6",
+			"pointer 0 2 2", "pointer 1 2 2", "pointer 1 4 4", "pointer 1 6 6", "pointer 0 6 6",
+			"pointer 0 6 6", "pointer 8 6 6", "pointer 0 6 6", "pointer 64 6 6", "pointer 0 6 6", "pointer 64 6 6", "pointer 0 6 6",
+			"key down ffe3", "key down 73", "key up 73", "key up ffe3", "key down ffe3", "key down 73", "key up 73", "key up ffe3",
+		}
+		if got := screenEvents(b.running(b.p).Inputs()); !slices.Equal(got, want) {
+			t.Errorf("the screen got\n%v\nwant\n%v", got, want)
+		}
+
+		res, _ := lastResult(b.transcript(), "call-2")
+		if res.Failed {
+			t.Errorf("call-2 failed: %s", resultText(res))
+		}
+
+		wantScreenshot(t, b, res)
 	})
 }

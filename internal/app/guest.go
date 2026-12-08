@@ -40,6 +40,9 @@ type taskEnv struct {
 	owner port.AccountID
 	caps  port.ModelCapabilities
 	view  view
+	// screenAnswers is whether every result of a computer call must hold a
+	// screenshot, as the model's built-in tool takes nothing else.
+	screenAnswers bool
 }
 
 // computer returns the account's Ready computer. One that is not Ready

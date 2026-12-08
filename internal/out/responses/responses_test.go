@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -270,7 +271,8 @@ func TestGenerate_replaysOnlyToTheProducer(t *testing.T) {
 }
 
 // TestGenerate_computerRoundTrip: a call of OpenAI's computer tool comes out
-// as a call of the computer tool with the actions as its arguments and the
+// as a call of the computer tool with its actions translated item by item,
+// and the
 // provider's call as its Native, and its screenshot goes back as the
 // built-in tool's output.
 func TestGenerate_computerRoundTrip(t *testing.T) {
@@ -286,9 +288,9 @@ func TestGenerate_computerRoundTrip(t *testing.T) {
 
 	call := port.ToolCallPart{
 		Call: port.ToolCall{ID: "call_03", Name: port.ComputerToolName, Args: json.RawMessage(`{"actions":[` +
-			`{"type":"click","button":"left","x":0,"y":412},` +
+			`{"type":"click","at":{"x":0,"y":412},"button":"left"},` +
 			`{"type":"type","text":"dalbang <docs> & notes"},` +
-			`{"type":"keypress","keys":["CTRL","S"]},` +
+			`{"type":"key","keys":["CTRL","S"]},` +
 			`{"type":"screenshot"}]}`)},
 		Native: native(gpt, computerItem),
 	}
@@ -296,7 +298,7 @@ func TestGenerate_computerRoundTrip(t *testing.T) {
 	checkItems(t, "tools", fake.only().Tools, []string{`{"type":"computer"}`})
 
 	got, _ := events[0].(port.ToolCallPart)
-	ref, png := screenshot(t, blobs)
+	ref, shot := screenshot(t, blobs)
 
 	m, fake = newModel(t, port.ProviderOpenAI, blobs, streamOf(completed()))
 	if _, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Computer: true, Transcript: []port.Message{
@@ -311,7 +313,7 @@ func TestGenerate_computerRoundTrip(t *testing.T) {
 		`{"type":"message","role":"user","content":[{"type":"input_text","text":"Save my notes."}]}`,
 		computerItem,
 		`{"type":"computer_call_output","call_id":"call_03","output":{"type":"computer_screenshot","image_url":"data:image/png;base64,` +
-			base64.StdEncoding.EncodeToString(png) + `"}}`,
+			base64.StdEncoding.EncodeToString(shot) + `"}}`,
 	})
 
 	if body := fake.requests()[0].Body; !bytes.Contains(body, got.Native.Data) {
@@ -319,55 +321,225 @@ func TestGenerate_computerRoundTrip(t *testing.T) {
 	}
 }
 
-// TestGenerate_computerResultIsOneScreenshot: the built-in tool's output
-// holds a screenshot and nothing else, so a result with text or without an
-// image fails before any request rather than lose a part.
-func TestGenerate_computerResultIsOneScreenshot(t *testing.T) {
+// TestGenerate_computerFailureKeepsRequestValid: the built-in tool's output
+// is one screenshot, so a failed call is answered with its screenshot and its
+// text follows in a user message, and a call that never ran and holds no
+// image is answered with a blank screenshot. Either way every computer call
+// of the next request has exactly one output, a PNG.
+func TestGenerate_computerFailureKeepsRequestValid(t *testing.T) {
 	blobs := memrepo.New()
-	ref, _ := screenshot(t, blobs)
-	m, _ := newModel(t, port.ProviderOpenAI, blobs, refuse(t))
+	ref, shot := screenshot(t, blobs)
+	call := port.ToolCallPart{
+		Call:   port.ToolCall{ID: "call_03", Name: port.ComputerToolName, Args: json.RawMessage(`{"actions":[{"type":"screenshot"}]}`)},
+		Native: native(gpt, computerItem),
+	}
+	shotURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(shot)
 
-	for _, parts := range [][]port.Part{
-		{port.TextPart{Text: "clicked"}, port.ImagePart{PNG: ref}},
-		{port.TextPart{Text: "denied"}},
-	} {
-		_, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Computer: true, Transcript: []port.Message{
-			userText("Click."),
-			{Role: port.MessageAssistant, Parts: []port.Part{port.ToolCallPart{
-				Call: port.ToolCall{ID: "call_03", Name: port.ComputerToolName, Args: json.RawMessage(`{"actions":[]}`)}, Native: native(gpt, computerItem),
-			}}},
-			{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{CallID: "call_03", Parts: parts}}},
-		}}))
-		checkInternal(t, err)
+	cases := map[string]struct {
+		parts   []port.Part
+		wantURL string // "": a blank image
+		note    string
+	}{
+		"failed": {
+			parts:   []port.Part{port.TextPart{Text: "Action 2 (type) failed: a person took the screen."}, port.ImagePart{PNG: ref}},
+			wantURL: shotURL,
+			note:    "Computer call call_03: Action 2 (type) failed: a person took the screen.",
+		},
+		"denied without a screen": {
+			parts: []port.Part{port.TextPart{Text: "the task was stopped"}},
+			note:  "Computer call call_03: the task was stopped",
+		},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			m, fake := newModel(t, port.ProviderOpenAI, blobs, streamOf(completed()))
+			if _, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Computer: true, Transcript: []port.Message{
+				userText("Save my notes."),
+				{Role: port.MessageAssistant, Parts: []port.Part{call}},
+				{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{CallID: "call_03", Failed: true, Parts: c.parts}}},
+				userText("Go on."),
+			}})); err != nil {
+				t.Fatalf("Generate failed: %v", err)
+			}
+
+			input := fake.only().Input
+			checkComputerOutputs(t, input)
+
+			if len(input) != 5 {
+				t.Fatalf("input has %d items, want the message, the call, its output, the note and the message:\n%s", len(input), input)
+			}
+
+			var out struct {
+				Output struct {
+					ImageURL string `json:"image_url"`
+				} `json:"output"`
+			}
+			if err := json.Unmarshal(input[2], &out); err != nil {
+				t.Fatal(err)
+			}
+
+			if c.wantURL != "" && out.Output.ImageURL != c.wantURL {
+				t.Errorf("the output's screenshot is %.60s…, want the result's", out.Output.ImageURL)
+			}
+
+			want := `{"type":"message","role":"user","content":[{"type":"input_text","text":` + quote(t, c.note) + `}]}`
+			if !jsonEqual(t, input[3], []byte(want)) {
+				t.Errorf("the note is %s, want %s", input[3], want)
+			}
+		})
+	}
+
+	m, _ := newModel(t, port.ProviderOpenAI, blobs, refuse(t))
+	_, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Computer: true, Transcript: []port.Message{
+		userText("Click."),
+		{Role: port.MessageAssistant, Parts: []port.Part{call}},
+		{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{CallID: "call_03", Parts: []port.Part{port.ImagePart{PNG: ref}, port.ImagePart{PNG: ref}}}}},
+	}}))
+	checkInternal(t, err)
+}
+
+// computerInputItem is what checkComputerOutputs reads of an input item.
+type computerInputItem struct {
+	Type   string `json:"type"`
+	CallID string `json:"call_id"`
+	Output struct {
+		Type     string `json:"type"`
+		ImageURL string `json:"image_url"`
+	} `json:"output"`
+}
+
+// checkComputerOutputs checks what the Responses API requires of the
+// computer calls of an input: each is followed, before any message, by
+// exactly one computer_call_output whose screenshot is a PNG data URL.
+func checkComputerOutputs(t *testing.T, input []json.RawMessage) {
+	t.Helper()
+
+	open := map[string]bool{}
+
+	for i, raw := range input {
+		var it computerInputItem
+		if err := json.Unmarshal(raw, &it); err != nil {
+			t.Fatalf("item %d: %v", i, err)
+		}
+
+		switch it.Type {
+		case "computer_call":
+			open[it.CallID] = true
+		case "computer_call_output":
+			checkComputerOutput(t, it, open)
+		case "message":
+			checkNoneOpen(t, i, open)
+		}
+	}
+
+	if len(open) > 0 {
+		t.Errorf("computer calls %v have no output", open)
 	}
 }
 
+func checkNoneOpen(t *testing.T, item int, open map[string]bool) {
+	t.Helper()
+
+	if len(open) > 0 {
+		t.Errorf("item %d is a message while computer calls %v wait for their output", item, open)
+	}
+}
+
+// checkComputerOutput checks that it answers an open call with a PNG
+// screenshot, and closes the call.
+func checkComputerOutput(t *testing.T, it computerInputItem, open map[string]bool) {
+	t.Helper()
+
+	if !open[it.CallID] {
+		t.Errorf("an output answers %q, which no open computer call made", it.CallID)
+	}
+
+	delete(open, it.CallID)
+
+	if it.Output.Type != "computer_screenshot" {
+		t.Errorf("the output of %q is a %q, not a screenshot", it.CallID, it.Output.Type)
+	}
+
+	checkPNGURL(t, it.Output.ImageURL)
+}
+
+// checkPNGURL checks that url is a data URL of a PNG.
+func checkPNGURL(t *testing.T, url string) {
+	t.Helper()
+
+	data, ok := strings.CutPrefix(url, "data:image/png;base64,")
+	raw, err := base64.StdEncoding.DecodeString(data)
+
+	if !ok || err != nil {
+		t.Errorf("the screenshot %.60s… is not a base64 PNG data URL", url)
+
+		return
+	}
+
+	if _, err := png.Decode(bytes.NewReader(raw)); err != nil {
+		t.Errorf("the screenshot is no PNG: %v", err)
+	}
+}
+
+func quote(t *testing.T, s string) string {
+	t.Helper()
+
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(b)
+}
+
 // TestGenerate_computerCalls: each action of a computer call is translated
-// whole, a call from before batched actions included; a call the adapter
-// cannot translate whole, or one waiting on safety checks only a person may
-// acknowledge, fails the answer.
+// item by item into the computer tool's own, a call from before batched
+// actions included; a call the adapter cannot translate whole, or one
+// waiting on safety checks only a person may acknowledge, fails the answer.
+// The items are hand-written after openai-go v4.3.0's ComputerActionUnion.
 func TestGenerate_computerCalls(t *testing.T) {
 	item := func(fields string) string {
 		return `{"id":"cu_x","type":"computer_call","call_id":"call_x","status":"completed",` + fields + "}"
 	}
 
-	m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), streamOf(completed(item(`"pending_safety_checks":[],"action":{"type":"scroll","x":10,"y":20,"scroll_x":0,"scroll_y":-300}`))))
-
-	events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Computer: true, Transcript: []port.Message{userText("Scroll up.")}}))
-	if err != nil {
-		t.Fatalf("Generate failed: %v", err)
+	translations := map[string]struct{ actions, want string }{
+		"one action from before batching": {
+			`"action":{"type":"scroll","x":10,"y":20,"scroll_x":0,"scroll_y":-300}`,
+			`[{"type":"scroll","at":{"x":10,"y":20},"down":-3}]`,
+		},
+		"every action type": {
+			`"actions":[{"type":"click","button":"wheel","x":1,"y":2,"keys":["SHIFT"]},{"type":"double_click","x":3,"y":4,"keys":[]},` +
+				`{"type":"drag","path":[{"x":5,"y":6},{"x":7,"y":8},{"x":9,"y":10}],"keys":null},{"type":"keypress","keys":["ENTER"]},` +
+				`{"type":"move","x":11,"y":12},{"type":"screenshot"},{"type":"scroll","x":13,"y":14,"scroll_x":40,"scroll_y":260},` +
+				`{"type":"type","text":"hi"},{"type":"wait"},{"type":"click","button":"back","x":0,"y":0}]`,
+			`[{"type":"click","at":{"x":1,"y":2},"button":"middle","hold":["SHIFT"]},{"type":"click","at":{"x":3,"y":4},"count":2},` +
+				`{"type":"drag","path":[{"x":5,"y":6},{"x":7,"y":8},{"x":9,"y":10}]},{"type":"key","keys":["ENTER"]},` +
+				`{"type":"move","at":{"x":11,"y":12}},{"type":"screenshot"},{"type":"scroll","at":{"x":13,"y":14},"right":1,"down":3},` +
+				`{"type":"type","text":"hi"},{"type":"wait"},{"type":"click","at":{"x":0,"y":0},"button":"back"}]`,
+		},
 	}
 
-	want := `{"actions":[{"type":"scroll","x":10,"y":20,"scroll_x":0,"scroll_y":-300}]}`
-	if call, ok := events[0].(port.ToolCallPart); !ok || !jsonEqual(t, call.Call.Args, []byte(want)) {
-		t.Errorf("a single action came out as %#v, want arguments %s", events[0], want)
+	for name, c := range translations {
+		m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), streamOf(completed(item(`"pending_safety_checks":[],`+c.actions))))
+
+		events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Computer: true, Transcript: []port.Message{userText("Go.")}}))
+		if err != nil {
+			t.Fatalf("%s: Generate failed: %v", name, err)
+		}
+
+		want := `{"actions":` + c.want + "}"
+		if call, ok := events[0].(port.ToolCallPart); !ok || !jsonEqual(t, call.Call.Args, []byte(want)) {
+			t.Errorf("%s came out as %#v, want arguments %s", name, events[0], want)
+		}
 	}
 
 	for name, fields := range map[string]string{
-		"pending safety check": `"pending_safety_checks":[{"id":"sc_1","code":"malicious_instructions","message":"Check the page."}],"actions":[{"type":"screenshot"}]`,
-		"unknown action type":  `"pending_safety_checks":[],"actions":[{"type":"zoom","x":1,"y":2}]`,
-		"unknown action field": `"pending_safety_checks":[],"actions":[{"type":"click","button":"left","x":1,"y":2,"pressure":0.5}]`,
-		"no action":            `"pending_safety_checks":[],"actions":[]`,
+		"pending safety check":  `"pending_safety_checks":[{"id":"sc_1","code":"malicious_instructions","message":"Check the page."}],"actions":[{"type":"screenshot"}]`,
+		"unknown action type":   `"pending_safety_checks":[],"actions":[{"type":"zoom","x":1,"y":2}]`,
+		"unknown action field":  `"pending_safety_checks":[],"actions":[{"type":"click","button":"left","x":1,"y":2,"pressure":0.5}]`,
+		"field of another type": `"pending_safety_checks":[],"actions":[{"type":"move","x":1,"y":2,"text":"hi"}]`,
+		"no action":             `"pending_safety_checks":[],"actions":[]`,
 	} {
 		m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), streamOf(completed(item(fields))))
 
@@ -379,8 +551,8 @@ func TestGenerate_computerCalls(t *testing.T) {
 		checkInternal(t, err)
 	}
 
-	m, _ = newModel(t, port.ProviderOpenAI, memrepo.New(), streamOf(completed(item(`"pending_safety_checks":[],"actions":[{"type":"screenshot"}]`))))
-	_, err = collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: []port.Message{userText("Go.")}}))
+	m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), streamOf(completed(item(`"pending_safety_checks":[],"actions":[{"type":"screenshot"}]`))))
+	_, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: []port.Message{userText("Go.")}}))
 	checkInternal(t, err)
 }
 
