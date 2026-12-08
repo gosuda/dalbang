@@ -816,7 +816,7 @@ A task in `done` or `failed` has ended.
 | Field | Values |
 |---|---|
 | `action` | What the call does, written for a person. |
-| `target` | Where the call acts, written for a person: a domain, a recipient, or a file with its diff. |
+| `target` | Where the call acts, written for a person: a domain, a recipient, or a file with its diff. A file write's target is the path, then a line, then one unified diff hunk of the file's text against the text the call writes; for a new file, or one too long to compare, the whole text the call writes. Vault values in it are masked. |
 | `vault_item` | The name of the vault item the call would use. Absent when it uses none. |
 | `review` | Auto Review's verdict: `{"verdict","reason"}`. `verdict` is `allow`, `ask` or `deny`, and `reason` is the review model's words. Absent when Auto Review did not run. |
 | `taint` | Why the turn that planned the call is tainted: the outside content it read, such as a page. Absent when it read none. |

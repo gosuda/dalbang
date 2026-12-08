@@ -108,6 +108,9 @@ func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
 	return ran && err == nil
 }
 
+// FileDiff is the diff a write's card shows.
+var FileDiff = fileDiff
+
 // ReviewInstructions is Auto Review's fixed prompt, by which a test model
 // tells a review from a turn.
 const ReviewInstructions = reviewInstructions

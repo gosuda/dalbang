@@ -355,7 +355,106 @@ var writeFileTool = typedTool[writeFileArgs]{
 			return textResult(fmt.Sprintf("wrote %d bytes to %s", len(a.Content), a.Path)), nil
 		}
 	},
-	describe: func(a writeFileArgs) (string, string) { return "Write a file", a.Path },
-	targets:  port.TargetPath,
-	target:   func(a writeFileArgs) string { return a.Path },
+	describe:   func(a writeFileArgs) (string, string) { return "Write a file", a.Path },
+	cardTarget: writeTarget,
+	targets:    port.TargetPath,
+	target:     func(a writeFileArgs) string { return a.Path },
+}
+
+// readScript prints the text of the file its argument names, and exits 3
+// when there is no such file and 4 when the file holds more than
+// maxGuestOutput bytes, which a read would cut.
+var readScript = fmt.Sprintf(`[ -e "$1" ] || exit 3; [ "$(stat -c %%s -- "$1")" -le %d ] || exit 4; cat -- "$1"`, maxGuestOutput)
+
+// writeTarget is the card's target of a write: the path, then the diff of
+// the file's text now against a's content, or the whole content when the
+// file is new or its text cannot be compared, with every vault value
+// masked. The person allows exactly the bytes the card shows.
+func writeTarget(ctx context.Context, env *taskEnv, a writeFileArgs) (string, error) {
+	readCtx, cancel := context.WithTimeout(ctx, fileTimeout)
+	defer cancel()
+
+	status, current, err := env.exec(readCtx, "sh", "-c", readScript, "sh", a.Path)
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
+	}
+
+	var shown string
+
+	switch {
+	case err == nil && status == 0:
+		shown = fileDiff(current, a.Content)
+	case err == nil && status == 3:
+		shown = "A new file:\n" + a.Content
+	case err == nil && status == 4:
+		shown = "Replaces a file too long to compare with:\n" + a.Content
+	default:
+		shown = "Replaces a file whose text could not be read with:\n" + a.Content
+	}
+
+	s, err := env.scrubber(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	text, _ := s.scrub([]byte(a.Path+"\n"+shown), len(a.Path)+1+len(shown))
+
+	return string(text), nil
+}
+
+// sharedEnds returns how many lines a and b share at the start, and then how
+// many of the rest they share at the end.
+func sharedEnds(a, b []string) (prefix, suffix int) {
+	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
+		prefix++
+	}
+
+	for suffix < len(a)-prefix && suffix < len(b)-prefix && a[len(a)-1-suffix] == b[len(b)-1-suffix] {
+		suffix++
+	}
+
+	return prefix, suffix
+}
+
+// diffContext is how many unchanged lines a diff shows around the change.
+const diffContext = 2
+
+// fileDiff returns how new differs from old as one unified diff hunk: the
+// lines both share at the start and end stand outside it but for
+// diffContext lines on each side, and every line between is shown removed
+// from old and added from new. Lines are what newlines separate, so a
+// text that ends in a newline ends in an empty line.
+func fileDiff(old, new string) string {
+	a, b := strings.Split(old, "\n"), strings.Split(new, "\n")
+
+	prefix, suffix := sharedEnds(a, b)
+	if prefix == len(a) && prefix == len(b) {
+		return "The text does not change."
+	}
+
+	from := max(prefix-diffContext, 0)
+	after := min(suffix, diffContext)
+	oldEnd, newEnd := len(a)-suffix+after, len(b)-suffix+after
+
+	var out strings.Builder
+
+	fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", from+1, oldEnd-from, from+1, newEnd-from)
+
+	for _, line := range a[from:prefix] {
+		out.WriteString(" " + line + "\n")
+	}
+
+	for _, line := range a[prefix : len(a)-suffix] {
+		out.WriteString("-" + line + "\n")
+	}
+
+	for _, line := range b[prefix : len(b)-suffix] {
+		out.WriteString("+" + line + "\n")
+	}
+
+	for _, line := range a[len(a)-suffix : oldEnd] {
+		out.WriteString(" " + line + "\n")
+	}
+
+	return out.String()
 }

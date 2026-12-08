@@ -60,10 +60,13 @@ type toolInfo struct {
 type prepared struct {
 	run            func(ctx context.Context, env *taskEnv, g granted) (toolResult, error)
 	action, target string
-	vaultItem      port.VaultItemName
-	effect         port.EffectClass
-	scope          port.CallScope
-	digest         port.CallDigest
+	// cardTarget, when set, says on a card where the call acts with what
+	// only the computer knows, in place of target.
+	cardTarget func(ctx context.Context, env *taskEnv) (string, error)
+	vaultItem  port.VaultItemName
+	effect     port.EffectClass
+	scope      port.CallScope
+	digest     port.CallDigest
 }
 
 // granted is what a frozen call runs with: the grant that let it run and the
@@ -103,18 +106,21 @@ func textResult(text string) toolResult {
 // call does and where, for its card; a tool without one is described by its
 // name. target returns the raw text of what a call acts on, a path or a URL
 // as targets says, for rules; a tool without one acts on nothing a rule
-// names. gated and vaultItem make a call gated whatever the tool's Effect, so
+// names. cardTarget, when set, writes a card's target from the computer, as
+// the diff of a file a call writes. gated and vaultItem make a call gated
+// whatever the tool's Effect, so
 // a call can only be made stricter than its tool: gated for the calls it
 // holds, vaultItem for a call that names the vault item it uses.
 type typedTool[A port.ToolArgs] struct {
 	port.Tool[A]
-	run       func(ctx context.Context, env *taskEnv, args A) (toolResult, error)
-	useVault  func(ctx context.Context, env *taskEnv, args A, g granted) (toolResult, error)
-	describe  func(args A) (action, target string)
-	targets   port.TargetKind
-	target    func(args A) string
-	gated     func(args A) bool
-	vaultItem func(args A) port.VaultItemName
+	run        func(ctx context.Context, env *taskEnv, args A) (toolResult, error)
+	useVault   func(ctx context.Context, env *taskEnv, args A, g granted) (toolResult, error)
+	describe   func(args A) (action, target string)
+	cardTarget func(ctx context.Context, env *taskEnv, args A) (string, error)
+	targets    port.TargetKind
+	target     func(args A) string
+	gated      func(args A) bool
+	vaultItem  func(args A) port.VaultItemName
 }
 
 func (t typedTool[A]) info() toolInfo {
@@ -146,14 +152,23 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 		}
 	}
 	p.scope = port.CallScope{Tool: t.Name, Effect: p.effect}
-	if t.describe != nil {
-		p.action, p.target = t.describe(args)
-	}
+	t.describeCall(&p, args)
 	if t.target != nil {
 		p.scope.Target = callTarget(t.targets, t.target(args))
 	}
 
 	return p, nil
+}
+
+// describeCall sets what p's card says of the call args.
+func (t typedTool[A]) describeCall(p *prepared, args A) {
+	if t.describe != nil {
+		p.action, p.target = t.describe(args)
+	}
+
+	if t.cardTarget != nil {
+		p.cardTarget = func(ctx context.Context, env *taskEnv) (string, error) { return t.cardTarget(ctx, env, args) }
+	}
 }
 
 // toolbox is the tools one task offers its model.
@@ -351,9 +366,12 @@ func (r *runner) admit(ctx context.Context, call port.ToolCall, rec port.ToolCal
 
 		return approval.Grant{}, errReviewDenied
 	default:
-		card := r.cardFor(rec, p)
-		card.Review = review
+		card, err := r.cardFor(ctx, rec, p)
+		if err != nil {
+			return approval.Grant{}, err
+		}
 
+		card.Review = review
 		if ruling.Offer {
 			card.Scope = offeredScope(p.scope)
 		}
@@ -419,7 +437,7 @@ func finished(bot port.BotID, rec port.ToolCallRecord) fact {
 }
 
 // cardFor returns a new card for the frozen call rec, prepared as p.
-func (r *runner) cardFor(rec port.ToolCallRecord, p prepared) port.ApprovalCard {
+func (r *runner) cardFor(ctx context.Context, rec port.ToolCallRecord, p prepared) (port.ApprovalCard, error) {
 	card := port.ApprovalCard{
 		ID:        port.ApprovalID(rand.Text()),
 		Task:      r.task,
@@ -435,7 +453,14 @@ func (r *runner) cardFor(rec port.ToolCallRecord, p prepared) port.ApprovalCard 
 		card.Taint = taintReason
 	}
 
-	return card
+	if p.cardTarget == nil {
+		return card, nil
+	}
+
+	var err error
+	card.Target, err = p.cardTarget(ctx, r.env)
+
+	return card, err
 }
 
 // approve raises card for the frozen call rec and waits in Waiting for its
