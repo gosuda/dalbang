@@ -318,17 +318,30 @@ void main() {
     await h.close();
   });
 
-  testWidgets('a card that lapses closes, and the lapse it reports denies', (
-    tester,
-  ) async {
-    await openScout(tester);
-    await h.emit(card(left: const Duration(seconds: 3)));
-    await tester.pump(const Duration(seconds: 3));
+  testWidgets(
+    'a card past its expiry on this clock stays open until the server lapses it',
+    (tester) async {
+      await openScout(tester);
+      await h.emit(card(left: const Duration(seconds: 3)));
+      await tester.pump(const Duration(seconds: 4));
 
-    expect(find.text('Expired: the action did not run'), findsOneWidget);
-    expect(find.text('Allow once'), findsNothing);
-    await h.close();
-  });
+      expect(find.text('Expiring…'), findsOneWidget);
+      expect(allowOnce(tester).onPressed, isNotNull);
+      expect(h.badge('Scout'), 'Needs attention');
+
+      await h.emit(
+        const ApprovalDecided(
+          approvalId: 'ap-1',
+          verdict: Verdict.deny,
+          source: DecisionSource.expiry,
+        ),
+      );
+      expect(find.text('Expired: the action did not run'), findsOneWidget);
+      expect(find.text('Allow once'), findsNothing);
+      expect(h.badge('Scout'), isNull);
+      await h.close();
+    },
+  );
 
   testWidgets('a card the server refuses as decided or expired closes', (
     tester,

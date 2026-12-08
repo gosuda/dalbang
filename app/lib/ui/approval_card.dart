@@ -86,8 +86,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     final card = widget.card;
     final request = card.request;
     final left = timeLeft(request.expiresAt);
-    final lapsed = left != null && left <= Duration.zero;
-    final open = card.open && !lapsed;
+    final open = card.open;
     final theme = Theme.of(context);
     return Card(
       child: Padding(
@@ -114,7 +113,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
               ),
             const SizedBox(height: 8),
             Text(
-              _stateText(card, lapsed: lapsed, left: left, busy: _busy),
+              _stateText(card, left: left, busy: _busy),
               style: theme.textTheme.labelLarge,
             ),
             if (open && _failure != null) Text(_failure!),
@@ -157,10 +156,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
 
   /// _stateText says where the card stands: decided by this device or
   /// another, sent from here and not yet confirmed, lapsed, or how long it
-  /// still waits.
+  /// still waits. Only the server's decision says a card lapsed: a card
+  /// past its expiry by this device's clock, which may run ahead, says it
+  /// is expiring and still takes a decision.
   static String _stateText(
     CardEntry card, {
-    required bool lapsed,
     required Duration? left,
     required bool busy,
   }) {
@@ -185,8 +185,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
       (null, Refusal.decidedElsewhere) => 'Decided on another device',
       (null, null) when here && busy => 'Sending your decision…',
       (null, null) when here => 'Your decision was sent',
-      (null, null) when lapsed => 'Expired: the action did not run',
       (null, null) when left == null => 'Waiting for your decision',
+      (null, null) when left! <= Duration.zero => 'Expiring…',
       (null, null) => '${clockText(left!)} left to decide',
     };
   }
