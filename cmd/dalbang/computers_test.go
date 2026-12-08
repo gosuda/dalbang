@@ -4,15 +4,21 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"image"
+	"image/draw"
+	"image/png"
 	"log/slog"
 	nethttp "net/http"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/dal"
@@ -33,9 +39,7 @@ func TestServer_stopHibernatesComputers(t *testing.T) {
 	_, admin := s.claim(t)
 	owner := s.me(t, admin).ID
 
-	if got := decodeAnswer[computerBody](t, s.expect(t, post("/v1/computer/wake", nil).as(admin.AccessToken), nethttp.StatusOK)); got.State != "ready" {
-		t.Fatalf("wake: %+v, want ready", got)
-	}
+	s.change(t, admin, "wake", computerBody{State: "ready"})
 
 	if err := s.stop(t); err != nil {
 		t.Fatalf("stop: %v", err)
@@ -50,7 +54,7 @@ func TestServer_stopHibernatesComputers(t *testing.T) {
 		t.Errorf("record after the stop: %+v, want hibernated with a checkpoint", rec)
 	}
 
-	if changes := stateChanges(t, events); len(changes) == 0 || changes[len(changes)-1].Cause != port.CauseShutdown {
+	if changes := payloads[port.ComputerStateChanged](t, events, port.KindComputerStateChanged); len(changes) == 0 || changes[len(changes)-1].Cause != port.CauseShutdown {
 		t.Errorf("state changes %+v, want the last one caused by the shutdown", changes)
 	}
 }
@@ -85,6 +89,337 @@ func TestServer_startSettlesComputers(t *testing.T) {
 
 	if rec := s.record(t, owner); rec.Status.State != port.StateFailed || rec.Status.Failure == nil || rec.Status.Failure.Cause != port.FailedRunning {
 		t.Errorf("record once the server started: %+v, want failed with cause running", rec)
+	}
+}
+
+// TestComputer_endToEnd runs one account's computer the way its clients
+// do, through serve's wiring: dal storage, the app, the HTTP API, and the
+// live screen on a loopback socket. The fake host's computers serve the fake
+// RFB server, which the app reaches through rfb.Dialer. The account's laptop
+// wakes the computer, watches it, takes the screen lease and holds a key
+// down. Its phone takes the screen over, which must let go of the key and
+// lock the laptop out. A hibernation and a second wake then restore the
+// computer, and the event log holds every move and the human's hand-off.
+func TestComputer_endToEnd(t *testing.T) {
+	const controlL = 0xffe3
+
+	desktop := testDesktop()
+	host := computer.NewHost(desktop, nil)
+	s := startInProcess(t, t.TempDir(), app.Computers{Host: host, Screens: rfb.Dialer{}})
+	ada, laptop := s.claim(t)
+	phone := decodeAnswer[sessionBody](t, s.expect(t, post("/v1/sessions", ada), nethttp.StatusCreated))
+	owner := s.me(t, laptop).ID
+
+	s.change(t, laptop, "wake", computerBody{State: "ready"})
+	booted := running(t, host, owner)
+
+	onLaptop := watch(t, s, laptop)
+	onLaptop.paintUntil(t, desktop)
+	onLaptop.acquire(t)
+	onLaptop.send(t, keyMessage{Type: "key", Keysym: controlL, Down: true})
+	waitKeys(t, booted, controlL, true)
+
+	onPhone := watch(t, s, phone)
+	onPhone.acquire(t)
+	waitKeys(t, booted, controlL, true, false)
+	onLaptop.send(t, keyMessage{Type: "key", Keysym: controlL, Down: true})
+	onLaptop.wantError(t, "key", "forbidden")
+
+	s.change(t, laptop, "hibernate", computerBody{State: "hibernated"})
+	onPhone.wantError(t, "", "conflict")
+	onPhone.wantClose(t, websocket.StatusNormalClosure)
+
+	if _, ok := host.Running(owner); ok {
+		t.Error("the computer runs after it hibernated")
+	}
+
+	s.change(t, phone, "wake", computerBody{State: "ready"})
+
+	if from := running(t, host, owner).RestoredFrom(); from == "" {
+		t.Error("the second wake booted cold, want a restore from the hibernation's checkpoint")
+	}
+
+	events := s.events(t)
+	wantMoves(t, payloads[port.ComputerStateChanged](t, events, port.KindComputerStateChanged),
+		"absent>provisioning", "provisioning>booting", "booting>ready", "ready>hibernated", "hibernated>booting", "booting>ready")
+	wantHandOff(t, events)
+}
+
+// wantMoves compares the moves of changes, each "from>to", with want.
+func wantMoves(t *testing.T, changes []port.ComputerStateChanged, want ...string) {
+	t.Helper()
+
+	got := make([]string, len(changes))
+	for i, c := range changes {
+		got[i] = string(c.From) + ">" + string(c.To)
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("computer.state_changed moves %q, want %q", got, want)
+	}
+}
+
+// wantHandOff checks the screen events of the laptop's lease taken over by
+// the phone's, which ended when the computer hibernated: two acquisitions,
+// the laptop's lease released as taken over, and one human change, the
+// phone's, which tells the agent to look at the screen again.
+func wantHandOff(t *testing.T, events []port.Event) {
+	t.Helper()
+
+	acquired := payloads[port.ScreenLeaseAcquired](t, events, port.KindScreenLeaseAcquired)
+	if len(acquired) != 2 || acquired[0].Holder == acquired[1].Holder {
+		t.Fatalf("screen.lease_acquired %+v, want one by each of two sessions", acquired)
+	}
+
+	laptop, phone := acquired[0].Holder, acquired[1].Holder
+
+	released := payloads[port.ScreenLeaseReleased](t, events, port.KindScreenLeaseReleased)
+	if want := []port.ScreenLeaseReleased{{Holder: laptop, Reason: port.ReleasedByTakeover}}; !slices.Equal(released, want) {
+		t.Errorf("screen.lease_released %+v, want %+v", released, want)
+	}
+
+	changed := payloads[port.ScreenHumanChanged](t, events, port.KindScreenHumanChanged)
+	if want := []port.ScreenHumanChanged{{Holder: phone}}; !slices.Equal(changed, want) {
+		t.Errorf("screen.human_changed %+v, want %+v", changed, want)
+	}
+}
+
+// running returns owner's running computer on host.
+func running(t *testing.T, host *computer.Host, owner port.AccountID) *computer.Computer {
+	t.Helper()
+
+	c, ok := host.Running(owner)
+	if !ok {
+		t.Fatalf("no computer of %s runs", owner)
+	}
+
+	return c
+}
+
+// waitKeys waits until the key events for keysym that c's screen received
+// are want, true for a press, in order.
+func waitKeys(t *testing.T, c *computer.Computer, keysym uint32, want ...bool) {
+	t.Helper()
+
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+
+	for {
+		got := keyPresses(c.Inputs(), keysym)
+		if slices.Equal(got, want) {
+			return
+		}
+
+		select {
+		case <-deadline.C:
+			t.Fatalf("key events for keysym %#x: %v, want %v", keysym, got, want)
+		case <-poll.C:
+		}
+	}
+}
+
+// keyPresses picks the RFB KeyEvent messages for keysym out of inputs and
+// returns their down flags.
+func keyPresses(inputs [][]byte, keysym uint32) []bool {
+	const keyEvent, keyEventBytes = 4, 8
+
+	var downs []bool
+
+	for _, msg := range inputs {
+		if len(msg) == keyEventBytes && msg[0] == keyEvent && binary.BigEndian.Uint32(msg[4:]) == keysym {
+			downs = append(downs, msg[1] != 0)
+		}
+	}
+
+	return downs
+}
+
+// events returns the running server's whole event log.
+func (s *inProcess) events(t *testing.T) []port.Event {
+	t.Helper()
+
+	var events []port.Event
+
+	err := s.srv.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		events, err = tx.Events(ctx, 0, 1000)
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("read the event log: %v", err)
+	}
+
+	return events
+}
+
+// change runs the computer use case of POST /v1/computer/<use> and requires
+// the computer it answers with to be want.
+func (s *inProcess) change(t *testing.T, session sessionBody, use string, want computerBody) {
+	t.Helper()
+
+	if got := decodeAnswer[computerBody](t, s.expect(t, post("/v1/computer/"+use, nil).as(session.AccessToken), nethttp.StatusOK)); got != want {
+		t.Fatalf("POST /v1/computer/%s: %+v, want %+v", use, got, want)
+	}
+}
+
+// liveScreen is one client's socket on the live screen, and the screen as
+// the tiles it received have painted it.
+type liveScreen struct {
+	conn   *websocket.Conn
+	screen *image.RGBA
+}
+
+func watch(t *testing.T, s *inProcess, session sessionBody) *liveScreen {
+	t.Helper()
+
+	return &liveScreen{conn: dialScreen(t, s.base, session.AccessToken)}
+}
+
+// The wire shapes of the live screen's messages and text frames.
+type (
+	leaseMessage struct {
+		Type string `json:"type"`
+	}
+	keyMessage struct {
+		Type   string `json:"type"`
+		Keysym uint32 `json:"keysym"`
+		Down   bool   `json:"down"`
+	}
+	screenFrame struct {
+		Type    string `json:"type"`
+		Width   int    `json:"width"`
+		Height  int    `json:"height"`
+		Held    bool   `json:"held"`
+		ReplyTo string `json:"reply_to"`
+		Code    string `json:"code"`
+	}
+)
+
+func (l *liveScreen) send(t *testing.T, msg any) {
+	t.Helper()
+
+	data, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := l.conn.Write(t.Context(), websocket.MessageText, data); err != nil {
+		t.Fatalf("send %s: %v", data, err)
+	}
+}
+
+// read takes the next frame. It paints a tile or a resize onto the screen
+// and returns nil, and returns every other frame.
+func (l *liveScreen) read(t *testing.T) *screenFrame {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	typ, data, err := l.conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read the screen: %v", err)
+	}
+
+	if typ == websocket.MessageBinary {
+		l.paint(t, data)
+
+		return nil
+	}
+
+	var f screenFrame
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatalf("text frame %s: %v", data, err)
+	}
+
+	if f.Type != "resize" {
+		return &f
+	}
+
+	l.screen = image.NewRGBA(image.Rect(0, 0, f.Width, f.Height))
+
+	return nil
+}
+
+// paint draws one tile frame: a 9-byte header, codec, x, y, width and
+// height, big-endian, then the image.
+func (l *liveScreen) paint(t *testing.T, frame []byte) {
+	t.Helper()
+
+	const tileHeaderBytes, codecPNG = 9, 1
+
+	if len(frame) < tileHeaderBytes || frame[0] != codecPNG || l.screen == nil {
+		t.Fatalf("tile frame % x is not a PNG tile after a resize", frame[:min(len(frame), tileHeaderBytes)])
+	}
+
+	field := func(i int) int { return int(binary.BigEndian.Uint16(frame[1+2*i:])) }
+	x, y := field(0), field(1)
+
+	img, err := png.Decode(bytes.NewReader(frame[tileHeaderBytes:]))
+	if err != nil {
+		t.Fatalf("decode the tile at %d,%d: %v", x, y, err)
+	}
+
+	draw.Draw(l.screen, image.Rect(x, y, x+field(2), y+field(3)), img, img.Bounds().Min, draw.Src)
+}
+
+// next returns the next frame that is neither a tile nor a resize.
+func (l *liveScreen) next(t *testing.T) screenFrame {
+	t.Helper()
+
+	for {
+		if f := l.read(t); f != nil {
+			return *f
+		}
+	}
+}
+
+// paintUntil reads tiles until the screen shows want.
+func (l *liveScreen) paintUntil(t *testing.T, want *image.RGBA) {
+	t.Helper()
+
+	for l.screen == nil || l.screen.Rect != want.Rect || !bytes.Equal(l.screen.Pix, want.Pix) {
+		if f := l.read(t); f != nil {
+			t.Fatalf("frame %+v before the screen showed the desktop", *f)
+		}
+	}
+}
+
+// acquire takes the screen lease for this socket.
+func (l *liveScreen) acquire(t *testing.T) {
+	t.Helper()
+
+	l.send(t, leaseMessage{Type: "acquire"})
+
+	if f := l.next(t); f.Type != "lease" || !f.Held {
+		t.Fatalf("answer to acquire: %+v, want a held lease", f)
+	}
+}
+
+// wantError requires the next frame to be an error with code, answering the
+// message type replyTo, or none when replyTo is empty.
+func (l *liveScreen) wantError(t *testing.T, replyTo, code string) {
+	t.Helper()
+
+	if f := l.next(t); f.Type != "error" || f.ReplyTo != replyTo || f.Code != code {
+		t.Errorf("frame %+v, want an error with code %s replying to %q", f, code, replyTo)
+	}
+}
+
+// wantClose requires the server to close the socket with status.
+func (l *liveScreen) wantClose(t *testing.T, status websocket.StatusCode) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	if _, _, err := l.conn.Read(ctx); websocket.CloseStatus(err) != status {
+		t.Errorf("read after the error: %v, want close status %d", err, status)
 	}
 }
 
@@ -269,27 +604,26 @@ func stored(t *testing.T, dataDir string, owner port.AccountID) (port.ComputerRe
 	return rec, events
 }
 
-// stateChanges returns the computer.state_changed payloads of events, in
-// log order.
-func stateChanges(t *testing.T, events []port.Event) []port.ComputerStateChanged {
+// payloads decodes the payloads of the events of kind, in log order.
+func payloads[P any](t *testing.T, events []port.Event, kind port.EventKind) []P {
 	t.Helper()
 
-	var changes []port.ComputerStateChanged
+	var out []P
 
 	for _, e := range events {
-		if e.Kind != port.KindComputerStateChanged {
+		if e.Kind != kind {
 			continue
 		}
 
-		var c port.ComputerStateChanged
-		if err := json.Unmarshal(e.Payload, &c); err != nil {
+		var p P
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
 			t.Fatalf("decode %s: %v", e.Payload, err)
 		}
 
-		changes = append(changes, c)
+		out = append(out, p)
 	}
 
-	return changes
+	return out
 }
 
 // testDesktop is a picture whose pixels differ by position, so a tile in
