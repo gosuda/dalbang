@@ -1,0 +1,12 @@
+event: response.created
+data: {"type":"response.created","sequence_number":1,"response":{"id":"resp_03","object":"response","created_at":1765180800,"model":"gpt-5.5","status":"in_progress","output":[],"usage":null}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"cu_03","type":"computer_call","call_id":"call_03","status":"in_progress","pending_safety_checks":[],"actions":[{"type":"click","button":"left","x":0,"y":412,"keys":null},{"type":"type","text":"dalbang <docs> & notes"},{"type":"keypress","keys":["CTRL","S"]},{"type":"screenshot"}]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":{"id":"cu_03","type":"computer_call","call_id":"call_03","status":"completed","pending_safety_checks":[],"actions":[{"type":"click","button":"left","x":0,"y":412,"keys":null},{"type":"type","text":"dalbang <docs> & notes"},{"type":"keypress","keys":["CTRL","S"]},{"type":"screenshot"}]}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_03","object":"response","created_at":1765180800,"model":"gpt-5.5","status":"completed","output":[{"id":"cu_03","type":"computer_call","call_id":"call_03","status":"completed","pending_safety_checks":[],"actions":[{"type":"click","button":"left","x":0,"y":412,"keys":null},{"type":"type","text":"dalbang <docs> & notes"},{"type":"keypress","keys":["CTRL","S"]},{"type":"screenshot"}]}],"usage":{"input_tokens":3000,"input_tokens_details":{"cached_tokens":2500},"output_tokens":30,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":3030}}}
+

@@ -1,0 +1,54 @@
+event: response.created
+data: {"type":"response.created","sequence_number":1,"response":{"id":"resp_01","object":"response","created_at":1765180800,"model":"gpt-5.5","status":"in_progress","output":[],"usage":null}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":2,"response":{"id":"resp_01","object":"response","created_at":1765180800,"model":"gpt-5.5","status":"in_progress","output":[],"usage":null}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":3,"output_index":0,"item":{"id":"rs_01","type":"reasoning","summary":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"id":"rs_01","type":"reasoning","summary":[],"encrypted_content":"gAAAAB-reasoning-01"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":5,"output_index":1,"item":{"id":"ws_01","type":"web_search_call","status":"in_progress"}}
+
+event: response.web_search_call.in_progress
+data: {"type":"response.web_search_call.in_progress","sequence_number":6,"output_index":1,"item_id":"ws_01"}
+
+event: response.web_search_call.searching
+data: {"type":"response.web_search_call.searching","sequence_number":7,"output_index":1,"item_id":"ws_01"}
+
+event: response.web_search_call.completed
+data: {"type":"response.web_search_call.completed","sequence_number":8,"output_index":1,"item_id":"ws_01"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":9,"output_index":1,"item":{"id":"ws_01","type":"web_search_call","status":"completed","action":{"type":"search","query":"capital of France"}}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":10,"output_index":2,"item":{"id":"msg_01","type":"message","role":"assistant","status":"in_progress","content":[]}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":11,"output_index":2,"item_id":"msg_01","content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":12,"output_index":2,"item_id":"msg_01","content_index":0,"delta":"Paris is ","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":13,"output_index":2,"item_id":"msg_01","content_index":0,"delta":"the capital of France.","logprobs":[]}
+
+event: response.output_text.annotation.added
+data: {"type":"response.output_text.annotation.added","sequence_number":14,"output_index":2,"item_id":"msg_01","content_index":0,"annotation_index":0,"annotation":{"type":"url_citation","url":"https://en.wikipedia.org/wiki/Paris","title":"Paris - Wikipedia","start_index":0,"end_index":5}}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","sequence_number":15,"output_index":2,"item_id":"msg_01","content_index":0,"text":"Paris is the capital of France.","logprobs":[]}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","sequence_number":16,"output_index":2,"item_id":"msg_01","content_index":0,"part":{"type":"output_text","text":"Paris is the capital of France.","annotations":[{"type":"url_citation","url":"https://en.wikipedia.org/wiki/Paris","title":"Paris - Wikipedia","start_index":0,"end_index":5}],"logprobs":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":17,"output_index":2,"item":{"id":"msg_01","type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"Paris is the capital of France.","annotations":[{"type":"url_citation","url":"https://en.wikipedia.org/wiki/Paris","title":"Paris - Wikipedia","start_index":0,"end_index":5}],"logprobs":[]}]}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":18,"response":{"id":"resp_01","object":"response","created_at":1765180800,"model":"gpt-5.5","status":"completed","output":[{"id":"rs_01","type":"reasoning","summary":[],"encrypted_content":"gAAAAB-reasoning-01"},{"id":"ws_01","type":"web_search_call","status":"completed","action":{"type":"search","query":"capital of France"}},{"id":"msg_01","type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"Paris is the capital of France.","annotations":[{"type":"url_citation","url":"https://en.wikipedia.org/wiki/Paris","title":"Paris - Wikipedia","start_index":0,"end_index":5}],"logprobs":[]}]}],"usage":{"input_tokens":1200,"input_tokens_details":{"cached_tokens":1000},"output_tokens":85,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":1285}}}
+
