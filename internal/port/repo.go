@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"time"
 )
 
@@ -343,15 +344,15 @@ type CardDecision struct {
 }
 
 // Validate refuses an unknown verdict or source, and an allow by anything
-// but a person: a lapse and a stop deny (Invariant 3).
+// but a person: a lapse, a stop and an abandoned call deny (Invariant 3).
 func (d CardDecision) Validate() error {
 	switch {
 	case d.Verdict != VerdictAllowOnce && d.Verdict != VerdictDeny:
 		return &InvalidError{Field: "verdict", Reason: "must be allow_once or deny"}
-	case d.Source != DecidedByPerson && d.Source != DecidedOnExpiry && d.Source != DecidedByStop:
-		return &InvalidError{Field: "source", Reason: "must be person, expiry or stop"}
+	case !slices.Contains([]DecisionSource{DecidedByPerson, DecidedOnExpiry, DecidedByStop, DecidedOnAbandon}, d.Source):
+		return &InvalidError{Field: "source", Reason: "must be person, expiry, stop or abandoned"}
 	case d.Verdict == VerdictAllowOnce && d.Source != DecidedByPerson:
-		return &InvalidError{Field: "verdict", Reason: "only a person allows; a lapse or a stop denies"}
+		return &InvalidError{Field: "verdict", Reason: "only a person allows; a lapse, a stop or an abandoned call denies"}
 	default:
 		return nil
 	}

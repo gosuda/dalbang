@@ -186,6 +186,24 @@ void main() {
     expect(find.text('Expired, so the call was denied'), findsOneWidget);
   });
 
+  testWidgets('a card whose call can no longer run closes as denied', (
+    tester,
+  ) async {
+    await pump(tester);
+    await emit(tester, card(const Duration(minutes: 5)));
+    await emit(
+      tester,
+      const ApprovalDecided(
+        approvalId: 'ap-1',
+        verdict: Verdict.deny,
+        source: DecisionSource.abandoned,
+      ),
+    );
+
+    expect(find.text('Denied: the call can no longer run'), findsOneWidget);
+    expect(find.text('Allow once'), findsNothing);
+  });
+
   testWidgets('a card decided on another device says so', (tester) async {
     api.decideFailure = const ApiException(ErrorCode.conflict, 'conflict');
     await pump(tester);

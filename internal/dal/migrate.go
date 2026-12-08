@@ -154,7 +154,7 @@ var schema = []step{
 			UNIQUE (task, id)
 		) STRICT`},
 	// A decision is its three columns, all NULL while the card waits. Only a
-	// person allows: a lapse or a stop denies.
+	// person allows: a lapse, a stop or an abandoned call denies.
 	{name: "create-approvals", sql: `
 		CREATE TABLE approvals (
 			id TEXT PRIMARY KEY,
@@ -166,7 +166,7 @@ var schema = []step{
 			target TEXT NOT NULL,
 			expires_at TEXT NOT NULL,
 			verdict TEXT CHECK (verdict IN ('allow_once', 'deny')),
-			source TEXT CHECK (source IN ('person', 'expiry', 'stop')),
+			source TEXT CHECK (source IN ('person', 'expiry', 'stop', 'abandoned')),
 			decided_at TEXT,
 			FOREIGN KEY (task, call_id) REFERENCES tool_calls (task, id),
 			CHECK ((verdict IS NULL) = (source IS NULL) AND (verdict IS NULL) = (decided_at IS NULL)),

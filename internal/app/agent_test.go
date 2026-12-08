@@ -762,6 +762,67 @@ func TestResumeTasks_goesOnWithoutAMessage(t *testing.T) {
 	})
 }
 
+// TestResumeTasks_deniesTheCardOfTheCutCall: a card raised before a
+// restart can no longer let its call run, so the resumed task denies it,
+// logs that, and a person deciding it later is told it was decided.
+func TestResumeTasks_deniesTheCardOfTheCutCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob))
+
+		task := b.post("Tell Bob")
+		synctest.Wait()
+
+		card := b.cards()[0]
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+		sent := app.AddGatedTool(next)
+		b.model.Script(model.Text("The server restarted; I did not send it."))
+
+		if err := next.ResumeTasks(t.Context()); err != nil {
+			t.Fatalf("ResumeTasks: %v", err)
+		}
+
+		synctest.Wait()
+
+		if got := b.status(task).State; got != port.TaskDone {
+			t.Fatalf("the task is %s after ResumeTasks, want done", got)
+		}
+
+		wantAbandoned(t, b, card.ID)
+
+		err := next.DecideApproval(t.Context(), b.p, card.ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce})
+		if !errors.Is(err, port.ErrConflict) {
+			t.Errorf("allowing the card after the restart returned %v, want ErrConflict", err)
+		}
+
+		if n := sent.Load() + b.sent.Load(); n != 0 {
+			t.Errorf("send ran %d times, want none", n)
+		}
+	})
+}
+
+// wantAbandoned checks that card id is stored and logged as denied, its call
+// abandoned.
+func wantAbandoned(t *testing.T, b *bots, id port.ApprovalID) {
+	t.Helper()
+
+	d := b.card(id).Decision
+	if d == nil || d.Verdict != port.VerdictDeny || d.Source != port.DecidedOnAbandon {
+		t.Errorf("the card's decision is %+v, want a deny of the abandoned call", d)
+	}
+
+	logged := decode[port.ApprovalDecided](t, storedEvents(t, b.repo), port.KindApprovalDecided)
+	if logged.Approval != id || logged.Verdict != port.VerdictDeny {
+		t.Errorf("approval.decided logged %+v, want the card denied", logged)
+	}
+}
+
 // wantResumed checks that task ended Done after the restart, and that the
 // request after it answered the cut call as failed ahead of the new message.
 func wantResumed(t *testing.T, b *bots, task port.TaskID) {

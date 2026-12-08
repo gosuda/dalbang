@@ -94,8 +94,8 @@ func (a *agent) wake(bot port.BotID) {
 	}
 }
 
-// denyCard denies card id of the task for source, a lapse or a stop, unless
-// it was decided first, and returns the fact to log.
+// denyCard denies card id of the task for source, a lapse, a stop or an
+// abandoned call, unless it was decided first, and returns the fact to log.
 func (r *runner) denyCard(ctx context.Context, tx port.RepoTx, id port.ApprovalID, source port.DecisionSource) ([]fact, error) {
 	rec, err := tx.Approval(ctx, id)
 	if err != nil {

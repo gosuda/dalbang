@@ -621,6 +621,7 @@ func checkApprovalOnlyPersonAllows(t *testing.T, repo port.Repo) {
 	for _, d := range []port.CardDecision{
 		{Verdict: port.VerdictAllowOnce, Source: port.DecidedOnExpiry, At: created},
 		{Verdict: port.VerdictAllowOnce, Source: port.DecidedByStop, At: created},
+		{Verdict: port.VerdictAllowOnce, Source: port.DecidedOnAbandon, At: created},
 		{Verdict: "always_allow", Source: port.DecidedByPerson, At: created},
 		{Verdict: port.VerdictDeny, Source: "voice", At: created},
 	} {

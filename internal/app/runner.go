@@ -574,7 +574,8 @@ func (r *runner) finish(status port.TaskStatus, actor string) {
 
 // settleCalls answers the calls of the transcript's last message that have
 // no results, and records every call of the task still waiting or running as
-// ended: denied by stop when stopped, failed otherwise.
+// ended: denied by stop when stopped, failed otherwise. The card of a call
+// that waited is denied either way, since the call can no longer run.
 func (r *runner) settleCalls(ctx context.Context, tx port.RepoTx, why string, stopped bool) error {
 	transcript, err := tx.Transcript(ctx, r.bot)
 	if err != nil {
@@ -618,7 +619,15 @@ func (r *runner) settleCall(ctx context.Context, tx port.RepoTx, rec port.ToolCa
 
 		facts = append(facts, decided...)
 		rec.Status = port.CallDenied
-	case rec.Status == port.CallAwaitingApproval || rec.Status == port.CallRunning:
+	case rec.Status == port.CallAwaitingApproval:
+		decided, err := r.denyCard(ctx, tx, rec.Approval, port.DecidedOnAbandon)
+		if err != nil {
+			return nil, err
+		}
+
+		facts = append(facts, decided...)
+		rec.Status = port.CallFailed
+	case rec.Status == port.CallRunning:
 		rec.Status = port.CallFailed
 	default:
 		return nil, nil

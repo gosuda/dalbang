@@ -215,7 +215,7 @@ enum Verdict {
   final String wire;
 }
 
-enum DecisionSource { person, expiry, stop }
+enum DecisionSource { person, expiry, stop, abandoned }
 
 enum Speaker { user, assistant }
 

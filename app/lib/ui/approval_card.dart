@@ -97,6 +97,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
         'Expired, so the call was denied',
       ApprovalDecided(source: DecisionSource.stop) =>
         'Denied: the task was stopped',
+      ApprovalDecided(source: DecisionSource.abandoned) =>
+        'Denied: the call can no longer run',
       null when left <= Duration.zero => 'Expired, so the call was denied',
       null => '${_clockText(left)} left',
     };

@@ -479,4 +479,4 @@ Show these fields in the card. Decide it with
 | Field | Values |
 |---|---|
 | `verdict` | `allow_once` or `deny`. |
-| `source` | `person`, `expiry` or `stop`. |
+| `source` | `person`, `expiry`, `stop` or `abandoned`: the server stopped or the task failed while the card waited, so the call can no longer run. |
