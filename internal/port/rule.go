@@ -172,12 +172,14 @@ func canonicalPath(s string) bool {
 		path.Clean(s) == s
 }
 
-// canonicalDomain also refuses a name whose last label is all digits, such
-// as 127.0.0.1: that is an IP address, which rules and origins never name as
-// a domain.
+// canonicalDomain also refuses a name whose last label holds no letter, such
+// as 127.0.0.1, or is 0x and hex digits, such as 0x7f000001 or 127.0.0.0x1:
+// a URL parser that follows WHATWG, as Chromium does, reads either as an IPv4
+// address, which rules and origins never name as a domain.
 func canonicalDomain(s string) bool {
 	last := s[strings.LastIndexByte(s, '.')+1:]
-	if s == "" || len(s) > maxDomainBytes || !strings.ContainsFunc(last, func(r rune) bool { return 'a' <= r && r <= 'z' }) {
+	if s == "" || len(s) > maxDomainBytes || !strings.ContainsFunc(last, func(r rune) bool { return 'a' <= r && r <= 'z' }) ||
+		hexNumber(last) {
 		return false
 	}
 
@@ -188,6 +190,14 @@ func canonicalDomain(s string) bool {
 	}
 
 	return true
+}
+
+// hexNumber reports whether label is 0x followed by zero or more hex digits,
+// a number in a WHATWG host.
+func hexNumber(label string) bool {
+	digits, ok := strings.CutPrefix(label, "0x")
+
+	return ok && !strings.ContainsFunc(digits, func(r rune) bool { return !strings.ContainsRune("0123456789abcdef", r) })
 }
 
 // canonicalLabel accepts 1 to 63 lowercase letters, digits and hyphens, with

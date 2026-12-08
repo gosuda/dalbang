@@ -3,6 +3,7 @@ package port_test
 import (
 	"encoding/json"
 	"errors"
+	"math/big"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -155,6 +156,61 @@ func TestCallTarget_Validate_canonicalOnly(t *testing.T) {
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("%+v passed Validate", bad)
+		}
+	}
+}
+
+// whatwgNumber is the oracle for a host label a WHATWG URL parser reads as a
+// number, which makes the host an IPv4 address: the IPv4 number parser of the
+// URL Standard, with 0x for hex and a leading 0 for octal, built on math/big
+// so it shares nothing with the code under test.
+func whatwgNumber(label string) bool {
+	radix := 10
+
+	switch {
+	case strings.HasPrefix(label, "0x") || strings.HasPrefix(label, "0X"):
+		label, radix = label[2:], 16
+	case len(label) > 1 && label[0] == '0':
+		label, radix = label[1:], 8
+	}
+
+	if label == "" {
+		return true
+	}
+
+	_, ok := new(big.Int).SetString(label, radix)
+
+	return ok && !strings.ContainsAny(label, "+-_")
+}
+
+// TestCallTarget_Validate_refusesNumericHosts: a domain whose last label a
+// browser reads as a number is an IPv4 address, such as 0x7f000001 for
+// 127.0.0.1, so it is never a canonical domain and a call on it asks first.
+func TestCallTarget_Validate_refusesNumericHosts(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 6))
+	const alphabet = "0123456789abcdefgxyz-"
+
+	for range 20000 {
+		last := make([]byte, 1+r.IntN(6))
+		for i := range last {
+			last[i] = alphabet[r.IntN(len(alphabet))]
+		}
+
+		target := port.CallTarget{Kind: port.TargetDomain, Value: "example." + string(last)}
+		if whatwgNumber(string(last)) && target.Validate() == nil {
+			t.Fatalf("%q passed Validate, but a browser reads it as an IPv4 address", target.Value)
+		}
+	}
+
+	for _, host := range []string{"0x7f000001", "127.0.0.0x1", "0xa9.0xfe.0xa9.0xfe", "a.0x"} {
+		target := port.CallTarget{Kind: port.TargetDomain, Value: host}
+		if target.Validate() == nil {
+			t.Errorf("%q passed Validate", host)
+		}
+
+		got := port.MatchRules([]port.Rule{{ID: "allow", Kind: port.RuleAllow, Scope: port.RuleScope{Tool: "browser"}}}, port.CallScope{Tool: "browser", Target: target})
+		if got != (port.RuleMatch{Kind: port.RuleAskFirst}) {
+			t.Errorf("browser on %q matched %+v, want an ask", host, got)
 		}
 	}
 }
