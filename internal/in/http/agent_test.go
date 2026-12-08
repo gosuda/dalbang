@@ -28,7 +28,7 @@ const eventsURL = "ws://dalbang.test/v1/bots/bot-1/events"
 func newAgentHandler(t *testing.T, f *fakeApp, logger *slog.Logger) nethttp.Handler {
 	t.Helper()
 
-	h, err := http.New(f, http.Config{PublicOrigin: publicOrigin}, testVersion, logger)
+	h, err := http.New(f, http.Config{PublicOrigin: publicOrigin}, testBuild, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

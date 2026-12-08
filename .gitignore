@@ -10,9 +10,11 @@
 /data/
 /dalbang.toml
 
-# Flutter build output
+# Flutter build output, and its copy that scripts/build-web.sh puts where
+# dalbang embeds it
 /app/build/
 /app/.dart_tool/
+/internal/in/web/dist/web/
 
 # === LANGUAGE TEMPLATES ===
 # Created by https://www.toptal.com/developers/gitignore/api/go

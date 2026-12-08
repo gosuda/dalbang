@@ -79,6 +79,7 @@ What works now:
 | Model adapters: xAI and OpenAI over the Responses API, Anthropic over the Messages API, with provider web and X search | `internal/out/responses`, `internal/out/anthropic` |
 | A monthly token budget per account | `internal/app` |
 | The Flutter client: sign-in, bots, chat, approval cards and the live view; only the web build is checked | [`app/`](app) |
+| The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
 
@@ -86,7 +87,7 @@ What does not exist yet:
 - A tool that asks first: no Wave 3 tool is gated, so no card is raised until the approval rules arrive in Wave 4.
 - A provider's built-in computer tool, OpenAI's or Anthropic's: a model gets the computer as a function, as xAI's do.
 - The credentials vault.
-- Client builds other than the web build, and serving that build or CORS: the web client works only from the server's own origin.
+- Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Memory, routines, skills, MCP and Pages.
 - Voice.
 - Channels: Slack, Teams, X and mail.
@@ -142,6 +143,27 @@ curl -sS http://127.0.0.1:8080/v1/sessions -H 'Content-Type: application/json' -
 
 An admin then invites everyone else. An invite can be bound to one email address, and the invite code creates the account.
 
+### The web client
+
+The server serves the Flutter web client at `/`, from the same origin as the API, so the client needs no CORS. It is compiled into the binary with `go:embed`. The build output is not committed, so build the client into the embed directory before you build the server. This needs Flutter 3.50.2:
+
+```sh
+scripts/build-web.sh
+go build -tags release -o bin/dalbang ./cmd/dalbang
+```
+
+`scripts/build-web.sh` runs `flutter build web` in `app/` and copies `app/build/web` to `internal/in/web/dist/web`. The `release` tag makes the build fail when that directory lacks a web build. A plain `go build` still succeeds without one, and its binary answers `/` with a page that says the client is missing and names the command that builds it.
+
+- **Routes.** The API keeps every route and the whole `/v1/` tree, where an unknown path answers `not_found`. Every other `GET` or `HEAD` path gets a file of the client. A path without a file extension that names no file is a route of the client and gets `index.html`. A missing path with an extension gets 404.
+- **Caching.** The build puts content hashes in the names of its entrypoint and assets. `precache_manifest.json` lists these files, and they are served with `Cache-Control: public, max-age=31536000, immutable`. Every other file is served with `no-cache` and an `ETag`, including `index.html`, `flutter_bootstrap.js`, `flutter_service_worker.js` and CanvasKit. A browser therefore picks up a new build on its next load.
+- **Headers.** Every file comes with `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a Content-Security-Policy. The policy allows only the server's own origin, plus three exceptions that the client needs:
+  - `'wasm-unsafe-eval'`, for the CanvasKit renderer.
+  - Inline styles, for the elements that the engine writes.
+  - `https://fonts.gstatic.com`, for the fallback fonts that the engine loads for scripts its bundled fonts lack.
+
+  The policy also sets `frame-ancestors 'none'`, so no other site can frame the client. The client is built with `--csp`, so its compiled code needs no `eval`.
+- **WebSockets.** The client connects back to the origin that served it. That origin must be `listen.public_origin`, or the server refuses the live screen and the bot events.
+
 ### API
 
 Each request body is one JSON object sent with `Content-Type: application/json`, holding only the fields listed; anything else gets status 400. A route marked bearer takes `Authorization: Bearer <access_token>`. An error answer is a JSON object with `code`, `message`, `request_id` and, for a bad field, `field`.
@@ -161,6 +183,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /v1/version` | none | none | 200, with `server` (the build version) and `api` (the API version) |
 | `GET /healthz` | none | none | 200 while the server runs |
 | `GET /readyz` | none | none | 200 when the server can reach its storage |
+| `GET /` and any other path outside `/v1/` | none | none | The web client; see [The web client](#the-web-client) |
 | `/v1/models`, `/v1/bots`, `/v1/tasks`, `/v1/approvals`, `/v1/images` | bearer | | Bots, their chats and tasks, approval cards and images; [`docs/api.md`](docs/api.md) describes each route |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
 
