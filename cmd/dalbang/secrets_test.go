@@ -27,6 +27,7 @@ func TestOpenServer_logsNoSecrets(t *testing.T) {
 	var logs bytes.Buffer
 
 	cfg := config{DataDir: t.TempDir()}
+	cfg.Vault.identity = testVaultIdentity(t)
 
 	srv, err := openServer(cfg, app.Computers{}, cfg.agent, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err != nil {
@@ -41,7 +42,7 @@ func TestOpenServer_logsNoSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	api := &recordingAPI{t: t, handler: srv.handler}
+	api := &recordingAPI{t: t, handler: srv.handler, secrets: []string{cfg.Vault.identity.String()}}
 	api.enroll(setupToken)
 	api.failOnStoredHash(srv)
 
@@ -127,7 +128,19 @@ func (a *recordingAPI) enroll(setupToken string) {
 	a.send(post("/v1/invites/accept", inviteAcceptanceBody{Code: a.fresh(), Email: "grace@example.com", Name: "Grace", Password: a.fresh()}), nethttp.StatusNotFound)
 	a.session(post("/v1/invites/accept", inviteAcceptanceBody{Code: invite.Code, Email: "grace@example.com", Name: "Grace", Password: a.fresh()}), nethttp.StatusCreated)
 
+	a.keepInVault(admin.AccessToken)
 	a.send(request{method: nethttp.MethodDelete, path: "/v1/sessions/current", bearer: admin.AccessToken}, nethttp.StatusNoContent)
+}
+
+// keepInVault stores a value in the vault, and sends one the vault refuses.
+func (a *recordingAPI) keepInVault(token string) {
+	item := func(kind, field, value string) map[string]any {
+		return map[string]any{"name": "Item " + kind, "kind": kind, "origins": []string{"https://shop.example.com"}, "values": map[string]string{field: value}}
+	}
+
+	a.send(post("/v1/vault/items", item("login", "password", a.fresh())).as(token), nethttp.StatusCreated)
+	a.send(post("/v1/vault/items", item("card", "number", a.fresh())).as(token), nethttp.StatusBadRequest)
+	a.send(get("/v1/vault/items").as(token), nethttp.StatusOK)
 }
 
 // failOnStoredHash signs in to an account whose stored hash is malformed,
@@ -151,6 +164,7 @@ func (a *recordingAPI) failOnClosedStorage() {
 	a.send(post("/v1/sessions/refresh", refreshBody{RefreshToken: a.fresh()}), nethttp.StatusServiceUnavailable)
 	a.send(post("/v1/invites/accept", inviteAcceptanceBody{Code: a.fresh(), Email: "eve@example.com", Name: "Eve", Password: a.fresh()}), nethttp.StatusServiceUnavailable)
 	a.send(get("/v1/me").as(a.fresh()), nethttp.StatusServiceUnavailable)
+	a.send(post("/v1/vault/items", map[string]any{"name": "Shop", "kind": "login", "values": map[string]string{"password": a.fresh()}}).as(a.fresh()), nethttp.StatusServiceUnavailable)
 }
 
 // leakForms returns secret and the spellings a leak of it would most likely

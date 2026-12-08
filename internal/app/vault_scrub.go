@@ -21,9 +21,11 @@ const scrubMask = "[secret]"
 // starts before the cap is whole when the scrub looks for it.
 const scrubMargin = 3 * 4096
 
-// minEncodedNeedle is the shortest slice of a base64 form worth masking;
-// shorter ones match ordinary text too often to mean the value.
-const minEncodedNeedle = 6
+// minScrubbed is the shortest value the scrubber masks, and the shortest
+// form of one it looks for. A mask on a value of a few bytes, such as a
+// card's security code or expiry, would itself tell the value: a command
+// that prints every three-digit number gets back exactly one line masked.
+const minScrubbed = 8
 
 // scrubber masks the account's vault values in what a tool returns to the
 // model (Invariant 1): each value as it is, reversed, in hex of either case,
@@ -33,7 +35,8 @@ const minEncodedNeedle = 6
 // by other bytes, such as the newline echo adds, is caught too.
 //
 // shortcut: base64 a command wraps into lines, as the base64 tool does past
-// 76 characters, is not recognized across the line breaks.
+// 76 characters, is not recognized across the line breaks; and a value
+// shorter than minScrubbed is not masked, since its mask would reveal it.
 type scrubber struct {
 	needles [][]byte
 }
@@ -43,13 +46,15 @@ func newScrubber(values []port.Secret) scrubber {
 
 	for _, v := range values {
 		_ = v.Use(func(v []byte) error {
-			s.needles = append(s.needles, encodings(v)...)
+			if len(v) >= minScrubbed {
+				s.needles = append(s.needles, encodings(v)...)
+			}
 
 			return nil
 		})
 	}
 
-	s.needles = slices.DeleteFunc(s.needles, func(n []byte) bool { return len(n) == 0 })
+	s.needles = slices.DeleteFunc(s.needles, func(n []byte) bool { return len(n) < minScrubbed })
 
 	return s
 }
@@ -69,9 +74,7 @@ func encodings(v []byte) [][]byte {
 
 	for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
 		for lead := range 3 {
-			if form := alignedBase64(enc, v, lead); len(form) >= minEncodedNeedle {
-				forms = append(forms, form)
-			}
+			forms = append(forms, alignedBase64(enc, v, lead))
 		}
 	}
 

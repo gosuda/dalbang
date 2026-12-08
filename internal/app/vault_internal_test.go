@@ -192,6 +192,23 @@ func TestScrubber_masksEveryEncoding(t *testing.T) {
 	}
 }
 
+// TestScrubber_leavesShortValuesAlone: a value too short to mask without
+// telling it, such as a security code, changes no output, so a command that
+// prints every value it could be learns nothing from the masks.
+func TestScrubber_leavesShortValuesAlone(t *testing.T) {
+	code := fmt.Sprintf("%03d", randomInt(t, 1000))
+	s := newScrubber([]port.Secret{port.NewSecret([]byte(code)), port.NewSecret([]byte("12/30"))})
+
+	var every strings.Builder
+	for n := range 1000 {
+		fmt.Fprintf(&every, "%03d %02d/%02d\n", n, n%12+1, n%100)
+	}
+
+	if out, _ := s.scrub([]byte(every.String()), every.Len()); string(out) != every.String() {
+		t.Error("the output of every short value changed, which tells which one is in the vault")
+	}
+}
+
 // TestCappedBuffer_cutNeverSplitsAValue: when a command prints past the cap
 // with a value across it, the output shows no part of the value, wherever
 // the value falls.

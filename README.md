@@ -185,6 +185,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /readyz` | none | none | 200 when the server can reach its storage |
 | `GET /` and any other path outside `/v1/` | none | none | The web client; see [The web client](#the-web-client) |
 | `/v1/models`, `/v1/bots`, `/v1/tasks`, `/v1/approvals`, `/v1/images` | bearer | | Bots, their chats and tasks, approval cards and images; [`docs/api.md`](docs/api.md) describes each route |
+| `/v1/vault/items`, `/v1/secure-forms` | bearer | | The vault, whose values go in and never come out, and the Secure Forms bots ask with; see [`docs/api.md`](docs/api.md) |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
 
 A client may send `Dalbang-Api: 1`; a `/v1/` request with any other value gets 400.
@@ -213,6 +214,8 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `media.image`, `media.video` | none | The image and video models of the media tools, as `provider/model`: `xai` or `openai` for images, `xai` for videos. Their provider's key pays for them |
 | `computers.image` | none | The desktop OCI archive. Without it the server runs no computers. Computers run on Linux only |
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
+| `vault.identity` | none | The server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` makes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers need it; without it the vault routes answer 503 |
+| `vault.identity_env` | none | In place of `identity`: the name of the environment variable that holds it |
 
 The server listens only on loopback until TLS is configured. As an example, this `dalbang.toml` serves a public host name with ACME, reads the xAI key from `XAI_API_KEY`, offers one xAI model and makes images with xAI. The capabilities are the operator's to state; the values here are an example, not a provider's published limits:
 
