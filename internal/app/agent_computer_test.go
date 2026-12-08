@@ -1,0 +1,123 @@
+package app_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"image/png"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"gosuda.org/dalbang/internal/fake/model"
+	"gosuda.org/dalbang/internal/port"
+)
+
+func click(id string, x, y int) port.ToolCall {
+	return model.Call(port.ToolCallID(id), port.ComputerToolName, map[string]any{"action": "click", "at": map[string]int{"x": x, "y": y}})
+}
+
+type pointerEvent struct {
+	buttons uint8
+	x, y    int
+}
+
+func pointerEvents(msgs [][]byte) []pointerEvent {
+	var out []pointerEvent
+
+	for _, msg := range msgs {
+		if msg[0] == 5 {
+			out = append(out, pointerEvent{msg[1], int(binary.BigEndian.Uint16(msg[2:4])), int(binary.BigEndian.Uint16(msg[4:6]))})
+		}
+	}
+
+	return out
+}
+
+// TestComputer_looksBeforeItActsAndYieldsToAPerson: the agent's first action
+// on a screen it has not seen only takes a screenshot, scaled to the model's
+// limit; while a person holds the screen the task waits; once the person
+// lets go, the next action again only looks; and an action on a screen the
+// agent has seen clicks where the scaled screenshot showed it.
+func TestComputer_looksBeforeItActsAndYieldsToAPerson(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		lease, err := b.app.AcquireScreen(t.Context(), b.p)
+		if err != nil {
+			t.Fatalf("AcquireScreen: %v", err)
+		}
+
+		b.model.Script(
+			model.Calls(click("call-1", 1, 1)),
+			model.Calls(click("call-2", 16, 12)),
+			model.Calls(click("call-3", 16, 12)),
+			model.Text("Clicked."),
+		)
+
+		// Each screenshot waits up to 3 seconds for the screen to settle; the
+		// lease lasts 15 seconds without a heartbeat.
+		task := b.post("Click the middle")
+		time.Sleep(10 * time.Second)
+
+		if got := b.status(task).State; got != port.TaskWaiting {
+			t.Fatalf("the task is %s while Ada holds the screen, want waiting", got)
+		}
+
+		if err := b.app.ReleaseScreen(t.Context(), b.p, lease.ID); err != nil {
+			t.Fatalf("ReleaseScreen: %v", err)
+		}
+
+		time.Sleep(time.Minute)
+
+		if got := b.status(task).State; got != port.TaskDone {
+			t.Fatalf("the task is %s, want done", got)
+		}
+
+		msgs := b.transcript()
+		for _, id := range []port.ToolCallID{"call-1", "call-2"} {
+			res, _ := lastResult(msgs, id)
+			if !strings.Contains(resultText(res), "Nothing was done") {
+				t.Errorf("%s answered %q, want only a fresh look", id, resultText(res))
+			}
+		}
+
+		// The desktop is 64x48 and the model reads at most 32 pixels a side,
+		// so (16, 12) on the screenshot is (32, 24) on the desktop.
+		want := []pointerEvent{{0, 32, 24}, {1, 32, 24}, {0, 32, 24}}
+		if got := pointerEvents(b.running(b.p).Inputs()); !slices.Equal(got, want) {
+			t.Errorf("the screen got pointer events %v, want only the third call's click %v", got, want)
+		}
+
+		res, _ := lastResult(msgs, "call-3")
+		wantScreenshot(t, b, res)
+	})
+}
+
+// wantScreenshot checks that res holds a PNG screenshot of the 64x48
+// desktop scaled to the model's 32 pixels a side.
+func wantScreenshot(t *testing.T, b *bots, res port.ToolResultPart) {
+	t.Helper()
+
+	i := slices.IndexFunc(res.Parts, func(p port.Part) bool { _, ok := p.(port.ImagePart); return ok })
+	if i < 0 {
+		t.Fatalf("the result %+v holds no screenshot", res)
+	}
+
+	data, err := b.repo.Blob(context.Background(), res.Parts[i].(port.ImagePart).PNG)
+	if err != nil {
+		t.Fatalf("Blob: %v", err)
+	}
+
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("decode the screenshot: %v", err)
+	}
+
+	if size := img.Bounds().Size(); size.X != 32 || size.Y != 24 {
+		t.Errorf("the screenshot is %v, want 32x24", size)
+	}
+}

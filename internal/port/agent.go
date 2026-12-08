@@ -35,12 +35,12 @@ type Chat interface {
 	// with ErrConflict.
 	PostMessage(ctx context.Context, p Principal, bot BotID, msg ChatMessage) (TaskID, error)
 
-	// WatchBot sends to send the events of p's bot whose Seq is greater than
-	// after, in Seq order, then each new one as it commits. Each event is
-	// send's to keep. WatchBot returns when ctx ends, with its cause, and
-	// when send fails, with that error. No event holds the arguments or the
-	// result of a tool call.
-	WatchBot(ctx context.Context, p Principal, bot BotID, after int64, send func(Event) error) error
+	// WatchBot sends to send the events of p's bot from.Bot whose Seq is
+	// greater than from.After, in Seq order, then each new one as it
+	// commits. Each event is send's to keep. WatchBot returns when ctx ends,
+	// with its cause, and when send fails, with that error. No event holds
+	// the arguments or the result of a tool call.
+	WatchBot(ctx context.Context, p Principal, from BotCursor, send func(Event) error) error
 
 	// StopTask ends p's task now: from any state it has not ended in, it
 	// cancels the model call and the tool calls under way, denies the card
@@ -48,6 +48,13 @@ type Chat interface {
 	// returns once that is logged. A task that has ended is left as it is,
 	// and StopTask succeeds.
 	StopTask(ctx context.Context, p Principal, task TaskID) error
+}
+
+// BotCursor is where a watch of a bot's events starts: after the event
+// whose Seq is After, 0 for the first.
+type BotCursor struct {
+	Bot   BotID
+	After int64
 }
 
 // Approvals is how a person decides the approval cards of their bots.

@@ -1,0 +1,777 @@
+package app_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/computer"
+	"gosuda.org/dalbang/internal/fake/model"
+	"gosuda.org/dalbang/internal/port"
+)
+
+// TestPostMessage_answerEndsTask: a message starts a task, the model's
+// answer joins the transcript and the chat, its tokens are recorded, and the
+// task ends Done.
+func TestPostMessage_answerEndsTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Text("Hello, Ada."))
+
+		task := b.post("Hi")
+		synctest.Wait()
+
+		if got := b.status(task); got != (port.TaskStatus{State: port.TaskDone}) {
+			t.Fatalf("the task is %+v, want done", got)
+		}
+
+		wantMovesOf(t, b.moves(task), "thinking", "done")
+
+		msgs := b.transcript()
+		if len(msgs) != 2 || msgs[0].Role != port.MessageUser || msgs[1].Role != port.MessageAssistant {
+			t.Fatalf("the transcript is %+v, want the message and the answer", msgs)
+		}
+
+		wantChatAndUsage(t, b, task)
+	})
+}
+
+// wantChatAndUsage checks that the chat holds the message and the answer,
+// and that one usage record counts the answer's tokens against ada's task.
+func wantChatAndUsage(t *testing.T, b *bots, task port.TaskID) {
+	t.Helper()
+
+	var said []string
+	for _, m := range payloads[port.MessagePosted](b.rig, port.KindMessagePosted) {
+		said = append(said, string(m.From)+": "+m.Text)
+	}
+
+	if want := []string{"user: Hi", "assistant: Hello, Ada."}; !slices.Equal(said, want) {
+		t.Errorf("the chat says %q, want %q", said, want)
+	}
+
+	usage := payloads[port.UsageRecord](b.rig, port.KindUsageRecorded)
+	if len(usage) != 1 || usage[0].Tokens != model.Usage || usage[0].Account != b.p.Account.ID || usage[0].Task != task {
+		t.Errorf("usage.recorded is %+v, want one record of %+v for ada's task", usage, model.Usage)
+	}
+}
+
+// TestTask_stepLimit: a model that never stops calling tools gets 50 calls,
+// and the task then fails on the step limit, its transcript whole.
+func TestTask_stepLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		for i := range 60 {
+			b.model.Script(model.Calls(unknownCall(i)))
+		}
+
+		task := b.post("Keep going")
+		synctest.Wait()
+
+		if got, want := b.status(task), (port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemStepLimit}); got != want {
+			t.Fatalf("the task is %+v, want %+v", got, want)
+		}
+
+		if got := len(b.model.Requests()); got != 50 {
+			t.Errorf("the model got %d requests, want 50", got)
+		}
+
+		wantAnswered(t, b.transcript())
+	})
+}
+
+// TestTask_budget: once the owner's tokens this month reach the budget, the
+// task fails on the budget without another model call, so does a new task
+// that month, and a task of the next month runs.
+func TestTask_budget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Each answer counts 110 tokens: after two the month holds 220.
+		b := newBots(t, nil, 200)
+		b.model.Script(model.Calls(unknownCall(1)), model.Calls(unknownCall(2)), model.Text("next month"))
+
+		first := b.post("Work")
+		synctest.Wait()
+
+		budget := port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemBudget}
+		if got := b.status(first); got != budget {
+			t.Fatalf("the task is %+v, want %+v", got, budget)
+		}
+
+		if got := len(b.model.Requests()); got != 2 {
+			t.Fatalf("the model got %d requests, want 2", got)
+		}
+
+		second := b.post("More")
+		synctest.Wait()
+
+		if got := b.status(second); got != budget {
+			t.Errorf("a new task this month is %+v, want %+v", got, budget)
+		}
+
+		_, end := port.UsageMonth(time.Now())
+		time.Sleep(time.Until(end))
+
+		third := b.post("A new month")
+		synctest.Wait()
+
+		if got := b.status(third); got.State != port.TaskDone {
+			t.Errorf("a task of the next month is %+v, want done", got)
+		}
+
+		if got := len(b.model.Requests()); got != 3 {
+			t.Errorf("the model got %d requests, want 3", got)
+		}
+	})
+}
+
+// TestTask_blockedOnModelResumes: a provider that cannot be reached blocks
+// the task on the model; it tries again after a backoff of 1 to 2 seconds,
+// then 2 to 4, and goes on once the provider answers.
+func TestTask_blockedOnModelResumes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Unavailable(), model.Unavailable(), model.Text("back"))
+
+		start := time.Now()
+		task := b.post("Hi")
+		time.Sleep(time.Minute)
+
+		if got := b.status(task); got.State != port.TaskDone {
+			t.Fatalf("the task is %+v, want done", got)
+		}
+
+		wantMovesOf(t, b.moves(task), "thinking", "blocked(model)", "thinking", "blocked(model)", "thinking", "done")
+
+		events := eventTimes(b.rig, port.KindTaskStateChanged)
+		waited := events[len(events)-1].Sub(start)
+
+		if waited < 3*time.Second || waited > 6*time.Second {
+			t.Errorf("the task ended %v after it started, want 3s to 6s of backoff", waited)
+		}
+	})
+}
+
+// eventTimes returns the times of the logged events of kind.
+func eventTimes(r *rig, kind port.EventKind) []time.Time {
+	r.t.Helper()
+
+	var times []time.Time
+
+	err := r.repo.Tx(r.t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		events, err := tx.Events(ctx, 0, 1<<20)
+		for _, e := range events {
+			if e.Kind == kind {
+				times = append(times, e.Time)
+			}
+		}
+
+		return err
+	})
+	if err != nil {
+		r.t.Fatalf("Events: %v", err)
+	}
+
+	return times
+}
+
+// TestStopTask_everyState: stopping a task ends it Done and stopped from
+// every state it has not ended in; the model or tool call under way is
+// cancelled, a card it waits on is denied by the stop, and its transcript
+// answers every call.
+func TestStopTask_everyState(t *testing.T) {
+	stopped := port.TaskStatus{State: port.TaskDone, Stopped: true}
+
+	for _, tc := range []struct {
+		state string
+		// reach brings b's task to the state, from where its state is
+		// checked, and returns it.
+		reach func(t *testing.T, b *bots) port.TaskID
+	}{
+		{"idle", func(t *testing.T, b *bots) port.TaskID { return idleTask(t, b) }},
+		{"thinking", func(t *testing.T, b *bots) port.TaskID {
+			b.model.Script(model.Hold())
+
+			return b.post("Think")
+		}},
+		{"blocked", func(t *testing.T, b *bots) port.TaskID {
+			b.model.Script(model.Unavailable())
+
+			return b.post("Try")
+		}},
+		{"waiting", func(t *testing.T, b *bots) port.TaskID {
+			b.model.Script(model.Calls(sendToBob))
+
+			return b.post("Tell Bob")
+		}},
+		{"working", func(t *testing.T, b *bots) port.TaskID {
+			b.wake(b.p)
+			b.model.Script(model.Calls(model.Call("call-1", "shell", map[string]string{"command": "sleep 100"})))
+
+			return b.post("Wait")
+		}},
+		{"blocked on the computer", func(t *testing.T, b *bots) port.TaskID {
+			b.host.DelayNext(computer.OpBoot, time.Hour)
+			b.model.Script(model.Calls(model.Call("call-1", "shell", map[string]string{"command": "true"})))
+
+			return b.post("Use it")
+		}},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBots(t, blockingExec, 0)
+				task := tc.reach(t, b)
+				synctest.Wait()
+
+				before := b.status(task)
+				b.stop(task)
+
+				if got := b.status(task); got != stopped {
+					t.Fatalf("stopped from %+v, the task is %+v, want %+v", before, got, stopped)
+				}
+
+				wantStoppedFrom(t, tc.state, before)
+				wantAnswered(t, b.transcript())
+
+				for _, c := range b.calls(task) {
+					if c.Status == port.CallRunning || c.Status == port.CallAwaitingApproval {
+						t.Errorf("call %s is still %s after the stop", c.ID, c.Status)
+					}
+				}
+
+				if b.sent.Load() != 0 {
+					t.Errorf("the gated call ran %d times after a stop", b.sent.Load())
+				}
+
+				// A stopped task stays stopped.
+				b.stop(task)
+
+				if got := len(b.moves(task)); got == 0 || b.moves(task)[got-1] != "done stopped" {
+					t.Errorf("the task moved %q, want it to end with one stop", b.moves(task))
+				}
+			})
+		})
+	}
+}
+
+func wantStoppedFrom(t *testing.T, state string, before port.TaskStatus) {
+	t.Helper()
+
+	want := map[string]port.TaskStatus{
+		"idle":                    {State: port.TaskIdle},
+		"thinking":                {State: port.TaskThinking},
+		"blocked":                 {State: port.TaskBlocked, Problem: port.ProblemModel},
+		"waiting":                 {State: port.TaskWaiting},
+		"working":                 {State: port.TaskWorking},
+		"blocked on the computer": {State: port.TaskBlocked, Problem: port.ProblemComputer},
+	}[state]
+
+	if before != want {
+		t.Errorf("the task was %+v when stopped, want %+v", before, want)
+	}
+}
+
+// idleTask stores a task that no runner has picked up, as a server that
+// stopped before it ran leaves one.
+func idleTask(t *testing.T, b *bots) port.TaskID {
+	t.Helper()
+
+	rec := port.TaskRecord{ID: "task-idle", Bot: b.bot.ID, Status: port.TaskStatus{State: port.TaskIdle}, CreatedAt: time.Now()}
+	msg := port.Message{Role: port.MessageUser, Parts: []port.Part{port.TextPart{Text: "Hi"}}}
+
+	err := b.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.CreateTask(ctx, rec); err != nil {
+			return err
+		}
+
+		return tx.AppendMessages(ctx, b.bot.ID, msg)
+	})
+	if err != nil {
+		t.Fatalf("store an idle task: %v", err)
+	}
+
+	return rec.ID
+}
+
+// TestStopTask_deniesTheCard: the stop decides the card the task waits on,
+// as a deny by the stop, so a later allow changes nothing.
+func TestStopTask_deniesTheCard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob))
+
+		task := b.post("Tell Bob")
+		synctest.Wait()
+		b.stop(task)
+
+		card := b.cards()[0]
+		rec := b.card(card.ID)
+
+		if rec.Decision == nil || rec.Decision.Verdict != port.VerdictDeny || rec.Decision.Source != port.DecidedByStop {
+			t.Fatalf("the card's decision is %+v, want a deny by the stop", rec.Decision)
+		}
+
+		err := b.app.DecideApproval(t.Context(), b.p, card.ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce})
+		if !errors.Is(err, port.ErrConflict) {
+			t.Errorf("an allow after the stop: %v, want ErrConflict", err)
+		}
+
+		synctest.Wait()
+
+		if b.sent.Load() != 0 {
+			t.Errorf("the gated call ran after its task was stopped")
+		}
+	})
+}
+
+// TestDecideApproval_firstDecisionWins: two decisions at once on one card:
+// exactly one wins, the other gets ErrConflict, and the call runs exactly
+// when the winner allowed it.
+func TestDecideApproval_firstDecisionWins(t *testing.T) {
+	for run := range 20 {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBots(t, nil, 0)
+			b.model.Script(model.Calls(sendToBob), model.Text("done"))
+
+			task := b.post("Tell Bob")
+			synctest.Wait()
+
+			cards := b.cards()
+			if len(cards) != 1 || cards[0].Target != "bob" || time.Until(cards[0].ExpiresAt) != 30*time.Minute {
+				t.Fatalf("cards %+v, want one for bob that lapses in 30 minutes", cards)
+			}
+
+			first, second := port.VerdictAllowOnce, port.VerdictDeny
+			if run%2 == 1 {
+				first, second = second, first
+			}
+
+			winner := decideAtOnce(t, b, cards[0].ID, [2]port.Verdict{first, second})
+			synctest.Wait()
+
+			rec := b.card(cards[0].ID)
+			if rec.Decision.Verdict != winner || rec.Decision.Source != port.DecidedByPerson {
+				t.Errorf("the card holds %+v, want the winner's %s", rec.Decision, winner)
+			}
+
+			if ran := b.sent.Load() == 1; ran != (winner == port.VerdictAllowOnce) {
+				t.Errorf("the call ran %d times after %s won", b.sent.Load(), winner)
+			}
+
+			if got := b.status(task).State; got != port.TaskDone {
+				t.Errorf("the task is %s, want done", got)
+			}
+
+			wantAnswered(t, b.transcript())
+		})
+	}
+}
+
+// decideAtOnce decides card with both verdicts at the same time and returns
+// the one that won. The other decision must fail with ErrConflict.
+func decideAtOnce(t *testing.T, b *bots, card port.ApprovalID, verdicts [2]port.Verdict) port.Verdict {
+	t.Helper()
+
+	var (
+		decide sync.WaitGroup
+		errA   error
+		errB   error
+	)
+
+	decide.Go(func() {
+		errA = b.app.DecideApproval(t.Context(), b.p, card, port.ApprovalDecision{Verdict: verdicts[0]})
+	})
+	decide.Go(func() {
+		errB = b.app.DecideApproval(t.Context(), b.p, card, port.ApprovalDecision{Verdict: verdicts[1]})
+	})
+	decide.Wait()
+
+	switch {
+	case errA == nil && errors.Is(errB, port.ErrConflict):
+		return verdicts[0]
+	case errB == nil && errors.Is(errA, port.ErrConflict):
+		return verdicts[1]
+	default:
+		t.Fatalf("the decisions failed with %v and %v, want one nil and one ErrConflict", errA, errB)
+
+		return ""
+	}
+}
+
+// TestDecideApproval_othersCardIsNotFound: a card of another account's bot
+// is not found, so card IDs reveal nothing.
+func TestDecideApproval_othersCardIsNotFound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob))
+
+		b.post("Tell Bob")
+		synctest.Wait()
+
+		eve := b.person("eve")
+
+		err := b.app.DecideApproval(t.Context(), eve, b.cards()[0].ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce})
+		if !errors.Is(err, port.ErrNotFound) {
+			t.Errorf("eve's decision: %v, want ErrNotFound", err)
+		}
+
+		if b.sent.Load() != 0 {
+			t.Errorf("eve's allow let the call run")
+		}
+	})
+}
+
+// TestApproval_expiryDenies: a card nobody decides lapses after 30 minutes
+// and denies its call, which never runs; a decision after that fails with
+// ErrExpired.
+func TestApproval_expiryDenies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob), model.Text("I could not send it."))
+
+		task := b.post("Tell Bob")
+		synctest.Wait()
+
+		card := b.cards()[0]
+
+		time.Sleep(30*time.Minute - time.Second)
+		synctest.Wait()
+
+		if b.card(card.ID).Decision != nil {
+			t.Fatalf("the card was decided before it lapsed")
+		}
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+
+		rec := b.card(card.ID)
+		if rec.Decision == nil || rec.Decision.Verdict != port.VerdictDeny || rec.Decision.Source != port.DecidedOnExpiry {
+			t.Fatalf("the lapsed card holds %+v, want a deny by its expiry", rec.Decision)
+		}
+
+		wantDeniedAndDone(t, b, task)
+
+		err := b.app.DecideApproval(t.Context(), b.p, card.ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce})
+		if !errors.Is(err, port.ErrExpired) {
+			t.Errorf("an allow after the lapse: %v, want ErrExpired", err)
+		}
+	})
+}
+
+// TestGatedCall_needsMatchingGrant: a gated call runs only with a grant
+// made from a person's allow_once on a card that froze exactly its
+// arguments.
+func TestGatedCall_needsMatchingGrant(t *testing.T) {
+	frozen := port.CallDigest{1}
+	other := port.CallDigest{2}
+	card := port.ApprovalCard{ID: "card-1", Digest: frozen}
+	decided := func(v port.Verdict, s port.DecisionSource) port.ApprovalRecord {
+		return port.ApprovalRecord{Card: card, Decision: &port.CardDecision{Verdict: v, Source: s}}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		rec    port.ApprovalRecord
+		digest port.CallDigest
+		runs   bool
+	}{
+		{"allowed by a person", decided(port.VerdictAllowOnce, port.DecidedByPerson), frozen, true},
+		{"another call's digest", decided(port.VerdictAllowOnce, port.DecidedByPerson), other, false},
+		{"denied", decided(port.VerdictDeny, port.DecidedByPerson), frozen, false},
+		{"lapsed", decided(port.VerdictDeny, port.DecidedOnExpiry), frozen, false},
+		{"stopped", decided(port.VerdictDeny, port.DecidedByStop), frozen, false},
+		{"allowed by no person", decided(port.VerdictAllowOnce, port.DecidedOnExpiry), frozen, false},
+		{"undecided", port.ApprovalRecord{Card: card}, frozen, false},
+	} {
+		if got := app.GatedCallRuns(tc.rec, tc.digest); got != tc.runs {
+			t.Errorf("%s: the call runs = %v, want %v", tc.name, got, tc.runs)
+		}
+	}
+}
+
+// TestPostMessage_joinsAtNextModelCall: a message posted while the task
+// waits joins that task, and the next model call reads it after the results
+// of the calls before it.
+func TestPostMessage_joinsAtNextModelCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob), model.Text("Noted."))
+
+		task := b.post("Tell Bob")
+		synctest.Wait()
+
+		if joined := b.post("Also tell Carol"); joined != task {
+			t.Fatalf("the message went to task %s, want the open task %s", joined, task)
+		}
+
+		if got := len(b.model.Requests()); got != 1 {
+			t.Fatalf("the model got %d requests before the decision, want 1", got)
+		}
+
+		if err := b.app.DecideApproval(t.Context(), b.p, b.cards()[0].ID, port.ApprovalDecision{Verdict: port.VerdictDeny}); err != nil {
+			t.Fatalf("DecideApproval: %v", err)
+		}
+
+		synctest.Wait()
+
+		reqs := b.model.Requests()
+		if len(reqs) != 2 {
+			t.Fatalf("the model got %d requests, want 2", len(reqs))
+		}
+
+		sent := reqs[1].Transcript
+		last := sent[len(sent)-1]
+
+		if last.Role != port.MessageUser || last.Parts[0].(port.TextPart).Text != "Also tell Carol" || sent[len(sent)-2].Role != port.MessageTool {
+			t.Errorf("the second request ends %+v, want the tool results, then the new message", sent[len(sent)-2:])
+		}
+
+		if got := b.status(task).State; got != port.TaskDone {
+			t.Errorf("the task is %s, want done", got)
+		}
+	})
+}
+
+// TestTask_blockedOnComputerWakes: a tool call that needs the computer
+// while it sleeps blocks the task on the computer, wakes it, and runs once
+// it is Ready.
+func TestTask_blockedOnComputerWakes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, echoExec, 0)
+		b.model.Script(model.Calls(model.Call("call-1", "shell", map[string]string{"command": "echo hi"})), model.Text("It said hi."))
+
+		task := b.post("Say hi")
+		synctest.Wait()
+
+		wantMovesOf(t, b.moves(task), "thinking", "working", "blocked(computer)", "working", "thinking", "done")
+
+		if got := b.record(b.p.Account.ID).Status.State; got != port.StateReady {
+			t.Errorf("the computer is %s, want ready", got)
+		}
+
+		res, ok := lastResult(b.transcript(), "call-1")
+		if !ok || res.Failed || !strings.Contains(resultText(res), "exit status 0") || !strings.Contains(resultText(res), "hi") {
+			t.Errorf("the shell result is %+v, want exit status 0 and hi", res)
+		}
+	})
+}
+
+// TestArchiveBot_stopsItsTask: archiving a bot stops its task and refuses
+// its messages.
+func TestArchiveBot_stopsItsTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Hold())
+
+		task := b.post("Think")
+		synctest.Wait()
+
+		if _, err := b.app.ArchiveBot(t.Context(), b.p, b.bot.ID); err != nil {
+			t.Fatalf("ArchiveBot: %v", err)
+		}
+
+		if got := b.status(task); !got.Stopped {
+			t.Errorf("the task is %+v, want stopped", got)
+		}
+
+		_, err := b.app.PostMessage(t.Context(), b.p, b.bot.ID, port.ChatMessage{Text: "Hello?"})
+		if !errors.Is(err, port.ErrConflict) {
+			t.Errorf("a message to the archived bot: %v, want ErrConflict", err)
+		}
+	})
+}
+
+// TestCreateBot_needsAnOfferedModel: a bot's model must be one the
+// deployment offers.
+func TestCreateBot_needsAnOfferedModel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+
+		_, err := b.app.CreateBot(t.Context(), b.p, port.BotSettings{Name: "Other", Model: port.ModelRef{Provider: port.ProviderOpenAI, ID: "unknown"}})
+
+		var invalid *port.InvalidError
+		if !errors.As(err, &invalid) || invalid.Field != "model" {
+			t.Errorf("CreateBot with a model not offered: %v, want an invalid model", err)
+		}
+	})
+}
+
+// blockingExec runs every command until it is cancelled.
+func blockingExec(ctx context.Context, _ port.ExecSpec) (int, error) {
+	<-ctx.Done()
+
+	return 0, context.Cause(ctx)
+}
+
+// echoExec answers every command with hi and exit status 0.
+func echoExec(_ context.Context, spec port.ExecSpec) (int, error) {
+	if _, err := spec.Stdout.Write([]byte("hi\n")); err != nil {
+		return 0, err
+	}
+
+	return 0, nil
+}
+
+// wantDeniedAndDone checks that task's one call was denied and never ran,
+// and that the task went on to end Done.
+func wantDeniedAndDone(t *testing.T, b *bots, task port.TaskID) {
+	t.Helper()
+
+	if b.sent.Load() != 0 {
+		t.Errorf("a denied call ran")
+	}
+
+	if calls := b.calls(task); len(calls) != 1 || calls[0].Status != port.CallDenied {
+		t.Errorf("the calls are %+v, want one denied", calls)
+	}
+
+	if got := b.status(task).State; got != port.TaskDone {
+		t.Errorf("the task is %s, want done once the model answered the denial", got)
+	}
+}
+
+// TestWatchBot_sendsTheBotsEvents: a watch gets the bot's events after its
+// cursor, in order, then each new one as it commits, and no other stream's.
+func TestWatchBot_sendsTheBotsEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+		b.model.Script(model.Hold())
+
+		task := b.post("Think")
+		synctest.Wait()
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		var (
+			kinds   []port.EventKind
+			watch   sync.WaitGroup
+			watched error
+		)
+
+		watch.Go(func() {
+			watched = b.app.WatchBot(ctx, b.p, port.BotCursor{Bot: b.bot.ID}, func(e port.Event) error {
+				if e.Stream != "bot/"+string(b.bot.ID) {
+					t.Errorf("the watch sent an event of %s", e.Stream)
+				}
+
+				kinds = append(kinds, e.Kind)
+
+				return nil
+			})
+		})
+
+		synctest.Wait()
+		b.stop(task)
+		synctest.Wait()
+		cancel()
+		watch.Wait()
+
+		if !errors.Is(watched, context.Canceled) {
+			t.Errorf("WatchBot returned %v, want the cause of its context", watched)
+		}
+
+		want := []port.EventKind{port.KindMessagePosted, port.KindTaskStateChanged, port.KindTaskStateChanged}
+		if !slices.Equal(kinds, want) {
+			t.Errorf("the watch sent %v, want %v", kinds, want)
+		}
+	})
+}
+
+// TestTask_resumesAfterRestart: a task a server left waiting on a card goes
+// on in the next server when its bot gets a message: the call cut short is
+// answered as failed ahead of the new message, and the task ends.
+func TestTask_resumesAfterRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob))
+
+		task := b.post("Tell Bob")
+		synctest.Wait()
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		if got := b.status(task).State; got != port.TaskWaiting {
+			t.Fatalf("the task is %s after the shutdown, want it left waiting", got)
+		}
+
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+		app.AddGatedTool(next)
+		b.model.Script(model.Text("The server restarted; I did not send it."))
+
+		joined, err := next.PostMessage(t.Context(), b.p, b.bot.ID, port.ChatMessage{Text: "Are you there?"})
+		if err != nil || joined != task {
+			t.Fatalf("PostMessage after the restart: %s, %v, want the open task %s", joined, err, task)
+		}
+
+		synctest.Wait()
+		wantResumed(t, b, task)
+	})
+}
+
+// wantResumed checks that task ended Done after the restart, and that the
+// request after it answered the cut call as failed ahead of the new message.
+func wantResumed(t *testing.T, b *bots, task port.TaskID) {
+	t.Helper()
+
+	if got := b.status(task).State; got != port.TaskDone {
+		t.Errorf("the task is %s, want done", got)
+	}
+
+	sent := b.model.Requests()[1].Transcript
+	wantAnswered(t, sent)
+
+	res, ok := lastResult(sent, "call-1")
+	if !ok || !res.Failed || sent[len(sent)-1].Role != port.MessageUser {
+		t.Errorf("the request after the restart ends %+v, want the failed call, then the new message", sent[len(sent)-2:])
+	}
+
+	if calls := b.calls(task); len(calls) != 1 || calls[0].Status != port.CallFailed {
+		t.Errorf("the calls are %+v, want the cut call failed", calls)
+	}
+}
+
+// TestFileTools_stayUnderTheVolumes: a file tool given a path outside
+// /home/ubuntu and /workspace fails without running anything in the guest.
+func TestFileTools_stayUnderTheVolumes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var execs atomic.Int32
+
+		b := newBots(t, func(context.Context, port.ExecSpec) (int, error) {
+			execs.Add(1)
+
+			return 0, nil
+		}, 0)
+
+		calls := []port.ToolCall{
+			model.Call("call-1", "files", map[string]string{"action": "read", "path": "/home/ubuntu/../../etc/shadow"}),
+			model.Call("call-2", "write_file", map[string]string{"path": "/workspace-x/f", "content": "x"}),
+			model.Call("call-3", "files", map[string]string{"action": "list", "path": "notes"}),
+		}
+		b.model.Script(model.Calls(calls...), model.Text("I cannot reach those."))
+
+		b.post("Read the secrets")
+		synctest.Wait()
+
+		msgs := b.transcript()
+		for _, c := range calls {
+			res, ok := lastResult(msgs, c.ID)
+			if !ok || !res.Failed || !strings.Contains(resultText(res), "path") {
+				t.Errorf("%s answered %+v, want a failure about its path", c.ID, res)
+			}
+		}
+
+		if execs.Load() != 0 {
+			t.Errorf("the guest ran %d commands, want none", execs.Load())
+		}
+	})
+}

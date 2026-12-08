@@ -1,7 +1,7 @@
 // Package app holds dalbang's business decisions behind port.App: who may
 // enroll, how passwords and tokens are kept, how sessions live and end, how
-// each account's computer moves through its lifecycle, and who may control
-// its screen.
+// each account's computer moves through its lifecycle, who may control its
+// screen, and how the bots' agent loop works and asks before a gated call.
 package app
 
 import (
@@ -30,6 +30,7 @@ type App struct {
 	passwords passwords
 	dummyHash port.PasswordHash
 	*computers
+	*agent
 }
 
 var _ port.App = (*App)(nil)
@@ -44,10 +45,10 @@ type Computers struct {
 	Options port.ComputerOptions
 }
 
-// New returns an App on repo with empty brute-force counters and no
-// computer running. It refuses a Host without Screens or the other way
-// round, and options with a negative timeout.
-func New(repo port.Repo, c Computers) (*App, error) {
+// New returns an App on repo with empty brute-force counters, no computer
+// running and no task under way. It refuses a Host without Screens or the
+// other way round, options with a negative timeout, and a negative budget.
+func New(repo port.Repo, c Computers, ag Agent) (*App, error) {
 	opts, err := c.Options.Resolve()
 	if err != nil {
 		return nil, fmt.Errorf("computer options: %w", err)
@@ -57,12 +58,20 @@ func New(repo port.Repo, c Computers) (*App, error) {
 		return nil, errors.New("computers need a host and a screen dialer together")
 	}
 
+	comps := newComputers(repo, c.Host, c.Screens, opts)
+
+	bots, err := newAgent(repo, comps, ag)
+	if err != nil {
+		return nil, err
+	}
+
 	return &App{
 		repo:      repo,
 		signIns:   newLimiter(),
 		passwords: newPasswords(),
 		dummyHash: encodePassword(make([]byte, saltBytes), make([]byte, keyBytes)),
-		computers: newComputers(repo, c.Host, c.Screens, opts),
+		computers: comps,
+		agent:     bots,
 	}, nil
 }
 
