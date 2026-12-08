@@ -18,6 +18,10 @@ import (
 
 var testModel = port.ModelRef{Provider: port.ProviderXAI, ID: "grok-test"}
 
+// testReviewModel is the other model the scripted model offers, for a
+// server that names Auto Review's model.
+var testReviewModel = port.ModelRef{Provider: port.ProviderAnthropic, ID: "claude-review-test"}
+
 // bots is a rig whose app runs one bot of ada's on a scripted model, with
 // the gated tool send.
 type bots struct {
@@ -56,7 +60,7 @@ func newBotsOn(t *testing.T, exec computer.Exec, use port.ComputerUse, ag app.Ag
 		ImageInput: true,
 		Computer:   use,
 		Screenshot: port.ScreenshotLimit{LongEdge: 32, Pixels: 32 * 24},
-	}, testModel)
+	}, testModel, testReviewModel)
 	rv := &reviewer{Model: m}
 	ag.Model = rv
 	r := newRigWith(t, exec, ag)

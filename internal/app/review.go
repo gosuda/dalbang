@@ -52,8 +52,9 @@ type reviewSubject struct {
 	Arguments json.RawMessage  `json:"arguments"`
 }
 
-// review asks the bot's model, under reviewInstructions, for Auto Review's
-// verdict on the frozen call, and logs it. A review that fails or answers
+// review asks the review model, or the bot's own when the server names
+// none, under reviewInstructions, for Auto Review's verdict on the frozen
+// call, and logs it. A review that fails or answers
 // out of shape returns nil, which the decision table reads as no verdict,
 // so the call asks. It fails only when ctx ends or storage fails.
 func (r *runner) review(ctx context.Context, call port.ToolCall, p prepared) (*port.AutoReview, error) {
@@ -67,11 +68,16 @@ func (r *runner) review(ctx context.Context, call port.ToolCall, p prepared) (*p
 		return nil, fmt.Errorf("describe call %s for Auto Review: %w", call.ID, err)
 	}
 
+	model := r.env.model
+	if r.a.reviewModel != (port.ModelRef{}) {
+		model = r.a.reviewModel
+	}
+
 	reviewCtx, cancel := context.WithTimeout(ctx, reviewTimeout)
 	defer cancel()
 
 	ans, err := r.generate(reviewCtx, port.ModelRequest{
-		Model:           r.env.model,
+		Model:           model,
 		Instructions:    reviewInstructions,
 		Transcript:      []port.Message{userMessage(string(text))},
 		MaxOutputTokens: maxReviewTokens,
@@ -86,7 +92,7 @@ func (r *runner) review(ctx context.Context, call port.ToolCall, p prepared) (*p
 		return nil, nil
 	}
 
-	if err := r.keepUsage(ctx, ans.usage); err != nil {
+	if err := r.keepUsage(ctx, model, ans.usage); err != nil {
 		return nil, err
 	}
 

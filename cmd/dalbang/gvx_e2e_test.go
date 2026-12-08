@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
+	"io/fs"
 	"log/slog"
 	nethttp "net/http"
 	"os"
@@ -22,9 +24,10 @@ import (
 // it and reads the file back, the browser opens the page (starting
 // Chromium, which nothing else has opened) and reads its text, and one
 // computer call of several actions clicks into the page's field, which
-// fills the window, and types, which the page shows in its title. The
-// scripted model reads screenshots 48 pixels wide, so (24, 15) is the middle
-// of the 1280x800 desktop.
+// fills the window, and types, which the page shows in its title. Then the
+// computer hibernates to a checkpoint sealed with the owner's key and wakes
+// from it with the page still open. The scripted model reads screenshots 48
+// pixels wide, so (24, 15) is the middle of the 1280x800 desktop.
 func TestAgent_onGVX(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the tools on a real guest")
@@ -82,7 +85,34 @@ func TestAgent_onGVX(t *testing.T) {
 	s.expect(t, post("/v1/approvals/"+string(card.ID)+"/decision", map[string]string{"verdict": "allow_once"}).as(ada.AccessToken), nethttp.StatusNoContent)
 	seen = append(seen, events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })...)
 
+	wantToolsWorked(t, seen, m.Requests(), token)
+
+	// Hibernation seals the checkpoint, guest memory and all, with ada's key
+	// before it reaches the disk, and a wake restores it: the page and what
+	// was typed into it are still open.
+	s.expect(t, post("/v1/computer/hibernate", nil).as(ada.AccessToken), nethttp.StatusOK)
+	wantSealedCheckpoints(t, filepath.Join(dir, "computers", "checkpoints"), token)
+
+	woke := decodeAnswer[computerBody](t, s.expect(t, post("/v1/computer/wake", nil).as(ada.AccessToken), nethttp.StatusOK))
+	if woke.State != "ready" || woke.Detail == "cold_boot_fallback" {
+		t.Fatalf("the wake after hibernate answered %+v, want ready from the checkpoint", woke)
+	}
+
+	m.Script(model.Calls(model.Call("after", "browser", map[string]string{"action": "active_tab"})), allowReview, model.Text("Still open."))
+	task = s.post(t, ada, bot, "is the page still open?")
+	events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })
+
 	reqs := m.Requests()
+	if results, _ := toolResults(reqs[len(reqs)-1]); !strings.Contains(results["after"], "Title: typed dal") {
+		t.Errorf("after the restore the browser shows %q, want the page typed into before the hibernate", results["after"])
+	}
+}
+
+// wantToolsWorked checks that every call of the first task succeeded and
+// had its effect, as the results in the last of reqs show.
+func wantToolsWorked(t *testing.T, seen []eventFrame, reqs []port.ModelRequest, token string) {
+	t.Helper()
+
 	results, images := toolResults(reqs[len(reqs)-1])
 
 	for _, call := range []port.ToolCallID{"look", "write", "serve", "open", "read", "type", "title", "list"} {
@@ -110,6 +140,36 @@ func TestAgent_onGVX(t *testing.T) {
 	}
 }
 
+// wantSealedCheckpoints checks that dir holds at least one checkpoint, and
+// that each is an age file in which the page token cannot be read.
+func wantSealedCheckpoints(t *testing.T, dir, token string) {
+	t.Helper()
+
+	var bundles int
+
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+
+		bundles++
+
+		if !bytes.HasPrefix(data, []byte("age-encryption.org/v1\n")) || bytes.Contains(data, []byte(token)) {
+			t.Errorf("checkpoint %s is not sealed: it is no age file, or the page token reads in it", path)
+		}
+
+		return nil
+	})
+	if err != nil || bundles == 0 {
+		t.Fatalf("read the checkpoints: %d found, %v", bundles, err)
+	}
+}
+
 // gvxDataDir is a fresh data directory short enough for the control socket
 // paths under it, which t.TempDir is not always. A DALBANG_LAYER_CACHE is
 // linked in as the host's layer cache, so a warm cache is reused.
@@ -133,33 +193,4 @@ func gvxDataDir(t *testing.T) string {
 	}
 
 	return dir
-}
-
-// toolResults is the text of each tool result in req's transcript, and
-// whether it carries an image.
-func toolResults(req port.ModelRequest) (map[port.ToolCallID]string, map[port.ToolCallID]bool) {
-	texts, images := map[port.ToolCallID]string{}, map[port.ToolCallID]bool{}
-
-	for _, msg := range req.Transcript {
-		for _, r := range msg.Parts {
-			if r, ok := r.(port.ToolResultPart); ok {
-				texts[r.CallID], images[r.CallID] = resultParts(r)
-			}
-		}
-	}
-
-	return texts, images
-}
-
-func resultParts(r port.ToolResultPart) (text string, image bool) {
-	for _, p := range r.Parts {
-		switch p := p.(type) {
-		case port.TextPart:
-			text += p.Text
-		case port.ImagePart:
-			image = true
-		}
-	}
-
-	return text, image
 }

@@ -2,11 +2,13 @@ package app_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 
 	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/fake/model"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -37,6 +39,49 @@ func TestAutoReview_asksWithTheFrozenCallOnly(t *testing.T) {
 			t.Errorf("usage.recorded is %+v, want the turn's and the review's, both ada's", usage)
 		}
 	})
+}
+
+// TestAutoReview_asksTheServersReviewModel: a server that names Auto
+// Review's model sends each review to it, not to the bot's model, and the
+// review's tokens count as that model's.
+func TestAutoReview_asksTheServersReviewModel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{ReviewModel: testReviewModel})
+		app.AddProbeTool(b.app, port.EffectRead)
+		b.model.Script(model.Calls(model.Call("call-1", "probe", map[string]string{"url": "https://example.com/a"})), model.Text("Done."))
+
+		b.post("Probe it")
+		synctest.Wait()
+
+		reviews := b.reviewer.Reviews()
+		if len(reviews) != 1 || reviews[0].Model != testReviewModel {
+			t.Fatalf("Auto Reviews %+v, want one to %v", reviews, testReviewModel)
+		}
+
+		var models []port.ModelRef
+		for _, u := range payloads[port.UsageRecord](b.rig, port.KindUsageRecorded) {
+			models = append(models, u.Model)
+		}
+
+		if want := []port.ModelRef{testModel, testReviewModel, testModel}; !slices.Equal(models, want) {
+			t.Errorf("usage was recorded for %v, want %v: the turns as the bot's model, the review as the review model's", models, want)
+		}
+	})
+}
+
+// TestNew_refusesAnUnofferedReviewModel: Auto Review's model must be one the
+// deployment offers, or every review would fail closed.
+func TestNew_refusesAnUnofferedReviewModel(t *testing.T) {
+	m := model.New(port.ModelCapabilities{}, testModel)
+	unoffered := port.ModelRef{Provider: port.ProviderOpenAI, ID: "gpt-review"}
+
+	if _, err := app.New(memrepo.New(), app.Computers{}, app.Agent{Model: m, ReviewModel: unoffered}); err == nil {
+		t.Fatal("New accepted a review model the deployment does not offer")
+	}
+
+	if _, err := app.New(memrepo.New(), app.Computers{}, app.Agent{ReviewModel: testModel}); err == nil {
+		t.Fatal("New accepted a review model with no model at all")
+	}
 }
 
 // wantReviewOfProbe checks that req asks the bot's model under the fixed

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,10 +33,11 @@ import (
 )
 
 // The leak oracle (REVIEW.md, the first trust boundary): a bot uses vault
-// values through every path the vault offers, a fill, a Secure Form, a
-// command variable whose command prints it and a file that holds it, and
-// every byte that leaves the server or stays on its disk is scanned for each
-// value in plaintext and the encodings a leak takes. The scan decodes what
+// values through every path the vault offers, a fill, a fill into a frame
+// of an origin the item does not allow, a Secure Form, a command variable
+// whose command prints it and a file that holds it, and every byte that
+// leaves the server or stays on its disk is scanned for each value in
+// plaintext and the encodings a leak takes. The scan decodes what
 // it finds rather than asking the server's scrubber, so it holds the server
 // to the values, not to its own idea of them.
 
@@ -71,7 +73,7 @@ func leakRun(t *testing.T) {
 	})
 
 	_, ada := s.claim(t)
-	c := &leakClient{t: t, base: s.base, token: ada.AccessToken}
+	c := &leakClient{t: t, base: s.base, token: ada.AccessToken, guest: guest}
 	c.createItems(values)
 
 	bot := s.createBot(t, ada)
@@ -94,6 +96,12 @@ func leakRun(t *testing.T) {
 
 	wantTyped(t, browser.typed(), values.shop, values.card, values.forum)
 	wantLive(t, sinks, guest.print(values.apiKey))
+	wantCommandVariableAsked(t, guest, m, values.apiKey)
+
+	if foreign := browser.typedIn(adsFrame); len(foreign) != 0 || len(browser.typed()) != 3 {
+		t.Errorf("the page received %d values, %d of them in the frame of %s; want the three fills of allowed origins only",
+			len(browser.typed()), len(foreign), adsFrame)
+	}
 
 	for name, sink := range sinks {
 		if name == "page and command" {
@@ -140,6 +148,24 @@ func wantLive(t *testing.T, sinks map[string][]byte, printedKey string) {
 	}
 }
 
+// wantCommandVariableAsked checks that the command got the API key only
+// after its owner allowed its card, and that the model read its output
+// with the key masked.
+func wantCommandVariableAsked(t *testing.T, guest *echoingGuest, m *model.Model, key string) {
+	t.Helper()
+
+	if guest.unasked.Load() {
+		t.Error("a command got the API key before its card was allowed")
+	}
+
+	reqs := m.Requests()
+	results, _ := toolResults(reqs[len(reqs)-1])
+
+	if got := results["call-key"]; !strings.Contains(got, "[secret]") || strings.Contains(got, key) {
+		t.Errorf("the model read the command's output as %q, want the key masked as [secret]", got)
+	}
+}
+
 // shuffledUses is the model's tool calls in a random order, but for the
 // Secure Form, whose answer the forum fill needs first. Each call that Auto
 // Review judges is followed by its allow; a call that names a vault item is
@@ -157,6 +183,7 @@ func shuffledUses(t *testing.T) []model.Answer {
 		},
 		{model.Calls(fill("call-shop", "Shop login", "password")), model.Calls(model.Call("call-read", "browser", map[string]string{"action": "read_page"})), allowReview},
 		{model.Calls(fill("call-card", "Visa", "number"))},
+		{model.Calls(fillIn("call-ads", "Shop login", "password", adsFrame))},
 		{model.Calls(model.Call("call-key", "shell", map[string]any{"command": "echo $API_KEY", "variable": "API key"}))},
 		{model.Calls(model.Call("call-file", "shell", map[string]any{"command": "cat key.txt"})), allowReview},
 		{model.Calls(model.Call("call-list", "vault_items", map[string]any{})), allowReview},
@@ -170,9 +197,30 @@ func shuffledUses(t *testing.T) []model.Answer {
 	return slices.Concat(uses...)
 }
 
+// fill fills field of item into the page's frame of the item's own origin.
 func fill(id port.ToolCallID, item, field string) port.ToolCall {
-	return model.Call(id, "fill_form", map[string]any{"item": item, "fields": map[string]string{field: "#" + field}, "submit": "#go"})
+	return fillIn(id, item, field, itemFrames[item])
 }
+
+// fillIn fills field of item into frame of the page: the field is
+// #<frame>-<field> and the submit button #<frame>-go.
+func fillIn(id port.ToolCallID, item, field, frame string) port.ToolCall {
+	return model.Call(id, "fill_form", map[string]any{
+		"item": item, "fields": map[string]string{field: "#" + frame + "-" + field}, "submit": "#" + frame + "-go",
+	})
+}
+
+// The page's frames, each at its origin, and the frame of each item's own
+// origin. adsFrame is a cross-site frame no item allows.
+var (
+	pageFrames = map[string]port.Origin{
+		"shop": "https://shop.example.com", "pay": "https://pay.example.com",
+		"forum": "https://forum.example.com", adsFrame: "https://ads.example.net",
+	}
+	itemFrames = map[string]string{"Shop login": "shop", "Visa": "pay", "Forum login": "forum"}
+)
+
+const adsFrame = "ads"
 
 // leakClient is the owner's client. It keeps every answer and frame the
 // server sent it, and nothing of what it sent.
@@ -180,6 +228,8 @@ type leakClient struct {
 	t            *testing.T
 	base, token  string
 	answers, got bytes.Buffer
+	// guest learns when the client allows the card of the API key.
+	guest *echoingGuest
 }
 
 func (c *leakClient) do(method, path string, body any, want int) {
@@ -266,6 +316,10 @@ func (c *leakClient) drive(bot port.BotID, task port.TaskID, forum string) {
 func (c *leakClient) answer(e eventFrame, forum string) {
 	if e.Kind == port.KindApprovalRequested {
 		card := decodePayload[port.ApprovalCard](c.t, e)
+		if card.VaultItem == "API key" {
+			c.guest.allowed.Store(true)
+		}
+
 		c.do(nethttp.MethodPost, "/v1/approvals/"+string(card.ID)+"/decision", map[string]string{"verdict": "allow_once"}, nethttp.StatusNoContent)
 	}
 
@@ -289,9 +343,13 @@ var printings = []func(key string) string{
 
 // echoingGuest is a computer whose commands print the API key they get as
 // print says, and whose key.txt holds file, the key as its owner saved it.
+// unasked records a command that got the key before allowed, which the
+// client sets just before it allows the key's card.
 type echoingGuest struct {
 	print func(key string) string
 	file  string
+
+	allowed, unasked atomic.Bool
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -308,6 +366,7 @@ func (g *echoingGuest) exec(_ context.Context, spec port.ExecSpec) (int, error) 
 	for _, kv := range env {
 		if key, ok := strings.CutPrefix(kv, "API_KEY="); ok {
 			out += g.print(key) + "\n"
+			g.unasked.Store(g.unasked.Load() || !g.allowed.Load())
 		}
 	}
 
@@ -333,11 +392,16 @@ func (g *echoingGuest) printed() []byte {
 }
 
 // echoingPage is a computer's browser whose page shows each value filled
-// into it, as a page that greets its user by the name typed does.
+// into it, as a page that greets its user by the name typed does. The page
+// holds the frames of pageFrames, and like a browser it fills a field only
+// when the frame of the field and of the submit button are at origins the
+// request allows.
 type echoingPage struct {
 	mu sync.Mutex
 	// +checklocks:mu
 	values []string
+	// +checklocks:mu
+	byFrame map[string][]string
 }
 
 func (p *echoingPage) DialBrowser(context.Context, port.GuestDialer) (port.Browser, error) {
@@ -345,6 +409,24 @@ func (p *echoingPage) DialBrowser(context.Context, port.GuestDialer) (port.Brows
 }
 
 func (p *echoingPage) FillForm(_ context.Context, req port.FillRequest) error {
+	selectors := []string{req.Submit}
+	for _, f := range req.Fields {
+		selectors = append(selectors, f.Selector)
+	}
+
+	for _, s := range selectors {
+		frame, _, _ := strings.Cut(strings.TrimPrefix(s, "#"), "-")
+
+		origin, ok := pageFrames[frame]
+		if !ok {
+			return port.ErrFillTarget
+		}
+
+		if !slices.Contains(req.Origins, origin) {
+			return port.ErrFillOrigin
+		}
+	}
+
 	typed := make([]string, len(req.Fields))
 	for i, f := range req.Fields {
 		_ = f.Value.Use(func(v []byte) error {
@@ -357,9 +439,22 @@ func (p *echoingPage) FillForm(_ context.Context, req port.FillRequest) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	frame, _, _ := strings.Cut(strings.TrimPrefix(req.Submit, "#"), "-")
+	if p.byFrame == nil {
+		p.byFrame = map[string][]string{}
+	}
+
 	p.values = append(p.values, typed...)
+	p.byFrame[frame] = append(p.byFrame[frame], typed...)
 
 	return nil
+}
+
+func (p *echoingPage) typedIn(frame string) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return slices.Clone(p.byFrame[frame])
 }
 
 func (p *echoingPage) typed() []string {

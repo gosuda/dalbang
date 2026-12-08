@@ -221,8 +221,9 @@ func TestAgent_noProviderKey(t *testing.T) {
 }
 
 // TestConfig_agent: each provider with a key offers its models, the
-// default first and the rest in the config's order, and a provider without
-// a key offers nothing and is logged.
+// default first and the rest in the config's order, a provider without a
+// key offers nothing and is logged, and Auto Review asks the model
+// auto_review_model names.
 func TestConfig_agent(t *testing.T) {
 	key := rand.Text()
 	grok := modelConfig{ID: "grok-5", ImageInput: true, Computer: port.ComputerFunctions, ScreenshotLongEdge: 1280, ScreenshotPixels: 1 << 20, XSearch: true}
@@ -234,6 +235,7 @@ func TestConfig_agent(t *testing.T) {
 	c.Providers.OpenAI = provider{Models: []modelConfig{{ID: "gpt-6"}}}
 	c.Providers.Anthropic = provider{APIKey: key, Models: []modelConfig{claude}}
 	c.DefaultModel = "anthropic/claude-opus-5-5"
+	c.AutoReviewModel = "xai/grok-5-mini"
 	c.Media = mediaModels{Image: "openai/gpt-image-2", Video: "xai/grok-imagine-video"}
 
 	var logs logBuffer
@@ -250,6 +252,10 @@ func TestConfig_agent(t *testing.T) {
 	}
 	if got := ag.Model.Offered(); !slices.Equal(got, want) {
 		t.Errorf("Offered = %v, want %v", got, want)
+	}
+
+	if ag.ReviewModel != want[2] {
+		t.Errorf("ReviewModel = %v, want %v, as auto_review_model names it", ag.ReviewModel, want[2])
 	}
 
 	if caps, err := ag.Model.Capabilities(want[1]); err != nil || caps != grok.capabilities() {
@@ -527,4 +533,33 @@ func presses(inputs [][]byte) []string {
 	}
 
 	return got
+}
+
+// toolResults is the text of each tool result in req's transcript, and
+// whether it carries an image.
+func toolResults(req port.ModelRequest) (map[port.ToolCallID]string, map[port.ToolCallID]bool) {
+	texts, images := map[port.ToolCallID]string{}, map[port.ToolCallID]bool{}
+
+	for _, msg := range req.Transcript {
+		for _, r := range msg.Parts {
+			if r, ok := r.(port.ToolResultPart); ok {
+				texts[r.CallID], images[r.CallID] = resultParts(r)
+			}
+		}
+	}
+
+	return texts, images
+}
+
+func resultParts(r port.ToolResultPart) (text string, image bool) {
+	for _, p := range r.Parts {
+		switch p := p.(type) {
+		case port.TextPart:
+			text += p.Text
+		case port.ImagePart:
+			image = true
+		}
+	}
+
+	return text, image
 }

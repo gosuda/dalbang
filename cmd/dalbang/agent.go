@@ -32,6 +32,11 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 
 	ag := app.Agent{Model: models, Web: fetch.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget}
 
+	// checkAutoReviewModel has parsed it; empty leaves each bot's own model.
+	if ref, err := parseModel(c.AutoReviewModel); err == nil {
+		ag.ReviewModel = ref
+	}
+
 	mediaModels := c.mediaModels(logger)
 	if len(mediaModels) > 0 {
 		if ag.Media, err = media.New(http.DefaultTransport, blobs, mediaModels...); err != nil {

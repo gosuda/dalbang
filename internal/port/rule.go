@@ -338,9 +338,9 @@ const (
 )
 
 // AutoReview is the verdict of the review model on one frozen call, with its
-// reason in words for a person. A model writes it after reading the call and
-// the turn that planned it, outside content included, so the reason is shown
-// as the model's words and never acted on.
+// reason in words for a person. A model writes it after reading the call as
+// data, its arguments and the card's words, which may carry outside content,
+// so the reason is shown as the model's words and never acted on.
 type AutoReview struct {
 	Verdict ReviewVerdict `json:"verdict"`
 	Reason  string        `json:"reason"`

@@ -527,7 +527,7 @@ func (r *runner) checkBudget(ctx context.Context, owner port.AccountID) error {
 // chat.
 func (r *runner) keepAnswer(ctx context.Context, ans answer) error {
 	return r.countModelCall(r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		usage, err := r.recordUsage(ctx, tx, ans.usage)
+		usage, err := r.recordUsage(ctx, tx, r.env.model, ans.usage)
 		if err != nil {
 			return err
 		}
@@ -548,11 +548,11 @@ func (r *runner) keepAnswer(ctx context.Context, ans answer) error {
 	}))
 }
 
-// keepUsage stores the usage of a model call whose answer the task keeps
+// keepUsage stores the usage of a call to model whose answer the task keeps
 // nowhere else, as an Auto Review's.
-func (r *runner) keepUsage(ctx context.Context, tokens port.TokenUsage) error {
+func (r *runner) keepUsage(ctx context.Context, model port.ModelRef, tokens port.TokenUsage) error {
 	return r.countModelCall(r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		usage, err := r.recordUsage(ctx, tx, tokens)
+		usage, err := r.recordUsage(ctx, tx, model, tokens)
 		if err != nil {
 			return err
 		}
@@ -561,10 +561,10 @@ func (r *runner) keepUsage(ctx context.Context, tokens port.TokenUsage) error {
 	}))
 }
 
-// recordUsage stores tokens as the usage of a model call of the task and
+// recordUsage stores tokens as the usage of a call to model of the task and
 // returns the fact to log.
-func (r *runner) recordUsage(ctx context.Context, tx port.RepoTx, tokens port.TokenUsage) (fact, error) {
-	usage := port.UsageRecord{Bot: r.bot, Account: r.env.owner, Task: r.task, Model: r.env.model, Tokens: tokens}
+func (r *runner) recordUsage(ctx context.Context, tx port.RepoTx, model port.ModelRef, tokens port.TokenUsage) (fact, error) {
+	usage := port.UsageRecord{Bot: r.bot, Account: r.env.owner, Task: r.task, Model: model, Tokens: tokens}
 
 	return fact{botStream(r.bot), usage}, tx.RecordUsage(ctx, time.Now(), usage)
 }
