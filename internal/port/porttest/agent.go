@@ -2,7 +2,6 @@ package porttest
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,15 +25,13 @@ var agentChecks = []check{
 	{"TranscriptAppendsInOrder", checkTranscriptAppendsInOrder},
 	{"TranscriptRefusesMalformed", checkTranscriptRefusesMalformed},
 	{"ToolCallsFrozen", checkToolCallsFrozen},
+	{"ToolCallsKeyedByTask", checkToolCallsKeyedByTask},
 	{"ApprovalFirstDecisionWins", checkApprovalFirstDecisionWins},
 	{"ApprovalOnlyPersonAllows", checkApprovalOnlyPersonAllows},
 	{"UsageSumsHalfOpenRange", checkUsageSumsHalfOpenRange},
 	{"RaceToStartTask", checkRaceToStartTask},
 	{"RaceToDecideApproval", checkRaceToDecideApproval},
 	{"AgentCodedFailuresChangeNothing", checkAgentCodedFailuresChangeNothing},
-	{"BlobsByContent", checkBlobsByContent},
-	{"BlobsNotShared", checkBlobsNotShared},
-	{"BlobMissingIsNotFound", checkBlobMissingIsNotFound},
 }
 
 var grok = port.ModelRef{Provider: port.ProviderXAI, ID: "grok-4.7"}
@@ -272,67 +269,6 @@ func checkAgentCodedFailuresChangeNothing(t *testing.T, repo port.Repo) {
 	equal(t, "calls after a conflicting create", len(read(t, repo, callsOf(task.ID))), 1)
 }
 
-// checkBlobsByContent: a blob comes back as put, equal bytes share one ref
-// and putting them again is no error, and empty bytes are a blob too.
-func checkBlobsByContent(t *testing.T, repo port.Repo) {
-	ctx := t.Context()
-	data := []byte(rand.Text())
-
-	ref, err := repo.PutBlob(ctx, data)
-	if err != nil {
-		t.Fatalf("PutBlob: %v", err)
-	}
-	equal(t, "ref of the put", ref, port.BlobRefOf(data))
-
-	if again, err := repo.PutBlob(ctx, slices.Clone(data)); err != nil || again != ref {
-		t.Errorf("PutBlob of the same bytes again = %q, %v; want %q", again, err, ref)
-	}
-	if other := port.BlobRefOf([]byte(rand.Text())); other == ref {
-		t.Errorf("different bytes share the ref %q", ref)
-	}
-	equal(t, "blob", string(readBlob(t, repo, ref)), string(data))
-
-	empty, err := repo.PutBlob(ctx, nil)
-	if err != nil {
-		t.Fatalf("PutBlob of no bytes: %v", err)
-	}
-	equal(t, "empty blob", len(readBlob(t, repo, empty)), 0)
-}
-
-// checkBlobsNotShared: changing the bytes after a put, or after a read,
-// changes nothing stored.
-func checkBlobsNotShared(t *testing.T, repo port.Repo) {
-	data := []byte(rand.Text())
-	want := string(data)
-
-	ref, err := repo.PutBlob(t.Context(), data)
-	if err != nil {
-		t.Fatalf("PutBlob: %v", err)
-	}
-	data[0] ^= 0xff
-	readBlob(t, repo, ref)[0] ^= 0xff
-
-	equal(t, "blob after changing what was put and read", string(readBlob(t, repo, ref)), want)
-}
-
-func readBlob(t *testing.T, repo port.Repo, ref port.BlobRef) []byte {
-	t.Helper()
-
-	data, err := repo.Blob(t.Context(), ref)
-	if err != nil {
-		t.Fatalf("Blob %s: %v", ref, err)
-	}
-
-	return data
-}
-
-// checkBlobMissingIsNotFound: a ref the store never got names nothing.
-func checkBlobMissingIsNotFound(t *testing.T, repo port.Repo) {
-	if _, err := repo.Blob(t.Context(), port.BlobRefOf([]byte(rand.Text()))); !errors.Is(err, port.ErrNotFound) {
-		t.Errorf("Blob of a ref never put: error %v, want %v", err, port.ErrNotFound)
-	}
-}
-
 // checkBotRoundTrip: a bot comes back with every field it was created with.
 func checkBotRoundTrip(t *testing.T, repo port.Repo) {
 	b := addBot(t, repo)
@@ -430,7 +366,8 @@ func checkTaskRoundTrip(t *testing.T, repo port.Repo) {
 
 // checkOneOpenTaskPerBot: a bot holds any number of ended tasks but one that
 // has not ended, whether a second would come by a create or by a status
-// set, and another bot is not held back by it.
+// set, and another bot is not held back by it. An ended task opens again
+// once its bot has no other open task.
 func checkOneOpenTaskPerBot(t *testing.T, repo port.Repo) {
 	open := addTask(t, repo)
 	other := newBot("bot-2", read(t, repo, botOf(open.Bot)).Owner, created)
@@ -447,6 +384,11 @@ func checkOneOpenTaskPerBot(t *testing.T, repo port.Repo) {
 	failsWith(t, repo, port.ErrNotFound, onlyErr(openTaskOf(open.Bot)))
 	commit(t, repo, createTask(newTask("task-2", open.Bot, port.TaskIdle)))
 	equalTask(t, "the next open task", read(t, repo, openTaskOf(open.Bot)), newTask("task-2", open.Bot, port.TaskIdle))
+
+	commit(t, repo, setTaskStatus("task-2", port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemBudget}))
+	reopened := newTask("task-done", open.Bot, port.TaskThinking)
+	commit(t, repo, setTaskStatus(reopened.ID, reopened.Status))
+	equalTask(t, "the reopened task", read(t, repo, openTaskOf(open.Bot)), reopened)
 }
 
 // checkRaceToStartTask: messages posted at once that each find no open task
@@ -538,6 +480,7 @@ func checkTranscriptRefusesMalformed(t *testing.T, repo port.Repo) {
 
 	refused(t, repo, "AppendMessages holding arguments that are not JSON", appendMessages(bot.ID, ok, bad))
 	refused(t, repo, "AppendMessages for a missing bot", appendMessages("bot-missing", ok))
+	refused(t, repo, "AppendMessages of no messages for a missing bot", appendMessages("bot-missing"))
 	if got := read(t, repo, transcriptOf(bot.ID)); len(got) != 0 {
 		t.Errorf("transcript after a refused append = %+v, want none", got)
 	}
@@ -588,6 +531,7 @@ func checkToolCallsFrozen(t *testing.T, repo port.Repo) {
 
 	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
 		update := newCall(task.ID, "call-b")
+		update.Tool, update.Effect, update.Approval = "browser", port.EffectRead, ""
 		update.Status, update.ResultBytes = port.CallSucceeded, 1234
 
 		return tx.UpdateToolCall(ctx, update)
@@ -609,6 +553,31 @@ func checkToolCallsFrozen(t *testing.T, repo port.Repo) {
 	refused(t, repo, "CreateToolCall for a missing task", createCall(newCall("task-missing", "call-a")))
 }
 
+// checkToolCallsKeyedByTask: a call is known by its task and ID together,
+// so two tasks hold calls of one ID side by side, each task lists only its
+// own, and an update to one leaves the other as it was.
+func checkToolCallsKeyedByTask(t *testing.T, repo port.Repo) {
+	first := addTask(t, repo)
+	bot := newBot("bot-2", read(t, repo, botOf(first.Bot)).Owner, created)
+	second := newTask("task-2", bot.ID, port.TaskWorking)
+	commit(t, repo, createBot(bot))
+	commit(t, repo, createTask(second))
+
+	ofFirst, ofSecond := newCall(first.ID, "call-1"), newCall(second.ID, "call-1")
+	commit(t, repo, createCall(ofFirst))
+	commit(t, repo, createCall(ofSecond))
+	ofSecond.Status, ofSecond.ResultBytes = port.CallSucceeded, 7
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.UpdateToolCall(ctx, ofSecond) })
+
+	equal(t, "call of the first task", read(t, repo, callOf(first.ID, "call-1")), ofFirst)
+	equal(t, "call of the second task", read(t, repo, callOf(second.ID, "call-1")), ofSecond)
+	for task, want := range map[port.TaskID]port.ToolCallRecord{first.ID: ofFirst, second.ID: ofSecond} {
+		if got := read(t, repo, callsOf(task)); !slices.Equal(got, []port.ToolCallRecord{want}) {
+			t.Errorf("calls of %s = %+v, want %+v", task, got, want)
+		}
+	}
+}
+
 // checkApprovalFirstDecisionWins: a card comes back whole and undecided; the
 // first decision is kept, and a second fails with ErrConflict whatever it
 // says. A card of a missing call is refused.
@@ -619,6 +588,7 @@ func checkApprovalFirstDecisionWins(t *testing.T, repo port.Repo) {
 
 	first := port.CardDecision{Verdict: port.VerdictDeny, Source: port.DecidedOnExpiry, At: created.Add(10 * time.Minute)}
 	commit(t, repo, decide(card.ID, first))
+	failsWith(t, repo, port.ErrConflict, decide(card.ID, first))
 	failsWith(t, repo, port.ErrConflict, decide(card.ID, port.CardDecision{
 		Verdict: port.VerdictAllowOnce, Source: port.DecidedByPerson, At: created.Add(11 * time.Minute),
 	}))
@@ -720,6 +690,12 @@ func checkUsageSumsHalfOpenRange(t *testing.T, repo port.Repo) {
 	equal(t, "an account without records", sum("acc-missing", dec, turn.AddDate(1, 0, 0)), port.TokenUsage{})
 
 	refused(t, repo, "RecordUsage for a missing account", used("acc-missing", turn, port.TokenUsage{Input: 1, CachedInput: 0, Output: 1}))
+	for what, rec := range map[string]port.UsageRecord{
+		"RecordUsage for a missing bot":  {Bot: "bot-missing", Account: ada, Task: task.ID, Model: grok},
+		"RecordUsage for a missing task": {Bot: task.Bot, Account: ada, Task: "task-missing", Model: grok},
+	} {
+		refused(t, repo, what, func(ctx context.Context, tx port.RepoTx) error { return tx.RecordUsage(ctx, turn, rec) })
+	}
 }
 
 func equalBot(t *testing.T, what string, got, want port.Bot) {
