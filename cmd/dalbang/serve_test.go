@@ -36,7 +36,7 @@ func TestServe_firstRunAndRestart(t *testing.T) {
 	bin := buildBinary(t)
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "dalbang.toml")
-	if err := os.WriteFile(configPath, []byte("[providers.xai]\napi_key_env = \"XAI_API_KEY\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("[providers.xai]\napi_key_env = \"XAI_API_KEY\"\n[[providers.xai.models]]\nid = \"grok-5\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	modelKey := rand.Text()

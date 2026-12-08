@@ -79,7 +79,8 @@ type Images interface {
 // Models is how a client learns the models the deployment offers, to choose
 // a bot's model.
 type Models interface {
-	// ListModels returns every model the deployment offers, in the order its
-	// configuration lists them. Every account sees the same list.
+	// ListModels returns every model the deployment offers, in the order
+	// Model.Offered gives them, so the default model comes first. Every
+	// account sees the same list.
 	ListModels(ctx context.Context, p Principal) ([]ModelOffer, error)
 }

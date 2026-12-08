@@ -277,8 +277,8 @@ avatar the server lacks fail as `model` and `avatar`.
 
 ### `GET /v1/models` (auth)
 
-- 200: the models the deployment offers, in its configured order. Every
-  account sees the same list:
+- 200: the models the deployment offers: its default model first, then the
+  others in its configured order. Every account sees the same list:
 
   ```json
   {"models": [

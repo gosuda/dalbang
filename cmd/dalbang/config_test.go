@@ -9,12 +9,13 @@ import (
 	"testing"
 
 	httpin "gosuda.org/dalbang/internal/in/http"
+	"gosuda.org/dalbang/internal/port"
 )
 
-// TestLoadConfig: one model key boots with every other key at its default,
-// the environment overrides the file, an unknown key or a missing model key
-// is refused with a message that says what to fix, and no message quotes a
-// line of the file, which may hold an API key.
+// TestLoadConfig: no file and no environment boots with every key at its
+// default, the environment overrides the file, an unknown key or a value the
+// server cannot use is refused with a message that says what to fix, and no
+// message quotes a line of the file, which may hold an API key.
 func TestLoadConfig(t *testing.T) {
 	t.Chdir(t.TempDir())
 
@@ -39,8 +40,70 @@ func TestLoadConfig(t *testing.T) {
 			},
 		},
 		{
-			name:    "no model key",
-			wantErr: []string{"DALBANG_PROVIDERS_XAI_API_KEY", "DALBANG_PROVIDERS_OPENAI_API_KEY", "DALBANG_PROVIDERS_ANTHROPIC_API_KEY", "api_key_env", "dalbang.toml"},
+			name: "nothing set",
+			check: func(t *testing.T, c config) {
+				for _, n := range c.Providers.named() {
+					if n.p.APIKey != "" || len(n.p.Models) != 0 {
+						t.Errorf("provider %s %+v, want no key and no models", n.name, *n.p)
+					}
+				}
+				if c.DataDir != "data" || c.MonthlyTokenBudget != 0 || c.DefaultModel != "" {
+					t.Errorf("config %+v, want data dir data, no budget and no default model", c)
+				}
+			},
+		},
+		{
+			name: "models, default model, budget and media",
+			file: "default_model = \"anthropic/claude-opus-5-5\"\nmonthly_token_budget = 1000\n" +
+				"[media]\nimage = \"openai/gpt-image-2\"\n" +
+				"[providers.anthropic]\nbase_url = \"https://gateway.example/anthropic\"\n" +
+				"[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\nimage_input = true\ncomputer = \"toolset\"\n" +
+				"screenshot_long_edge = 1568\nscreenshot_pixels = 1150000\nweb_search = true\n",
+			env: map[string]string{
+				"DALBANG_PROVIDERS_ANTHROPIC_API_KEY":  key,
+				"DALBANG_PROVIDERS_ANTHROPIC_BASE_URL": "https://other.example",
+				"DALBANG_MONTHLY_TOKEN_BUDGET":         "5000000",
+				"DALBANG_MEDIA_VIDEO":                  "xai/grok-imagine-video",
+			},
+			check: func(t *testing.T, c config) {
+				p := c.Providers.Anthropic
+				want := port.ModelCapabilities{
+					ImageInput: true, Computer: port.ComputerToolset,
+					Screenshot: port.ScreenshotLimit{LongEdge: 1568, Pixels: 1150000}, Search: port.SearchSources{Web: true},
+				}
+				if p.APIKey != key || p.BaseURL != "https://other.example" || len(p.Models) != 1 || p.Models[0].capabilities() != want {
+					t.Errorf("anthropic %+v, want the key, the environment's base URL and one model with %+v", p, want)
+				}
+				if c.DefaultModel != "anthropic/claude-opus-5-5" || c.MonthlyTokenBudget != 5000000 ||
+					c.Media != (mediaModels{Image: "openai/gpt-image-2", Video: "xai/grok-imagine-video"}) {
+					t.Errorf("config %+v, want the file's default model and image model, the environment's budget and video model", c)
+				}
+			},
+		},
+		{
+			name:    "default model not listed",
+			file:    "default_model = \"xai/grok-5\"\n",
+			wantErr: []string{"default_model", "DALBANG_DEFAULT_MODEL", "xai/grok-5", "[[providers.xai.models]]"},
+		},
+		{
+			name:    "default model without a provider",
+			env:     map[string]string{"DALBANG_DEFAULT_MODEL": "grok-5"},
+			wantErr: []string{"default_model", "provider/id"},
+		},
+		{
+			name:    "negative budget",
+			file:    "monthly_token_budget = -1\n",
+			wantErr: []string{"monthly_token_budget", "DALBANG_MONTHLY_TOKEN_BUDGET"},
+		},
+		{
+			name:    "budget that is not a number",
+			env:     map[string]string{"DALBANG_MONTHLY_TOKEN_BUDGET": "lots"},
+			wantErr: []string{"monthly_token_budget", "DALBANG_MONTHLY_TOKEN_BUDGET", "whole number"},
+		},
+		{
+			name:    "video from a provider that makes none",
+			file:    "[media]\nvideo = \"openai/sora\"\n",
+			wantErr: []string{"media.video", "DALBANG_MEDIA_VIDEO", "openai makes none"},
 		},
 		{
 			name:    "unknown keys",

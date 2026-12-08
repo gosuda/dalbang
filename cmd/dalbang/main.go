@@ -67,7 +67,7 @@ func serveCommand(args []string) error {
 
 	// No computer backend is part of this build, so the server runs no
 	// computers and its computer routes say so.
-	srv, err := openServer(cfg, app.Computers{}, logger)
+	srv, err := openServer(cfg, app.Computers{}, cfg.agent, logger)
 	if err != nil {
 		return errors.Join(err, listeners.Close())
 	}

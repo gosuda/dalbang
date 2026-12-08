@@ -61,8 +61,8 @@ func (m ModelRef) Validate() error {
 // internal/out/anthropic. It hides each provider's wire format, its
 // continuations and its built-in computer tool.
 type Model interface {
-	// Offered returns the models the deployment offers, in the order its
-	// configuration lists them.
+	// Offered returns the models the deployment offers: its default model
+	// first, then the others in the order its configuration lists them.
 	Offered() []ModelRef
 
 	// Capabilities returns what model can do. A model the deployment does

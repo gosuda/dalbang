@@ -1,0 +1,471 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	nethttp "net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/computer"
+	"gosuda.org/dalbang/internal/fake/memrepo"
+	"gosuda.org/dalbang/internal/fake/model"
+	"gosuda.org/dalbang/internal/out/rfb"
+	"gosuda.org/dalbang/internal/port"
+)
+
+var scriptedModel = port.ModelRef{Provider: port.ProviderXAI, ID: "grok-scripted"}
+
+// TestAgent_endToEnd runs a bot the way its client does, through serve's
+// wiring: dal storage, the app, the HTTP API and the bot's events socket,
+// with the scripted model in place of a provider and the fake computer
+// behind rfb.Dialer. Asked to open example.com, the bot wakes its owner's
+// computer, takes a screenshot scaled to the model's limit, clicks where the
+// screenshot showed, and answers; the socket shows each step as it commits,
+// and the task ends Done with the answer.
+func TestAgent_endToEnd(t *testing.T) {
+	desktop := testDesktop()
+	host := computer.NewHost(desktop, nil)
+	m := scripted()
+	s := startInProcess(t, t.TempDir(), app.Computers{Host: host, Screens: rfb.Dialer{}}, withModel(m))
+	_, ada := s.claim(t)
+	owner := s.me(t, ada).ID
+
+	offers := decodeAnswer[modelsBody](t, s.expect(t, get("/v1/models").as(ada.AccessToken), nethttp.StatusOK))
+	if len(offers.Models) != 1 || offers.Models[0].Model != scriptedModel || !offers.Models[0].Computer {
+		t.Fatalf("GET /v1/models: %+v, want the scripted model, which can use the computer", offers)
+	}
+
+	bot := s.createBot(t, ada)
+	events := watchBot(t, s, bot, ada)
+
+	const answer = "The heading is Example Domain."
+	m.Script(
+		model.Calls(computerCall("call-look", map[string]any{"action": "screenshot"})),
+		model.Calls(computerCall("call-click", map[string]any{"action": "click", "at": map[string]int{"x": 10, "y": 6}})),
+		model.Text(answer),
+	)
+
+	task := s.post(t, ada, bot, "open example.com and tell me the heading")
+	seen := events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })
+	wantComputerTask(t, seen, task, answer)
+
+	// The model reads screenshots at most 48 pixels wide, half the 96-pixel
+	// desktop, so (10, 6) on the screenshot is (20, 12) on the screen.
+	if clicks := pointerAt(running(t, host, owner).Inputs()); !slices.Contains(clicks, [2]int{20, 12}) {
+		t.Errorf("pointer events %v, want a click at 20,12", clicks)
+	}
+
+	wantComputerRequests(t, m.Requests())
+}
+
+// wantComputerTask checks the events of the end-to-end task: its moves, both
+// computer calls succeeding, and the answer.
+func wantComputerTask(t *testing.T, seen []eventFrame, task port.TaskID, answer string) {
+	t.Helper()
+
+	// The first call finds the computer Absent, so the task waits, Blocked,
+	// while it wakes.
+	wantStates(t, seen, task, "idle>thinking", "thinking>working", "working>blocked", "blocked>working", "working>thinking",
+		"thinking>working", "working>thinking", "thinking>done")
+
+	for _, call := range []port.ToolCallID{"call-look", "call-click"} {
+		if got := callStatus(t, seen, call); got != port.CallSucceeded {
+			t.Errorf("call %s ended %q, want succeeded", call, got)
+		}
+	}
+
+	if said := assistantText(t, seen, task); !slices.Equal(said, []string{answer}) {
+		t.Errorf("the bot said %q, want %q", said, answer)
+	}
+}
+
+// wantComputerRequests checks that the task asked the scripted model three
+// times, with web search and the computer tool offered.
+func wantComputerRequests(t *testing.T, reqs []port.ModelRequest) {
+	t.Helper()
+
+	if len(reqs) != 3 || reqs[0].Model != scriptedModel || !reqs[0].Search.Web {
+		t.Fatalf("the model got %d requests, the first %+v; want 3 to the scripted model with web search", len(reqs), reqs[0])
+	}
+
+	if !slices.ContainsFunc(reqs[0].Tools, func(s port.ToolSpec) bool { return s.Name == port.ComputerToolName }) {
+		t.Errorf("the request offered %v, want the computer tool among them", reqs[0].Tools)
+	}
+}
+
+// TestAgent_stopMidTask: Stop ends a task while its model call is under
+// way: the call is cancelled, the task ends Done and stopped, and the bot
+// takes the next message as a new task.
+func TestAgent_stopMidTask(t *testing.T) {
+	m := scripted()
+	s := startInProcess(t, t.TempDir(), app.Computers{}, withModel(m))
+	_, ada := s.claim(t)
+	bot := s.createBot(t, ada)
+	events := watchBot(t, s, bot, ada)
+
+	m.Script(model.Hold())
+	asked := m.Asked()
+	task := s.post(t, ada, bot, "open example.com and tell me the heading")
+
+	select {
+	case <-asked:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the model was not asked within 30 seconds")
+	}
+
+	s.expect(t, post("/v1/tasks/"+string(task)+"/stop", nil).as(ada.AccessToken), nethttp.StatusNoContent)
+
+	seen := events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })
+	end := stateChanges(t, seen, task)
+	if last := end[len(end)-1]; last.To != port.TaskDone || !last.Stopped {
+		t.Errorf("the task ended %+v, want done and stopped", last)
+	}
+
+	m.Script(model.Text("Here again."))
+	if next := s.post(t, ada, bot, "Are you there?"); next == task {
+		t.Errorf("the message after the stop joined the stopped task %s", task)
+	}
+}
+
+// TestAgent_noProviderKey: a server whose config gives no provider a key
+// starts and serves, offers no model, and refuses a new bot with an invalid
+// model whose message tells the operator's fix.
+func TestAgent_noProviderKey(t *testing.T) {
+	s := startInProcess(t, t.TempDir(), app.Computers{}, config{}.agent)
+	_, ada := s.claim(t)
+
+	offers := decodeAnswer[modelsBody](t, s.expect(t, get("/v1/models").as(ada.AccessToken), nethttp.StatusOK))
+	if len(offers.Models) != 0 {
+		t.Errorf("GET /v1/models: %+v, want none", offers)
+	}
+
+	refused := decodeAnswer[errorBody](t, s.expect(t, post("/v1/bots", botSettingsBody{Name: "Dal", Model: scriptedModel}).as(ada.AccessToken), nethttp.StatusBadRequest))
+	if refused.Code != "invalid" || !strings.HasPrefix(refused.Message, "model: ") || !strings.Contains(refused.Message, "API key") {
+		t.Errorf("POST /v1/bots: %+v, want invalid model naming the API key to set", refused)
+	}
+
+	if !strings.Contains(s.logs.String(), "no model is offered") {
+		t.Errorf("the server did not log that it offers no model:\n%s", s.logs)
+	}
+}
+
+// TestConfig_agent: each provider with a key offers its models, the
+// default first and the rest in the config's order, and a provider without
+// a key offers nothing and is logged.
+func TestConfig_agent(t *testing.T) {
+	key := rand.Text()
+	grok := modelConfig{ID: "grok-5", ImageInput: true, Computer: port.ComputerFunctions, ScreenshotLongEdge: 1280, ScreenshotPixels: 1 << 20, XSearch: true}
+	mini := modelConfig{ID: "grok-5-mini"}
+	claude := modelConfig{ID: "claude-opus-5-5", ImageInput: true, Computer: port.ComputerToolset, ScreenshotLongEdge: 1568, ScreenshotPixels: 1150000}
+
+	var c config
+	c.Providers.XAI = provider{APIKey: key, Models: []modelConfig{grok, mini}}
+	c.Providers.OpenAI = provider{Models: []modelConfig{{ID: "gpt-6"}}}
+	c.Providers.Anthropic = provider{APIKey: key, Models: []modelConfig{claude}}
+	c.DefaultModel = "anthropic/claude-opus-5-5"
+	c.Media = mediaModels{Image: "openai/gpt-image-2", Video: "xai/grok-imagine-video"}
+
+	var logs logBuffer
+
+	ag, err := c.agent(memrepo.New(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	if err != nil {
+		t.Fatalf("agent: %v", err)
+	}
+
+	want := []port.ModelRef{
+		{Provider: port.ProviderAnthropic, ID: claude.ID},
+		{Provider: port.ProviderXAI, ID: grok.ID},
+		{Provider: port.ProviderXAI, ID: mini.ID},
+	}
+	if got := ag.Model.Offered(); !slices.Equal(got, want) {
+		t.Errorf("Offered = %v, want %v", got, want)
+	}
+
+	if caps, err := ag.Model.Capabilities(want[1]); err != nil || caps != grok.capabilities() {
+		t.Errorf("Capabilities of %v = %+v, %v; want %+v", want[1], caps, err, grok.capabilities())
+	}
+
+	if _, err := ag.Model.Capabilities(port.ModelRef{Provider: port.ProviderOpenAI, ID: "gpt-6"}); !errors.Is(err, port.ErrNotFound) {
+		t.Errorf("Capabilities of a model whose provider has no key: %v, want not found", err)
+	}
+
+	wantLeftOut(t, ag, logs.String())
+}
+
+// wantLeftOut checks that TestConfig_agent's keyless OpenAI offers no image
+// model and that the log says both its models and its image model were
+// left out.
+func wantLeftOut(t *testing.T, ag app.Agent, logs string) {
+	t.Helper()
+
+	if ag.Media == nil || ag.Media.Offers(port.MediaImage) || !ag.Media.Offers(port.MediaVideo) {
+		t.Errorf("media %+v, want the video model only: the image model's provider has no key", ag.Media)
+	}
+
+	for _, left := range []string{"openai", "media.image"} {
+		if !strings.Contains(logs, left) {
+			t.Errorf("the log does not say %s was left out:\n%s", left, logs)
+		}
+	}
+}
+
+// TestConfig_agentRefuses: a key with no models, or a model the provider
+// cannot have, fails naming the provider and without quoting the key.
+func TestConfig_agentRefuses(t *testing.T) {
+	key := rand.Text()
+
+	broken := []struct {
+		name   string
+		change func(c *config)
+		says   string
+	}{
+		{"a key with no models", func(c *config) { c.Providers.OpenAI.APIKey = key; c.Providers.OpenAI.Models = nil }, "providers.openai"},
+		{"X search on Claude", func(c *config) { c.Providers.Anthropic.Models[0].XSearch = true }, "providers.anthropic"},
+	}
+
+	for _, b := range broken {
+		var bad config
+		bad.Providers.Anthropic = provider{APIKey: key, Models: []modelConfig{{ID: "claude-opus-5-5"}}}
+		b.change(&bad)
+
+		_, err := bad.agent(memrepo.New(), slog.New(slog.DiscardHandler))
+		if err == nil || !strings.Contains(err.Error(), b.says) || strings.Contains(err.Error(), key) {
+			t.Errorf("agent with %s: %v, want an error naming %s without the key", b.name, err, b.says)
+		}
+	}
+}
+
+// scripted is a model that reads 48 by 32 screenshots and uses the computer
+// as a function, as xAI's models do.
+func scripted() *model.Model {
+	return model.New(port.ModelCapabilities{
+		ImageInput: true,
+		Computer:   port.ComputerFunctions,
+		Screenshot: port.ScreenshotLimit{LongEdge: 48, Pixels: 48 * 32},
+		Search:     port.SearchSources{Web: true},
+	}, scriptedModel)
+}
+
+// withModel builds the agent as serve does from a config with no provider,
+// with m as its model.
+func withModel(m port.Model) agentFor {
+	return func(blobs port.BlobStore, logger *slog.Logger) (app.Agent, error) {
+		ag, err := config{}.agent(blobs, logger)
+		ag.Model = m
+
+		return ag, err
+	}
+}
+
+func computerCall(id port.ToolCallID, args map[string]any) port.ToolCall {
+	return model.Call(id, port.ComputerToolName, args)
+}
+
+// The wire shapes of the bot API.
+type (
+	botSettingsBody struct {
+		Name         string        `json:"name"`
+		Model        port.ModelRef `json:"model"`
+		Instructions string        `json:"instructions"`
+	}
+	botBody struct {
+		ID port.BotID `json:"id"`
+	}
+	postedBody struct {
+		Task port.TaskID `json:"task_id"`
+	}
+	modelsBody struct {
+		Models []struct {
+			Model    port.ModelRef `json:"model"`
+			Computer bool          `json:"computer"`
+		} `json:"models"`
+	}
+	eventFrame struct {
+		Type    string          `json:"type"`
+		Seq     int64           `json:"seq"`
+		Kind    port.EventKind  `json:"kind"`
+		Payload json.RawMessage `json:"payload"`
+	}
+)
+
+func (s *inProcess) createBot(t *testing.T, session sessionBody) port.BotID {
+	t.Helper()
+
+	settings := botSettingsBody{Name: "Dal", Model: scriptedModel, Instructions: "Help Ada."}
+
+	return decodeAnswer[botBody](t, s.expect(t, post("/v1/bots", settings).as(session.AccessToken), nethttp.StatusCreated)).ID
+}
+
+func (s *inProcess) post(t *testing.T, session sessionBody, bot port.BotID, text string) port.TaskID {
+	t.Helper()
+
+	msg := map[string]string{"text": text}
+
+	return decodeAnswer[postedBody](t, s.expect(t, post("/v1/bots/"+string(bot)+"/messages", msg).as(session.AccessToken), nethttp.StatusCreated)).Task
+}
+
+// botEvents is a client's events socket on one bot.
+type botEvents struct {
+	conn *websocket.Conn
+}
+
+func watchBot(t *testing.T, s *inProcess, bot port.BotID, session sessionBody) *botEvents {
+	t.Helper()
+
+	conn, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(s.base, "http")+"/v1/bots/"+string(bot)+"/events", nil)
+	if err != nil {
+		t.Fatalf("dial the bot's events: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+
+	auth, err := json.Marshal(map[string]string{"type": "auth", "access_token": session.AccessToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := conn.Write(t.Context(), websocket.MessageText, auth); err != nil {
+		t.Fatalf("authenticate the bot's events: %v", err)
+	}
+
+	return &botEvents{conn: conn}
+}
+
+// until reads events until done holds for one, and returns every event
+// read, that one last. Their seqs must rise.
+func (b *botEvents) until(t *testing.T, done func(eventFrame) bool) []eventFrame {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	var seen []eventFrame
+
+	for {
+		_, data, err := b.conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read the bot's events after %d: %v", len(seen), err)
+		}
+
+		var e eventFrame
+		if err := json.Unmarshal(data, &e); err != nil || e.Type != "event" {
+			t.Fatalf("frame %s, want an event", data)
+		}
+
+		if len(seen) > 0 && e.Seq <= seen[len(seen)-1].Seq {
+			t.Fatalf("event seq %d after %d", e.Seq, seen[len(seen)-1].Seq)
+		}
+
+		seen = append(seen, e)
+		if done(e) {
+			return seen
+		}
+	}
+}
+
+func decodePayload[P any](t *testing.T, e eventFrame) P {
+	t.Helper()
+
+	var p P
+	if err := json.Unmarshal(e.Payload, &p); err != nil {
+		t.Fatalf("decode %s %s: %v", e.Kind, e.Payload, err)
+	}
+
+	return p
+}
+
+func isTaskEnd(t *testing.T, e eventFrame, task port.TaskID) bool {
+	if e.Kind != port.KindTaskStateChanged {
+		return false
+	}
+
+	c := decodePayload[port.TaskStateChanged](t, e)
+
+	return c.Task == task && (c.To == port.TaskDone || c.To == port.TaskFailed)
+}
+
+func stateChanges(t *testing.T, seen []eventFrame, task port.TaskID) []port.TaskStateChanged {
+	t.Helper()
+
+	var changes []port.TaskStateChanged
+
+	for _, e := range seen {
+		if e.Kind == port.KindTaskStateChanged {
+			if c := decodePayload[port.TaskStateChanged](t, e); c.Task == task {
+				changes = append(changes, c)
+			}
+		}
+	}
+
+	return changes
+}
+
+// wantStates compares the moves of task, each "from>to", with want.
+func wantStates(t *testing.T, seen []eventFrame, task port.TaskID, want ...string) {
+	t.Helper()
+
+	var got []string
+	for _, c := range stateChanges(t, seen, task) {
+		got = append(got, string(c.From)+">"+string(c.To))
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("the task moved %v, want %v", got, want)
+	}
+}
+
+// callStatus returns how call ended, empty when it did not.
+func callStatus(t *testing.T, seen []eventFrame, call port.ToolCallID) port.ToolCallStatus {
+	t.Helper()
+
+	for _, e := range seen {
+		if e.Kind == port.KindToolFinished {
+			if f := decodePayload[port.ToolFinished](t, e); f.Call == call {
+				return f.Status
+			}
+		}
+	}
+
+	return ""
+}
+
+func assistantText(t *testing.T, seen []eventFrame, task port.TaskID) []string {
+	t.Helper()
+
+	var said []string
+
+	for _, e := range seen {
+		if e.Kind == port.KindMessagePosted {
+			if p := decodePayload[port.MessagePosted](t, e); p.Task == task && p.From == port.MessageAssistant {
+				said = append(said, p.Text)
+			}
+		}
+	}
+
+	return said
+}
+
+// pointerAt returns where the RFB PointerEvent messages among inputs
+// pressed a button.
+func pointerAt(inputs [][]byte) [][2]int {
+	const pointerEvent, pointerEventBytes = 5, 6
+
+	var at [][2]int
+
+	for _, msg := range inputs {
+		if len(msg) == pointerEventBytes && msg[0] == pointerEvent && msg[1] != 0 {
+			at = append(at, [2]int{int(binary.BigEndian.Uint16(msg[2:4])), int(binary.BigEndian.Uint16(msg[4:6]))})
+		}
+	}
+
+	return at
+}
