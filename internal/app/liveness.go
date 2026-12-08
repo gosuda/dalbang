@@ -92,12 +92,19 @@ func (l *liveness) end(id port.SessionID) {
 }
 
 // expire ends life once its refresh expiry has passed and forgets it. A
-// bind that moved the expiry later has reset the timer, which runs again.
+// timer that ran before the expiry, because a bind moved it later or the
+// wall clock stepped back, runs again at the expiry.
 func (l *liveness) expire(id port.SessionID, life *sessionLife) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if l.sessions[id] != life || time.Now().Before(life.until) {
+	if l.sessions[id] != life {
+		return
+	}
+
+	if left := time.Until(life.until); left > 0 {
+		life.timer.Reset(left)
+
 		return
 	}
 
