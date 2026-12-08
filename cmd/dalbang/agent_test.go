@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	nethttp "net/http"
 	"slices"
@@ -29,9 +30,11 @@ var scriptedModel = port.ModelRef{Provider: port.ProviderXAI, ID: "grok-scripted
 // wiring: dal storage, the app, the HTTP API and the bot's events socket,
 // with the scripted model in place of a provider and the fake computer
 // behind rfb.Dialer. Asked to open example.com, the bot wakes its owner's
-// computer, takes a screenshot scaled to the model's limit, clicks where the
-// screenshot showed, and answers; the socket shows each step as it commits,
-// and the task ends Done with the answer.
+// computer, takes a screenshot scaled to the model's limit, then in one call
+// moves, clicks where the screenshot showed, types and presses a chord, and
+// answers. A call with an action the computer tool refuses fails and sends
+// nothing. The socket shows each step as it commits, and the task ends Done
+// with the answer.
 func TestAgent_endToEnd(t *testing.T) {
 	desktop := testDesktop()
 	host := computer.NewHost(desktop, nil)
@@ -51,7 +54,16 @@ func TestAgent_endToEnd(t *testing.T) {
 	const answer = "The heading is Example Domain."
 	m.Script(
 		model.Calls(computerCall("call-look", map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
-		model.Calls(computerCall("call-click", map[string]any{"actions": []map[string]any{{"type": "click", "at": map[string]int{"x": 10, "y": 6}}}})),
+		model.Calls(computerCall("call-act", map[string]any{"actions": []map[string]any{
+			{"type": "move", "at": map[string]int{"x": 2, "y": 2}},
+			{"type": "click", "at": map[string]int{"x": 10, "y": 6}},
+			{"type": "type", "text": "ok"},
+			{"type": "key", "keys": []string{"ctrl", "a"}},
+		}})),
+		model.Calls(computerCall("call-refused", map[string]any{"actions": []map[string]any{
+			{"type": "type", "text": "no"},
+			{"type": "click", "button": "thumb"},
+		}})),
 		model.Text(answer),
 	)
 
@@ -60,9 +72,11 @@ func TestAgent_endToEnd(t *testing.T) {
 	wantComputerTask(t, seen, task, answer)
 
 	// The model reads screenshots at most 48 pixels wide, half the 96-pixel
-	// desktop, so (10, 6) on the screenshot is (20, 12) on the screen.
-	if clicks := pointerAt(running(t, host, owner).Inputs()); !slices.Contains(clicks, [2]int{20, 12}) {
-		t.Errorf("pointer events %v, want a click at 20,12", clicks)
+	// desktop, so (10, 6) on the screenshot is (20, 12) on the screen. The
+	// keysyms are X's: o, k, Control_L and a. The refused call sends none.
+	want := []string{"press 20,12", "key 0x6f", "key 0x6b", "key 0xffe3", "key 0x61"}
+	if got := presses(running(t, host, owner).Inputs()); !slices.Equal(got, want) {
+		t.Errorf("button and key presses %v, want %v", got, want)
 	}
 
 	wantComputerRequests(t, m.Requests())
@@ -76,12 +90,16 @@ func wantComputerTask(t *testing.T, seen []eventFrame, task port.TaskID, answer 
 	// The first call finds the computer Absent, so the task waits, Blocked,
 	// while it wakes.
 	wantStates(t, seen, task, "idle>thinking", "thinking>working", "working>blocked", "blocked>working", "working>thinking",
-		"thinking>working", "working>thinking", "thinking>done")
+		"thinking>working", "working>thinking", "thinking>working", "working>thinking", "thinking>done")
 
-	for _, call := range []port.ToolCallID{"call-look", "call-click"} {
+	for _, call := range []port.ToolCallID{"call-look", "call-act"} {
 		if got := callStatus(t, seen, call); got != port.CallSucceeded {
 			t.Errorf("call %s ended %q, want succeeded", call, got)
 		}
+	}
+
+	if got := callStatus(t, seen, "call-refused"); got != port.CallFailed {
+		t.Errorf("call call-refused ended %q, want failed", got)
 	}
 
 	if said := assistantText(t, seen, task); !slices.Equal(said, []string{answer}) {
@@ -89,13 +107,13 @@ func wantComputerTask(t *testing.T, seen []eventFrame, task port.TaskID, answer 
 	}
 }
 
-// wantComputerRequests checks that the task asked the scripted model three
+// wantComputerRequests checks that the task asked the scripted model four
 // times, with web search and the computer tool offered.
 func wantComputerRequests(t *testing.T, reqs []port.ModelRequest) {
 	t.Helper()
 
-	if len(reqs) != 3 || reqs[0].Model != scriptedModel || !reqs[0].Search.Web {
-		t.Fatalf("the model got %d requests, the first %+v; want 3 to the scripted model with web search", len(reqs), reqs[0])
+	if len(reqs) != 4 || reqs[0].Model != scriptedModel || !reqs[0].Search.Web {
+		t.Fatalf("the model got %d requests, the first %+v; want 4 to the scripted model with web search", len(reqs), reqs[0])
 	}
 
 	if !slices.ContainsFunc(reqs[0].Tools, func(s port.ToolSpec) bool { return s.Name == port.ComputerToolName }) {
@@ -481,18 +499,24 @@ func assistantText(t *testing.T, seen []eventFrame, task port.TaskID) []string {
 	return said
 }
 
-// pointerAt returns where the RFB PointerEvent messages among inputs
-// pressed a button.
-func pointerAt(inputs [][]byte) [][2]int {
-	const pointerEvent, pointerEventBytes = 5, 6
+// presses lists, in order, the button presses of the RFB PointerEvent
+// messages among inputs and the key presses of their KeyEvent messages.
+func presses(inputs [][]byte) []string {
+	const (
+		keyEvent, keyEventBytes         = 4, 8
+		pointerEvent, pointerEventBytes = 5, 6
+	)
 
-	var at [][2]int
+	var got []string
 
 	for _, msg := range inputs {
-		if len(msg) == pointerEventBytes && msg[0] == pointerEvent && msg[1] != 0 {
-			at = append(at, [2]int{int(binary.BigEndian.Uint16(msg[2:4])), int(binary.BigEndian.Uint16(msg[4:6]))})
+		switch {
+		case len(msg) == pointerEventBytes && msg[0] == pointerEvent && msg[1] != 0:
+			got = append(got, fmt.Sprintf("press %d,%d", binary.BigEndian.Uint16(msg[2:4]), binary.BigEndian.Uint16(msg[4:6])))
+		case len(msg) == keyEventBytes && msg[0] == keyEvent && msg[1] != 0:
+			got = append(got, fmt.Sprintf("key %#x", binary.BigEndian.Uint32(msg[4:8])))
 		}
 	}
 
-	return at
+	return got
 }

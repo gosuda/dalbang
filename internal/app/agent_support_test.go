@@ -41,12 +41,21 @@ func newBots(t *testing.T, exec computer.Exec, budget port.TokenBudget) *bots {
 func newBotsUsing(t *testing.T, exec computer.Exec, budget port.TokenBudget, use port.ComputerUse) *bots {
 	t.Helper()
 
+	return newBotsOn(t, exec, use, app.Agent{Budget: budget})
+}
+
+// newBotsOn is newBotsUsing with the rest of the agent from ag, whose model
+// it sets.
+func newBotsOn(t *testing.T, exec computer.Exec, use port.ComputerUse, ag app.Agent) *bots {
+	t.Helper()
+
 	m := model.New(port.ModelCapabilities{
 		ImageInput: true,
 		Computer:   use,
 		Screenshot: port.ScreenshotLimit{LongEdge: 32, Pixels: 32 * 24},
 	}, testModel)
-	r := newRigWith(t, exec, app.Agent{Model: m, Budget: budget})
+	ag.Model = m
+	r := newRigWith(t, exec, ag)
 	b := &bots{rig: r, model: m, sent: app.AddGatedTool(r.app)}
 	b.p = r.person("ada")
 

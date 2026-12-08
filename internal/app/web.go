@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/port"
@@ -13,6 +14,13 @@ import (
 
 // maxPageText caps the text of a page the browser tool returns.
 const maxPageText = 128 << 10
+
+const (
+	// browserStart bounds the wait for a browser the tool opened to serve
+	// its DevTools. Chromium serves them within seconds of its start.
+	browserStart = 30 * time.Second
+	browserPoll  = 250 * time.Millisecond
+)
 
 type browserAction string
 
@@ -78,9 +86,9 @@ var browserTool = typedTool[browserArgs]{
 			return toolResult{}, err
 		}
 
-		b, err := env.r.a.browsers.DialBrowser(ctx, r.comp)
+		b, err := env.browser(ctx, r.comp)
 		if err != nil {
-			return toolResult{}, fmt.Errorf("connect to the browser: %w", err)
+			return toolResult{}, err
 		}
 		defer b.Close()
 
@@ -109,6 +117,54 @@ var browserTool = typedTool[browserArgs]{
 		}
 	},
 	describe: func(a browserArgs) (string, string) { return "Use the browser", a.URL },
+}
+
+// browser connects to comp's browser. Nothing opens the browser at boot,
+// and a person may close it on the live screen, so a browser that does not
+// answer is opened, and the tool waits up to browserStart for it to serve.
+func (env *taskEnv) browser(ctx context.Context, comp port.Computer) (port.Browser, error) {
+	b, err := env.r.a.browsers.DialBrowser(ctx, comp)
+	if err == nil {
+		return b, nil
+	}
+
+	if launchErr := openBrowser(ctx, comp); launchErr != nil {
+		return nil, fmt.Errorf("connect to the browser: %w; open it: %w", err, launchErr)
+	}
+
+	deadline := time.NewTimer(browserStart)
+	defer deadline.Stop()
+
+	poll := time.NewTicker(browserPoll)
+	defer poll.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, context.Cause(ctx)
+		case <-deadline.C:
+			return nil, fmt.Errorf("the browser did not start within %s: %w", browserStart, err)
+		case <-poll.C:
+		}
+
+		if b, err = env.r.a.browsers.DialBrowser(ctx, comp); err == nil {
+			return b, nil
+		}
+	}
+}
+
+// openBrowser starts the browser wrapper as the desktop user. The launch
+// detaches from its command, since a command still running would block a
+// checkpoint.
+func openBrowser(ctx context.Context, comp port.Computer) error {
+	launch := port.ExecSpec{Argv: []string{"sh", "-c", `setsid -f "$@" </dev/null >/dev/null 2>&1`, "sh", port.GuestBrowserCommand}}
+
+	status, err := comp.Exec(ctx, launch)
+	if err == nil && status != 0 {
+		return fmt.Errorf("exit status %d", status)
+	}
+
+	return err
 }
 
 func tabResult(tab port.BrowserTab) toolResult {

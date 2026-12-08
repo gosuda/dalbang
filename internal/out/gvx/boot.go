@@ -70,6 +70,9 @@ func (c *Computer) bootDesktop(ctx context.Context, vncPassword string) error {
 	steps := [][]string{
 		// The home volume starts empty; the image's entrypoint seeds it so.
 		{"sh", "-c", `test -d "$1/.config/xfce4" || { cp -a /etc/skel/. "$1/" && chown -R "$2:$2" "$1"; }`, "sh", homeDir, desktopUser},
+		// The workspace volume's root is root's when gvx makes it; the
+		// desktop user, whose files the file tools write there, owns it.
+		{"chown", desktopUser + ":" + desktopUser, workspaceDir},
 		// The home volume is the agent's: rm clears whatever it left at the
 		// path, a link without following it, before install writes the copy.
 		{"sh", "-c", `xauth -q -f "$1" source "$2" && rm "$2" && rm -rf "$4/.Xauthority" && install -m 600 -o "$3" -g "$3" "$1" "$4/.Xauthority"`, "sh", xAuthority, xauthCommands, desktopUser, homeDir},
@@ -184,7 +187,7 @@ func (c *Computer) writeBootFiles(ctx context.Context, vncPassword string) error
 	_, _ = rand.Read(cookie[:])
 
 	archive, err := packBoot([]bootEntry{
-		{path: "/usr/local/bin/chromium", mode: 0o755, body: chromium},
+		{path: port.GuestBrowserCommand, mode: 0o755, body: chromium},
 		// Chromium reads managed policy only from this directory, which the
 		// image does not create.
 		{path: "/etc/chromium/", mode: 0o755},

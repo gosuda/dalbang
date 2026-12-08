@@ -75,7 +75,7 @@ What works now:
 | Browser driving over the Chrome DevTools Protocol, offered to bots whose computer runs | `internal/out/cdp` |
 | Bots: create, list, update and archive; chat, and each bot's events over a WebSocket | `internal/app`, `internal/in/http` ([API](docs/api.md)) |
 | The agent loop: one runner per task, at most 50 model calls, stop from any state, backoff while a provider is down, and open tasks resumed at start | `internal/app` |
-| Tools: computer, browser, shell and files (with a computer), fetch, and image and video generation | `internal/app`, `internal/out/fetch`, `internal/out/media` |
+| Tools: computer (a function, Anthropic's computer toolset or OpenAI's computer tool), browser (opened on the desktop when the call needs it), shell and files (with a computer), fetch, and image and video generation | `internal/app`, `internal/out/fetch`, `internal/out/media` |
 | Approval cards: a gated call runs only with a person's allow_once on a card that matches it, and a card lapses after 30 minutes | `internal/app`, `internal/app/approval` |
 | Model adapters: xAI and OpenAI over the Responses API, Anthropic over the Messages API, with provider web and X search | `internal/out/responses`, `internal/out/anthropic` |
 | A monthly token budget per account | `internal/app` |
@@ -86,7 +86,6 @@ What does not exist yet:
 
 - Egress control for the computers, and encryption of their checkpoints.
 - A tool that asks first: no Wave 3 tool is gated, so no card is raised until the approval rules arrive in Wave 4.
-- A provider's built-in computer tool, OpenAI's or Anthropic's: a model gets the computer as a function, as xAI's do.
 - The credentials vault.
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Memory, routines, skills, MCP and Pages.
@@ -220,6 +219,7 @@ The server listens only on loopback until TLS is configured. As an example, this
 ```toml
 default_model = "xai/grok-5"
 monthly_token_budget = 50000000
+
 [listen]
 mode = "acme"
 acme_hosts = ["dalbang.example.com"]

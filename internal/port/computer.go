@@ -13,6 +13,11 @@ const (
 	GuestBrowserPort uint16 = 9222
 )
 
+// GuestBrowserCommand is the browser wrapper the boot installs: run as the
+// desktop user, it opens the browser on the desktop with its DevTools on
+// GuestBrowserPort, or hands its arguments to the browser already open.
+const GuestBrowserCommand = "/usr/local/bin/chromium"
+
 // CheckpointRef names a computer's saved state for ComputerHost.Restore.
 // Storage keeps it and the app passes it back; like the IDs, it is opaque:
 // store and compare it, never parse it.
