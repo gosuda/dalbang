@@ -7,38 +7,37 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sync"
 	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
 
-// blobs lives outside the transactional data, as port.BlobStore works
-// outside transactions.
-type blobs struct {
-	mu sync.Mutex
-	// +checklocks:mu
-	stored map[port.BlobRef][]byte
-}
+// PutBlob takes the turn transactions take, so a call from inside fn waits
+// until ctx ends, as it can with dal, rather than passing in tests and
+// hanging in production. Blobs live outside the transactional data, as
+// port.BlobStore works outside transactions.
+func (r *Repo) PutBlob(ctx context.Context, data []byte) (port.BlobRef, error) {
+	if err := r.turn.Acquire(ctx, 1); err != nil {
+		return "", fmt.Errorf("memrepo: put blob: %w: %w", port.ErrUnavailable, context.Cause(ctx))
+	}
+	defer r.turn.Release(1)
 
-func (r *Repo) PutBlob(_ context.Context, data []byte) (port.BlobRef, error) {
 	ref := port.BlobRefOf(data)
-
-	r.blobs.mu.Lock()
-	defer r.blobs.mu.Unlock()
-
-	if _, ok := r.blobs.stored[ref]; !ok {
-		r.blobs.stored[ref] = slices.Clone(data)
+	if _, ok := r.blobs[ref]; !ok {
+		r.blobs[ref] = slices.Clone(data)
 	}
 
 	return ref, nil
 }
 
-func (r *Repo) Blob(_ context.Context, ref port.BlobRef) ([]byte, error) {
-	r.blobs.mu.Lock()
-	defer r.blobs.mu.Unlock()
+// Blob takes the turn as PutBlob does.
+func (r *Repo) Blob(ctx context.Context, ref port.BlobRef) ([]byte, error) {
+	if err := r.turn.Acquire(ctx, 1); err != nil {
+		return nil, fmt.Errorf("memrepo: blob %s: %w: %w", ref, port.ErrUnavailable, context.Cause(ctx))
+	}
+	defer r.turn.Release(1)
 
-	data, ok := r.blobs.stored[ref]
+	data, ok := r.blobs[ref]
 	if !ok {
 		return nil, port.ErrNotFound
 	}

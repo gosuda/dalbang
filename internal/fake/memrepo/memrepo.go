@@ -21,11 +21,11 @@ import (
 var errTxDone = errors.New("memrepo: transaction used after it ended")
 
 // Repo keeps one in-memory copy of everything a port.Repo stores. Only the
-// transaction holding turn reads or replaces data.
+// transaction or blob call holding turn reads or replaces data or blobs.
 type Repo struct {
 	turn  *semaphore.Weighted
 	data  data
-	blobs blobs
+	blobs map[port.BlobRef][]byte
 }
 
 var _ port.Repo = (*Repo)(nil)
@@ -47,7 +47,7 @@ func New() *Repo {
 		messages:  map[port.BotID][][]byte{},
 		calls:     map[callKey]storedCall{},
 		approvals: map[port.ApprovalID]port.ApprovalRecord{},
-	}, blobs: blobs{stored: map[port.BlobRef][]byte{}}}
+	}, blobs: map[port.BlobRef][]byte{}}
 }
 
 // Tx runs fn on a copy of the data and keeps the copy only when fn returns

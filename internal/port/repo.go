@@ -216,10 +216,13 @@ type EventLog interface {
 
 // BlobStore keeps bytes by their content: screenshots, avatars and
 // generated media. It works outside transactions, so an adapter reads and
-// writes blobs without holding one, and a blob put by a transaction that
-// rolled back stays; it names its own bytes, so it misleads no one. Blob
-// bytes belong to the store: neither a put's argument nor a read's result
-// is shared with it.
+// writes blobs without holding one. A use case puts a blob before the Tx
+// that stores its ref, and never calls the BlobStore from inside fn, as fn
+// never calls Tx: storage may need for the blob the one connection the
+// transaction holds, so the call would wait until ctx ends. A blob whose
+// ref no transaction kept stays; it names its own bytes, so it misleads no
+// one. Blob bytes belong to the store: neither a put's argument nor a
+// read's result is shared with it.
 type BlobStore interface {
 	// PutBlob stores data and returns BlobRefOf(data). Putting bytes that
 	// are stored already changes nothing and succeeds. It fails with

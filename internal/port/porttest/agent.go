@@ -31,6 +31,7 @@ var agentChecks = []check{
 	{"UsageSumsHalfOpenRange", checkUsageSumsHalfOpenRange},
 	{"RaceToStartTask", checkRaceToStartTask},
 	{"RaceToDecideApproval", checkRaceToDecideApproval},
+	{"AgentCodedFailuresChangeNothing", checkAgentCodedFailuresChangeNothing},
 	{"BlobsByContent", checkBlobsByContent},
 	{"BlobsNotShared", checkBlobsNotShared},
 	{"BlobMissingIsNotFound", checkBlobMissingIsNotFound},
@@ -231,6 +232,44 @@ func writesToAgentTables(t *testing.T, repo port.Repo, owner, newOwner port.Acco
 	}
 
 	return writes, leftNoTrace
+}
+
+// checkAgentCodedFailuresChangeNothing: a create on a taken key, a second
+// open task and a second decision fail with ErrConflict, leave no part of
+// their write behind, and fn goes on and commits what else it wrote.
+func checkAgentCodedFailuresChangeNothing(t *testing.T, repo port.Repo) {
+	card := addCard(t, repo)
+	task := read(t, repo, taskOf(card.Task))
+	bot := read(t, repo, botOf(task.Bot))
+	first := port.CardDecision{Verdict: port.VerdictDeny, Source: port.DecidedByPerson, At: created}
+	commit(t, repo, decide(card.ID, first))
+
+	impostor := newBot(bot.ID, bot.Owner, created.Add(time.Hour))
+	impostor.Name = "Impostor"
+	var errs []error
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		errs = []error{
+			tx.CreateBot(ctx, impostor),
+			tx.CreateTask(ctx, newTask("task-2", bot.ID, port.TaskIdle)),
+			tx.SetTaskStatus(ctx, task.ID, port.TaskStatus{State: port.TaskDone}),
+			tx.CreateTask(ctx, newTask("task-2", bot.ID, port.TaskIdle)),
+			tx.DecideApproval(ctx, card.ID, port.CardDecision{Verdict: port.VerdictAllowOnce, Source: port.DecidedByPerson, At: created}),
+			tx.CreateToolCall(ctx, newCall(task.ID, card.Call)),
+		}
+
+		return nil
+	})
+
+	want := []error{port.ErrConflict, port.ErrConflict, nil, nil, port.ErrConflict, port.ErrConflict}
+	for i, err := range errs {
+		if !errors.Is(err, want[i]) {
+			t.Errorf("write %d: error %v, want %v", i, err, want[i])
+		}
+	}
+	equalBot(t, "bot after a conflicting create", read(t, repo, botOf(bot.ID)), bot)
+	equalTask(t, "the task the same fn started", read(t, repo, openTaskOf(bot.ID)), newTask("task-2", bot.ID, port.TaskIdle))
+	equalApproval(t, "card after a second decision", read(t, repo, approvalOf(card.ID)), port.ApprovalRecord{Card: card, Decision: &first})
+	equal(t, "calls after a conflicting create", len(read(t, repo, callsOf(task.ID))), 1)
 }
 
 // checkBlobsByContent: a blob comes back as put, equal bytes share one ref
