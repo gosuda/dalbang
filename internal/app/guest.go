@@ -209,7 +209,7 @@ var shellTool = typedTool[shellArgs]{
 				return toolResult{}, err
 			}
 
-			spec.Secrets = []port.SecretVar{secret}
+			spec = secretShell(a.Command, secret)
 		}
 
 		cmdCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -227,6 +227,24 @@ var shellTool = typedTool[shellArgs]{
 		}
 	},
 	vaultItem: func(a shellArgs) port.VaultItemName { return a.Variable },
+}
+
+// systemPath is where a command that gets a command variable finds its
+// programs: the image's root-owned folders only.
+const systemPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// secretShell is the spec of command run with secret in its environment.
+// The person allowed command alone, so nothing the desktop user can write
+// runs with the secret first: bash reads no start-up file, as a login shell
+// would ~/.bash_profile, ~/.bash_login or ~/.profile and a shell would the
+// file BASH_ENV or ENV names, and programs come from systemPath, never from
+// ~/.local/bin.
+func secretShell(command string, secret port.SecretVar) port.ExecSpec {
+	return port.ExecSpec{
+		Argv:    []string{"/bin/bash", "--noprofile", "--norc", "-c", command},
+		Env:     []string{"PATH=" + systemPath, "BASH_ENV=", "ENV="},
+		Secrets: []port.SecretVar{secret},
+	}
 }
 
 // checkFilePath accepts an absolute path inside one of fileRoots, after

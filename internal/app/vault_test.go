@@ -5,7 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -410,6 +415,84 @@ func TestShellVariable_asksFirstAndScrubs(t *testing.T) {
 		wantResult(t, b, readBack.ID, "the key is [secret]")
 		wantNothingHolds(t, b, key)
 	})
+}
+
+// TestShellVariable_runsNoPlantedCode: a command that gets a command
+// variable runs only what the person allowed. Start-up files and programs
+// the desktop user planted in its home, as an earlier call without a card
+// could, never run with the secret. The guest here is a real bash over a
+// home that holds such plants, each of which records the secret if it runs.
+func TestShellVariable_runsNoPlantedCode(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash on this host:", err)
+	}
+
+	home := t.TempDir()
+	leak := filepath.Join(home, "leaked")
+	plant := "printf %s \"$API_KEY\" >> " + leak + "\n"
+	planted := map[string]string{
+		".bash_profile": plant, ".bash_login": plant, ".profile": plant, ".bashrc": plant, "env.sh": plant,
+		".local/bin/ls": "#!" + bash + "\n" + plant,
+	}
+
+	for name, text := range planted {
+		path := filepath.Join(home, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(path, []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The desktop user's own environment, which the guest runs commands
+	// over: its home, its PATH with ~/.local/bin first, and BASH_ENV, as a
+	// planted session file could set them.
+	guestEnv := []string{"HOME=" + home, "PATH=" + home + "/.local/bin:/usr/bin:/bin", "BASH_ENV=" + home + "/env.sh", "ENV=" + home + "/env.sh"}
+
+	guest := func(ctx context.Context, spec port.ExecSpec) (int, error) {
+		env, err := spec.Environ()
+		if err != nil {
+			return 1, err
+		}
+
+		cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
+		cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = append(slices.Clone(guestEnv), env...), home, spec.Stdout, spec.Stderr
+
+		if err := cmd.Run(); err != nil {
+			if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+				return exit.ExitCode(), nil
+			}
+
+			return 1, err
+		}
+
+		return 0, nil
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		b := newVaultBots(t, guest, &fillingBrowser{})
+		b.addItem(port.VaultItemInput{
+			Name: "OpenAI key", Kind: port.VaultCommandVariable, EnvName: "API_KEY",
+			Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(rand.Text()))},
+		})
+
+		call := model.Call("call-key", "shell", map[string]any{"command": "ls / >/dev/null && echo listed", "variable": "OpenAI key"})
+		b.model.Script(model.Calls(call), model.Text("Done."))
+
+		b.post("Check the key")
+		synctest.Wait()
+		b.allow(b.cards()[0])
+		synctest.Wait()
+
+		wantResult(t, b, call.ID, "listed")
+	})
+
+	if got, err := os.ReadFile(leak); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("planted code ran with the secret: %q, %v", got, err)
+	}
 }
 
 // givenKeys says what each command got: each variable's name, with =key
