@@ -61,7 +61,8 @@ type Config struct {
 	// the CheckpointRef it returns. Only Start uses it: the worker streams
 	// the bundle and never writes it.
 	CheckpointDir string `json:"-"`
-	// onExit, when set, runs once the worker Start launched has exited.
+	// onExit, when set, runs once: after the worker Start launched has
+	// exited, or before Start returns when it launched none.
 	onExit func()
 	// Log receives the output of the worker and of the guest's init, a
 	// record at debug level for each line. Nil discards it.

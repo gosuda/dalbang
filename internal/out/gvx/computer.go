@@ -73,6 +73,37 @@ var errEndedByItself = errors.New("gvx: the computer ended by itself")
 // guest has both already and only gets cfg's VNC password. ctx bounds only
 // the start: the computer runs until Stop.
 func Start(ctx context.Context, cfg Config) (*Computer, error) {
+	c, err := startWorker(ctx, cfg)
+	if err != nil {
+		if cfg.onExit != nil {
+			cfg.onExit()
+		}
+
+		return nil, err
+	}
+
+	if err := c.connect(ctx); err != nil {
+		return nil, errors.Join(err, c.kill(ctx))
+	}
+
+	if cfg.RestoreDir != "" {
+		if err := c.writeVNCPassword(ctx, cfg.VNCPassword); err != nil {
+			return nil, errors.Join(fmt.Errorf("gvx: start: set the VNC password: %w", err), c.kill(ctx))
+		}
+
+		return c, nil
+	}
+
+	if err := c.bootDesktop(ctx, cfg.VNCPassword); err != nil {
+		return nil, errors.Join(fmt.Errorf("gvx: start: boot the desktop: %w", err), c.kill(ctx))
+	}
+
+	return c, nil
+}
+
+// startWorker launches the worker for cfg and its reaper, which runs
+// cfg.onExit once the worker has exited. It launches none when it fails.
+func startWorker(ctx context.Context, cfg Config) (*Computer, error) {
 	if err := validateStart(cfg); err != nil {
 		return nil, err
 	}
@@ -105,22 +136,6 @@ func Start(ctx context.Context, cfg Config) (*Computer, error) {
 
 		close(c.exited)
 	})
-
-	if err := c.connect(ctx); err != nil {
-		return nil, errors.Join(err, c.kill(ctx))
-	}
-
-	if cfg.RestoreDir != "" {
-		if err := c.writeVNCPassword(ctx, cfg.VNCPassword); err != nil {
-			return nil, errors.Join(fmt.Errorf("gvx: start: set the VNC password: %w", err), c.kill(ctx))
-		}
-
-		return c, nil
-	}
-
-	if err := c.bootDesktop(ctx, cfg.VNCPassword); err != nil {
-		return nil, errors.Join(fmt.Errorf("gvx: start: boot the desktop: %w", err), c.kill(ctx))
-	}
 
 	return c, nil
 }

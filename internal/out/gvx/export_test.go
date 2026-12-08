@@ -24,6 +24,9 @@ func (h *Host) SetLaunch(launch func(context.Context, Config) (*Computer, error)
 // OnExit is what the worker of c runs once it has exited.
 func (c Config) OnExit() func() { return c.onExit }
 
+// SetOnExit makes onExit what the worker of c runs once it has exited.
+func (c *Config) SetOnExit(onExit func()) { c.onExit = onExit }
+
 // LogOutput feeds writes to the logger of a worker's output, then ends it.
 func LogOutput(log *slog.Logger, writes ...string) {
 	o := &outputLog{log: log}

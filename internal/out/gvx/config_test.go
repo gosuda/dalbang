@@ -81,8 +81,16 @@ func TestStart_refusesAnInvalidVNCPassword(t *testing.T) {
 			cfg := workerConfig(t)
 			cfg.VNCPassword = pw
 
+			exits := 0
+			cfg.SetOnExit(func() { exits++ })
+
 			if _, err := gvx.Start(t.Context(), cfg); !errors.Is(err, gvx.ErrInvalidConfig) {
 				t.Fatalf("Start() = %v, want ErrInvalidConfig", err)
+			}
+
+			// Without a worker to wait for, the owner's slot frees at once.
+			if exits != 1 {
+				t.Errorf("onExit ran %d times, want once", exits)
 			}
 		})
 	}

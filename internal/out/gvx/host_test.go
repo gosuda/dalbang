@@ -49,20 +49,22 @@ func newHost(t *testing.T, log *slog.Logger) (*gvx.Host, string) {
 
 var errLaunch = errors.New("launch refused by the test")
 
-// saveBundle stores a well-formed bundle where a Checkpoint of owner's
+// saveBundle stores a well-formed bundle where a Checkpoint of ada's
 // computer would, the checkpoint dir h gives that computer.
-func saveBundle(t *testing.T, h *gvx.Host, owner port.AccountID) port.CheckpointRef {
+func saveBundle(t *testing.T, h *gvx.Host) port.CheckpointRef {
 	t.Helper()
 
 	var dir string
 
 	h.SetLaunch(func(_ context.Context, cfg gvx.Config) (*gvx.Computer, error) {
 		dir = cfg.CheckpointDir
+		cfg.OnExit()()
+
 		return nil, errLaunch
 	})
 	defer h.SetLaunch(gvx.Start)
 
-	if _, err := h.Boot(t.Context(), spec(owner)); !errors.Is(err, errLaunch) {
+	if _, err := h.Boot(t.Context(), spec("ada")); !errors.Is(err, errLaunch) {
 		t.Fatalf("Boot() = %v, want the launch error", err)
 	}
 
@@ -106,7 +108,7 @@ func spec(owner port.AccountID) port.ComputerSpec {
 // socket behind; a second restore of the ref is refused.
 func TestHost_restoreUsesUpTheCheckpoint(t *testing.T) {
 	h, dir := newHost(t, nil)
-	ref := saveBundle(t, h, "ada")
+	ref := saveBundle(t, h)
 
 	if _, err := h.Restore(t.Context(), spec("ada"), ref); err == nil {
 		t.Fatal("Restore() from an image that does not load succeeded")
@@ -125,7 +127,7 @@ func TestHost_restoreUsesUpTheCheckpoint(t *testing.T) {
 // succeeds.
 func TestHost_discardCheckpoint(t *testing.T) {
 	h, dir := newHost(t, nil)
-	ref := saveBundle(t, h, "ada")
+	ref := saveBundle(t, h)
 
 	for range 2 {
 		if err := h.DiscardCheckpoint(t.Context(), ref); err != nil {
@@ -225,7 +227,7 @@ func TestNewHost_refuses(t *testing.T) {
 // leaves the bundle, which its own owner can still restore.
 func TestHost_restoreRefusesAnotherOwnersCheckpoint(t *testing.T) {
 	h, _ := newHost(t, nil)
-	ref := saveBundle(t, h, "ada")
+	ref := saveBundle(t, h)
 
 	if _, err := h.Restore(t.Context(), spec("bob"), ref); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("Restore() by another owner = %v, want the checkpoint not found", err)
@@ -235,6 +237,8 @@ func TestHost_restoreRefusesAnotherOwnersCheckpoint(t *testing.T) {
 
 	h.SetLaunch(func(_ context.Context, cfg gvx.Config) (*gvx.Computer, error) {
 		unpacked = files(t, cfg.RestoreDir)
+		cfg.OnExit()()
+
 		return nil, errLaunch
 	})
 
@@ -304,6 +308,45 @@ func TestHost_oneComputerPerOwner(t *testing.T) {
 
 	if _, err := h.Boot(t.Context(), spec("ada")); err != nil {
 		t.Fatalf("Boot() of ada after her worker exited = %v", err)
+	}
+}
+
+// TestHost_failedLaunchKeepsWhatALiveWorkerHolds: a launch that fails while
+// its worker still runs, as when the worker outlives its kill, keeps the
+// owner's slot and the restore files until the worker exits.
+func TestHost_failedLaunchKeepsWhatALiveWorkerHolds(t *testing.T) {
+	h, _ := newHost(t, nil)
+	ref := saveBundle(t, h)
+
+	var worker gvx.Config
+
+	h.SetLaunch(func(_ context.Context, cfg gvx.Config) (*gvx.Computer, error) {
+		worker = cfg
+		return nil, errLaunch
+	})
+
+	if _, err := h.Restore(t.Context(), spec("ada"), ref); !errors.Is(err, errLaunch) {
+		t.Fatalf("Restore() = %v, want the launch error", err)
+	}
+
+	if got := files(t, worker.RestoreDir); len(got) != 4 {
+		t.Errorf("while the worker runs, the restore dir holds %q, want the four bundle files", got)
+	}
+
+	if _, err := h.Boot(t.Context(), spec("ada")); err == nil {
+		t.Fatal("Boot() of ada while her failed worker runs succeeded")
+	}
+
+	worker.OnExit()()
+
+	if _, err := os.Stat(worker.RestoreDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("after the worker exited, the restore dir: %v, want it gone", err)
+	}
+
+	h.SetLaunch(func(_ context.Context, cfg gvx.Config) (*gvx.Computer, error) { return nil, nil })
+
+	if _, err := h.Boot(t.Context(), spec("ada")); err != nil {
+		t.Errorf("Boot() of ada after her worker exited = %v", err)
 	}
 }
 
