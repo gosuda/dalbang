@@ -841,6 +841,50 @@ func TestNew_screenLeaseEndsWithSocket(t *testing.T) {
 	}
 }
 
+// TestNew_screenReleaseOnCloseLogs: the release that closing a socket makes
+// logs an error only when the app failed, not when it no longer knows a lease
+// that ended long ago, which it refuses as forbidden.
+func TestNew_screenReleaseOnCloseLogs(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		err       error
+		wantError bool
+	}{
+		{"a forgotten lease", fmt.Errorf("release the screen: %w", port.ErrForbidden), false},
+		{"a release the store refused", fmt.Errorf("release the screen: %w", port.ErrUnavailable), true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				var logs lockedBuffer
+
+				f := newFakeApp()
+				c := newFakeComputer()
+				c.releaseErr = tc.err
+
+				conn, stop := startScreen(t, f, c, slog.New(slog.NewJSONHandler(&logs, nil)))
+				defer stop()
+
+				sendAuth(t, conn, f.accessToken)
+				sendJSON(t, conn, map[string]any{"type": "acquire"})
+				readJSONFrame(t, conn)
+
+				_ = conn.CloseNow()
+				synctest.Wait()
+
+				if got := strings.Contains(logs.String(), `"level":"ERROR"`); got != tc.wantError {
+					t.Errorf("an error was logged: %t, want %t:\n%s", got, tc.wantError, logs.String())
+				}
+			})
+		})
+	}
+}
+
 func TestNew_screenKeepAlive(t *testing.T) {
 	t.Parallel()
 

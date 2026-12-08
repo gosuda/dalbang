@@ -568,7 +568,10 @@ func (v *viewer) keepAlive(ctx context.Context) {
 // releaseLease ends the lease the socket holds, as closing the socket
 // promises. ctx has ended by now, so the release gets a deadline of its own.
 // A session that has ended has had its lease ended by the app, and the
-// release fails as unauthenticated with nothing left to do.
+// release fails as unauthenticated with nothing left to do. The socket's
+// lease is always its session's own, so a release refused as forbidden names
+// a lease that ended so long ago that the app no longer remembers it: nothing
+// is left to do then either.
 func (v *viewer) releaseLease(ctx context.Context) {
 	if v.lease == "" {
 		return
@@ -578,7 +581,7 @@ func (v *viewer) releaseLease(ctx context.Context) {
 	defer cancel()
 
 	err := v.h.app.ReleaseScreen(ctx, v.principal, v.lease)
-	if err != nil && !errors.Is(err, port.ErrUnauthenticated) {
+	if err != nil && !errors.Is(err, port.ErrUnauthenticated) && !errors.Is(err, port.ErrForbidden) {
 		v.h.logger.LogAttrs(ctx, slog.LevelError, "release the lease of a closed screen socket",
 			slog.String("request_id", v.requestID),
 			slog.Any("error", err),
