@@ -108,6 +108,13 @@ func malformedUpdates(t *testing.T) []malformed {
 		{"unknown encoding", fbUpdate(rectData(rect{0, 0, 1, 1}, wireUnknown, lit(1, 2, 3, 4))), "unknown encoding 99"},
 		{"raw rectangle outside the desktop", fbUpdate(rawRect(rect{6, 6, 4, 4}, red)), "outside"},
 		{"copy source outside the desktop", fbUpdate(rectData(rect{0, 0, 4, 4}, wireCopyRect, be16(6), be16(6))), "CopyRect source"},
+		// An empty rectangle off the desktop paints nothing, but its rows
+		// still start past the end of the frame.
+		{"raw rectangle of no width below the desktop", fbUpdate(rectData(rect{0, 60000, 0, 5}, wireRaw)), "outside"},
+		{"raw rectangle of no height right of the desktop", fbUpdate(rectData(rect{60000, 0, 5, 0}, wireRaw)), "outside"},
+		{"copy of no width below the desktop", fbUpdate(rectData(rect{0, 60000, 0, 5}, wireCopyRect, be16(0), be16(0))), "outside"},
+		{"copy of no width from below the desktop", fbUpdate(rectData(rect{0, 0, 0, 5}, wireCopyRect, be16(0), be16(60000))), "CopyRect source"},
+		{"zrle rectangle of no width below the desktop", fbUpdate(rectData(rect{0, 60000, 0, 5}, wireZRLE, be32(0))), "outside"},
 		{"zrle payload too large for the rectangle", fbUpdate(rectData(rect{0, 0, 2, 2}, wireZRLE, be32(0xffffffff))), "ZRLE data of"},
 		{"zrle with a bad zlib header", fbUpdate(rectData(rect{0, 0, 2, 2}, wireZRLE, be32(4), lit(0, 0, 0, 0))), "zlib header"},
 		{"zrle bytes left over", fbUpdate(rectData(rect{0, 0, 2, 2}, wireZRLE, newZStream().payload(t, slices.Concat(solid, lit(7, 7, 7))))), "unused"},
