@@ -105,7 +105,6 @@ func TestServe_listenFailure(t *testing.T) {
 	cmd.Env = []string{
 		"DALBANG_DATA_DIR=" + filepath.Join(dir, "data"),
 		"DALBANG_LISTEN_ADDR=" + taken.Addr().String(),
-		"DALBANG_PROVIDERS_XAI_API_KEY=" + rand.Text(),
 	}
 
 	out, err := cmd.CombinedOutput()
@@ -169,7 +168,6 @@ func TestServeCommand_failedStartFreesAddress(t *testing.T) {
 
 			t.Setenv("DALBANG_DATA_DIR", dataDir(t, dir))
 			t.Setenv("DALBANG_LISTEN_ADDR", addr)
-			t.Setenv("DALBANG_PROVIDERS_XAI_API_KEY", rand.Text())
 
 			if err := serveCommand(nil); err == nil {
 				t.Fatal("serveCommand succeeded, want a failed start")

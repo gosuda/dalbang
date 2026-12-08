@@ -258,29 +258,17 @@ func wantLeftOut(t *testing.T, ag app.Agent, logs string) {
 	}
 }
 
-// TestConfig_agentRefuses: a key with no models, or a model the provider
-// cannot have, fails naming the provider and without quoting the key.
+// TestConfig_agentRefuses: a model the provider cannot have, such as Claude
+// with X search, fails naming the provider and without quoting the key.
 func TestConfig_agentRefuses(t *testing.T) {
 	key := rand.Text()
 
-	broken := []struct {
-		name   string
-		change func(c *config)
-		says   string
-	}{
-		{"a key with no models", func(c *config) { c.Providers.OpenAI.APIKey = key; c.Providers.OpenAI.Models = nil }, "providers.openai"},
-		{"X search on Claude", func(c *config) { c.Providers.Anthropic.Models[0].XSearch = true }, "providers.anthropic"},
-	}
+	var c config
+	c.Providers.Anthropic = provider{APIKey: key, Models: []modelConfig{{ID: "claude-opus-5-5", XSearch: true}}}
 
-	for _, b := range broken {
-		var bad config
-		bad.Providers.Anthropic = provider{APIKey: key, Models: []modelConfig{{ID: "claude-opus-5-5"}}}
-		b.change(&bad)
-
-		_, err := bad.agent(memrepo.New(), slog.New(slog.DiscardHandler))
-		if err == nil || !strings.Contains(err.Error(), b.says) || strings.Contains(err.Error(), key) {
-			t.Errorf("agent with %s: %v, want an error naming %s without the key", b.name, err, b.says)
-		}
+	_, err := c.agent(memrepo.New(), slog.New(slog.DiscardHandler))
+	if err == nil || !strings.Contains(err.Error(), "providers.anthropic") || strings.Contains(err.Error(), key) {
+		t.Errorf("agent with X search on Claude: %v, want an error naming providers.anthropic without the key", err)
 	}
 }
 

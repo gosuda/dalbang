@@ -84,8 +84,6 @@ func (p provider) model(name port.Provider, blobs port.BlobStore, logger *slog.L
 		return nil, nil
 	case p.APIKey == "":
 		return nil, nil
-	case len(p.Models) == 0:
-		return nil, fmt.Errorf("an API key but no models: list them under [[providers.%s.models]]", name)
 	}
 
 	if name == port.ProviderAnthropic {

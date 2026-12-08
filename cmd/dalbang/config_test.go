@@ -32,6 +32,7 @@ func TestLoadConfig(t *testing.T) {
 	}{
 		{
 			name: "one key from the environment",
+			file: "[[providers.xai.models]]\nid = \"grok-5\"\n",
 			env:  map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
 			check: func(t *testing.T, c config) {
 				if c.DataDir != "data" || c.Listen.Mode != httpin.ModeLoopback || c.Providers.XAI.APIKey != key {
@@ -81,6 +82,12 @@ func TestLoadConfig(t *testing.T) {
 			},
 		},
 		{
+			name:    "a key with no models",
+			env:     map[string]string{"DALBANG_PROVIDERS_OPENAI_API_KEY": key},
+			wantErr: []string{"providers.openai has an API key but no models", "[[providers.openai.models]]"},
+			hidden:  []string{key},
+		},
+		{
 			name:    "the computer toolset",
 			file:    "[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\ncomputer = \"toolset\"\n",
 			wantErr: []string{"providers.anthropic.models[0].computer", `"toolset"`, `use "functions"`},
@@ -118,7 +125,6 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name:    "unknown keys",
 			file:    "[listen]\nmod = \"proxy\"\n[providers.xai]\napi_kye = \"" + inlineSecret + "\"\n",
-			env:     map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
 			wantErr: []string{"dalbang.toml:2: unknown key listen.mod", "dalbang.toml:4: unknown key providers.xai.api_kye"},
 			hidden:  []string{inlineSecret},
 		},
@@ -142,7 +148,7 @@ func TestLoadConfig(t *testing.T) {
 		},
 		{
 			name: "a key in the environment replaces api_key_env in the file",
-			file: "[providers.xai]\napi_key_env = \"XAI_KEY\"\n",
+			file: "[providers.xai]\napi_key_env = \"XAI_KEY\"\n[[providers.xai.models]]\nid = \"grok-5\"\n",
 			env:  map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
 			check: func(t *testing.T, c config) {
 				if c.Providers.XAI.APIKey != key {
@@ -153,7 +159,7 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "file read, environment overrides it",
 			file: "data_dir = \"/srv/dalbang\"\n[listen]\nmode = \"proxy\"\naddr = \"127.0.0.1:9000\"\n" +
-				"[providers.anthropic]\napi_key_env = \"ANTHROPIC_KEY\"\n",
+				"[providers.anthropic]\napi_key_env = \"ANTHROPIC_KEY\"\n[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\n",
 			env: map[string]string{"ANTHROPIC_KEY": key, "DALBANG_LISTEN_ADDR": "/run/dalbang.sock"},
 			check: func(t *testing.T, c config) {
 				if c.DataDir != "/srv/dalbang" || c.Listen.Mode != httpin.ModeProxy || c.Listen.Addr != "/run/dalbang.sock" ||
@@ -170,9 +176,8 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "acme from the environment",
 			env: map[string]string{
-				"DALBANG_LISTEN_MODE":           "acme",
-				"DALBANG_LISTEN_ACME_HOSTS":     "a.example, b.example",
-				"DALBANG_PROVIDERS_XAI_API_KEY": key,
+				"DALBANG_LISTEN_MODE":       "acme",
+				"DALBANG_LISTEN_ACME_HOSTS": "a.example, b.example",
 			},
 			check: func(t *testing.T, c config) {
 				if !slices.Equal(c.Listen.ACMEHosts, []string{"a.example", "b.example"}) || c.Listen.ACMECacheDir != filepath.Join("data", "acme") {
@@ -182,7 +187,7 @@ func TestLoadConfig(t *testing.T) {
 		},
 		{
 			name: "plain HTTP on every interface",
-			env:  map[string]string{"DALBANG_LISTEN_ADDR": "0.0.0.0:8080", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:  map[string]string{"DALBANG_LISTEN_ADDR": "0.0.0.0:8080"},
 			wantErr: []string{
 				"listen.addr", "DALBANG_LISTEN_ADDR", "resolves to 0.0.0.0", "127.0.0.1:8080", "localhost:8080",
 				"listen.mode", "DALBANG_LISTEN_MODE", `"proxy"`, `"acme"`,
@@ -192,24 +197,24 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "proxy mode on every interface",
 			env: map[string]string{
-				"DALBANG_LISTEN_MODE": "proxy", "DALBANG_LISTEN_ADDR": "0.0.0.0:8080", "DALBANG_PROVIDERS_XAI_API_KEY": key,
+				"DALBANG_LISTEN_MODE": "proxy", "DALBANG_LISTEN_ADDR": "0.0.0.0:8080",
 			},
 			wantErr: []string{"listen.addr", "DALBANG_LISTEN_ADDR", "127.0.0.1:8080", "localhost:8080", "Unix socket"},
 			hidden:  []string{"listen.mode", `"proxy"`},
 		},
 		{
 			name:    "plain HTTP with no host",
-			env:     map[string]string{"DALBANG_LISTEN_ADDR": ":8080", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:     map[string]string{"DALBANG_LISTEN_ADDR": ":8080"},
 			wantErr: []string{"listen.addr", "DALBANG_LISTEN_ADDR", "names no host", "127.0.0.1:8080"},
 		},
 		{
 			name:    "acme without hosts",
-			env:     map[string]string{"DALBANG_LISTEN_MODE": "acme", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:     map[string]string{"DALBANG_LISTEN_MODE": "acme"},
 			wantErr: []string{"listen.acme_hosts", "DALBANG_LISTEN_ACME_HOSTS"},
 		},
 		{
 			name: "public origin from the environment",
-			env:  map[string]string{"DALBANG_LISTEN_PUBLIC_ORIGIN": "https://dalbang.example", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:  map[string]string{"DALBANG_LISTEN_PUBLIC_ORIGIN": "https://dalbang.example"},
 			check: func(t *testing.T, c config) {
 				if c.Listen.PublicOrigin != "https://dalbang.example" {
 					t.Errorf("public origin %q, want the one from DALBANG_LISTEN_PUBLIC_ORIGIN", c.Listen.PublicOrigin)
@@ -218,18 +223,17 @@ func TestLoadConfig(t *testing.T) {
 		},
 		{
 			name:    "public origin with a path",
-			env:     map[string]string{"DALBANG_LISTEN_PUBLIC_ORIGIN": "https://dalbang.example/app", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:     map[string]string{"DALBANG_LISTEN_PUBLIC_ORIGIN": "https://dalbang.example/app"},
 			wantErr: []string{"listen.public_origin", "DALBANG_LISTEN_PUBLIC_ORIGIN", "nothing after"},
 		},
 		{
 			name:    "unknown listen mode",
-			env:     map[string]string{"DALBANG_LISTEN_MODE": "tls", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:     map[string]string{"DALBANG_LISTEN_MODE": "tls"},
 			wantErr: []string{"listen.mode", "DALBANG_LISTEN_MODE"},
 		},
 		{
 			name:    "a config file named on the command line must exist",
 			path:    "missing.toml",
-			env:     map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
 			wantErr: []string{"missing.toml"},
 		},
 	}

@@ -11,7 +11,7 @@ Follow the go-ultimate skill except where this list says otherwise. Both deviati
 
 ## Gates
 
-- `scripts/gates.sh` is the one gate command, and it must pass before every commit. On a fresh checkout, run `scripts/gates.sh tools` once: it installs the pinned sloplint, then runs the gates.
+- `scripts/gates.sh` is the gate command of the Go code, and it must pass before every commit. A change under `app/` must also pass `scripts/client-gates.sh`, which needs Flutter 3.50.2 and runs the client's analyzer, tests and web build. On a fresh checkout, run `scripts/gates.sh tools` once: it installs the pinned sloplint, then runs the gates.
 - The gates need network access. Go modules and the sloplint release are fetched once, and govulncheck fetches the Go vulnerability database on every run.
 - Turn on the hook with `git config core.hooksPath .githooks`. The hook runs the gates on the whole working tree, not on the staged change. An unstaged edit or an untracked file can fail an unrelated commit, or let a broken staged change pass. Commit from a worktree that holds only the change being committed.
 - Fix each finding in the code. A `//nolint`, `sloplint-allow`, `[[exclude]]`, baseline or mode change needs the approval that REVIEW.md describes.

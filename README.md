@@ -54,7 +54,7 @@ Run every gate. This is the same command the pre-commit hook and CI run:
 scripts/gates.sh
 ```
 
-It ends with exit status 0 when go vet, `go test -race`, govulncheck, gglint and sloplint all pass.
+It ends with exit status 0 when go vet, `go test -race`, govulncheck, gglint and sloplint all pass. The Flutter client has its own gate, `scripts/client-gates.sh`, which needs Flutter 3.50.2 and runs `flutter analyze`, `flutter test` and the web build; CI runs it on pull requests that touch the client.
 
 ## Features
 

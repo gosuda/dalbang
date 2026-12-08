@@ -109,9 +109,10 @@ type setting struct {
 	set func(value string) error
 }
 
-// settings lists every key of c. A key's environment variable is envName of
-// it, and acme_hosts takes a list separated by commas or spaces there. A
-// variable that gives a provider's key replaces the way the file gives it.
+// settings lists every key of c but the model tables, which only the file
+// sets. A key's environment variable is envName of it, and acme_hosts takes
+// a list separated by commas or spaces there. A variable that gives a
+// provider's key replaces the way the file gives it.
 func (c *config) settings() []setting {
 	text := func(key string, field *string) setting {
 		return setting{key, func(v string) error { *field = v; return nil }}
@@ -249,7 +250,7 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		}
 	}
 
-	if err := c.Providers.checkComputers(); err != nil {
+	if err := c.Providers.checkModels(); err != nil {
 		return config{}, err
 	}
 
@@ -406,14 +407,19 @@ func (ps *providers) of(p port.Provider) *provider {
 	return &provider{}
 }
 
-// checkComputers refuses a model offered a provider's built-in computer
-// tool. The agent loop answers a failed or denied call with text and
+// checkModels refuses a provider with a key and no models, which would
+// offer nothing the key pays for, and a model offered a provider's built-in
+// computer tool. The agent loop answers a failed or denied call with text and
 // decodes one action per call, while OpenAI's computer tool takes several
 // actions per call and only a screenshot as its answer, and Anthropic's
 // toolset has members of its own; until the port defines the computer
 // tool's arguments for both, the computer is offered as a function.
-func (ps *providers) checkComputers() error {
+func (ps *providers) checkModels() error {
 	for _, n := range ps.named() {
+		if n.p.APIKey != "" && len(n.p.Models) == 0 {
+			return fmt.Errorf("providers.%s has an API key but no models: list them under [[providers.%s.models]]", n.name, n.name)
+		}
+
 		for i, m := range n.p.Models {
 			if m.Computer != "" && m.Computer != port.ComputerFunctions {
 				return fmt.Errorf("providers.%s.models[%d].computer is %q, which this build does not run; use %q",
