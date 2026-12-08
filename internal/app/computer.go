@@ -176,7 +176,8 @@ var computerTool = typedTool[computerArgs]{
 	Description: "See and use the computer's screen: take a screenshot, click, double click, type text, press keys, " +
 		"scroll and drag. Points are in the pixels of the last screenshot. Look before you act: an action after a " +
 		"person used the screen returns a fresh screenshot instead of acting.",
-	Effect: port.EffectWrite,
+	Effect:    port.EffectWrite,
+	Untrusted: true,
 	run: func(ctx context.Context, env *taskEnv, a computerArgs) (toolResult, error) {
 		return env.useScreen(ctx, a)
 	},

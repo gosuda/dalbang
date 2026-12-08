@@ -121,3 +121,29 @@ func wantScreenshot(t *testing.T, b *bots, res port.ToolResultPart) {
 		t.Errorf("the screenshot is %v, want 32x24", size)
 	}
 }
+
+// TestComputer_screenIsOutsideContent: the screen shows pages, mail and
+// files, so what the computer tool returns is untrusted (Invariant 5).
+func TestComputer_screenIsOutsideContent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		b.model.Script(
+			model.Calls(model.Call("call-1", port.ComputerToolName, map[string]any{"action": "screenshot"})),
+			model.Text("Seen."),
+		)
+
+		task := b.post("Look at the screen")
+		time.Sleep(time.Minute)
+
+		if got := b.status(task).State; got != port.TaskDone {
+			t.Fatalf("the task is %s, want done", got)
+		}
+
+		res, ok := lastResult(b.transcript(), "call-1")
+		if !ok || !res.Untrusted {
+			t.Errorf("the screenshot's result is %+v, want it marked untrusted", res)
+		}
+	})
+}
