@@ -32,7 +32,9 @@ type rig struct {
 	t    *testing.T
 	app  *app.App
 	repo *memrepo.Repo
-	host *computer.Host
+	// store is repo as the app sees it, which a test can make stall or fail.
+	store *flakyRepo
+	host  *computer.Host
 	// screens can freeze every guest screen connection.
 	screens *freezingScreens
 	// watchers runs the test's WatchScreen calls, which the shutdown at the
@@ -46,7 +48,8 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 
 	r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), nil), screens: &freezingScreens{frozen: make(chan struct{})}}
-	r.app = appOn(t, r.repo, app.Computers{
+	r.store = &flakyRepo{Repo: r.repo}
+	r.app = appOn(t, r.store, app.Computers{
 		Host:    r.host,
 		Screens: r.screens,
 		Options: port.ComputerOptions{IdleTimeout: idleTimeout, LeaseTimeout: leaseTimeout},
@@ -233,6 +236,96 @@ func wantFailure(t *testing.T, what string, s port.ComputerStatus, cause port.Fa
 	if s.State != port.StateFailed || s.Failure == nil || s.Failure.Cause != cause || s.Failure.Fix == "" {
 		t.Errorf("%s: status %+v, want failed with cause %s and a fix", what, s, cause)
 	}
+}
+
+// flakyRepo is a memrepo that a test can make wait before its next
+// transaction, or fail its next read or write of a computer record, as a busy
+// or failing database would.
+type flakyRepo struct {
+	*memrepo.Repo
+
+	mu sync.Mutex
+	// +checklocks:mu
+	stall time.Duration
+	// +checklocks:mu
+	failRead error
+	// +checklocks:mu
+	failWrite error
+}
+
+func (f *flakyRepo) stallNext(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.stall = d
+}
+
+func (f *flakyRepo) failNextRead(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.failRead = err
+}
+
+func (f *flakyRepo) failNextWrite(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.failWrite = err
+}
+
+func (f *flakyRepo) Tx(ctx context.Context, fn func(context.Context, port.RepoTx) error) error {
+	f.mu.Lock()
+	d := f.stall
+	f.stall = 0
+	f.mu.Unlock()
+
+	time.Sleep(d)
+
+	return f.Repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		return fn(ctx, flakyTx{RepoTx: tx, f: f})
+	})
+}
+
+func (f *flakyRepo) takeReadFailure() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	err := f.failRead
+	f.failRead = nil
+
+	return err
+}
+
+func (f *flakyRepo) takeWriteFailure() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	err := f.failWrite
+	f.failWrite = nil
+
+	return err
+}
+
+type flakyTx struct {
+	port.RepoTx
+	f *flakyRepo
+}
+
+func (t flakyTx) Computer(ctx context.Context, owner port.AccountID) (port.ComputerRecord, error) {
+	if err := t.f.takeReadFailure(); err != nil {
+		return port.ComputerRecord{}, err
+	}
+
+	return t.RepoTx.Computer(ctx, owner)
+}
+
+func (t flakyTx) PutComputer(ctx context.Context, rec port.ComputerRecord) error {
+	if err := t.f.takeWriteFailure(); err != nil {
+		return err
+	}
+
+	return t.RepoTx.PutComputer(ctx, rec)
 }
 
 // freezingScreens dials screens with rfb.Dialer through guest connections

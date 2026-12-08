@@ -276,6 +276,51 @@ func TestComputer_idleHibernates(t *testing.T) {
 	})
 }
 
+// TestComputer_idleOutYieldsToALateUse: a lease taken after the idle timer
+// fired, while the idle-out still reads the record, keeps the computer Ready.
+func TestComputer_idleOutYieldsToALateUse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+
+		time.Sleep(idleTimeout - time.Second)
+		r.store.stallNext(2 * time.Second) // the idle-out's read of the record
+		time.Sleep(1500 * time.Millisecond)
+
+		lease := r.acquire(ada)
+
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		r.wantStatus(ada, port.StateReady, "leased while the idle-out ran")
+
+		if _, err := r.app.RenewScreen(t.Context(), ada, lease.ID); err != nil {
+			t.Errorf("RenewScreen of the lease the idle-out met: %v", err)
+		}
+	})
+}
+
+// TestComputer_idleOutThatFailsTriesAgain: an idle-out whose read of the
+// record fails starts the idle timer again, so a computer nobody touches
+// still hibernates.
+func TestComputer_idleOutThatFailsTriesAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+
+		time.Sleep(idleTimeout - time.Second)
+		r.store.failNextRead(errInjected)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		r.wantStatus(ada, port.StateReady, "after an idle-out that failed")
+
+		time.Sleep(idleTimeout)
+		synctest.Wait()
+		r.wantStatus(ada, port.StateHibernated, "idle for the timeout once more")
+	})
+}
+
 // TestComputer_watcherAndLeaseKeepAwake: nobody's computer sleeps under a
 // watcher or a lease holder, however long they stay; the idle clock starts
 // when the last of them leaves.

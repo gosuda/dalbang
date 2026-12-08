@@ -116,7 +116,16 @@ func (m *machine) hibernate(ctx context.Context, rec port.ComputerRecord, cause 
 		return port.ComputerStatus{}, err
 	}
 
-	comp, holder := m.leaveReady(ctx)
+	when := leaveNow
+	if cause == port.CauseIdle {
+		when = leaveIfIdle
+	}
+
+	comp, holder := m.leaveReady(ctx, when)
+	if comp == nil {
+		// In use after all: the idle-out yields to the use.
+		return rec.Status, nil
+	}
 
 	ref, err := comp.Checkpoint(ctx)
 	if err != nil {
@@ -147,7 +156,7 @@ func (m *machine) reset(ctx context.Context, actor string) (port.ComputerStatus,
 		return port.ComputerStatus{}, err
 	}
 
-	comp, holder := m.leaveReady(ctx)
+	comp, holder := m.leaveReady(ctx, leaveNow)
 
 	resetting, err := m.move(ctx, rec, transition{to: to(port.StateResetting), checkpoint: rec.Checkpoint, cause: port.CauseRequested, actor: actor, also: m.humanChanged(holder)})
 	if err != nil {
