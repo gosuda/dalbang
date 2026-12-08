@@ -114,7 +114,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
               ),
             const SizedBox(height: 8),
             Text(
-              _stateText(card, lapsed: lapsed, left: left),
+              _stateText(card, lapsed: lapsed, left: left, busy: _busy),
               style: theme.textTheme.labelLarge,
             ),
             if (open && _failure != null) Text(_failure!),
@@ -156,11 +156,13 @@ class _ApprovalCardState extends State<ApprovalCard> {
   };
 
   /// _stateText says where the card stands: decided by this device or
-  /// another, lapsed, or how long it still waits.
+  /// another, sent from here and not yet confirmed, lapsed, or how long it
+  /// still waits.
   static String _stateText(
     CardEntry card, {
     required bool lapsed,
     required Duration? left,
+    required bool busy,
   }) {
     final here = card.decidedHere;
     return switch ((card.decided, card.refusal)) {
@@ -181,6 +183,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
         Verdict.deny => 'Denied on another device',
       },
       (null, Refusal.decidedElsewhere) => 'Decided on another device',
+      (null, null) when here && busy => 'Sending your decision…',
+      (null, null) when here => 'Your decision was sent',
       (null, null) when lapsed => 'Expired: the action did not run',
       (null, null) when left == null => 'Waiting for your decision',
       (null, null) => '${clockText(left!)} left to decide',

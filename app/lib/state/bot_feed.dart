@@ -41,9 +41,9 @@ final class CardEntry extends FeedEntry {
   var decidedHere = false;
   Refusal? refusal;
 
-  /// Whether the card still waits for a person: no decision, and no
-  /// refusal that ends it.
-  bool get open => decided == null && refusal == null;
+  /// Whether the card still waits for a person: no decision, none sent
+  /// from this device, and no refusal that ends it.
+  bool get open => decided == null && refusal == null && !decidedHere;
 }
 
 /// A Secure Form request and how it closed.

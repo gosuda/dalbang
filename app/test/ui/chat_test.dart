@@ -181,6 +181,32 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a card this device decided stays closed until the server confirms it',
+    (tester) async {
+      await openScout(tester);
+      await h.emit(card());
+      await tester.tap(find.text('Allow once'));
+      await tester.pump();
+
+      expect(find.text('Your decision was sent'), findsOneWidget);
+      expect(find.text('Allow once'), findsNothing);
+      expect(find.text('Deny'), findsNothing);
+      expect(h.badge('Scout'), isNull);
+
+      await h.emit(
+        const ApprovalDecided(
+          approvalId: 'ap-1',
+          verdict: Verdict.allowOnce,
+          source: DecisionSource.person,
+        ),
+      );
+      expect(find.text('Allowed once'), findsOneWidget);
+      expect(api.decisions, ['ap-1 allow_once']);
+      await h.close();
+    },
+  );
+
   testWidgets('Always allow sends the scope the person edited', (tester) async {
     await openScout(tester);
     await h.emit(
