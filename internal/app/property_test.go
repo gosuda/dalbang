@@ -251,7 +251,7 @@ func (r *rig) randomLeaseStep(rng *rand.Rand, p port.Principal, model *leaseMode
 	ctx := r.t.Context()
 	id := latest[p.SessionID]
 
-	switch op := rng.IntN(8); op {
+	switch rng.IntN(9) {
 	case 0:
 		ended := model.expireDue()
 		l := r.acquire(p)
@@ -280,6 +280,15 @@ func (r *rig) randomLeaseStep(rng *rand.Rand, p port.Principal, model *leaseMode
 		time.Sleep(time.Duration(rng.IntN(int(2*leaseTimeout/time.Second))) * time.Second)
 
 		return model.expireDue()
+	case 4:
+		comp := r.running(p)
+		r.hibernate(p)
+		model.expireDue()
+		model.end(false)
+		r.wantNothingHeld(comp, "after the computer hibernated")
+		r.wake(p)
+
+		return false
 	default:
 		ended := model.expireDue()
 		r.wantLeaseCode("SendScreenInput", r.app.SendScreenInput(ctx, p, id, randomInput(rng)), model.code(p.SessionID, id))

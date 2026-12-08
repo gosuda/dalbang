@@ -53,12 +53,14 @@ func TestWakeComputer_firstWakeProvisionsAndBoots(t *testing.T) {
 }
 
 // TestHibernateComputer_wakeRestoresCheckpoint: hibernating saves the
-// computer, and the next wake restores that save and uses it up.
+// computer, its screen connection closed first since an open one fails the
+// save, and the next wake restores that save and uses it up.
 func TestHibernateComputer_wakeRestoresCheckpoint(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		ada := r.person("ada")
 		r.wake(ada)
+		r.input(ada, r.acquire(ada), port.KeyInput{Keysym: 'a', Down: true})
 
 		wantState(t, "hibernate", r.hibernate(ada), to(port.StateHibernated))
 		saved := r.record(ada.Account.ID).Checkpoint
