@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
@@ -141,11 +141,13 @@ func TestGenerate_failures(t *testing.T) {
 func TestGenerate_unreachable(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.NotFoundHandler())
-	url := srv.URL
-	srv.Close()
+	refuse := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	})
 
-	m, err := anthropic.New(anthropic.Config{APIKey: rand.Text(), BaseURL: url, Models: table()}, blobStore{})
+	m, err := anthropic.New(anthropic.Config{
+		APIKey: rand.Text(), BaseURL: "http://api.invalid", HTTPClient: &http.Client{Transport: refuse}, Models: table(),
+	}, blobStore{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +157,10 @@ func TestGenerate_unreachable(t *testing.T) {
 		t.Errorf("err = %v, want ErrUnavailable", err)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // hang streams the start of an answer and then nothing, until the request
 // ends, which it reports on ended.

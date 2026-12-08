@@ -8,6 +8,9 @@ Every `.sse` file here is hand-written. None was recorded from the Anthropic API
 | `computer.sse` | a `left_click` call of the computer toolset |
 | `search.sse` | a web search, its result, cited text, `pause_turn` |
 | `refusal.sse` | text, then `refusal` |
+| `end_turn.sse` | text, then `end_turn` |
+| `context_window.sse` | text, then `model_context_window_exceeded` |
+| `max_tokens.sse` | a function call whose input `max_tokens` cuts off mid-object |
 | `overloaded.sse` | an `overloaded_error` event in the middle of the answer |
 | `cut.sse` | an answer whose stream ends before `message_stop` |
 | `unknown_block.sse` | a code execution result, which no request asks for |

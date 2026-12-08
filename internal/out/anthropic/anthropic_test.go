@@ -87,12 +87,18 @@ func compactNative(t *testing.T, c port.Continuation) port.Continuation {
 	return port.Continuation{Producer: c.Producer, Data: []byte(compact(t, c.Data))}
 }
 
-// TestGenerate_stopReasons: refusal and pause_turn end the answer with
-// their stop reasons, after everything else.
+// TestGenerate_stopReasons: each stop reason ends the answer, after
+// everything else; a full context window counts as the output cap.
 func TestGenerate_stopReasons(t *testing.T) {
 	t.Parallel()
 
-	for name, want := range map[string]port.StopReason{"refusal.sse": port.StopRefusal, "search.sse": port.StopPaused} {
+	for name, want := range map[string]port.StopReason{
+		"end_turn.sse":       port.StopEndTurn,
+		"max_tokens.sse":     port.StopMaxTokens,
+		"context_window.sse": port.StopMaxTokens,
+		"refusal.sse":        port.StopRefusal,
+		"search.sse":         port.StopPaused,
+	} {
 		m, _, _ := newModel(t, fixture(t, name))
 
 		events, err := collect(t.Context(), m, request(opus, userText("hi")))
@@ -109,6 +115,29 @@ func TestGenerate_stopReasons(t *testing.T) {
 				t.Errorf("%s: a stop reason before the last event", name)
 			}
 		}
+	}
+}
+
+// TestGenerate_cutToolInput: a call whose input max_tokens cut off still
+// has JSON arguments, so the answer can be stored and its call answered
+// with a failed result.
+func TestGenerate_cutToolInput(t *testing.T) {
+	t.Parallel()
+
+	m, _, _ := newModel(t, fixture(t, "max_tokens.sse"))
+
+	events, err := collect(t.Context(), m, request(opus, userText("hi")))
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	call, ok := events[1].(port.ToolCallPart)
+	if !ok || !json.Valid(call.Call.Args) {
+		t.Fatalf("event 1 = %#v, want a call with JSON arguments", events[1])
+	}
+
+	if _, err := json.Marshal(port.Message{Role: port.MessageAssistant, Parts: []port.Part{call}}); err != nil {
+		t.Errorf("the cut answer cannot be stored: %v", err)
 	}
 }
 
@@ -211,6 +240,29 @@ func TestGenerate_dropsEmptiedMessage(t *testing.T) {
 
 	if got := sent.Messages[0].Content; len(got) != 2 || block(t, got[0]).Text != "one" || block(t, got[1]).Text != "two" {
 		t.Errorf("sent %s, want one user message with both texts", got)
+	}
+}
+
+// TestGenerate_mergesResumedAnswer: a paused answer ending in its search
+// call and the resumed answer opening with the search's result go as one
+// assistant message, so the call and its result stay together.
+func TestGenerate_mergesResumedAnswer(t *testing.T) {
+	t.Parallel()
+
+	call := port.Continuation{Producer: opus, Data: []byte(`{"type":"server_tool_use","id":"srvtoolu_2","name":"web_search","input":{"query":"q"}}`)}
+	result := port.Continuation{Producer: opus, Data: []byte(`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_2","content":[]}`)}
+
+	sent, _ := send(t, request(opus,
+		userText("search"),
+		port.Message{Role: port.MessageAssistant, Parts: []port.Part{call}},
+		port.Message{Role: port.MessageAssistant, Parts: []port.Part{result, port.TextPart{Text: "found"}}},
+	))
+
+	checkRoles(t, sent, "user", "assistant")
+
+	got := compactAll(t, sent.Messages[1].Content)
+	if len(got) != 3 || got[0] != string(call.Data) || got[1] != string(result.Data) || block(t, sent.Messages[1].Content[2]).Text != "found" {
+		t.Errorf("sent %v, want the call, its result and the text in one message", got)
 	}
 }
 

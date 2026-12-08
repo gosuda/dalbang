@@ -85,6 +85,27 @@ func TestGenerate_computerToolsetRoundTrip(t *testing.T) {
 	})
 }
 
+// TestGenerate_imagesAndFailedResults: a user's image goes as a base64 PNG
+// from the blob store, and a failed result is marked is_error.
+func TestGenerate_imagesAndFailedResults(t *testing.T) {
+	t.Parallel()
+
+	photo := []byte("\x89PNG fake photo")
+	call := port.ToolCallPart{Call: port.ToolCall{ID: "toolu_f", Name: "read_page", Args: []byte(`{}`)}}
+
+	sent := sendWithBlob(t, request(opus,
+		port.Message{Role: port.MessageUser, Parts: []port.Part{port.ImagePart{PNG: port.BlobRefOf(photo)}}},
+		port.Message{Role: port.MessageAssistant, Parts: []port.Part{call}},
+		port.Message{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{CallID: "toolu_f", Failed: true, Parts: []port.Part{port.TextPart{Text: "no such page"}}}}},
+	), photo)
+
+	checkImage(t, []sentBlock{block(t, sent.Messages[0].Content[0])}, photo)
+
+	if r := block(t, sent.Messages[2].Content[0]); r.Type != "tool_result" || !r.IsError || len(r.Content) != 1 || r.Content[0].Text != "no such page" {
+		t.Errorf("result = %+v, want a failed tool_result with its text", r)
+	}
+}
+
 // TestGenerate_unknownComputerMember: a member this toolset version lacks
 // fails the stream instead of reaching the agent loop.
 func TestGenerate_unknownComputerMember(t *testing.T) {
