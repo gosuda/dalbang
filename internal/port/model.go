@@ -83,7 +83,10 @@ type Model interface {
 	// StopMaxTokens or StopRefusal is kept, but each of its tool calls is
 	// answered with a Failed result and never runs, since a call cut short
 	// can still parse. Parts yielded before a failure belong to no answer and
-	// are not kept.
+	// are not kept. A request's transcript ends with an assistant message
+	// only to resume an answer that ended with StopPaused, since providers
+	// read any other as a prefill, which some refuse; the agent loop follows
+	// a cut answer that made no call with a user message.
 	//
 	// A provider item that no part can hold fails the stream rather than
 	// being skipped, since the transcript would then be out of step with

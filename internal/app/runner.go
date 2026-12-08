@@ -330,7 +330,7 @@ func (r *runner) act(ctx context.Context, ans answer, tools toolbox, cut int) (i
 			return 0, errors.Join(r.answerUnrun(ctx, ans, "the answer was cut short"), failed(port.ProblemModel))
 		}
 
-		return cut + 1, r.answerUnrun(ctx, ans, "the answer was cut short, so the call did not run")
+		return cut + 1, r.goOnAfterCut(ctx, ans)
 	case port.StopEndTurn, port.StopToolUse, port.StopPaused:
 	}
 
@@ -378,6 +378,19 @@ func (r *runner) answerUnrun(ctx context.Context, ans answer, why string) error 
 
 	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		return tx.AppendMessages(ctx, r.bot, unrunResults(ans.calls, why))
+	})
+}
+
+// goOnAfterCut answers the calls of the cut answer ans, or asks the model to
+// go on when it made none, so the transcript does not end with the answer:
+// port.Model sends one that does as a prefill, which providers refuse.
+func (r *runner) goOnAfterCut(ctx context.Context, ans answer) error {
+	if len(ans.calls) > 0 {
+		return r.answerUnrun(ctx, ans, "the answer was cut short, so the call did not run")
+	}
+
+	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		return tx.AppendMessages(ctx, r.bot, userMessage("Your answer was cut short at the output limit. Go on in shorter steps."))
 	})
 }
 

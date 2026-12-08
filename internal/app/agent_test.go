@@ -134,6 +134,33 @@ func TestTask_stepLimitHoldsAcrossRestarts(t *testing.T) {
 	})
 }
 
+// TestTask_cutAnswerGoesOn: an answer the output cap cut is kept, and the
+// next request ends with a message asking the model to go on, never with
+// the cut answer, which a provider would read as a prefill.
+func TestTask_cutAnswerGoesOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		cut := model.Answer{Events: []port.ModelEvent{port.TextPart{Text: "The first half of"}, model.Usage, port.StopMaxTokens}}
+		b.model.Script(cut, model.Text("A shorter answer."))
+
+		task := b.post("Write a long answer")
+		synctest.Wait()
+
+		if got := b.status(task).State; got != port.TaskDone {
+			t.Fatalf("the task is %s, want done", got)
+		}
+
+		sent := b.model.Requests()[1].Transcript
+		if last := sent[len(sent)-1]; last.Role != port.MessageUser {
+			t.Errorf("the request after the cut answer ends with a %s message %+v, want a user message", last.Role, last)
+		}
+
+		if prev := sent[len(sent)-2]; prev.Role != port.MessageAssistant {
+			t.Errorf("the cut answer is not kept before it: %+v", prev)
+		}
+	})
+}
+
 // TestTask_budget: once the owner's tokens this month reach the budget, the
 // task fails on the budget without another model call, so does a new task
 // that month, and a task of the next month runs.
