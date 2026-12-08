@@ -1,1 +1,10 @@
 mode = "strict"
+
+# gglint v0.1.2 misses linkname definitions that GOROOT pushes, so it reports
+# these four runtime and sync symbols, which gvx's dependencies pull, as
+# undefined. gosuda/gglint#38 fixes it; delete this entry once a gglint
+# release contains that fix.
+[[exclude]]
+paths = ["^cmd/dalbang/computers_(linux|test)\\.go$"]
+rules = ["checklinkname"]
+text = '^remote symbol "(fastrand|fastrandn|runtime_canSpin|runtime_doSpin)" not defined in package "(runtime|sync)"$'
