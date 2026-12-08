@@ -1,0 +1,6 @@
+event: response.created
+data: {"type":"response.created","sequence_number":1,"response":{"id":"resp_07","object":"response","created_at":1765180800,"model":"gpt-5.5","status":"in_progress","output":[],"usage":null}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":2,"output_index":0,"item_id":"msg_07","content_index":0,"delta":"Half an "}
+

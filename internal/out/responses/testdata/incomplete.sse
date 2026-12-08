@@ -1,0 +1,9 @@
+event: response.created
+data: {"type":"response.created","sequence_number":1,"response":{"id":"resp_04","object":"response","created_at":1765180800,"model":"gpt-5.5","status":"in_progress","output":[],"usage":null}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":2,"output_index":0,"item_id":"msg_04","content_index":0,"delta":"The report begins"}
+
+event: response.incomplete
+data: {"type":"response.incomplete","sequence_number":3,"response":{"id":"resp_04","object":"response","created_at":1765180800,"model":"gpt-5.5","status":"incomplete","output":[{"id":"msg_04","type":"message","role":"assistant","status":"incomplete","content":[{"type":"output_text","text":"The report begins","annotations":[]}]}],"usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":0},"output_tokens":16,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":66},"incomplete_details":{"reason":"max_output_tokens"}}}
+

@@ -1,0 +1,601 @@
+package responses_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"gosuda.org/dalbang/internal/fake/memrepo"
+	"gosuda.org/dalbang/internal/out/responses"
+	"gosuda.org/dalbang/internal/port"
+)
+
+// The output items of the fixtures, as the tests expect them back.
+const (
+	reasoningItem = `{"id":"rs_01","type":"reasoning","summary":[],"encrypted_content":"gAAAAB-reasoning-01"}`
+	webSearchItem = `{"id":"ws_01","type":"web_search_call","status":"completed","action":{"type":"search","query":"capital of France"}}`
+	messageItem   = `{"id":"msg_01","type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"Paris is the capital of France.","annotations":[{"type":"url_citation","url":"https://en.wikipedia.org/wiki/Paris","title":"Paris - Wikipedia","start_index":0,"end_index":5}],"logprobs":[]}]}`
+	computerItem  = `{"id":"cu_03","type":"computer_call","call_id":"call_03","status":"completed","pending_safety_checks":[],"actions":[{"type":"click","button":"left","x":0,"y":412,"keys":null},{"type":"type","text":"dalbang <docs> & notes"},{"type":"keypress","keys":["CTRL","S"]},{"type":"screenshot"}]}`
+)
+
+func userText(text string) port.Message {
+	return port.Message{Role: port.MessageUser, Parts: []port.Part{port.TextPart{Text: text}}}
+}
+
+// TestGenerate_text: an answer's text arrives as deltas, then as one
+// TextPart that keeps the provider's message item and its citations; the
+// reasoning and the search call it ran are kept as continuations of the
+// model that made them, in the order the model wrote them; the usage
+// precedes the StopReason that ends the answer.
+func TestGenerate_text(t *testing.T) {
+	m, fake := newModel(t, port.ProviderOpenAI, memrepo.New(), fixture(t, "text.sse"))
+
+	events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{
+		Model: gpt, Instructions: "Answer briefly.", Transcript: []port.Message{userText("Capital of France?")},
+		MaxOutputTokens: 2048, Search: port.SearchSources{Web: true},
+	}))
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+
+	checkEvents(t, events, []port.ModelEvent{
+		port.TextDelta{Text: "Paris is "},
+		port.TextDelta{Text: "the capital of France."},
+		native(gpt, reasoningItem),
+		native(gpt, webSearchItem),
+		port.TextPart{
+			Text:      "Paris is the capital of France.",
+			Native:    native(gpt, messageItem),
+			Citations: []port.Citation{{URL: "https://en.wikipedia.org/wiki/Paris", Title: "Paris - Wikipedia"}},
+		},
+		port.TokenUsage{Input: 1200, CachedInput: 1000, Output: 85},
+		port.StopEndTurn,
+	})
+
+	body := fake.only()
+	if body.Model != gpt.ID || body.Instructions != "Answer briefly." || body.MaxOutputTokens != 2048 {
+		t.Errorf("model %q, instructions %q, max_output_tokens %d: want the request's", body.Model, body.Instructions, body.MaxOutputTokens)
+	}
+
+	wantTools := []string{`{"type":"web_search"}`}
+	checkItems(t, "tools", body.Tools, wantTools)
+	checkItems(t, "input", body.Input, []string{`{"type":"message","role":"user","content":[{"type":"input_text","text":"Capital of France?"}]}`})
+}
+
+func checkItems(t *testing.T, what string, got []json.RawMessage, want []string) {
+	t.Helper()
+
+	if len(got) != len(want) {
+		t.Fatalf("%s has %d items, want %d:\n got %s\nwant %s", what, len(got), len(want), got, want)
+	}
+
+	for i := range want {
+		if !jsonEqual(t, got[i], []byte(want[i])) {
+			t.Errorf("%s item %d:\n got %s\nwant %s", what, i, got[i], want[i])
+		}
+	}
+}
+
+// TestGenerate_functionCall: a function call comes out with the arguments
+// exactly as the model wrote them, and an answer holding one stops for its
+// result.
+func TestGenerate_functionCall(t *testing.T) {
+	m, _ := newModel(t, port.ProviderXAI, memrepo.New(), fixture(t, "function_call.sse"))
+
+	events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{
+		Model: grok, Transcript: []port.Message{userText("Read my notes.")},
+		Tools: []port.ToolSpec{{Name: "read_file", Description: "Read a file.", Parameters: json.RawMessage(`{"type":"object"}`)}},
+	}))
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+
+	args := `{"path":"/workspace/notes.md"}`
+	checkEvents(t, events, []port.ModelEvent{
+		native(grok, `{"id":"rs_02","type":"reasoning","summary":[],"encrypted_content":"xai-encrypted-02","status":"completed"}`),
+		port.ToolCallPart{
+			Call:   port.ToolCall{ID: "call_02", Name: "read_file", Args: json.RawMessage(args)},
+			Native: native(grok, `{"id":"fc_02","type":"function_call","call_id":"call_02","name":"read_file","arguments":"{\"path\":\"/workspace/notes.md\"}","status":"completed"}`),
+		},
+		port.TokenUsage{Input: 800, Output: 60},
+		port.StopToolUse,
+	})
+
+	if call, ok := events[1].(port.ToolCallPart); !ok || string(call.Call.Args) != args {
+		t.Errorf("the call's arguments are %s, want the model's bytes %s", call.Call.Args, args)
+	}
+}
+
+// TestGenerate_stopReasons: an answer cut short by the output cap and one
+// the model refused end with their own reasons, and keep their text.
+func TestGenerate_stopReasons(t *testing.T) {
+	cases := []struct {
+		fixture string
+		text    string
+		usage   port.TokenUsage
+		stop    port.StopReason
+	}{
+		{"incomplete.sse", "The report begins", port.TokenUsage{Input: 50, Output: 16}, port.StopMaxTokens},
+		{"refusal.sse", "I cannot help with that.", port.TokenUsage{Input: 40, Output: 8}, port.StopRefusal},
+	}
+
+	for _, tc := range cases {
+		m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), fixture(t, tc.fixture))
+
+		events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: []port.Message{userText("Go on.")}}))
+		if err != nil {
+			t.Fatalf("%s: Generate failed: %v", tc.fixture, err)
+		}
+
+		if len(events) != 4 {
+			t.Fatalf("%s: got %#v, want a delta, a TextPart, the usage and the stop", tc.fixture, events)
+		}
+
+		text, ok := events[1].(port.TextPart)
+		if !ok || text.Text != tc.text || events[0] != (port.TextDelta{Text: tc.text}) || events[2] != tc.usage || events[3] != tc.stop {
+			t.Errorf("%s: got %#v, want text %q, usage %+v and stop %s", tc.fixture, events, tc.text, tc.usage, tc.stop)
+		}
+	}
+}
+
+// TestGenerate_xSearch: xAI's X and web searches run on the provider and are
+// kept as continuations, and the post the model cites comes back as a
+// citation of its text.
+func TestGenerate_xSearch(t *testing.T) {
+	m, fake := newModel(t, port.ProviderXAI, memrepo.New(), fixture(t, "x_search.sse"))
+
+	events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{
+		Model: grok, Transcript: []port.Message{userText("Did dalbang ship?")}, Search: port.SearchSources{Web: true, X: true},
+	}))
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+
+	if len(events) != 6 {
+		t.Fatalf("got %#v, want a delta, two continuations, a TextPart, the usage and the stop", events)
+	}
+
+	for i, kind := range []string{"custom_tool_call", "web_search_call"} {
+		c, ok := events[1+i].(port.Continuation)
+		if !ok || c.Producer != grok || !strings.Contains(string(c.Data), `"type":"`+kind) {
+			t.Errorf("event %d is %#v, want the %s item as a continuation of %v", 1+i, events[1+i], kind, grok)
+		}
+	}
+
+	text, _ := events[3].(port.TextPart)
+	if want := []port.Citation{{URL: "https://x.com/i/status/1", Title: "1"}}; fmt.Sprint(text.Citations) != fmt.Sprint(want) {
+		t.Errorf("citations = %+v, want %+v", text.Citations, want)
+	}
+
+	checkItems(t, "tools", fake.only().Tools, []string{`{"type":"web_search"}`, `{"type":"x_search"}`})
+}
+
+// TestGenerate_replaysOnlyToTheProducer: what a model made goes back to that
+// model byte for byte, and to any other model, of its provider or another,
+// only as the call or text its other fields describe, with every
+// continuation left out.
+func TestGenerate_replaysOnlyToTheProducer(t *testing.T) {
+	const (
+		reasoning = `{"id":"rs_r","type":"reasoning","summary":[],"encrypted_content":"secret-of-gpt"}`
+		call      = `{"id":"fc_r","type":"function_call","call_id":"call_r","name":"read_file","arguments":"{\"path\":\"a.md\"}","status":"completed"}`
+		message   = `{"id":"msg_r","type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"Done <ok> & saved","annotations":[]}]}`
+	)
+
+	transcript := []port.Message{
+		userText("Read a.md."),
+		{Role: port.MessageAssistant, Parts: []port.Part{
+			native(gpt, reasoning),
+			port.ToolCallPart{Call: port.ToolCall{ID: "call_r", Name: "read_file", Args: json.RawMessage(`{"path":"a.md"}`)}, Native: native(gpt, call)},
+		}},
+		{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{CallID: "call_r", Parts: []port.Part{port.TextPart{Text: "notes"}}}}},
+		{Role: port.MessageAssistant, Parts: []port.Part{port.TextPart{Text: "Done <ok> & saved", Native: native(gpt, message)}}},
+		userText("Thanks."),
+	}
+
+	user := func(text string) string {
+		return `{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"}]}`
+	}
+	output := `{"type":"function_call_output","call_id":"call_r","output":[{"type":"input_text","text":"notes"}]}`
+
+	m, fake := newModel(t, port.ProviderOpenAI, memrepo.New(), streamOf(completed()))
+	if _, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: transcript})); err != nil {
+		t.Fatalf("Generate to the producer failed: %v", err)
+	}
+
+	toProducer := fake.requests()[0].Body
+	checkItems(t, "input to the producer", fake.only().Input, []string{user("Read a.md."), reasoning, call, output, message, user("Thanks.")})
+
+	for _, item := range []string{reasoning, call, message} {
+		if !bytes.Contains(toProducer, []byte(item)) {
+			t.Errorf("the request to the producer does not carry %s byte for byte:\n%s", item, toProducer)
+		}
+	}
+
+	others := []struct {
+		model    port.ModelRef
+		provider port.Provider
+	}{{gptMini, port.ProviderOpenAI}, {grok, port.ProviderXAI}}
+
+	for _, o := range others {
+		m, fake := newModel(t, o.provider, memrepo.New(), streamOf(completed()))
+		if _, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: o.model, Transcript: transcript})); err != nil {
+			t.Fatalf("Generate to %v failed: %v", o.model, err)
+		}
+
+		checkItems(t, "input to "+o.model.ID, fake.only().Input, []string{
+			user("Read a.md."),
+			`{"type":"function_call","call_id":"call_r","name":"read_file","arguments":"{\"path\":\"a.md\"}"}`,
+			output,
+			`{"type":"message","role":"assistant","content":"Done <ok> & saved"}`,
+			user("Thanks."),
+		})
+
+		if body := fake.requests()[0].Body; bytes.Contains(body, []byte("secret-of-gpt")) || bytes.Contains(body, []byte("msg_r")) {
+			t.Errorf("the request to %v carries an item of %v:\n%s", o.model, gpt, body)
+		}
+	}
+}
+
+// TestGenerate_computerRoundTrip: a call of OpenAI's computer tool comes out
+// as a call of the computer tool with the actions as its arguments and the
+// provider's call as its Native, and its screenshot goes back as the
+// built-in tool's output.
+func TestGenerate_computerRoundTrip(t *testing.T) {
+	blobs := memrepo.New()
+	m, fake := newModel(t, port.ProviderOpenAI, blobs, fixture(t, "computer_call.sse"))
+
+	events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{
+		Model: gpt, Transcript: []port.Message{userText("Save my notes.")}, Computer: true,
+	}))
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+
+	call := port.ToolCallPart{
+		Call: port.ToolCall{ID: "call_03", Name: port.ComputerToolName, Args: json.RawMessage(`{"actions":[` +
+			`{"type":"click","button":"left","x":0,"y":412},` +
+			`{"type":"type","text":"dalbang <docs> & notes"},` +
+			`{"type":"keypress","keys":["CTRL","S"]},` +
+			`{"type":"screenshot"}]}`)},
+		Native: native(gpt, computerItem),
+	}
+	checkEvents(t, events, []port.ModelEvent{call, port.TokenUsage{Input: 3000, CachedInput: 2500, Output: 30}, port.StopToolUse})
+	checkItems(t, "tools", fake.only().Tools, []string{`{"type":"computer"}`})
+
+	got, _ := events[0].(port.ToolCallPart)
+	ref, png := screenshot(t, blobs)
+
+	m, fake = newModel(t, port.ProviderOpenAI, blobs, streamOf(completed()))
+	if _, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Computer: true, Transcript: []port.Message{
+		userText("Save my notes."),
+		{Role: port.MessageAssistant, Parts: []port.Part{got}},
+		{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{CallID: "call_03", Parts: []port.Part{port.ImagePart{PNG: ref}}}}},
+	}})); err != nil {
+		t.Fatalf("Generate with the result failed: %v", err)
+	}
+
+	checkItems(t, "input", fake.only().Input, []string{
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"Save my notes."}]}`,
+		computerItem,
+		`{"type":"computer_call_output","call_id":"call_03","output":{"type":"computer_screenshot","image_url":"data:image/png;base64,` +
+			base64.StdEncoding.EncodeToString(png) + `"}}`,
+	})
+
+	if body := fake.requests()[0].Body; !bytes.Contains(body, got.Native.Data) {
+		t.Errorf("the computer call did not go back byte for byte:\n%s", body)
+	}
+}
+
+// TestGenerate_computerResultIsOneScreenshot: the built-in tool's output
+// holds a screenshot and nothing else, so a result with text or without an
+// image fails before any request rather than lose a part.
+func TestGenerate_computerResultIsOneScreenshot(t *testing.T) {
+	blobs := memrepo.New()
+	ref, _ := screenshot(t, blobs)
+	m, _ := newModel(t, port.ProviderOpenAI, blobs, refuse(t))
+
+	for _, parts := range [][]port.Part{
+		{port.TextPart{Text: "clicked"}, port.ImagePart{PNG: ref}},
+		{port.TextPart{Text: "denied"}},
+	} {
+		_, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Computer: true, Transcript: []port.Message{
+			userText("Click."),
+			{Role: port.MessageAssistant, Parts: []port.Part{port.ToolCallPart{
+				Call: port.ToolCall{ID: "call_03", Name: port.ComputerToolName, Args: json.RawMessage(`{"actions":[]}`)}, Native: native(gpt, computerItem),
+			}}},
+			{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{CallID: "call_03", Parts: parts}}},
+		}}))
+		checkInternal(t, err)
+	}
+}
+
+// TestGenerate_computerCalls: each action of a computer call is translated
+// whole, a call from before batched actions included; a call the adapter
+// cannot translate whole, or one waiting on safety checks only a person may
+// acknowledge, fails the answer.
+func TestGenerate_computerCalls(t *testing.T) {
+	item := func(fields string) string {
+		return `{"id":"cu_x","type":"computer_call","call_id":"call_x","status":"completed",` + fields + "}"
+	}
+
+	m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), streamOf(completed(item(`"pending_safety_checks":[],"action":{"type":"scroll","x":10,"y":20,"scroll_x":0,"scroll_y":-300}`))))
+
+	events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Computer: true, Transcript: []port.Message{userText("Scroll up.")}}))
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+
+	want := `{"actions":[{"type":"scroll","x":10,"y":20,"scroll_x":0,"scroll_y":-300}]}`
+	if call, ok := events[0].(port.ToolCallPart); !ok || !jsonEqual(t, call.Call.Args, []byte(want)) {
+		t.Errorf("a single action came out as %#v, want arguments %s", events[0], want)
+	}
+
+	for name, fields := range map[string]string{
+		"pending safety check": `"pending_safety_checks":[{"id":"sc_1","code":"malicious_instructions","message":"Check the page."}],"actions":[{"type":"screenshot"}]`,
+		"unknown action type":  `"pending_safety_checks":[],"actions":[{"type":"zoom","x":1,"y":2}]`,
+		"unknown action field": `"pending_safety_checks":[],"actions":[{"type":"click","button":"left","x":1,"y":2,"pressure":0.5}]`,
+		"no action":            `"pending_safety_checks":[],"actions":[]`,
+	} {
+		m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), streamOf(completed(item(fields))))
+
+		events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Computer: true, Transcript: []port.Message{userText("Go.")}}))
+		if len(events) != 0 {
+			t.Errorf("%s: yielded %#v before failing, want nothing", name, events)
+		}
+
+		checkInternal(t, err)
+	}
+
+	m, _ = newModel(t, port.ProviderOpenAI, memrepo.New(), streamOf(completed(item(`"pending_safety_checks":[],"actions":[{"type":"screenshot"}]`))))
+	_, err = collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: []port.Message{userText("Go.")}}))
+	checkInternal(t, err)
+}
+
+// TestGenerate_unknownFails: an output item, an event or an annotation no
+// part can hold fails the answer instead of being skipped.
+func TestGenerate_unknownFails(t *testing.T) {
+	cases := map[string]string{
+		"item":             completed(`{"id":"ig_1","type":"image_generation_call","status":"completed","result":"aGk="}`),
+		"file citation":    completed(`{"id":"m","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"x","annotations":[{"type":"file_citation","file_id":"f","filename":"a","index":0}]}]}`),
+		"arguments":        completed(`{"id":"fc","type":"function_call","call_id":"c","name":"f","arguments":"{\"cut\":","status":"completed"}`),
+		"custom tool call": completed(`{"id":"ct","type":"custom_tool_call","call_id":"c","name":"f","input":"x"}`),
+		"event":            "event: response.audio.delta\ndata: {\"type\":\"response.audio.delta\",\"sequence_number\":1,\"delta\":\"AAAA\"}\n\n" + completed(),
+	}
+
+	for name, stream := range cases {
+		m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), streamOf(stream))
+
+		events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: []port.Message{userText("Go.")}}))
+		if len(events) != 0 {
+			t.Errorf("%s: yielded %#v before failing, want nothing", name, events)
+		}
+
+		checkInternal(t, err)
+	}
+}
+
+// TestGenerate_failures: a failure is the last value yielded, after what
+// arrived before it; a provider that is down, overloaded, limiting the rate
+// or cut off may be tried again, and any other failure is internal.
+func TestGenerate_failures(t *testing.T) {
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(code)
+			_, _ = fmt.Fprintf(w, `{"error":{"message":"status %d","type":"error","code":null,"param":null}}`, code)
+		}
+	}
+	hangUp := func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+
+		_ = conn.Close()
+	}
+
+	cases := []struct {
+		name   string
+		reply  http.HandlerFunc
+		events []port.ModelEvent
+		code   port.Code
+	}{
+		{"stream cut mid-answer", fixture(t, "cut.sse"), []port.ModelEvent{port.TextDelta{Text: "Half an "}}, port.CodeUnavailable},
+		{"response failed on the server", fixture(t, "failed.sse"), []port.ModelEvent{port.TextDelta{Text: "Starting"}}, port.CodeUnavailable},
+		{"error event", fixture(t, "error_event.sse"), nil, port.CodeInternal},
+		{"rate limited", status(http.StatusTooManyRequests), nil, port.CodeUnavailable},
+		{"server error", status(http.StatusInternalServerError), nil, port.CodeUnavailable},
+		{"overloaded", status(http.StatusServiceUnavailable), nil, port.CodeUnavailable},
+		{"bad request", status(http.StatusBadRequest), nil, port.CodeInternal},
+		{"unauthorized", status(http.StatusUnauthorized), nil, port.CodeInternal},
+		{"connection closed", hangUp, nil, port.CodeUnavailable},
+	}
+
+	for _, tc := range cases {
+		m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), tc.reply)
+
+		events, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: []port.Message{userText("Go.")}}))
+		if fmt.Sprint(events) != fmt.Sprint(tc.events) {
+			t.Errorf("%s: yielded %#v before failing, want %#v", tc.name, events, tc.events)
+		}
+
+		if code, _ := port.Classify(err); err == nil || code != tc.code {
+			t.Errorf("%s: failed with %v (code %s), want code %s", tc.name, err, code, tc.code)
+		}
+	}
+}
+
+// stall answers with one delta and holds the stream open until the client
+// ends the request, then closes ended.
+func stall(ended chan<- struct{}) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"m\",\"output_index\":0,\"content_index\":0,\"delta\":\"Hel\"}\n\n"))
+		_ = http.NewResponseController(w).Flush()
+
+		<-r.Context().Done()
+		close(ended)
+	}
+}
+
+func waitEnded(t *testing.T, ended <-chan struct{}) {
+	t.Helper()
+
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request still runs at the provider")
+	}
+}
+
+// TestGenerate_contextEnds: when ctx ends mid-answer, the request ends and
+// the answer fails with the cause of ctx.
+func TestGenerate_contextEnds(t *testing.T) {
+	ended := make(chan struct{})
+	m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), stall(ended))
+
+	errStopped := errors.New("the person stopped the task")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+
+	var deltas int
+
+	_, err := collect(t, func(yield func(port.ModelEvent, error) bool) {
+		for e, err := range m.Generate(ctx, port.ModelRequest{Model: gpt, Transcript: []port.Message{userText("Go.")}}) {
+			if _, ok := e.(port.TextDelta); ok {
+				deltas++
+				cancel(errStopped)
+			}
+
+			if !yield(e, err) {
+				return
+			}
+		}
+	})
+
+	if deltas != 1 || !errors.Is(err, errStopped) {
+		t.Errorf("got %d deltas and the failure %v, want 1 delta and the cause of ctx", deltas, err)
+	}
+
+	waitEnded(t, ended)
+}
+
+// TestGenerate_breakEndsRequest: breaking out of the loop ends the request
+// at the provider.
+func TestGenerate_breakEndsRequest(t *testing.T) {
+	ended := make(chan struct{})
+	m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), stall(ended))
+
+	for e, err := range m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: []port.Message{userText("Go.")}}) {
+		if err != nil || e != (port.TextDelta{Text: "Hel"}) {
+			t.Fatalf("first value %#v, %v, want the delta", e, err)
+		}
+
+		break
+	}
+
+	waitEnded(t, ended)
+}
+
+// TestGenerate_userImage: an image of the transcript goes as an inline PNG
+// read from the blob store, and one the store lacks fails the request
+// without passing on the store's not_found.
+func TestGenerate_userImage(t *testing.T) {
+	blobs := memrepo.New()
+	ref, png := screenshot(t, blobs)
+	m, fake := newModel(t, port.ProviderOpenAI, blobs, streamOf(completed()))
+
+	image := port.Message{Role: port.MessageUser, Parts: []port.Part{port.TextPart{Text: "What is red?"}, port.ImagePart{PNG: ref}}}
+	if _, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: []port.Message{image}})); err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+
+	checkItems(t, "input", fake.only().Input, []string{`{"type":"message","role":"user","content":[` +
+		`{"type":"input_text","text":"What is red?"},` +
+		`{"type":"input_image","image_url":"data:image/png;base64,` + base64.StdEncoding.EncodeToString(png) + `","detail":"high"}]}`})
+
+	m, _ = newModel(t, port.ProviderOpenAI, memrepo.New(), refuse(t))
+	_, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: gpt, Transcript: []port.Message{image}}))
+	checkInternal(t, err)
+}
+
+// TestGenerate_requestWithinCapabilities: a request for a model not offered,
+// for searches or a computer tool its model lacks, or offering the built-in
+// computer tool beside a function of its name fails before any request.
+func TestGenerate_requestWithinCapabilities(t *testing.T) {
+	m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), refuse(t))
+	computerFunction := port.ToolSpec{Name: port.ComputerToolName, Parameters: json.RawMessage(`{"type":"object"}`)}
+
+	for name, req := range map[string]port.ModelRequest{
+		"model not offered":         {Model: port.ModelRef{Provider: port.ProviderOpenAI, ID: "gpt-unknown"}},
+		"model of another provider": {Model: grok},
+		"X search":                  {Model: gpt, Search: port.SearchSources{X: true}},
+		"web search":                {Model: gptMini, Search: port.SearchSources{Web: true}},
+		"computer":                  {Model: gptMini, Computer: true},
+		"computer twice":            {Model: gpt, Computer: true, Tools: []port.ToolSpec{computerFunction}},
+	} {
+		req.Transcript = []port.Message{userText("Go.")}
+
+		_, err := collect(t, m.Generate(t.Context(), req))
+		if code, _ := port.Classify(err); err == nil || code != port.CodeInternal {
+			t.Errorf("%s: failed with %v (code %s), want an internal failure", name, err, code)
+		}
+	}
+}
+
+// TestNew_rejectsWhatTheProviderCannotDo: a configuration that offers what
+// its provider lacks fails at start rather than at the first request.
+func TestNew_rejectsWhatTheProviderCannotDo(t *testing.T) {
+	limit := port.ScreenshotLimit{LongEdge: 1024, Pixels: 786_432}
+	one := func(id string, c port.ModelCapabilities) []responses.ModelConfig {
+		return []responses.ModelConfig{{ID: id, Capabilities: c}}
+	}
+
+	cases := map[string]responses.Config{
+		"anthropic":             {Provider: port.ProviderAnthropic, APIKey: "k", Models: one("claude-opus-5-5", port.ModelCapabilities{})},
+		"no key":                {Provider: port.ProviderOpenAI, Models: one("gpt-5.5", port.ModelCapabilities{})},
+		"no models":             {Provider: port.ProviderOpenAI, APIKey: "k"},
+		"model ID":              {Provider: port.ProviderOpenAI, APIKey: "k", Models: one("gpt 5", port.ModelCapabilities{})},
+		"toolset":               {Provider: port.ProviderOpenAI, APIKey: "k", Models: one("gpt-5.5", port.ModelCapabilities{ImageInput: true, Screenshot: limit, Computer: port.ComputerToolset})},
+		"xai built-in computer": {Provider: port.ProviderXAI, APIKey: "k", Models: one("grok-4.7", port.ModelCapabilities{ImageInput: true, Screenshot: limit, Computer: port.ComputerActions})},
+		"openai X search":       {Provider: port.ProviderOpenAI, APIKey: "k", Models: one("gpt-5.5", port.ModelCapabilities{Search: port.SearchSources{X: true}})},
+		"no screenshot limit":   {Provider: port.ProviderOpenAI, APIKey: "k", Models: one("gpt-5.5", port.ModelCapabilities{ImageInput: true})},
+		"offered twice": {Provider: port.ProviderOpenAI, APIKey: "k", Models: []responses.ModelConfig{
+			{ID: "gpt-5.5"}, {ID: "gpt-5.5"},
+		}},
+	}
+
+	for name, cfg := range cases {
+		if _, err := responses.New(cfg, memrepo.New()); err == nil {
+			t.Errorf("%s: New accepted %+v", name, cfg)
+		}
+	}
+}
+
+// TestModel_offered: Offered lists the models in their configured order,
+// and Capabilities knows only those, of this provider.
+func TestModel_offered(t *testing.T) {
+	m, _ := newModel(t, port.ProviderOpenAI, memrepo.New(), refuse(t))
+
+	if got := m.Offered(); fmt.Sprint(got) != fmt.Sprint([]port.ModelRef{gpt, gptMini}) {
+		t.Errorf("Offered = %v, want [%v %v]", got, gpt, gptMini)
+	}
+
+	if c, err := m.Capabilities(gpt); err != nil || c.Computer != port.ComputerActions || !c.Search.Web {
+		t.Errorf("Capabilities(%v) = %+v, %v, want the configured ones", gpt, c, err)
+	}
+
+	for _, ref := range []port.ModelRef{grok, {Provider: port.ProviderXAI, ID: gpt.ID}, {Provider: port.ProviderOpenAI, ID: "gpt-unknown"}} {
+		if _, err := m.Capabilities(ref); !errors.Is(err, port.ErrNotFound) {
+			t.Errorf("Capabilities(%v) failed with %v, want ErrNotFound", ref, err)
+		}
+	}
+}
