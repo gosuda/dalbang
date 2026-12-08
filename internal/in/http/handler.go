@@ -24,10 +24,12 @@ const apiVersion = 1
 const requestIDHeader = "X-Request-Id"
 
 type handler struct {
-	app       port.App
-	computers port.ComputerLifecycle
-	version   string
-	logger    *slog.Logger
+	app          port.App
+	lifecycle    port.ComputerLifecycle
+	liveView     port.LiveView
+	publicOrigin string
+	version      string
+	logger       *slog.Logger
 }
 
 type route struct {
@@ -43,13 +45,34 @@ func New(app port.App, version string, logger *slog.Logger) nethttp.Handler {
 	return h.serveRoutes(h.appRoutes())
 }
 
-// NewWithComputer is New serving the caller's computer too: its lifecycle
-// under /v1/computer, from computers. New serves port.App alone, which does
-// not hold the computer use cases.
-func NewWithComputer(app port.App, computers port.ComputerLifecycle, version string, logger *slog.Logger) nethttp.Handler {
-	h := &handler{app: app, computers: computers, version: version, logger: logger}
+// Computer is what the routes of the caller's computer serve.
+type Computer struct {
+	Lifecycle port.ComputerLifecycle
+	LiveView  port.LiveView
+	// PublicOrigin is the URL that browsers reach the server at. The live
+	// view refuses pages of any other origin.
+	PublicOrigin string
+}
 
-	return h.serveRoutes(slices.Concat(h.appRoutes(), h.computerRoutes()))
+// NewWithComputer is New serving the caller's computer too: its lifecycle
+// under /v1/computer, and its screen, live, at /v1/computer/screen. New
+// serves port.App alone, which does not hold the computer use cases.
+func NewWithComputer(app port.App, computer Computer, version string, logger *slog.Logger) (nethttp.Handler, error) {
+	origin, err := parsePublicOrigin(computer.PublicOrigin)
+	if err != nil {
+		return nil, err
+	}
+
+	h := &handler{
+		app:          app,
+		lifecycle:    computer.Lifecycle,
+		liveView:     computer.LiveView,
+		publicOrigin: origin,
+		version:      version,
+		logger:       logger,
+	}
+
+	return h.serveRoutes(slices.Concat(h.appRoutes(), h.computerRoutes())), nil
 }
 
 func (h *handler) appRoutes() []route {

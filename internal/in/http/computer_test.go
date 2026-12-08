@@ -14,9 +14,21 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-func newComputerHandler(f *fakeApp, c *fakeComputer) nethttp.Handler {
-	return http.NewWithComputer(f, c, testVersion, slog.New(slog.DiscardHandler))
+// publicOrigin is where browsers reach the server under test.
+const publicOrigin = "https://dalbang.example"
+
+func newComputerHandler(t *testing.T, f *fakeApp, c *fakeComputer, logger *slog.Logger) nethttp.Handler {
+	t.Helper()
+
+	h, err := http.NewWithComputer(f, http.Computer{Lifecycle: c, LiveView: c, PublicOrigin: publicOrigin}, testVersion, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return h
 }
+
+func discardLogs() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 // computerRoutes are the lifecycle routes and the use case each one calls.
 var computerRoutes = []struct {
@@ -77,7 +89,7 @@ func TestNewWithComputer_routes(t *testing.T) {
 				r := newRequest(t, route.method, route.path, "")
 				r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
-				rec, got := serve(t, newComputerHandler(f, c), r)
+				rec, got := serve(t, newComputerHandler(t, f, c, discardLogs()), r)
 
 				if rec.Code != 200 {
 					t.Fatalf("status = %d, want 200; body %s", rec.Code, rec.Body)
@@ -128,7 +140,7 @@ func TestNewWithComputer_routeErrors(t *testing.T) {
 				r := newRequest(t, route.method, route.path, "")
 				r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
-				rec, got := serve(t, newComputerHandler(f, c), r)
+				rec, got := serve(t, newComputerHandler(t, f, c, discardLogs()), r)
 
 				if rec.Code != tc.wantStatus || got["code"] != tc.wantCode {
 					t.Errorf("answer = %d %v, want %d with code %s", rec.Code, got, tc.wantStatus, tc.wantCode)
@@ -155,7 +167,7 @@ func TestNewWithComputer_routesNeedAuthentication(t *testing.T) {
 			r := newRequest(t, route.method, route.path, "")
 			r.Header.Set("Authorization", "Bearer "+f.accessToken+"x")
 
-			rec, got := serve(t, newComputerHandler(f, c), r)
+			rec, got := serve(t, newComputerHandler(t, f, c, discardLogs()), r)
 
 			if rec.Code != 401 || got["code"] != "unauthenticated" {
 				t.Errorf("answer = %d %v, want 401 unauthenticated", rec.Code, got)
@@ -187,7 +199,7 @@ func TestNewWithComputer_wrongMethod(t *testing.T) {
 			r := newRequest(t, tc.method, tc.path, "")
 			r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
-			rec, got := serve(t, newComputerHandler(f, newFakeComputer()), r)
+			rec, got := serve(t, newComputerHandler(t, f, newFakeComputer(), discardLogs()), r)
 
 			if rec.Code != 400 || got["field"] != "method" || rec.Header().Get("Allow") != tc.allow {
 				t.Errorf("answer = %d %v Allow %q, want 400 on field method, Allow %s",
@@ -211,7 +223,7 @@ func TestNewWithComputer_changeOutlastsWriteTimeout(t *testing.T) {
 				c := newFakeComputer()
 				c.changeTakes = 5 * time.Minute
 
-				client, stop := serveOnPipes(newComputerHandler(f, c))
+				client, stop := serveOnPipes(newComputerHandler(t, f, c, discardLogs()))
 				defer stop()
 
 				r := newRequest(t, route.method, "http://dalbang.test"+route.path, "")

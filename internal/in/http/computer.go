@@ -17,11 +17,12 @@ const computerWait = 10 * time.Minute
 
 func (h *handler) computerRoutes() []route {
 	return []route{
-		{nethttp.MethodGet, "/v1/computer", h.authenticated(h.computer(h.computers.ComputerStatus))},
-		{nethttp.MethodPost, "/v1/computer/wake", h.authenticated(h.computer(h.computers.WakeComputer))},
-		{nethttp.MethodPost, "/v1/computer/hibernate", h.authenticated(h.computer(h.computers.HibernateComputer))},
-		{nethttp.MethodPost, "/v1/computer/reset", h.authenticated(h.computer(h.computers.ResetComputer))},
-		{nethttp.MethodPost, "/v1/computer/recover", h.authenticated(h.computer(h.computers.RecoverComputer))},
+		{nethttp.MethodGet, "/v1/computer", h.authenticated(h.computer(h.lifecycle.ComputerStatus))},
+		{nethttp.MethodPost, "/v1/computer/wake", h.authenticated(h.computer(h.lifecycle.WakeComputer))},
+		{nethttp.MethodPost, "/v1/computer/hibernate", h.authenticated(h.computer(h.lifecycle.HibernateComputer))},
+		{nethttp.MethodPost, "/v1/computer/reset", h.authenticated(h.computer(h.lifecycle.ResetComputer))},
+		{nethttp.MethodPost, "/v1/computer/recover", h.authenticated(h.computer(h.lifecycle.RecoverComputer))},
+		{nethttp.MethodGet, "/v1/computer/screen", h.viewScreen},
 	}
 }
 
