@@ -3,14 +3,15 @@
 package gvx
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -28,17 +29,22 @@ type HostConfig struct {
 	Dir string
 	// MemoryBytes caps each guest.
 	MemoryBytes int64
-	// Log receives the output of every worker and guest init. Nil discards it.
-	Log io.Writer
+	// Log receives the output of every worker and guest init at debug
+	// level, each line with the owner of its computer. Nil discards it.
+	Log *slog.Logger
 }
 
 // Host runs each owner's computer in a worker of its own, with the owner's
 // volumes under Dir. It implements port.ComputerHost.
 type Host struct {
-	base     Config // the fields every computer shares
-	volumes  string
-	restores string
-	sockets  string
+	base        Config // the fields every computer shares
+	volumes     string
+	checkpoints string
+	restores    string
+	sockets     string
+	log         *slog.Logger
+	// launch starts a configured computer: Start, which tests replace.
+	launch func(context.Context, Config) (*Computer, error)
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -71,13 +77,14 @@ func NewHost(cfg HostConfig) (*Host, error) {
 			Image:         image,
 			LayerCacheDir: filepath.Join(dir, "layers"),
 			MemoryBytes:   cfg.MemoryBytes,
-			CheckpointDir: filepath.Join(dir, "checkpoints"),
-			Log:           cfg.Log,
 		},
-		volumes:  filepath.Join(dir, "volumes"),
-		restores: filepath.Join(dir, "restore"),
-		sockets:  filepath.Join(dir, "run"),
-		running:  make(map[port.AccountID]bool),
+		volumes:     filepath.Join(dir, "volumes"),
+		checkpoints: filepath.Join(dir, "checkpoints"),
+		restores:    filepath.Join(dir, "restore"),
+		sockets:     filepath.Join(dir, "run"),
+		log:         cmp.Or(cfg.Log, slog.New(slog.DiscardHandler)),
+		launch:      Start,
+		running:     make(map[port.AccountID]bool),
 	}
 
 	if err := h.config(port.ComputerSpec{}, "").Validate(); err != nil {
@@ -98,7 +105,7 @@ func (h *Host) prepare(dir string) error {
 		return err
 	}
 
-	for _, d := range []string{dir, h.base.LayerCacheDir, h.base.CheckpointDir, h.volumes, h.restores, h.sockets} {
+	for _, d := range []string{dir, h.base.LayerCacheDir, h.checkpoints, h.volumes, h.restores, h.sockets} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
@@ -108,7 +115,7 @@ func (h *Host) prepare(dir string) error {
 		return err
 	}
 
-	partial, err := filepath.Glob(filepath.Join(h.base.CheckpointDir, savePrefix+"*"))
+	partial, err := filepath.Glob(filepath.Join(h.checkpoints, "*", savePrefix+"*"))
 	if err != nil {
 		return err
 	}
@@ -126,15 +133,28 @@ func (h *Host) prepare(dir string) error {
 // name for each start, so a worker that is still going away never shares
 // one with its successor.
 func (h *Host) config(spec port.ComputerSpec, restoreDir string) Config {
-	owner := sha256.Sum256([]byte(spec.Owner))
-
 	cfg := h.base
-	cfg.VolumeDir = filepath.Join(h.volumes, hex.EncodeToString(owner[:16]))
+	cfg.VolumeDir = filepath.Join(h.volumes, ownerKey(spec.Owner))
+	cfg.CheckpointDir = h.checkpointDir(spec.Owner)
 	cfg.ControlSocket = filepath.Join(h.sockets, rand.Text()[:12]+".sock")
 	cfg.VNCPassword = spec.ScreenPassword
 	cfg.RestoreDir = restoreDir
+	cfg.Log = h.log.With("owner", spec.Owner)
 
 	return cfg
+}
+
+// checkpointDir holds owner's bundles and no one else's, so a restore that
+// looks only there cannot resume another owner's computer.
+func (h *Host) checkpointDir(owner port.AccountID) string {
+	return filepath.Join(h.checkpoints, ownerKey(owner))
+}
+
+// ownerKey names owner's directories without putting the account ID in a
+// path.
+func ownerKey(owner port.AccountID) string {
+	sum := sha256.Sum256([]byte(owner))
+	return hex.EncodeToString(sum[:16])
 }
 
 // Boot starts spec.Owner's computer cold from its volumes.
@@ -143,9 +163,10 @@ func (h *Host) Boot(ctx context.Context, spec port.ComputerSpec) (port.Computer,
 }
 
 // Restore resumes spec.Owner's computer from ref. The bundle file is gone
-// before anything can fail, which uses ref up as the port requires.
+// before anything can fail, which uses ref up as the port requires. A ref
+// that another owner's computer saved is not found, and its bundle stays.
 func (h *Host) Restore(ctx context.Context, spec port.ComputerSpec, ref port.CheckpointRef) (port.Computer, error) {
-	dir, err := h.unpack(ref)
+	dir, err := h.unpack(h.checkpointDir(spec.Owner), ref)
 	if err != nil {
 		return nil, fmt.Errorf("gvx: restore: %w", err)
 	}
@@ -153,22 +174,22 @@ func (h *Host) Restore(ctx context.Context, spec port.ComputerSpec, ref port.Che
 	return h.start(ctx, spec, dir)
 }
 
-// unpack moves ref's bundle out of the checkpoint dir into a fresh restore
+// unpack moves ref's bundle out of checkpoints into a fresh restore
 // directory and returns that directory.
-func (h *Host) unpack(ref port.CheckpointRef) (string, error) {
+func (h *Host) unpack(checkpoints string, ref port.CheckpointRef) (string, error) {
 	name, err := bundleName(ref)
 	if err != nil {
 		return "", err
 	}
 
-	f, err := os.OpenInRoot(h.base.CheckpointDir, name)
+	f, err := os.OpenInRoot(checkpoints, name)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 
 	// The open file stays readable after the unlink.
-	if err := os.Remove(filepath.Join(h.base.CheckpointDir, name)); err != nil {
+	if err := os.Remove(filepath.Join(checkpoints, name)); err != nil {
 		return "", err
 	}
 
@@ -217,7 +238,12 @@ func (h *Host) start(ctx context.Context, spec port.ComputerSpec, restoreDir str
 	cfg := h.config(spec, restoreDir)
 	cfg.onExit = free
 
-	c, err := Start(ctx, cfg)
+	if err := os.MkdirAll(cfg.CheckpointDir, 0o700); err != nil {
+		free()
+		return nil, fmt.Errorf("gvx: checkpoint dir: %w", err)
+	}
+
+	c, err := h.launch(ctx, cfg)
 	if err != nil {
 		free()
 		return nil, err
@@ -226,16 +252,28 @@ func (h *Host) start(ctx context.Context, spec port.ComputerSpec, restoreDir str
 	return c, nil
 }
 
-// DiscardCheckpoint deletes ref's bundle; one that is gone already counts as
-// deleted.
+// DiscardCheckpoint deletes ref's bundle, in whichever owner's directory it
+// is; one that is gone already counts as deleted.
 func (h *Host) DiscardCheckpoint(_ context.Context, ref port.CheckpointRef) error {
 	name, err := bundleName(ref)
 	if err != nil {
 		return err
 	}
 
-	if err := os.Remove(filepath.Join(h.base.CheckpointDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	owners, err := os.ReadDir(h.checkpoints)
+	if err != nil {
 		return fmt.Errorf("gvx: discard checkpoint: %w", err)
+	}
+
+	for _, owner := range owners {
+		if !owner.IsDir() {
+			continue
+		}
+
+		err := os.Remove(filepath.Join(h.checkpoints, owner.Name(), name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("gvx: discard checkpoint: %w", err)
+		}
 	}
 
 	return nil

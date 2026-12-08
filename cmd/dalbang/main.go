@@ -74,7 +74,7 @@ func serveCommand(args []string) error {
 		return cfg.Listen.explain(err)
 	}
 
-	computers, err := cfg.computers(os.Stderr)
+	computers, err := cfg.computers(logger)
 	if err != nil {
 		return errors.Join(err, listeners.Close())
 	}

@@ -10,7 +10,7 @@ package gvx
 import (
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"path/filepath"
 
 	gvxsdk "z.gfire.dev/gvx/pkg/gvx"
@@ -63,9 +63,9 @@ type Config struct {
 	CheckpointDir string `json:"-"`
 	// onExit, when set, runs once the worker Start launched has exited.
 	onExit func()
-	// Log receives the output of the worker and of the guest's init. Nil
-	// discards it.
-	Log io.Writer `json:"-"`
+	// Log receives the output of the worker and of the guest's init, a
+	// record at debug level for each line. Nil discards it.
+	Log *slog.Logger `json:"-"`
 }
 
 // Validate reports the first field the worker could not run with.

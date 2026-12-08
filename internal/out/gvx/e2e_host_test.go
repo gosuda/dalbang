@@ -93,7 +93,7 @@ func e2eHost(t *testing.T) *gvx.Host {
 		Image:       os.Getenv("DALBANG_IMAGE"),
 		Dir:         dir,
 		MemoryBytes: 6 << 30,
-		Log:         &logWriter{t: t},
+		Log:         testLog(t),
 	})
 	if err != nil {
 		t.Fatalf("NewHost: %v", err)

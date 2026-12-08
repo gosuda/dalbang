@@ -3,7 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -35,7 +35,7 @@ func workerCommand(args []string) error {
 
 // computers is the computer backend of c: none without computers.image, and
 // otherwise a gvx host under the data directory whose workers log to log.
-func (c config) computers(log io.Writer) (app.Computers, error) {
+func (c config) computers(log *slog.Logger) (app.Computers, error) {
 	if c.Computers.Image == "" {
 		return app.Computers{}, nil
 	}

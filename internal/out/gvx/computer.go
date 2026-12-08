@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,16 +84,8 @@ func Start(ctx context.Context, cfg Config) (*Computer, error) {
 
 	life, cancel := context.WithCancel(context.WithoutCancel(ctx))
 
-	cmd := exec.CommandContext(life, selfExe, WorkerCommand)
-	cmd.Stdin = bytes.NewReader(payload)
-	cmd.Stdout = cfg.Log
-	cmd.Stderr = cfg.Log
-	// A worker must not outlive the server that drives it. The signal follows
-	// the forking OS thread, which Go keeps for the life of the process
-	// unless a goroutine exits while locked to it; nothing here does that.
-	// Its own process group keeps a terminal's Ctrl-C away from the worker,
-	// which stops on SIGINT, while the server checkpoints it on the way out.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: true}
+	output := &outputLog{log: cmp.Or(cfg.Log, slog.New(slog.DiscardHandler))}
+	cmd := workerCmd(life, payload, output)
 
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -102,6 +95,7 @@ func Start(ctx context.Context, cfg Config) (*Computer, error) {
 	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), checkpoints: cfg.CheckpointDir}
 	c.reaper.Go(func() {
 		c.waitErr = cmd.Wait()
+		output.flush(life)
 
 		// Before Done, so a caller that sees the computer end can start the
 		// owner's next one at once.
@@ -129,6 +123,25 @@ func Start(ctx context.Context, cfg Config) (*Computer, error) {
 	}
 
 	return c, nil
+}
+
+// workerCmd is the worker process for the config in payload, whose output
+// goes to output. It ends with life.
+func workerCmd(life context.Context, payload []byte, output *outputLog) *exec.Cmd {
+	cmd := exec.CommandContext(life, selfExe, WorkerCommand)
+	cmd.Stdin = bytes.NewReader(payload)
+	cmd.Env = workerEnv(os.Environ())
+	// The same writer for both, so exec copies them in one goroutine.
+	cmd.Stdout = output
+	cmd.Stderr = output
+	// A worker must not outlive the server that drives it. The signal follows
+	// the forking OS thread, which Go keeps for the life of the process
+	// unless a goroutine exits while locked to it; nothing here does that.
+	// Its own process group keeps a terminal's Ctrl-C away from the worker,
+	// which stops on SIGINT, while the server checkpoints it on the way out.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: true}
+
+	return cmd
 }
 
 // validateStart checks the fields of cfg that only Start uses on top of

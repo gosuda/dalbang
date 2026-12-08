@@ -4,7 +4,7 @@ package main
 
 import (
 	"fmt"
-	"io"
+	"log/slog"
 	"runtime"
 
 	"gosuda.org/dalbang/internal/app"
@@ -17,7 +17,7 @@ func platformCommands() map[string]func(args []string) error {
 
 // computers refuses computers.image, since the gvx backends that run
 // computers exist on Linux only; without it serve runs no computers.
-func (c config) computers(io.Writer) (app.Computers, error) {
+func (c config) computers(*slog.Logger) (app.Computers, error) {
 	if c.Computers.Image != "" {
 		return app.Computers{}, fmt.Errorf("computers.image (%s) is set, but computers run on Linux only, not on %s",
 			envName("computers.image"), runtime.GOOS)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,7 +114,7 @@ func newWave0(t *testing.T) *wave0 {
 			MemoryBytes:   6 << 30,
 			VNCPassword:   rand.Text()[:8],
 			CheckpointDir: checkpoints,
-			Log:           &logWriter{t: t},
+			Log:           testLog(t),
 		},
 		receipts: filepath.Join(repoRoot(t), ".cache", "spikes", "wave0"),
 	}
@@ -151,40 +152,9 @@ func repoRoot(t *testing.T) string {
 	}
 }
 
-// logWriter keeps the worker's output in the test log, line by line.
-type logWriter struct {
-	t  *testing.T
-	mu sync.Mutex
-	// +checklocks:mu
-	part []byte
-}
-
-func (l *logWriter) Write(p []byte) (int, error) {
-	for _, line := range l.lines(p) {
-		l.t.Log("worker: " + line)
-	}
-
-	return len(p), nil
-}
-
-// lines adds p to the partial line and returns the lines it completes.
-func (l *logWriter) lines(p []byte) []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	l.part = append(l.part, p...)
-
-	var done []string
-
-	for {
-		line, rest, ok := strings.Cut(string(l.part), "\n")
-		if !ok {
-			return done
-		}
-
-		done = append(done, line)
-		l.part = []byte(rest)
-	}
+// testLog keeps the output of workers and guests in the test log.
+func testLog(t *testing.T) *slog.Logger {
+	return slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 func (w *wave0) writeReceipt(name string, receipt any) {
