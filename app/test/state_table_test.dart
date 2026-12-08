@@ -652,6 +652,29 @@ void main() {
     await h.close();
   });
 
+  testWidgets('20 unread under Settings: a screen over the chat is not the '
+      'chat in front', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.select('Scout');
+    await tester.tap(find.text('Settings'));
+    await h.settleRoute();
+    await h.emit(
+      const MessagePosted(
+        taskId: 'task-1',
+        from: Speaker.assistant,
+        text: 'Found two flights.',
+      ),
+    );
+    expect(notifier.texts, ['Scout: Found two flights.']);
+
+    await tester.pageBack();
+    await h.settleRoute();
+    expect(notifier.shown, isEmpty);
+    expect(h.badge('Scout'), isNull);
+    await h.close();
+  });
+
   testWidgets('20 unread: the badge and a notice, both gone once shown', (
     tester,
   ) async {

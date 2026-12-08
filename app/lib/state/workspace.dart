@@ -41,6 +41,7 @@ final class Workspace extends ChangeNotifier {
   final feeds = <String, BotFeed>{};
   String? _selected;
   var _foreground = true;
+  var _chatCovered = false;
 
   ComputerStatus? computer;
 
@@ -122,7 +123,16 @@ final class Workspace extends ChangeNotifier {
     _updateFront();
   }
 
-  bool _inFront(String botId) => _foreground && botId == _selected;
+  /// Whether a screen pushed over the shell, such as Settings or the full
+  /// live view, covers the chat.
+  set chatCovered(bool value) {
+    _chatCovered = value;
+    _updateFront();
+    notifyListeners();
+  }
+
+  bool _inFront(String botId) =>
+      _foreground && !_chatCovered && botId == _selected;
 
   void _updateFront() {
     for (final MapEntry(key: id, value: feed) in feeds.entries) {

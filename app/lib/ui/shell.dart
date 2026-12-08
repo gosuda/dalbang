@@ -73,9 +73,19 @@ class _ShellState extends State<Shell> {
     }
   }
 
+  /// _cover pushes route over the chat, which is not in front of the
+  /// person until it pops.
+  Future<void> _cover(Route<void> route) async {
+    _workspace.chatCovered = true;
+    await Navigator.of(context).push(route);
+    if (mounted) {
+      _workspace.chatCovered = false;
+    }
+  }
+
   void _open(Place place) {
     unawaited(
-      Navigator.of(context).push(
+      _cover(
         MaterialPageRoute<void>(
           builder: (_) => ControlBar(
             screen: _workspace.screen,
@@ -98,7 +108,7 @@ class _ShellState extends State<Shell> {
   }
 
   void _fullScreen() => unawaited(
-    Navigator.of(context).push(
+    _cover(
       MaterialPageRoute<void>(
         builder: (_) => LiveViewScreen(workspace: _workspace),
       ),
