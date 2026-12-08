@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -207,6 +208,16 @@ func TestXAIVideo_classifiesUnfinishedVideos(t *testing.T) {
 			check: wantProtocol,
 		},
 		{
+			name:  "poll answer over its bound",
+			poll:  answer(http.StatusOK, `{"status":"pending"}`+strings.Repeat(" ", 1<<20)),
+			check: wantProtocol,
+		},
+		{
+			name:  "poll answered 400",
+			poll:  answer(http.StatusBadRequest, `{"error":{"message":"unknown request id"}}`),
+			check: wantCode(port.CodeInternal),
+		},
+		{
 			name:  "poll refused",
 			poll:  answer(http.StatusUnauthorized, ""),
 			check: wantCode(port.CodeInternal),
@@ -265,6 +276,20 @@ func TestXAIVideo_rejectsBadStartAndDownload(t *testing.T) {
 				}
 			},
 			check: wantProtocol,
+		},
+		{
+			name: "download answered 400",
+			serve: func(api *fakeVideoAPI) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.String() == videoURL {
+						w.WriteHeader(http.StatusBadRequest)
+
+						return
+					}
+					api.serve(w, r)
+				}
+			},
+			check: wantCode(port.CodeInternal),
 		},
 		{
 			name: "download refused",

@@ -14,10 +14,13 @@
 //   - OpenAI status codes: https://developers.openai.com/api/docs/guides/error-codes
 //
 // The body of a failed call is read as {"error": {"message": ...}}, the shape
-// github.com/openai/openai-go/v4 v4.3.0 decodes (internal/apierror). Both
-// providers answer 400 or 422 for a request they decline, and since the
-// deployment fixes every field but the prompt, such an answer is reported as
-// a declined prompt.
+// github.com/openai/openai-go/v4 v4.3.0 decodes (internal/apierror). Neither
+// reference gives the status of a prompt refused by moderation; both give
+// 400 and 422 for a request whose fields they reject. The deployment fixes
+// every field of a generation request but the prompt, so a 400 or 422 to a
+// generation request is reported as a declined prompt, with the provider's
+// message as the reason. xAI also answers 400 to a wrong API key, which
+// this reports as a declined prompt too.
 //
 // Each image comes back base64-encoded in the generation answer, so the API
 // key is sent to the provider's API alone. A video is fetched from the
@@ -32,6 +35,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"gosuda.org/dalbang/internal/port"
@@ -41,6 +45,8 @@ import (
 // allow: not JSON, the wrong shape, an unknown status, or bytes that are not
 // the kind of media asked for.
 var ErrProtocol = errors.New("media: provider protocol violation")
+
+var _ port.Media = (*Media)(nil)
 
 const (
 	// maxErrorBody bounds the body of a failed call; a longer one loses its
@@ -139,8 +145,9 @@ func sniff(kind port.MediaKind, data []byte) (string, error) {
 	return mediaType, nil
 }
 
-// call is one HTTP call to a provider: a body, when set, is sent as JSON,
-// and a 2xx answer longer than limit is refused.
+// call is one HTTP call to a provider. A body, when set, is a generation
+// request, the only call that carries the prompt, and is sent as JSON. A
+// 2xx answer longer than limit is refused.
 type call struct {
 	method string
 	url    string
@@ -161,7 +168,7 @@ func (c caller) json(ctx context.Context, cl call, out any) error {
 		return err
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("%w: %s %s answered: %w", ErrProtocol, cl.method, cl.url, err)
+		return fmt.Errorf("%w: %s answered: %w", ErrProtocol, cl.where(), err)
 	}
 
 	return nil
@@ -182,7 +189,7 @@ func (c caller) send(ctx context.Context, cl call) ([]byte, error) {
 			return nil, context.Cause(ctx)
 		}
 
-		return nil, fmt.Errorf("media: %s %s: %w: %w", cl.method, req.URL.Host, port.ErrUnavailable, err)
+		return nil, fmt.Errorf("media: %s: %w: %w", cl.where(), port.ErrUnavailable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -192,9 +199,9 @@ func (c caller) send(ctx context.Context, cl call) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, cl.limit+1))
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("media: read %s %s: %w: %w", cl.method, req.URL.Host, port.ErrUnavailable, err)
+		return nil, fmt.Errorf("media: read %s: %w: %w", cl.where(), port.ErrUnavailable, err)
 	case int64(len(body)) > cl.limit:
-		return nil, fmt.Errorf("%w: %s %s answered more than %d bytes", ErrProtocol, cl.method, cl.url, cl.limit)
+		return nil, fmt.Errorf("%w: %s answered more than %d bytes", ErrProtocol, cl.where(), cl.limit)
 	default:
 		return body, nil
 	}
@@ -206,13 +213,13 @@ func (c caller) request(ctx context.Context, cl call) (*http.Request, error) {
 	if cl.body != nil {
 		payload, err := json.Marshal(cl.body)
 		if err != nil {
-			return nil, fmt.Errorf("media: encode %s: %w", cl.url, err)
+			return nil, fmt.Errorf("media: encode %s: %w", cl.where(), err)
 		}
 		body = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequestWithContext(ctx, cl.method, cl.url, body)
 	if err != nil {
-		return nil, fmt.Errorf("media: build %s %s: %w", cl.method, cl.url, err)
+		return nil, fmt.Errorf("media: build %s: %w", cl.where(), err)
 	}
 	if cl.body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -224,11 +231,22 @@ func (c caller) request(ctx context.Context, cl call) (*http.Request, error) {
 	return req, nil
 }
 
+// where names cl in an error by method, host and path: the query of a
+// signed download URL is a credential and stays out of logs.
+func (cl call) where() string {
+	u, err := url.Parse(cl.url)
+	if err != nil {
+		return cl.method
+	}
+
+	return cl.method + " " + u.Host + u.Path
+}
+
 // statusError classifies a non-2xx answer by its status.
 func statusError(cl call, resp *http.Response) error {
-	where := cl.method + " " + cl.url
+	where := cl.where()
 	switch code := resp.StatusCode; {
-	case code == http.StatusBadRequest || code == http.StatusUnprocessableEntity:
+	case cl.body != nil && (code == http.StatusBadRequest || code == http.StatusUnprocessableEntity):
 		return &port.InvalidError{Field: "prompt", Reason: errorMessage(resp.Body)}
 	case code == http.StatusTooManyRequests || code >= 500:
 		return fmt.Errorf("media: %s answered %d: %w", where, code, port.ErrUnavailable)
