@@ -36,10 +36,11 @@ type Chat interface {
 	PostMessage(ctx context.Context, p Principal, bot BotID, msg ChatMessage) (TaskID, error)
 
 	// WatchBot sends to send the events of p's bot from.Bot whose Seq is
-	// greater than from.After, in Seq order, then each new one as it
-	// commits. Each event is send's to keep. WatchBot returns when ctx ends,
-	// with its cause, and when send fails, with that error. No event holds
-	// the arguments or the result of a tool call.
+	// greater than from.After, in Seq order, then each new one as it commits.
+	// Each event is send's to keep. WatchBot returns when ctx ends, with its
+	// cause; when send fails, with that error; and with ErrUnauthenticated
+	// when p's session ends, as LiveView's uses do. No event holds the
+	// arguments or the result of a tool call.
 	WatchBot(ctx context.Context, p Principal, from BotCursor, send func(Event) error) error
 
 	// StopTask ends p's task now: from any state it has not ended in, it
@@ -64,6 +65,15 @@ type Approvals interface {
 	// fails with ErrExpired, since its lapse denied the call. A card that is
 	// not p's fails with ErrNotFound.
 	DecideApproval(ctx context.Context, p Principal, id ApprovalID, d ApprovalDecision) error
+}
+
+// Images is how a client shows the images of p's bots: their avatars and
+// the images in their chats. A ref that none of p's bots names fails as an
+// unknown one does, with ErrNotFound, so refs reveal nothing across
+// accounts.
+type Images interface {
+	// Image returns the PNG image that ref names.
+	Image(ctx context.Context, p Principal, ref BlobRef) ([]byte, error)
 }
 
 // Models is how a client learns the models the deployment offers, to choose

@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -773,5 +774,69 @@ func TestFileTools_stayUnderTheVolumes(t *testing.T) {
 		if execs.Load() != 0 {
 			t.Errorf("the guest ran %d commands, want none", execs.Load())
 		}
+	})
+}
+
+// TestWatchBot_endsWithTheSession: a watch lives no longer than the session
+// that opened it, as the screen does.
+func TestWatchBot_endsWithTheSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+
+		var (
+			watch   sync.WaitGroup
+			watched error
+		)
+
+		watch.Go(func() {
+			watched = b.app.WatchBot(t.Context(), b.p, port.BotCursor{Bot: b.bot.ID}, func(port.Event) error { return nil })
+		})
+
+		synctest.Wait()
+
+		if err := b.app.SignOut(t.Context(), b.p); err != nil {
+			t.Fatalf("SignOut: %v", err)
+		}
+
+		watch.Wait()
+		wantCode(t, "WatchBot after SignOut", watched, port.CodeUnauthenticated)
+
+		err := b.app.WatchBot(t.Context(), b.p, port.BotCursor{Bot: b.bot.ID}, func(port.Event) error { return nil })
+		wantCode(t, "WatchBot of an ended session", err, port.CodeUnauthenticated)
+	})
+}
+
+// TestImage_onlyTheOwnersBots: an image comes back to the owner of a bot
+// that names it, and to no one else, as if it did not exist.
+func TestImage_onlyTheOwnersBots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		avatar, unnamed := []byte("avatar png"), []byte("another png")
+
+		ref, err := b.repo.PutBlob(t.Context(), avatar)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		unnamedRef, err := b.repo.PutBlob(t.Context(), unnamed)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		settings := port.BotSettings{Name: "Dal", Avatar: ref, Model: testModel, Instructions: "Help Ada."}
+		if _, err := b.app.UpdateBot(t.Context(), b.p, b.bot.ID, settings); err != nil {
+			t.Fatalf("UpdateBot: %v", err)
+		}
+
+		got, err := b.app.Image(t.Context(), b.p, ref)
+		if err != nil || !bytes.Equal(got, avatar) {
+			t.Errorf("Image of the avatar = %q, %v; want %q", got, err, avatar)
+		}
+
+		_, err = b.app.Image(t.Context(), b.person("bob"), ref)
+		wantCode(t, "Image of another account's avatar", err, port.CodeNotFound)
+
+		_, err = b.app.Image(t.Context(), b.p, unnamedRef)
+		wantCode(t, "Image no bot names", err, port.CodeNotFound)
 	})
 }

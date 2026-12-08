@@ -8,11 +8,13 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// fakeApp is a port.App whose answers each test sets. Authenticate accepts
-// accessToken alone, and every use case records its input in calls, but the
-// computer use cases, which the fakeComputer answers and records.
+// fakeApp is a port.App whose answers each test sets. Authenticate
+// accepts accessToken alone, and every use case records its input in calls,
+// but the computer use cases, which the fakeComputer answers and records,
+// and the agent use cases, which the fakeAgent answers and records.
 type fakeApp struct {
 	*fakeComputer
+	*fakeAgent
 
 	accessToken string
 	principal   port.Principal
@@ -47,6 +49,7 @@ func newFakeApp() *fakeApp {
 
 	return &fakeApp{
 		fakeComputer: newFakeComputer(),
+		fakeAgent:    newFakeAgent(),
 		accessToken:  rand.Text(),
 		principal: port.Principal{
 			Account: port.Account{

@@ -226,6 +226,15 @@ func (a *agent) checkEnded(ctx context.Context, task port.TaskID) error {
 }
 
 func (a *agent) WatchBot(ctx context.Context, p port.Principal, from port.BotCursor, send func(port.Event) error) error {
+	if err := a.computers.lives.check(p); err != nil {
+		return fmt.Errorf("watch bot: %w", err)
+	}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	defer a.computers.lives.onEnd(p, func() { cancel(errSessionEnded) })()
+
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		_, err := ownedBot(ctx, tx, p, from.Bot)
 

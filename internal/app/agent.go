@@ -51,6 +51,7 @@ var (
 	_ port.Chat      = (*App)(nil)
 	_ port.Approvals = (*App)(nil)
 	_ port.Models    = (*App)(nil)
+	_ port.Images    = (*App)(nil)
 )
 
 // agent runs the bots: their use cases, and one runner for each task that

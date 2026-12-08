@@ -49,6 +49,21 @@ type (
 		Name     string `json:"name"`
 		Password string `json:"password"`
 	}
+
+	botSettingsBody struct {
+		Name         string        `json:"name"`
+		Avatar       port.BlobRef  `json:"avatar"`
+		Model        port.ModelRef `json:"model"`
+		Instructions string        `json:"instructions"`
+	}
+
+	chatMessageBody struct {
+		Text string `json:"text"`
+	}
+
+	decisionBody struct {
+		Verdict port.Verdict `json:"verdict"`
+	}
 )
 
 type (
@@ -90,6 +105,41 @@ type (
 		Since   time.Time             `json:"since,omitzero"`
 		Detail  port.StatusDetail     `json:"detail,omitempty"`
 		Failure *port.ComputerFailure `json:"failure,omitempty"`
+	}
+
+	botBody struct {
+		ID           port.BotID     `json:"id"`
+		Owner        port.AccountID `json:"owner"`
+		Name         string         `json:"name"`
+		Avatar       port.BlobRef   `json:"avatar,omitempty"`
+		Model        port.ModelRef  `json:"model"`
+		Instructions string         `json:"instructions"`
+		Status       port.BotStatus `json:"status"`
+		CreatedAt    time.Time      `json:"created_at"`
+	}
+
+	botsBody struct {
+		Bots []botBody `json:"bots"`
+	}
+
+	searchBody struct {
+		Web bool `json:"web"`
+		X   bool `json:"x"`
+	}
+
+	modelOfferBody struct {
+		Model      port.ModelRef `json:"model"`
+		ImageInput bool          `json:"image_input"`
+		Computer   bool          `json:"computer"`
+		Search     searchBody    `json:"search"`
+	}
+
+	modelsBody struct {
+		Models []modelOfferBody `json:"models"`
+	}
+
+	postedBody struct {
+		Task port.TaskID `json:"task_id"`
 	}
 
 	errorBody struct {

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"gosuda.org/dalbang/internal/port"
@@ -176,4 +177,24 @@ func (a *agent) ListModels(context.Context, port.Principal) ([]port.ModelOffer, 
 	}
 
 	return offers, nil
+}
+
+// Image returns the image ref names when one of p's bots names it. Only a
+// bot's avatar names an image yet.
+func (a *agent) Image(ctx context.Context, p port.Principal, ref port.BlobRef) ([]byte, error) {
+	bots, err := a.ListBots(ctx, p)
+	if err != nil {
+		return nil, fmt.Errorf("image: %w", err)
+	}
+
+	if ref == "" || !slices.ContainsFunc(bots, func(b port.Bot) bool { return b.Avatar == ref }) {
+		return nil, fmt.Errorf("image %s: %w", ref, port.ErrNotFound)
+	}
+
+	data, err := a.repo.Blob(ctx, ref)
+	if err != nil {
+		return nil, fmt.Errorf("image %s: %w", ref, err)
+	}
+
+	return data, nil
 }
