@@ -527,6 +527,29 @@ func TestGenerate_userImage(t *testing.T) {
 	checkInternal(t, err)
 }
 
+// TestGenerate_emptyText: an empty text, such as an empty file a tool read,
+// still goes with its text field, which the provider requires of every
+// input_text.
+func TestGenerate_emptyText(t *testing.T) {
+	m, fake := newModel(t, port.ProviderXAI, memrepo.New(), streamOf(completed()))
+
+	call := port.ToolCallPart{Call: port.ToolCall{ID: "call_e", Name: "read_file", Args: json.RawMessage(`{}`)}}
+	transcript := []port.Message{
+		userText(""),
+		{Role: port.MessageAssistant, Parts: []port.Part{call}},
+		{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{CallID: "call_e", Parts: []port.Part{port.TextPart{}}}}},
+	}
+	if _, err := collect(t, m.Generate(t.Context(), port.ModelRequest{Model: grok, Transcript: transcript})); err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+
+	checkItems(t, "input", fake.only().Input, []string{
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":""}]}`,
+		`{"type":"function_call","call_id":"call_e","name":"read_file","arguments":"{}"}`,
+		`{"type":"function_call_output","call_id":"call_e","output":[{"type":"input_text","text":""}]}`,
+	})
+}
+
 // TestGenerate_requestWithinCapabilities: a request for a model not offered,
 // for searches or a computer tool its model lacks, or offering the built-in
 // computer tool beside a function of its name fails before any request.

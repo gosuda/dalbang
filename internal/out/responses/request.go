@@ -25,9 +25,9 @@ type (
 	}
 
 	userMessage struct {
-		Type    string        `json:"type"`
-		Role    string        `json:"role"`
-		Content []contentPart `json:"content"`
+		Type    string            `json:"type"`
+		Role    string            `json:"role"`
+		Content []json.RawMessage `json:"content"`
 	}
 
 	assistantMessage struct {
@@ -36,11 +36,17 @@ type (
 		Content string `json:"content"`
 	}
 
-	contentPart struct {
+	// inputText sends its text even when it is empty, since the provider
+	// requires the field.
+	inputText struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+
+	inputImage struct {
 		Type     string `json:"type"`
-		Text     string `json:"text,omitempty"`
-		ImageURL string `json:"image_url,omitempty"`
-		Detail   string `json:"detail,omitempty"`
+		ImageURL string `json:"image_url"`
+		Detail   string `json:"detail"`
 	}
 
 	functionCall struct {
@@ -51,9 +57,9 @@ type (
 	}
 
 	functionCallOutput struct {
-		Type   string        `json:"type"`
-		CallID string        `json:"call_id"`
-		Output []contentPart `json:"output"`
+		Type   string            `json:"type"`
+		CallID string            `json:"call_id"`
+		Output []json.RawMessage `json:"output"`
 	}
 
 	computerCallOutput struct {
@@ -329,23 +335,32 @@ func onlyImage(parts []port.Part) (port.ImagePart, bool) {
 	return img, ok
 }
 
-func (b *inputBuilder) content(ctx context.Context, parts []port.Part) ([]contentPart, error) {
-	out := make([]contentPart, 0, len(parts))
+func (b *inputBuilder) content(ctx context.Context, parts []port.Part) ([]json.RawMessage, error) {
+	out := make([]json.RawMessage, 0, len(parts))
 
 	for i, p := range parts {
+		var item any
+
 		switch p := p.(type) {
 		case port.TextPart:
-			out = append(out, contentPart{Type: "input_text", Text: p.Text})
+			item = inputText{Type: "input_text", Text: p.Text}
 		case port.ImagePart:
 			url, err := b.dataURL(ctx, p.PNG)
 			if err != nil {
 				return nil, err
 			}
 
-			out = append(out, contentPart{Type: "input_image", ImageURL: url, Detail: imageDetail})
+			item = inputImage{Type: "input_image", ImageURL: url, Detail: imageDetail}
 		default:
 			return nil, fmt.Errorf("part %d is a %T, which goes only in an assistant message", i, p)
 		}
+
+		raw, err := json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, raw)
 	}
 
 	return out, nil
