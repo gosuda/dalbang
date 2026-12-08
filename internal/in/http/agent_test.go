@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	nethttp "net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -23,10 +25,10 @@ import (
 const eventsURL = "ws://dalbang.test/v1/bots/bot-1/events"
 
 // newAgentHandler serves f with its agent use cases at publicOrigin.
-func newAgentHandler(t *testing.T, f *fakeApp) nethttp.Handler {
+func newAgentHandler(t *testing.T, f *fakeApp, logger *slog.Logger) nethttp.Handler {
 	t.Helper()
 
-	h, err := http.NewWithAgent(f, http.Config{PublicOrigin: publicOrigin}, testVersion, discardLogs())
+	h, err := http.NewWithAgent(f, http.Config{PublicOrigin: publicOrigin}, testVersion, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +152,7 @@ func TestNewWithAgent_routes(t *testing.T) {
 			r := newRequest(t, tc.method, tc.path, body)
 			r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
-			rec, got := serve(t, newAgentHandler(t, f), r)
+			rec, got := serve(t, newAgentHandler(t, f, discardLogs()), r)
 
 			if rec.Code != tc.wantStatus {
 				t.Errorf("status = %d, want %d; body %s", rec.Code, tc.wantStatus, rec.Body)
@@ -208,7 +210,7 @@ func TestNewWithAgent_errors(t *testing.T) {
 				r := newRequest(t, route.method, route.path, route.body)
 				r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
-				rec, got := serve(t, newAgentHandler(t, f), r)
+				rec, got := serve(t, newAgentHandler(t, f, discardLogs()), r)
 
 				if rec.Code != fail.wantStatus || got["code"] != fail.wantCode || (got["field"] != nil) != (fail.wantField != "") {
 					t.Errorf("%v: answer %d %v, want %d %s %s", fail.err, rec.Code, got, fail.wantStatus, fail.wantCode, fail.wantField)
@@ -223,7 +225,7 @@ func TestNewWithAgent_errors(t *testing.T) {
 			r := newRequest(t, route.method, route.path, route.body)
 			r.Header.Set("Authorization", "Bearer "+f.accessToken+"x")
 
-			if rec, got := serve(t, newAgentHandler(t, f), r); rec.Code != 401 || got["code"] != "unauthenticated" {
+			if rec, got := serve(t, newAgentHandler(t, f, discardLogs()), r); rec.Code != 401 || got["code"] != "unauthenticated" {
 				t.Errorf("a wrong token got %d %v, want 401 unauthenticated", rec.Code, got)
 			}
 
@@ -255,7 +257,7 @@ func TestNewWithAgent_requestBodies(t *testing.T) {
 			r := newRequest(t, "POST", tc.path, tc.body)
 			r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
-			rec, got := serve(t, newAgentHandler(t, f), r)
+			rec, got := serve(t, newAgentHandler(t, f, discardLogs()), r)
 			if rec.Code != 400 || got["code"] != "invalid" || got["field"] != tc.wantField {
 				t.Errorf("answer %d %v, want 400 invalid %s", rec.Code, got, tc.wantField)
 			}
@@ -283,7 +285,7 @@ func TestNewWithAgent_wrongMethod(t *testing.T) {
 		r := newRequest(t, tc.method, tc.path, "")
 		r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
-		rec, got := serve(t, newAgentHandler(t, f), r)
+		rec, got := serve(t, newAgentHandler(t, f, discardLogs()), r)
 
 		if rec.Code != 400 || got["field"] != "method" || rec.Header().Get("Allow") != tc.wantAllow {
 			t.Errorf("%s %s: %d %v Allow %q, want 400 method Allow %q",
@@ -313,13 +315,12 @@ func TestNewWithAgent_image(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
 	rec := httptest.NewRecorder()
-	newAgentHandler(t, f).ServeHTTP(rec, r)
+	newAgentHandler(t, f, discardLogs()).ServeHTTP(rec, r)
 
 	wantHeader := map[string]string{
 		"Content-Type":           "image/png",
 		"Content-Length":         fmt.Sprint(len(f.image)),
 		"Cache-Control":          "private, max-age=31536000, immutable",
-		"Vary":                   "Authorization",
 		"X-Content-Type-Options": "nosniff",
 	}
 	for name, want := range wantHeader {
@@ -338,17 +339,17 @@ func TestNewWithAgent_image(t *testing.T) {
 }
 
 // dialEvents dials the events socket of bot-1 with query from the public
-// origin and authenticates as f. Call it inside a synctest bubble; the
-// returned function closes the socket and stops the server.
-func dialEvents(t *testing.T, f *fakeApp, query string, opts *websocket.DialOptions) (*websocket.Conn, func()) {
+// origin. Call it inside a synctest bubble; the returned function closes the
+// socket and stops the server.
+func dialEvents(t *testing.T, f *fakeApp, query string, logger *slog.Logger) (*websocket.Conn, func()) {
 	t.Helper()
 
-	client, stop := serveOnPipes(newAgentHandler(t, f))
+	client, stop := serveOnPipes(newAgentHandler(t, f, logger))
 
-	opts.HTTPClient = client
-	opts.HTTPHeader = originHeader(publicOrigin)
-
-	conn, resp, err := websocket.Dial(t.Context(), eventsURL+query, opts)
+	conn, resp, err := websocket.Dial(t.Context(), eventsURL+query, &websocket.DialOptions{
+		HTTPClient: client,
+		HTTPHeader: originHeader(publicOrigin),
+	})
 	if err != nil {
 		stop()
 		t.Fatalf("dial the events: %v (answer %+v)", err, resp)
@@ -369,7 +370,7 @@ func TestNewWithAgent_events(t *testing.T) {
 		f := newFakeApp()
 		f.watchDone = make(chan error, 1)
 
-		conn, stop := dialEvents(t, f, "?after=6", &websocket.DialOptions{})
+		conn, stop := dialEvents(t, f, "?after=6", discardLogs())
 		defer stop()
 
 		sendAuth(t, conn, f.accessToken)
@@ -458,7 +459,7 @@ func TestNewWithAgent_eventsEnd(t *testing.T) {
 				f.fakeAgent.err = tc.err
 				f.watchDone = make(chan error, 1)
 
-				conn, stop := dialEvents(t, f, "", &websocket.DialOptions{})
+				conn, stop := dialEvents(t, f, "", discardLogs())
 				defer stop()
 
 				sendAuth(t, conn, f.accessToken)
@@ -496,7 +497,7 @@ func TestNewWithAgent_eventsHandshake(t *testing.T) {
 
 			maps.Copy(r.Header, tc.header)
 
-			rec, got := serve(t, newAgentHandler(t, f), r)
+			rec, got := serve(t, newAgentHandler(t, f, discardLogs()), r)
 			if rec.Code != tc.wantStatus || got["code"] != tc.wantCode || (got["field"] != nil) != (tc.wantField != "") {
 				t.Errorf("answer %d %v, want %d %s %s", rec.Code, got, tc.wantStatus, tc.wantCode, tc.wantField)
 			}
@@ -513,7 +514,7 @@ func TestNewWithAgent_eventsHandshake(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFakeApp()
 
-			conn, stop := dialEvents(t, f, "", &websocket.DialOptions{})
+			conn, stop := dialEvents(t, f, "", discardLogs())
 			defer stop()
 
 			sendAuth(t, conn, f.accessToken+"x")
@@ -540,7 +541,7 @@ func TestNewWithAgent_eventsKeepAlive(t *testing.T) {
 		var reader sync.WaitGroup
 		defer reader.Wait()
 
-		conn, stop := dialEvents(t, f, "", &websocket.DialOptions{})
+		conn, stop := dialEvents(t, f, "", discardLogs())
 		defer stop()
 
 		sendAuth(t, conn, f.accessToken)
@@ -571,7 +572,7 @@ func TestNewWithAgent_eventsSlowClient(t *testing.T) {
 		f := newFakeApp()
 		f.watchDone = make(chan error, 1)
 
-		conn, stop := dialEvents(t, f, "", &websocket.DialOptions{})
+		conn, stop := dialEvents(t, f, "", discardLogs())
 		defer stop()
 
 		sendAuth(t, conn, f.accessToken)
@@ -597,4 +598,84 @@ func TestNewWithAgent_eventsSlowClient(t *testing.T) {
 			t.Fatalf("the watch of a client that has not read for %v goes on", writeTimeout)
 		}
 	})
+}
+
+// A client that closes its socket ends the watch, and the server logs no
+// failure for it.
+func TestNewWithAgent_eventsClientCloses(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var logs lockedBuffer
+
+		f := newFakeApp()
+		f.watchDone = make(chan error, 1)
+
+		conn, stop := dialEvents(t, f, "", slog.New(slog.NewJSONHandler(&logs, nil)))
+		defer stop()
+
+		sendAuth(t, conn, f.accessToken)
+		readJSONFrame(t, conn)
+		readJSONFrame(t, conn)
+
+		if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+
+		<-f.watchDone
+		synctest.Wait()
+
+		out := logs.String()
+		if len(logRecords(t, out, "request")) != 1 {
+			t.Fatalf("the logs hold no line for the socket's request, so they prove nothing:\n%s", out)
+		}
+
+		if failed := logRecords(t, out, "request failed"); len(failed) != 0 {
+			t.Errorf("a client that closed its socket was logged as a failure: %v", failed)
+		}
+	})
+}
+
+func TestNewWithAgent_eventsMessageSize(t *testing.T) {
+	t.Parallel()
+
+	const maxEventsMessageBytes = 4 << 10
+
+	cases := []struct {
+		name   string
+		size   int
+		wantOK bool
+	}{
+		{"at the limit", maxEventsMessageBytes, true},
+		{"a byte past the limit", maxEventsMessageBytes + 1, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				f := newFakeApp()
+
+				conn, stop := dialEvents(t, f, "", discardLogs())
+				defer stop()
+
+				// The token is padded with spaces, which no token holds, so an
+				// accepted message proves only that the size passed.
+				head := `{"type":"auth","access_token":"` + f.accessToken
+				f.accessToken += strings.Repeat(" ", tc.size-len(head)-len(`"}`))
+				sendAuth(t, conn, f.accessToken)
+
+				if !tc.wantOK {
+					wantClose(t, conn, websocket.StatusMessageTooBig)
+
+					return
+				}
+
+				if frame := readJSONFrame(t, conn); frame["type"] != "event" {
+					t.Errorf("first frame = %v, want an event", frame)
+				}
+			})
+		})
+	}
 }

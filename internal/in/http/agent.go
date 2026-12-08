@@ -177,8 +177,7 @@ func (h *handler) decideApproval(w nethttp.ResponseWriter, r *nethttp.Request, p
 }
 
 // image answers with a PNG image of the caller's bots, with the byte ranges
-// ServeContent serves. Vary keeps a client cache from answering one
-// account's request with another's image.
+// ServeContent serves.
 func (h *handler) image(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
 	data, err := h.agent.Image(r.Context(), p, port.BlobRef(r.PathValue("ref")))
 	if err != nil {
@@ -190,7 +189,6 @@ func (h *handler) image(w nethttp.ResponseWriter, r *nethttp.Request, p port.Pri
 	header := w.Header()
 	header.Set("Content-Type", "image/png")
 	header.Set("Cache-Control", imageCacheControl)
-	header.Set("Vary", "Authorization")
 	header.Set("X-Content-Type-Options", "nosniff")
 
 	nethttp.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
@@ -224,8 +222,8 @@ func (h *handler) image(w nethttp.ResponseWriter, r *nethttp.Request, p port.Pri
 //
 // # Client to server
 //
-// Nothing after the auth message: any frame gets an error frame with code
-// invalid, field frame, and a close. An auth message longer than 4 KiB closes
+// Nothing after the auth message: any text or binary message gets an error
+// frame with code invalid, field frame, and a close. Pongs are fine. An auth message longer than 4 KiB closes
 // the socket with status 1009.
 func (h *handler) watchBot(w nethttp.ResponseWriter, r *nethttp.Request) {
 	after, err := afterParam(r)
@@ -269,10 +267,9 @@ func (h *handler) watchBot(w nethttp.ResponseWriter, r *nethttp.Request) {
 			Payload:     e.Payload,
 		})
 	})
-	if ctx.Err() != nil {
-		err = errGone
-	}
 
+	// A watch that ended with ctx found the socket ended already: whoever
+	// ended ctx ended the socket first.
 	s.end(ctx, "", err)
 	cancel()
 }
