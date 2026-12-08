@@ -320,6 +320,45 @@ func TestShutdown_hibernatesReadyComputers(t *testing.T) {
 	})
 }
 
+// TestShutdown_racingWakes: wakes that race a shutdown either finish before
+// it, and their computers hibernate, or are refused as unavailable; none
+// leaves a computer running.
+func TestShutdown_racingWakes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+
+		people := make([]port.Principal, 16)
+		for i := range people {
+			people[i] = r.person(fmt.Sprintf("p%d", i))
+		}
+
+		var calls errgroup.Group
+		calls.SetLimit(len(people) + 1)
+
+		calls.Go(func() error { return r.app.Shutdown(t.Context()) })
+		for _, p := range people {
+			calls.Go(func() error {
+				s, err := r.app.WakeComputer(t.Context(), p)
+				if code, _ := port.Classify(err); err != nil && code != port.CodeUnavailable || err == nil && s.State != port.StateReady {
+					return fmt.Errorf("wake racing the shutdown: %+v, %w", s, err)
+				}
+
+				return nil
+			})
+		}
+
+		if err := calls.Wait(); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, p := range people {
+			if _, runs := r.host.Running(p.Account.ID); runs {
+				t.Errorf("the computer of %s runs after the shutdown", p.Account.ID)
+			}
+		}
+	})
+}
+
 // TestReconcileComputers_settlesWhatTheServerLeft: a starting server knows
 // no computer of the last one still runs: a record left Ready or in a step
 // becomes Failed, or Hibernated when it is Ready and names a checkpoint,

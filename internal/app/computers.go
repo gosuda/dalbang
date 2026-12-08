@@ -73,6 +73,21 @@ func (c *computers) isClosing() bool {
 	return c.closing
 }
 
+// admit counts a change in work unless the server is shutting down, so the
+// count never rises from zero while Shutdown waits on it.
+func (c *computers) admit() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.closing {
+		return false
+	}
+
+	c.work.Add(1)
+
+	return true
+}
+
 // machine is one account's computer as this process runs it. A change of
 // its state holds turn from its first read of the record to its last write,
 // so changes run one at a time. mu guards what the screen use cases share
@@ -100,13 +115,20 @@ type machine struct {
 type step func(ctx context.Context, m *machine) (port.ComputerStatus, error)
 
 // change runs fn on owner's computer as exclusive does, while the server
-// has a host and is not shutting down.
+// has a host and is not shutting down. A change that waited for its turn
+// while the shutdown began is refused then.
 func (c *computers) change(ctx context.Context, owner port.AccountID, fn step) (port.ComputerStatus, error) {
 	if c.host == nil {
 		return port.ComputerStatus{}, errNoHost
 	}
 
-	return c.machine(owner).exclusive(ctx, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
+	m := c.machine(owner)
+	if !c.admit() {
+		return port.ComputerStatus{}, errShuttingDown
+	}
+	defer c.work.Done()
+
+	return m.exclusive(ctx, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
 		if c.isClosing() {
 			return port.ComputerStatus{}, errShuttingDown
 		}
