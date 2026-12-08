@@ -445,3 +445,25 @@ func TestSendScreenInput_typesText(t *testing.T) {
 		}
 	})
 }
+
+// TestWatchDialPreservesSessionEndCode: a watcher whose dial hangs on a
+// screen server that never greets, while its session ends, stops as
+// unauthenticated, the code that tells the client its session is over, not
+// as unavailable.
+func TestWatchDialPreservesSessionEndCode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+
+		r.screens.freeze()
+		done := r.watch(t.Context(), ada, discard)
+		synctest.Wait()
+
+		if err := r.app.SignOut(r.t.Context(), ada); err != nil {
+			t.Fatalf("SignOut: %v", err)
+		}
+
+		wantCode(t, "the watch whose dial the session end cut off", <-done, port.CodeUnauthenticated)
+	})
+}

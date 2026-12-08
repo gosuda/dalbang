@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -53,7 +54,9 @@ type running struct {
 // screenFor returns the screen connection, dialling it when there is none
 // or the last one ended. The dial ends with ctx, with the computer's life or
 // after screenDialTimeout, whichever comes first; the connection lasts until
-// closeScreen, which leaving Ready calls.
+// closeScreen, which leaving Ready calls. When the dial fails because ctx
+// ended with the caller's session, screenFor reports the session's end, not
+// an unavailable screen.
 func (r *running) screenFor(ctx context.Context) (port.Screen, error) {
 	r.dial.Lock()
 	defer r.dial.Unlock()
@@ -80,15 +83,10 @@ func (r *running) screenFor(ctx context.Context) (port.Screen, error) {
 		err = context.Cause(dialing)
 	}
 
-	switch {
-	case err != nil && r.life.Err() != nil:
+	if err != nil {
 		end()
 
-		return nil, errNotReady
-	case err != nil:
-		end()
-
-		return nil, fmt.Errorf("the computer's screen does not answer: %w: %w", port.ErrUnavailable, err)
+		return nil, r.dialFailure(ctx, err)
 	}
 
 	r.screen, r.endScreen = screen, end
@@ -100,6 +98,22 @@ func (r *running) screenFor(ctx context.Context) (port.Screen, error) {
 // returns runs first.
 func (r *running) onLeave(fn func()) (stop func() bool) {
 	return context.AfterFunc(r.life, fn)
+}
+
+// dialFailure maps a failed screen dial to what its caller acts on: leaving
+// Ready ends every use as a conflict, then the end of the caller's session
+// ends its use as unauthenticated, and anything else is a screen that does
+// not answer.
+func (r *running) dialFailure(ctx context.Context, err error) error {
+	if r.life.Err() != nil {
+		return errNotReady
+	}
+
+	if cause := context.Cause(ctx); errors.Is(cause, errSessionEnded) {
+		return cause
+	}
+
+	return fmt.Errorf("the computer's screen does not answer: %w: %w", port.ErrUnavailable, err)
 }
 
 func screenEnded(s port.Screen) bool {
