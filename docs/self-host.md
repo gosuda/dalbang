@@ -47,7 +47,13 @@ Once the image is published, `docker pull` of the same name replaces the build, 
 
 ## Configure
 
-dalbang reads `dalbang.toml` from its working directory. This one gives it one provider, read from the `XAI_API_KEY` environment variable so the file holds no secret, and the desktop image. The model's capabilities are the operator's to state; the values here are an example, not xAI's published limits:
+Computers need the server's vault identity, an age post-quantum key that seals each account's vault and its computer's checkpoints. Make it with `age-keygen`, here run from the age module through Go; it writes the file with mode 0600:
+
+```sh
+go run filippo.io/age/cmd/age-keygen@v1.4.0 -o vault.key
+```
+
+dalbang reads `dalbang.toml` from its working directory. This one gives it one provider, read from the `XAI_API_KEY` environment variable, the desktop image, and the vault identity by its file, so the config holds no secret. The model's capabilities are the operator's to state; the values here are an example, not xAI's published limits:
 
 ```toml
 [providers.xai]
@@ -65,9 +71,12 @@ x_search = true
 [computers]
 image = "dalbang-desktop.oci.tar"
 platform = "kvm"
+
+[vault]
+identity_file = "vault.key"
 ```
 
-Use `platform = "systrap"` on a host without KVM. A relative `image` path is read from the working directory. The data goes to `./data`, and the API listens on `127.0.0.1:8080`. Keep the absolute path of the data directory within 68 bytes: each running computer has a control socket in `computers/run` under it, and a socket path may hold at most 100 bytes. [Configuration](../README.md#configuration) in the README lists every key and its environment variable.
+Use `platform = "systrap"` on a host without KVM. Relative `image` and `identity_file` paths are read from the working directory. Keep `vault.key` outside the data directory, and never lose it: without it no vault item and no checkpoint can be opened. `vault.identity_env` can name an environment variable that holds the key instead of a file. The data goes to `./data`, and the API listens on `127.0.0.1:8080`. Keep the absolute path of the data directory within 68 bytes: each running computer has a control socket in `computers/run` under it, and a socket path may hold at most 100 bytes. [Configuration](../README.md#configuration) in the README lists every key and its environment variable.
 
 ## Start and claim
 
@@ -174,13 +183,13 @@ To go back, stop the new server, copy the backup over `data/dalbang.db`, and sta
 
 ## Backups
 
-Back up while the server is stopped, so the database is whole and every computer is hibernated. The data directory holds the database with its password hashes, the computers' volumes and their checkpoints, which are not encrypted yet, and the ACME account key. Keep the archive as private as the directory, which dalbang creates with mode 0700. The layer cache can be rebuilt from the image, so leave it out:
+Back up while the server is stopped, so the database is whole and every computer is hibernated. The data directory holds the database with its password hashes and the sealed vault, the computers' volumes, their checkpoints, sealed with keys that `vault.key` wraps, and the ACME account key. The volumes are not encrypted, so keep the archive as private as the directory, which dalbang creates with mode 0700. The layer cache can be rebuilt from the image, so leave it out:
 
 ```sh
 tar -cf dalbang-backup.tar --exclude=data/computers/layers data
 ```
 
-Keep `dalbang.toml` and the image archive with the backup: they live outside `data`, and a restore was tested only with the same image archive. To restore, stop the server, move `data` aside, unpack the archive in its place and start. A restore to another path works too. On the reference host, with the same config and image archive, an account restored from such an archive signed in, and its computer woke from its checkpoint after the first wake rebuilt the layer cache (35 s).
+Keep `dalbang.toml` and the image archive with the backup: they live outside `data`, and a restore was tested only with the same image archive. Back up `vault.key` on its own, as carefully as the data: anyone who holds both can open every vault, and the data without the key opens no vault and no checkpoint. To restore, stop the server, move `data` aside, unpack the archive in its place and start. A restore to another path works too. On the reference host, with the same config, `vault.key` and image archive, an account restored from such an archive signed in, and its computer woke from its checkpoint after the first wake rebuilt the layer cache (35 s).
 
 ## Troubleshooting
 
@@ -194,6 +203,8 @@ Keep `dalbang.toml` and the image archive with the backup: they live outside `da
 | `computers: gvx: invalid computer config: platform "hvf", want "kvm" or "systrap"` | An unknown backend | Set `computers.platform` to `kvm` or `systrap` |
 | `computers: gvx: invalid computer config: control socket path has 102 bytes, limit 100` | The absolute path of the data directory is longer than 68 bytes | Move `data_dir` to a shorter path |
 | `/v1/computer` answers 503 `unavailable` | No `computers.image` in the config | Add the image |
+| `computers need the vault identity, which seals their checkpoints: set vault.identity_file ...` | `computers.image` is set without a vault identity | Make `vault.key` and set `identity_file` ([Configure](#configure)) |
+| `vault.identity_file (DALBANG_VAULT_IDENTITY_FILE) names vault.key, which cannot be read: open vault.key: no such file or directory` | The key file is missing, or not at that path from the working directory | Restore the key from its backup, or fix the path |
 | A computer goes to `failed` on its first wake on kvm (not reproduced here) | The server's user cannot open `/dev/kvm` | Grant that user access to `/dev/kvm` (the `kvm` group), or use `systrap` |
 | On systrap in Docker or Kubernetes: `initialize systrap: wait failed: ptrace status unexpected: got 139, wanted stopped (subprocess died)` or `unable to attach: operation not permitted` (gvx's [troubleshooting guide](https://github.com/gfire-sigs/gvx/blob/main/docs/troubleshooting.md#21-running-rungvx-in-a-linux-container); not reproduced here) | A stacked AppArmor profile, such as `docker-default//&unconfined` on kernels with `kernel.apparmor_restrict_unprivileged_unconfined=1`, denies signals or `ptrace` inside the container, or `kernel.yama.ptrace_scope` is 2 or higher | Upgrade Docker, or containerd to a release with containerd/containerd#14487; keep `ptrace_scope` at 0 or 1; or, where neither is possible, run the container with AppArmor `Unconfined`. No capability, device or privileged mode is needed |
 | `the database records migration step "...", which this dalbang does not have` | The binary is older than the database | Run the newer binary, or restore the backup ([Upgrades](#upgrades)) |

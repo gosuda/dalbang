@@ -363,8 +363,9 @@ A tool call that needs a person's consent waits for an **approval card**,
 which arrives as the event `approval.requested`. The call runs only after
 an allow on that card. Rules and Auto Review decide which calls need one.
 
-**Auto Review** is a review by the bot's own model, under a fixed prompt,
-of the call as data: its tool, effect, action, target, taint and exact
+**Auto Review** is a review of the call, as data, under a fixed prompt, by
+the model the server's `auto_review_model` names, or else by the bot's own
+model. It reads the call's tool, effect, action, target, taint and exact
 arguments. It answers `allow`, `ask` or `deny` with a reason, and its
 tokens count toward the account's usage and the task's step limit. It runs
 only when its verdict can change the outcome, so not for a call an
