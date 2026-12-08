@@ -472,8 +472,6 @@ func TestComputer_builtinToolAnswersAStoppedCallWithTheScreen(t *testing.T) {
 // stopped is outside content too, so a gated call after it raises a card
 // marked as following outside content (Invariant 5).
 func TestComputer_screenOfAnUnrunCallTaints(t *testing.T) {
-	marks := captureTaintMarks(t)
-
 	wantMarked := func(t *testing.T, b *bots) {
 		t.Helper()
 
@@ -482,7 +480,7 @@ func TestComputer_screenOfAnUnrunCallTaints(t *testing.T) {
 			t.Fatalf("the cards are %v, want the gated call's", cards)
 		}
 
-		if !slices.Contains(marks.cards(), string(cards[0].ID)) {
+		if cards[0].Taint == "" {
 			t.Errorf("card %s is not marked as following the screen", cards[0].ID)
 		}
 	}

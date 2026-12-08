@@ -6,8 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api.dart';
 
 /// ApprovalCard shows a tool call that waits for a person's consent: what it
-/// does, where, and the time left, with Allow once and Deny until the card
-/// is decided or lapses. A card that lapses denies the call.
+/// does, where, and the time left on a card that lapses, with Allow once and
+/// Deny until the card is decided or lapses. A card that lapses denies the
+/// call; one without an expiry waits until it is decided.
 class ApprovalCard extends StatefulWidget {
   const ApprovalCard({
     super.key,
@@ -38,8 +39,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
   @override
   void initState() {
     super.initState();
+    if (widget.request.expiresAt == null) {
+      return;
+    }
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_left <= Duration.zero) {
+      if (_left! <= Duration.zero) {
         _tick?.cancel();
       }
       setState(() {});
@@ -52,7 +56,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
     super.dispose();
   }
 
-  Duration get _left => widget.request.expiresAt.difference(clock.now());
+  /// The time left to decide, or null for a card that does not lapse.
+  Duration? get _left => widget.request.expiresAt?.difference(clock.now());
 
   Future<void> _decide(Verdict verdict) async {
     setState(() {
@@ -89,9 +94,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
     final request = widget.request;
     final decided = widget.decided;
     final left = _left;
-    final open = decided == null && !_final && left > Duration.zero;
+    final lapsed = left != null && left <= Duration.zero;
+    final open = decided == null && !_final && !lapsed;
     final state = switch (decided) {
       ApprovalDecided(verdict: Verdict.allowOnce) => 'Allowed once',
+      ApprovalDecided(verdict: Verdict.alwaysAllow) => 'Always allowed',
       ApprovalDecided(source: DecisionSource.person) => 'Denied',
       ApprovalDecided(source: DecisionSource.expiry) =>
         'Expired, so the call was denied',
@@ -99,8 +106,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
         'Denied: the task was stopped',
       ApprovalDecided(source: DecisionSource.abandoned) =>
         'Denied: the call can no longer run',
-      null when left <= Duration.zero => 'Expired, so the call was denied',
-      null => '${_clockText(left)} left',
+      null when lapsed => 'Expired, so the call was denied',
+      null when left == null => 'Waiting for your decision',
+      null => '${_clockText(left!)} left',
     };
     return Card(
       child: Padding(

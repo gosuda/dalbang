@@ -17,7 +17,10 @@ type EventID string
 // KindVersion together.
 type EventKind string
 
-// The event kinds, each at version 1.
+// The event kinds, each at version 1 but approval.requested and
+// approval.decided, at version 2: cards gained their review, taint, vault
+// item and rule scope, and chat cards lost their expiry, and decisions
+// gained always_allow.
 const (
 	KindSetupClaimed         EventKind = "setup.claimed"
 	KindAccountCreated       EventKind = "account.created"
@@ -36,6 +39,8 @@ const (
 	KindApprovalRequested    EventKind = "approval.requested"
 	KindApprovalDecided      EventKind = "approval.decided"
 	KindUsageRecorded        EventKind = "usage.recorded"
+	KindSecureFormRequested  EventKind = "secure_form.requested"
+	KindSecureFormClosed     EventKind = "secure_form.closed"
 )
 
 // Event is one entry of the append-only event log. Storage assigns Seq on
@@ -224,12 +229,13 @@ type ToolFinished struct {
 }
 
 // ApprovalDecided is the payload of approval.decided. Only the first one for
-// a card counts.
+// a card counts. Rule is the Allow rule an always_allow saved.
 type ApprovalDecided struct {
 	Approval ApprovalID     `json:"approval_id"`
 	Digest   CallDigest     `json:"digest"`
 	Verdict  Verdict        `json:"verdict"`
 	Source   DecisionSource `json:"source"`
+	Rule     RuleID         `json:"rule_id,omitempty"`
 }
 
 func (SetupClaimed) kindVersion() (EventKind, int)         { return KindSetupClaimed, 1 }
@@ -246,6 +252,8 @@ func (MessagePosted) kindVersion() (EventKind, int)        { return KindMessageP
 func (TaskStateChanged) kindVersion() (EventKind, int)     { return KindTaskStateChanged, 1 }
 func (ToolCalled) kindVersion() (EventKind, int)           { return KindToolCalled, 1 }
 func (ToolFinished) kindVersion() (EventKind, int)         { return KindToolFinished, 1 }
-func (ApprovalCard) kindVersion() (EventKind, int)         { return KindApprovalRequested, 1 }
-func (ApprovalDecided) kindVersion() (EventKind, int)      { return KindApprovalDecided, 1 }
+func (ApprovalCard) kindVersion() (EventKind, int)         { return KindApprovalRequested, 2 }
+func (ApprovalDecided) kindVersion() (EventKind, int)      { return KindApprovalDecided, 2 }
 func (UsageRecord) kindVersion() (EventKind, int)          { return KindUsageRecorded, 1 }
+func (SecureFormRequest) kindVersion() (EventKind, int)    { return KindSecureFormRequested, 1 }
+func (SecureFormClosure) kindVersion() (EventKind, int)    { return KindSecureFormClosed, 1 }

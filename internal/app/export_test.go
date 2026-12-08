@@ -69,3 +69,13 @@ func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
 
 	return ran && err == nil
 }
+
+// ToolNames returns the name of every tool the app can offer a task.
+func ToolNames() []port.ToolName {
+	names := []port.ToolName{computerTool.Name, shellTool.Name, readFilesTool.Name, writeFileTool.Name, browserTool.Name, fetchTool.Name}
+	for _, m := range mediaTools {
+		names = append(names, m.tool.info().spec.Name)
+	}
+
+	return names
+}

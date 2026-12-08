@@ -558,6 +558,8 @@ func TestGatedCall_needsMatchingGrant(t *testing.T) {
 		runs   bool
 	}{
 		{"allowed by a person", decided(port.VerdictAllowOnce, port.DecidedByPerson), frozen, true},
+		{"allowed always by a person", decided(port.VerdictAlwaysAllow, port.DecidedByPerson), frozen, true},
+		{"allowed always for another call", decided(port.VerdictAlwaysAllow, port.DecidedByPerson), other, false},
 		{"another call's digest", decided(port.VerdictAllowOnce, port.DecidedByPerson), other, false},
 		{"denied", decided(port.VerdictDeny, port.DecidedByPerson), frozen, false},
 		{"lapsed", decided(port.VerdictDeny, port.DecidedOnExpiry), frozen, false},
@@ -925,8 +927,6 @@ func TestShutdown_keepsAJoinedMessage(t *testing.T) {
 // restart reads it again in its transcript after, so a card it raises then
 // is still marked as following outside content.
 func TestResumeTasks_staysTainted(t *testing.T) {
-	marks := captureTaintMarks(t)
-
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, echoExec, 0)
 		b.model.Script(model.Calls(model.Call("call-1", "shell", map[string]string{"command": "echo hi"})), model.Hold())
@@ -949,9 +949,8 @@ func TestResumeTasks_staysTainted(t *testing.T) {
 
 		synctest.Wait()
 
-		card := b.cards()[0]
-		if got := marks.cards(); !slices.Contains(got, string(card.ID)) {
-			t.Errorf("the cards marked tainted are %v, want %s, raised after the shell's output", got, card.ID)
+		if card := b.cards()[0]; card.Taint == "" {
+			t.Errorf("card %s is not marked tainted, though it was raised after the shell's output", card.ID)
 		}
 	})
 }

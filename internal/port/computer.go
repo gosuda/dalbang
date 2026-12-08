@@ -119,7 +119,10 @@ type ExecSpec struct {
 	// among them.
 	User string
 	// Env holds KEY=VALUE pairs over the guest's environment.
-	Env     []string
+	Env []string
+	// Secrets are command variables the command gets in its environment
+	// after Env, as Environ joins them.
+	Secrets []SecretVar
 	WorkDir string
 	// Stdout and Stderr receive the command's output; nil discards it.
 	Stdout, Stderr io.Writer

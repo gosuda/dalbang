@@ -656,4 +656,45 @@ void main() {
     final local = JsonObject({'at': '2026-12-08T09:30:15'});
     expect(() => local.time('at'), throwsA(isA<ProtocolException>()));
   });
+
+  test('cards and decisions decode at version 2, a card without expiry', () {
+    final card =
+        decodeEventPayload(
+              'approval.requested',
+              2,
+              JsonObject({
+                'approval_id': 'ap-1',
+                'task_id': 'task-1',
+                'call_id': 'call-1',
+                'tool': 'browser',
+                'digest': 'd' * 64,
+                'action': 'Submit',
+                'target': 'shop.example',
+                'taint': 'this turn read outside content',
+              }),
+            )!
+            as ApprovalRequested;
+    expect(card.expiresAt, isNull);
+
+    final decided =
+        decodeEventPayload(
+              'approval.decided',
+              2,
+              JsonObject({
+                'approval_id': 'ap-1',
+                'digest': 'd' * 64,
+                'verdict': 'always_allow',
+                'source': 'person',
+                'rule_id': 'rule-1',
+              }),
+            )!
+            as ApprovalDecided;
+    expect(decided.verdict, Verdict.alwaysAllow);
+
+    expect(
+      decodeEventPayload('message.posted', 2, JsonObject({})),
+      isNull,
+      reason: 'a version the client does not know is skipped',
+    );
+  });
 }

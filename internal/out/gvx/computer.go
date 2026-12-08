@@ -364,9 +364,14 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 	// The stream must outlive ctx to deliver the kill and the exit after it.
 	streamCtx := context.WithoutCancel(ctx)
 
+	env, err := spec.Environ()
+	if err != nil {
+		return -1, fmt.Errorf("gvx: exec %q: %w", spec.Argv, err)
+	}
+
 	stream, err := c.client.OpenStream(streamCtx, control.MethodExecStart, control.ExecStartRequest{
 		Argv:    spec.Argv,
-		Env:     spec.Env,
+		Env:     env,
 		WorkDir: spec.WorkDir,
 		User:    cmp.Or(spec.User, desktopUser),
 	})

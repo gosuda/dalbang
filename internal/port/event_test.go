@@ -1,6 +1,7 @@
 package port_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -10,7 +11,8 @@ import (
 )
 
 // TestEvent_setPayloadStampsKind: stored events are decoded by kind and kind
-// version, so each payload type must stamp its own kind at version 1, carry
+// version, so each payload type must stamp its own kind at its version, 1
+// but for the cards and decisions at 2, carry
 // its fields as JSON and leave the envelope alone.
 func TestEvent_setPayloadStampsKind(t *testing.T) {
 	var digest port.CallDigest
@@ -47,6 +49,12 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 			Action: "Send an email", Target: "ada@example.com", ExpiresAt: time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC),
 		}, "approval.requested"},
 		{port.ApprovalDecided{Approval: "apr-1", Digest: digest, Verdict: port.VerdictDeny, Source: port.DecidedOnExpiry}, "approval.decided"},
+		{port.ApprovalDecided{Approval: "apr-2", Digest: digest, Verdict: port.VerdictAlwaysAllow, Source: port.DecidedByPerson, Rule: "rule-1"}, "approval.decided"},
+		{port.SecureFormRequest{
+			ID: "form-1", Task: "task-1", Kind: port.VaultLogin, Name: "Shop", Origins: []port.Origin{"https://shop.example.com"},
+			Reason: "The shop asks for a sign-in.",
+		}, "secure_form.requested"},
+		{port.SecureFormClosure{ID: "form-1", Task: "task-1", Outcome: port.FormSubmitted, Item: "item-1", At: time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)}, "secure_form.closed"},
 		{port.UsageRecord{
 			Bot: "bot-1", Account: "acc-1", Task: "task-1",
 			Model:  port.ModelRef{Provider: port.ProviderAnthropic, ID: "claude-opus-5-5"},
@@ -60,9 +68,11 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 			t.Fatalf("SetPayload(%#v): %v", tc.payload, err)
 		}
 
-		if string(e.Kind) != tc.kind || e.KindVersion != 1 || e.ID != "evt-1" || e.Stream != "account/acc-1" {
-			t.Errorf("SetPayload(%#v) gave kind %q version %d id %q stream %q, want kind %q version 1 and the envelope kept",
-				tc.payload, e.Kind, e.KindVersion, e.ID, e.Stream, tc.kind)
+		version := cmp.Or(map[string]int{"approval.requested": 2, "approval.decided": 2}[tc.kind], 1)
+
+		if string(e.Kind) != tc.kind || e.KindVersion != version || e.ID != "evt-1" || e.Stream != "account/acc-1" {
+			t.Errorf("SetPayload(%#v) gave kind %q version %d id %q stream %q, want kind %q version %d and the envelope kept",
+				tc.payload, e.Kind, e.KindVersion, e.ID, e.Stream, tc.kind, version)
 		}
 
 		decoded := reflect.New(reflect.TypeOf(tc.payload))

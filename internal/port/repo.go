@@ -101,6 +101,10 @@ type RepoTx interface {
 	ApprovalStore
 	UsageStore
 	ImageStore
+	RuleStore
+	VaultKeyStore
+	VaultStore
+	SecureFormStore
 }
 
 // SetupStore keeps the setup token hash until the instance is claimed.
@@ -364,18 +368,25 @@ type CardDecision struct {
 	Verdict Verdict
 	Source  DecisionSource
 	At      time.Time
+	// Rule is the Allow rule an always_allow saved, and empty for every
+	// other verdict. The rule may be deleted later; the decision keeps its
+	// ID.
+	Rule RuleID
 }
 
-// Validate refuses an unknown verdict or source, and an allow by anything
-// but a person: a lapse, a stop and an abandoned call deny (Invariant 3).
+// Validate refuses an unknown verdict or source, an allow by anything but
+// a person, since a lapse, a stop and an abandoned call deny (Invariant 3),
+// and a rule on any verdict but always_allow or none on one.
 func (d CardDecision) Validate() error {
 	switch {
-	case d.Verdict != VerdictAllowOnce && d.Verdict != VerdictDeny:
-		return &InvalidError{Field: "verdict", Reason: "must be allow_once or deny"}
+	case d.Verdict != VerdictAllowOnce && d.Verdict != VerdictAlwaysAllow && d.Verdict != VerdictDeny:
+		return &InvalidError{Field: "verdict", Reason: "must be allow_once, always_allow or deny"}
 	case !slices.Contains([]DecisionSource{DecidedByPerson, DecidedOnExpiry, DecidedByStop, DecidedOnAbandon}, d.Source):
 		return &InvalidError{Field: "source", Reason: "must be person, expiry, stop or abandoned"}
-	case d.Verdict == VerdictAllowOnce && d.Source != DecidedByPerson:
+	case d.Verdict.Allows() && d.Source != DecidedByPerson:
 		return &InvalidError{Field: "verdict", Reason: "only a person allows; a lapse, a stop or an abandoned call denies"}
+	case (d.Verdict == VerdictAlwaysAllow) != (d.Rule != ""):
+		return &InvalidError{Field: "rule", Reason: "an always_allow names the rule it saved, and nothing else does"}
 	default:
 		return nil
 	}
@@ -422,4 +433,93 @@ type UsageStore interface {
 	// TaskModelCalls returns how many records name task: the model calls of
 	// the task that answered. A task with none, stored or not, made zero.
 	TaskModelCalls(ctx context.Context, task TaskID) (int, error)
+}
+
+// RuleRecord is a rule of an account as storage keeps it. Built-in rules
+// are internal/app's data and never stored.
+type RuleRecord struct {
+	ID        RuleID
+	Owner     AccountID
+	Kind      RuleKind
+	Scope     RuleScope
+	CreatedAt time.Time
+}
+
+// RuleStore keeps the accounts' own rules. Each names a stored account, and
+// CreateRule refuses a rule of a missing one with a storage failure; a
+// rule whose kind or scope fails RuleInput.Validate is refused the same way
+// on create and update. The cap of MaxRulesPerKind is the app's to apply.
+type RuleStore interface {
+	// CreateRule stores rec. It fails with ErrConflict when rec.ID is taken.
+	CreateRule(ctx context.Context, rec RuleRecord) error
+
+	Rule(ctx context.Context, id RuleID) (RuleRecord, error)
+
+	// Rules returns owner's rules, oldest first: by CreatedAt, then by ID's
+	// byte order. An owner with none, stored or not, has an empty list.
+	Rules(ctx context.Context, owner AccountID) ([]RuleRecord, error)
+
+	// UpdateRule replaces the kind and scope of the stored rule rec.ID with
+	// rec's. Owner and CreatedAt stay as created, whatever rec holds.
+	UpdateRule(ctx context.Context, rec RuleRecord) error
+
+	// DeleteRule deletes rule id.
+	DeleteRule(ctx context.Context, id RuleID) error
+}
+
+// VaultKeyStore keeps each account's wrapped vault key. Each names a stored
+// account, and CreateAccountKey refuses a key of a missing one, or one whose
+// bytes fail Sealed.Validate, with a storage failure.
+type VaultKeyStore interface {
+	// CreateAccountKey stores rec. An account gets one key for good: a
+	// second fails with ErrConflict.
+	CreateAccountKey(ctx context.Context, rec AccountKeyRecord) error
+
+	// AccountKey returns account's key, and fails with ErrNotFound before
+	// its first CreateAccountKey.
+	AccountKey(ctx context.Context, account AccountID) (AccountKeyRecord, error)
+}
+
+// VaultStore keeps the vault's items, whose values only ever arrive sealed.
+// Every item names a stored account, and a create of one for a missing
+// account fails with a storage failure, as does an item whose sealed values
+// fail Sealed.Validate. Item names are unique per owner.
+type VaultStore interface {
+	// CreateVaultItem stores rec. It fails with ErrConflict when the ID is
+	// taken or the owner has an item of that name.
+	CreateVaultItem(ctx context.Context, rec VaultRecord) error
+
+	VaultItem(ctx context.Context, id VaultItemID) (VaultRecord, error)
+
+	// VaultItems returns every item of owner's, those that serve one task
+	// too, by name in byte order. An owner with none, stored or not, has an
+	// empty list.
+	VaultItems(ctx context.Context, owner AccountID) ([]VaultRecord, error)
+
+	// UpdateVaultItem replaces the stored item rec.Item.ID with rec. Its
+	// owner, kind and CreatedAt stay as created, whatever rec holds. It
+	// fails with ErrConflict when another of the owner's items has the name.
+	// A task the item names must be stored, on create and update alike.
+	UpdateVaultItem(ctx context.Context, rec VaultRecord) error
+
+	// DeleteVaultItem deletes item id.
+	DeleteVaultItem(ctx context.Context, id VaultItemID) error
+}
+
+// SecureFormStore keeps Secure Form requests and the first closure of each.
+// Each request names a stored task, and CreateSecureForm refuses a request
+// of a missing one with a storage failure. Whether a request has lapsed is
+// the app's to judge; storage only keeps the first closure.
+type SecureFormStore interface {
+	// CreateSecureForm stores req, waiting. It fails with ErrConflict when
+	// req.ID is taken.
+	CreateSecureForm(ctx context.Context, req SecureFormRequest) error
+
+	SecureForm(ctx context.Context, id SecureFormID) (SecureFormRecord, error)
+
+	// CloseSecureForm records c as how request c.ID closed. It fails with
+	// ErrConflict when the request closed before, keeping that closure, and
+	// with a storage failure when c fails its Validate or names another
+	// task.
+	CloseSecureForm(ctx context.Context, c SecureFormClosure) error
 }

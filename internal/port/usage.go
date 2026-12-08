@@ -1,6 +1,9 @@
 package port
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // TokenUsage counts the tokens of one model answer. As a ModelEvent it counts
 // the answer so far, so the last one a stream yields is the answer's total.
@@ -63,4 +66,21 @@ func UsageMonth(t time.Time) (start, end time.Time) {
 	start = time.Date(y, m, 1, 0, 0, 0, 0, time.UTC)
 
 	return start, start.AddDate(0, 1, 0)
+}
+
+// UsageSummary is one account's use of models in the current calendar
+// month, as UsageMonth gives it, against its budget.
+type UsageSummary struct {
+	From, To time.Time
+	Tokens   TokenUsage
+	Budget   TokenBudget
+	// Reached is Budget.Reached(Tokens): the account's tasks call no model
+	// until the month turns.
+	Reached bool
+}
+
+// Usage is how a person follows what their bots spend.
+type Usage interface {
+	// UsageSummary returns p's account's usage this month.
+	UsageSummary(ctx context.Context, p Principal) (UsageSummary, error)
 }

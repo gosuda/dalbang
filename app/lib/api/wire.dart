@@ -105,6 +105,9 @@ extension type const JsonObject(Map<String, Object?> _fields) {
         throw ProtocolException('$key holds a ${item.runtimeType}'),
   ];
 
+  /// optTime reads a time as time does, or null when key is absent.
+  DateTime? optTime(String key) => _fields[key] == null ? null : time(key);
+
   DateTime time(String key) {
     final text = string(key);
     final parsed = DateTime.tryParse(text);
@@ -208,6 +211,7 @@ final class BotSettings {
 
 enum Verdict {
   allowOnce('allow_once'),
+  alwaysAllow('always_allow'),
   deny('deny');
 
   const Verdict(this.wire);
@@ -239,7 +243,10 @@ final class BotEvent {
   final EventPayload payload;
 }
 
-/// The payload of each event kind the client renders, at version 1.
+/// The payload of each event kind the client renders, at version 1, and
+/// approval.requested and approval.decided at version 2 too, whose fields
+/// the client reads are those of version 1, with expires_at optional and
+/// the verdict always_allow added.
 sealed class EventPayload {
   const EventPayload();
 }
@@ -279,7 +286,7 @@ final class ApprovalRequested extends EventPayload {
     required this.tool,
     required this.action,
     required this.target,
-    required this.expiresAt,
+    this.expiresAt,
   });
 
   final String approvalId;
@@ -287,7 +294,9 @@ final class ApprovalRequested extends EventPayload {
   final String tool;
   final String action;
   final String target;
-  final DateTime expiresAt;
+
+  /// When the card lapses; null for a card that waits until it is decided.
+  final DateTime? expiresAt;
 }
 
 final class ApprovalDecided extends EventPayload {
@@ -306,30 +315,27 @@ final class ApprovalDecided extends EventPayload {
 /// null for a kind or version the client does not render, which docs/api.md
 /// asks it to skip.
 EventPayload? decodeEventPayload(String kind, int version, JsonObject p) {
-  if (version != 1) {
-    return null;
-  }
-  return switch (kind) {
-    'message.posted' => MessagePosted(
+  return switch ((kind, version)) {
+    ('message.posted', 1) => MessagePosted(
       taskId: p.string('task_id'),
       from: p.oneOf('from', Speaker.values, (s) => s.name),
       text: p.string('text'),
     ),
-    'task.state_changed' => TaskStateChanged(
+    ('task.state_changed', 1) => TaskStateChanged(
       taskId: p.string('task_id'),
       to: p.oneOf('to', TaskState.values, (s) => s.name),
       problem: p.optString('problem'),
       stopped: p.flag('stopped'),
     ),
-    'approval.requested' => ApprovalRequested(
+    ('approval.requested', 1 || 2) => ApprovalRequested(
       approvalId: p.string('approval_id'),
       taskId: p.string('task_id'),
       tool: p.string('tool'),
       action: p.string('action'),
       target: p.string('target'),
-      expiresAt: p.time('expires_at'),
+      expiresAt: p.optTime('expires_at'),
     ),
-    'approval.decided' => ApprovalDecided(
+    ('approval.decided', 1 || 2) => ApprovalDecided(
       approvalId: p.string('approval_id'),
       verdict: p.oneOf('verdict', Verdict.values, (v) => v.wire),
       source: p.oneOf('source', DecisionSource.values, (s) => s.name),

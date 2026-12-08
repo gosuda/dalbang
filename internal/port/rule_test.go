@@ -1,0 +1,293 @@
+package port_test
+
+import (
+	"encoding/json"
+	"errors"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+
+	"gosuda.org/dalbang/internal/port"
+)
+
+// labels is a small pool, so generated names collide often and include the
+// traps a suffix match falls into: "b" is a suffix of "ab", so b.ab must not
+// count as under ab, nor ab under b.
+var labels = []string{"a", "b", "ab", "x-y", "xn--3e0b"}
+
+func randomName(r *rand.Rand) string {
+	parts := make([]string, 1+r.IntN(3))
+	for i := range parts {
+		parts[i] = labels[r.IntN(len(labels))]
+	}
+
+	return strings.Join(parts, ".")
+}
+
+func randomPath(r *rand.Rand) string {
+	if r.IntN(8) == 0 {
+		return "/"
+	}
+
+	parts := make([]string, 1+r.IntN(3))
+	for i := range parts {
+		parts[i] = []string{"a", "ab", "b", "a.b"}[r.IntN(4)]
+	}
+
+	return "/" + strings.Join(parts, "/")
+}
+
+// suffixOf reports whether the labels of a end with those of b: the oracle
+// for "a is b or under b", which compares whole labels and so needs no
+// thought about where a dot falls.
+func suffixOf(a, b []string) bool {
+	return len(a) >= len(b) && slices.Equal(a[len(a)-len(b):], b)
+}
+
+// coversOracle says what TargetPattern.Covers must, from components rather
+// than strings.
+func coversOracle(p port.TargetPattern, t port.CallTarget) bool {
+	switch {
+	case p == (port.TargetPattern{}):
+		return true
+	case p.Kind != t.Kind:
+		return false
+	case p.Kind == port.TargetDomain:
+		return suffixOf(strings.Split(t.Value, "."), strings.Split(p.Value, "."))
+	case p.Kind == port.TargetPath:
+		under := strings.Split(strings.TrimPrefix(t.Value, "/"), "/")
+		top := strings.Split(strings.TrimPrefix(p.Value, "/"), "/")
+
+		return p.Value == "/" || len(under) >= len(top) && slices.Equal(under[:len(top)], top)
+	default:
+		local, domain, _ := strings.Cut(t.Value, "@")
+		pLocal, pDomain, _ := strings.Cut(p.Value, "@")
+
+		if pLocal == "" {
+			return suffixOf(strings.Split(domain, "."), strings.Split(pDomain, "."))
+		}
+
+		return local == pLocal && domain == pDomain
+	}
+}
+
+func randomTarget(r *rand.Rand) (port.TargetPattern, port.CallTarget) {
+	switch r.IntN(4) {
+	case 0:
+		return port.TargetPattern{Kind: port.TargetDomain, Value: randomName(r)}, port.CallTarget{Kind: port.TargetDomain, Value: randomName(r)}
+	case 1:
+		return port.TargetPattern{Kind: port.TargetPath, Value: randomPath(r)}, port.CallTarget{Kind: port.TargetPath, Value: randomPath(r)}
+	case 2:
+		local := []string{"", "ada", "bo"}[r.IntN(3)]
+		pattern := port.TargetPattern{Kind: port.TargetRecipient, Value: local + "@" + randomName(r)}
+
+		return pattern, port.CallTarget{Kind: port.TargetRecipient, Value: []string{"ada", "bo"}[r.IntN(2)] + "@" + randomName(r)}
+	default:
+		return port.TargetPattern{}, port.CallTarget{Kind: port.TargetDomain, Value: randomName(r)}
+	}
+}
+
+// TestTargetPattern_Covers_matchesOracle: on many random canonical patterns
+// and targets, Covers agrees with a match over whole labels and path
+// components, so no pattern covers a name that merely ends with its text.
+func TestTargetPattern_Covers_matchesOracle(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+
+	for range 20000 {
+		p, target := randomTarget(r)
+		if err := errors.Join(p.Validate(), target.Validate()); err != nil {
+			t.Fatalf("generated %+v and %+v, which fail: %v", p, target, err)
+		}
+
+		if got, want := p.Covers(target), coversOracle(p, target); got != want {
+			t.Fatalf("%+v covers %+v = %v, want %v", p, target, got, want)
+		}
+	}
+}
+
+// TestTargetPattern_Covers_traps: the cases a string match gets wrong.
+func TestTargetPattern_Covers_traps(t *testing.T) {
+	domain := func(v string) port.TargetPattern { return port.TargetPattern{Kind: port.TargetDomain, Value: v} }
+	path := func(v string) port.TargetPattern { return port.TargetPattern{Kind: port.TargetPath, Value: v} }
+
+	for _, c := range []struct {
+		pattern port.TargetPattern
+		target  port.CallTarget
+		want    bool
+	}{
+		{domain("example.com"), port.CallTarget{Kind: port.TargetDomain, Value: "evilexample.com"}, false},
+		{domain("example.com"), port.CallTarget{Kind: port.TargetDomain, Value: "a.example.com"}, true},
+		{domain("example.com"), port.CallTarget{Kind: port.TargetDomain, Value: "example.com.evil.net"}, false},
+		{path("/home/ubuntu/.ssh"), port.CallTarget{Kind: port.TargetPath, Value: "/home/ubuntu/.sshd"}, false},
+		{path("/home/ubuntu/.ssh"), port.CallTarget{Kind: port.TargetPath, Value: "/home/ubuntu/.ssh/id_ed25519"}, true},
+		{path("/workspace"), port.CallTarget{Kind: port.TargetPath, Value: "/workspace/../etc/passwd"}, false},
+		{path("/workspace"), port.CallTarget{Kind: port.TargetDomain, Value: "workspace"}, false},
+		{port.TargetPattern{Kind: port.TargetRecipient, Value: "@example.com"}, port.CallTarget{Kind: port.TargetRecipient, Value: "bo@evilexample.com"}, false},
+		{port.TargetPattern{Kind: port.TargetRecipient, Value: "bo@example.com"}, port.CallTarget{Kind: port.TargetRecipient, Value: "Bo@example.com"}, false},
+		{port.TargetPattern{}, port.CallTarget{}, true},
+	} {
+		if got := c.pattern.Covers(c.target); got != c.want {
+			t.Errorf("%+v covers %+v = %v, want %v", c.pattern, c.target, got, c.want)
+		}
+	}
+}
+
+// TestCallTarget_Validate_canonicalOnly: a target in any form but the
+// canonical one is refused, since rules compare targets as bytes.
+func TestCallTarget_Validate_canonicalOnly(t *testing.T) {
+	for _, bad := range []port.CallTarget{
+		{Kind: port.TargetDomain, Value: "Example.com"},
+		{Kind: port.TargetDomain, Value: "example.com."},
+		{Kind: port.TargetDomain, Value: "-a.example.com"},
+		{Kind: port.TargetDomain, Value: "a..example.com"},
+		{Kind: port.TargetDomain, Value: "bücher.de"},
+		{Kind: port.TargetDomain, Value: strings.Repeat("a", 64) + ".com"},
+		{Kind: port.TargetPath, Value: "workspace/a"},
+		{Kind: port.TargetPath, Value: "/workspace/../etc"},
+		{Kind: port.TargetPath, Value: "/workspace/"},
+		{Kind: port.TargetPath, Value: "/workspace/a\x00b"},
+		{Kind: port.TargetRecipient, Value: "Ada@example.com"},
+		{Kind: port.TargetRecipient, Value: "ada..b@example.com"},
+		{Kind: port.TargetRecipient, Value: "@example.com"},
+		{Kind: "url", Value: "https://example.com"},
+		{Value: "/workspace"},
+	} {
+		if bad.Validate() == nil {
+			t.Errorf("%+v passed Validate", bad)
+		}
+	}
+}
+
+// TestRuleScope_Validate: a scope must name something, and each part must be
+// well formed.
+func TestRuleScope_Validate(t *testing.T) {
+	for _, c := range []struct {
+		scope port.RuleScope
+		valid bool
+	}{
+		{port.RuleScope{}, false},
+		{port.RuleScope{Tool: "write_file"}, true},
+		{port.RuleScope{Tool: "Write File"}, false},
+		{port.RuleScope{Effect: port.EffectGated}, true},
+		{port.RuleScope{Effect: "dangerous"}, false},
+		{port.RuleScope{Target: port.TargetPattern{Kind: port.TargetRecipient, Value: "@example.com"}}, true},
+		{port.RuleScope{Target: port.TargetPattern{Kind: port.TargetRecipient, Value: "@"}}, false},
+	} {
+		if err := c.scope.Validate(); (err == nil) != c.valid {
+			t.Errorf("%+v: Validate = %v, want valid %v", c.scope, err, c.valid)
+		}
+	}
+}
+
+// TestMatchRules_askFirstWins: on random rule lists, an Ask-first rule that
+// covers the call always decides it, and adding Allow rules never changes a
+// match that an Ask-first rule made.
+func TestMatchRules_askFirstWins(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	tools := []port.ToolName{"", "browser", "fetch"}
+
+	for range 5000 {
+		call := port.CallScope{Tool: tools[1+r.IntN(2)], Effect: port.EffectWrite, Target: port.CallTarget{Kind: port.TargetDomain, Value: randomName(r)}}
+
+		var rules []port.Rule
+		for i := range r.IntN(6) {
+			kind := []port.RuleKind{port.RuleAllow, port.RuleAskFirst}[r.IntN(2)]
+			scope := port.RuleScope{Tool: tools[r.IntN(3)], Target: port.TargetPattern{Kind: port.TargetDomain, Value: randomName(r)}}
+			rules = append(rules, port.Rule{ID: port.RuleID(rune('a' + i)), Kind: kind, Scope: scope})
+		}
+
+		got := port.MatchRules(rules, call)
+
+		firstOf := func(kind port.RuleKind) (port.RuleID, bool) {
+			i := slices.IndexFunc(rules, func(rule port.Rule) bool { return rule.Kind == kind && rule.Scope.Covers(call) })
+			if i < 0 {
+				return "", false
+			}
+
+			return rules[i].ID, true
+		}
+
+		want := port.RuleMatch{}
+		if id, ok := firstOf(port.RuleAllow); ok {
+			want = port.RuleMatch{Kind: port.RuleAllow, Rule: id}
+		}
+		if id, ok := firstOf(port.RuleAskFirst); ok {
+			want = port.RuleMatch{Kind: port.RuleAskFirst, Rule: id}
+		}
+
+		if got != want {
+			t.Fatalf("MatchRules(%+v, %+v) = %+v, want %+v", rules, call, got, want)
+		}
+
+		allowAll := port.Rule{ID: "allow-all", Kind: port.RuleAllow, Scope: port.RuleScope{Effect: port.EffectWrite}}
+		if want.Kind == port.RuleAskFirst && port.MatchRules(append([]port.Rule{allowAll}, rules...), call) != want {
+			t.Fatalf("an Allow rule put first changed the Ask-first match of %+v", call)
+		}
+	}
+}
+
+// TestAutoReview_Validate: a malformed verdict of the review model never
+// passes.
+func TestAutoReview_Validate(t *testing.T) {
+	for _, c := range []struct {
+		review port.AutoReview
+		valid  bool
+	}{
+		{port.AutoReview{Verdict: port.ReviewDeny, Reason: "It pays an unknown merchant."}, true},
+		{port.AutoReview{Verdict: "maybe", Reason: "Unsure."}, false},
+		{port.AutoReview{Verdict: port.ReviewAllow, Reason: " "}, false},
+		{port.AutoReview{Verdict: port.ReviewAsk, Reason: strings.Repeat("a", 501)}, false},
+		{port.AutoReview{Verdict: port.ReviewAsk, Reason: "a\x1b[31m"}, false},
+	} {
+		if err := c.review.Validate(); (err == nil) != c.valid {
+			t.Errorf("%+v: Validate = %v, want valid %v", c.review, err, c.valid)
+		}
+	}
+}
+
+// TestDelivery_draftByDefault: a tool argument that leaves delivery out is
+// a draft, and only "send" sends.
+func TestDelivery_draftByDefault(t *testing.T) {
+	var args struct {
+		Delivery port.Delivery `json:"delivery"`
+	}
+
+	if err := json.Unmarshal([]byte(`{}`), &args); err != nil || args.Delivery != port.DeliverDraft {
+		t.Errorf("no delivery decodes to %v (%v), want a draft", args.Delivery, err)
+	}
+
+	if err := json.Unmarshal([]byte(`{"delivery":"send"}`), &args); err != nil || args.Delivery != port.DeliverSend {
+		t.Errorf("delivery send decodes to %v (%v)", args.Delivery, err)
+	}
+
+	if err := json.Unmarshal([]byte(`{"delivery":"Send"}`), &args); err == nil {
+		t.Error("delivery Send decoded")
+	}
+}
+
+// TestApprovalDecision_Validate: always_allow carries a valid scope, and
+// nothing else carries one.
+func TestApprovalDecision_Validate(t *testing.T) {
+	scope := &port.RuleScope{Tool: "browser"}
+
+	for _, c := range []struct {
+		d     port.ApprovalDecision
+		field string
+	}{
+		{port.ApprovalDecision{Verdict: port.VerdictAllowOnce}, ""},
+		{port.ApprovalDecision{Verdict: port.VerdictAlwaysAllow, Scope: scope}, ""},
+		{port.ApprovalDecision{Verdict: port.VerdictDeny}, ""},
+		{port.ApprovalDecision{Verdict: port.VerdictAlwaysAllow}, "scope"},
+		{port.ApprovalDecision{Verdict: port.VerdictAlwaysAllow, Scope: &port.RuleScope{}}, "scope"},
+		{port.ApprovalDecision{Verdict: port.VerdictDeny, Scope: scope}, "scope"},
+		{port.ApprovalDecision{Verdict: "allow"}, "verdict"},
+	} {
+		var invalid *port.InvalidError
+
+		err := c.d.Validate()
+		if c.field == "" && err != nil || c.field != "" && (!errors.As(err, &invalid) || invalid.Field != c.field) {
+			t.Errorf("%+v: Validate = %v, want a failure on %q", c.d, err, c.field)
+		}
+	}
+}

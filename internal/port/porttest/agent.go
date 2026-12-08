@@ -28,6 +28,7 @@ var agentChecks = []check{
 	{"ToolCallsKeyedByTask", checkToolCallsKeyedByTask},
 	{"ApprovalFirstDecisionWins", checkApprovalFirstDecisionWins},
 	{"ApprovalOnlyPersonAllows", checkApprovalOnlyPersonAllows},
+	{"ApprovalCardWhole", checkApprovalCardWhole},
 	{"UsageSumsHalfOpenRange", checkUsageSumsHalfOpenRange},
 	{"ImagesKeptPerAccount", checkImagesKeptPerAccount},
 	{"RaceToStartTask", checkRaceToStartTask},
@@ -623,7 +624,10 @@ func checkApprovalOnlyPersonAllows(t *testing.T, repo port.Repo) {
 		{Verdict: port.VerdictAllowOnce, Source: port.DecidedOnExpiry, At: created},
 		{Verdict: port.VerdictAllowOnce, Source: port.DecidedByStop, At: created},
 		{Verdict: port.VerdictAllowOnce, Source: port.DecidedOnAbandon, At: created},
-		{Verdict: "always_allow", Source: port.DecidedByPerson, At: created},
+		{Verdict: port.VerdictAlwaysAllow, Source: port.DecidedOnExpiry, At: created, Rule: "rule-1"},
+		{Verdict: port.VerdictAlwaysAllow, Source: port.DecidedByPerson, At: created},
+		{Verdict: port.VerdictAllowOnce, Source: port.DecidedByPerson, At: created, Rule: "rule-1"},
+		{Verdict: "allow_always", Source: port.DecidedByPerson, At: created},
 		{Verdict: port.VerdictDeny, Source: "voice", At: created},
 	} {
 		refused(t, repo, fmt.Sprintf("%s by %s", d.Verdict, d.Source), decide(card.ID, d))
@@ -753,13 +757,24 @@ func equalApproval(t *testing.T, what string, got, want port.ApprovalRecord) {
 	t.Helper()
 
 	type flat struct {
-		card     port.ApprovalCard
-		decision port.CardDecision
-		decided  bool
+		card             port.ApprovalCard
+		review           port.AutoReview
+		scope            port.RuleScope
+		reviewed, scoped bool
+		decision         port.CardDecision
+		decided          bool
 	}
 	flatten := func(r port.ApprovalRecord) flat {
-		f := flat{card: r.Card}
+		f := flat{card: r.Card, reviewed: r.Card.Review != nil, scoped: r.Card.Scope != nil}
 		f.card.ExpiresAt = r.Card.ExpiresAt.UTC()
+		// The pointers are compared by what they point to.
+		f.card.Review, f.card.Scope = nil, nil
+		if f.reviewed {
+			f.review = *r.Card.Review
+		}
+		if f.scoped {
+			f.scope = *r.Card.Scope
+		}
 		if r.Decision != nil {
 			f.decision, f.decided = *r.Decision, true
 			f.decision.At = r.Decision.At.UTC()

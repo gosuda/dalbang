@@ -1,6 +1,7 @@
-// Package approval holds the grant that lets a gated tool call run
-// (Invariant 3 of the design plan). Only this package makes one, and only
-// from a card's first decision, so no other code can let a gated call run.
+// Package approval decides which tool calls may run (Invariant 3 of the
+// design plan): it holds dalbang's built-in rules and the grant that lets a
+// gated call run. Only this package makes a grant, and only from a card's
+// first decision, so no other code can let a gated call run.
 package approval
 
 import (
@@ -29,14 +30,14 @@ type Grant struct {
 
 // FromDecision returns the grant that rec, a card as storage keeps it with
 // its first decision, gives the call frozen as digest: only a person's
-// allow_once on a card that holds that digest makes one.
+// allow_once or always_allow on a card that holds that digest makes one.
 func FromDecision(rec port.ApprovalRecord, digest port.CallDigest) (Grant, error) {
 	d := rec.Decision
 
 	switch {
 	case d == nil:
 		return Grant{}, ErrUndecided
-	case d.Verdict != port.VerdictAllowOnce || d.Source != port.DecidedByPerson:
+	case !d.Verdict.Allows() || d.Source != port.DecidedByPerson:
 		return Grant{}, ErrDenied
 	case subtle.ConstantTimeCompare(rec.Card.Digest[:], digest[:]) != 1:
 		return Grant{}, ErrDigestMismatch

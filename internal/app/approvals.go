@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"gosuda.org/dalbang/internal/port"
@@ -40,11 +42,18 @@ func (a *agent) DecideApproval(ctx context.Context, p port.Principal, id port.Ap
 			return err
 		}
 
-		decision := port.CardDecision{Verdict: d.Verdict, Source: port.DecidedByPerson, At: time.Now()}
-		if !decision.At.Before(rec.Card.ExpiresAt) {
-			lapsed = true
-			decision = port.CardDecision{Verdict: port.VerdictDeny, Source: port.DecidedOnExpiry, At: decision.At}
+		decision, rule, err := personsDecision(p.Account.ID, rec.Card, d)
+		if err != nil {
+			return err
 		}
+
+		if rule != nil {
+			if err := saveAllowRule(ctx, tx, *rule); err != nil {
+				return err
+			}
+		}
+
+		lapsed = decision.Source == port.DecidedOnExpiry
 
 		if err := tx.DecideApproval(ctx, id, decision); err != nil {
 			return err
@@ -63,6 +72,45 @@ func (a *agent) DecideApproval(ctx context.Context, p port.Principal, id port.Ap
 	}
 
 	return nil
+}
+
+// personsDecision returns the decision that owner's d on card records now,
+// a deny by expiry on a card that has lapsed or else d, and the Allow rule
+// an always_allow saves with it, nil for any other decision.
+func personsDecision(owner port.AccountID, card port.ApprovalCard, d port.ApprovalDecision) (port.CardDecision, *port.RuleRecord, error) {
+	decision := port.CardDecision{Verdict: d.Verdict, Source: port.DecidedByPerson, At: time.Now()}
+
+	switch {
+	case card.LapsedAt(decision.At):
+		return port.CardDecision{Verdict: port.VerdictDeny, Source: port.DecidedOnExpiry, At: decision.At}, nil, nil
+	case d.Verdict != port.VerdictAlwaysAllow:
+		return decision, nil, nil
+	case card.Scope == nil:
+		return port.CardDecision{}, nil, &port.InvalidError{Field: "verdict", Reason: "this card offers allow_once and deny only"}
+	}
+
+	rule := port.RuleRecord{ID: port.RuleID(rand.Text()), Owner: owner, Kind: port.RuleAllow, Scope: *d.Scope, CreatedAt: decision.At}
+	decision.Rule = rule.ID
+
+	return decision, &rule, nil
+}
+
+// saveAllowRule stores the Allow rule rule. An owner who keeps
+// MaxRulesPerKind Allow rules loses the oldest, as Grok Bot replaces it.
+func saveAllowRule(ctx context.Context, tx port.RepoTx, rule port.RuleRecord) error {
+	rules, err := tx.Rules(ctx, rule.Owner)
+	if err != nil {
+		return err
+	}
+
+	allows := slices.DeleteFunc(rules, func(r port.RuleRecord) bool { return r.Kind != port.RuleAllow })
+	if len(allows) >= port.MaxRulesPerKind {
+		if err := tx.DeleteRule(ctx, allows[0].ID); err != nil {
+			return err
+		}
+	}
+
+	return tx.CreateRule(ctx, rule)
 }
 
 // decidedBefore fails for a card that has a decision: with ErrExpired for
@@ -117,5 +165,5 @@ func (r *runner) denyCard(ctx context.Context, tx port.RepoTx, id port.ApprovalI
 }
 
 func decidedFact(bot port.BotID, card port.ApprovalCard, d port.CardDecision) fact {
-	return fact{botStream(bot), port.ApprovalDecided{Approval: card.ID, Digest: card.Digest, Verdict: d.Verdict, Source: d.Source}}
+	return fact{botStream(bot), port.ApprovalDecided{Approval: card.ID, Digest: card.Digest, Verdict: d.Verdict, Source: d.Source, Rule: d.Rule}}
 }

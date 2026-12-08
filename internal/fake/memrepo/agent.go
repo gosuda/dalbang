@@ -350,7 +350,7 @@ func (t *tx) CreateApproval(_ context.Context, card port.ApprovalCard) error {
 	case !hasKey(d.calls, callKey{card.Task, card.Call}):
 		return fmt.Errorf("memrepo: card %s names call %s of task %s, which is not stored", card.ID, card.Call, card.Task)
 	default:
-		d.approvals[card.ID] = port.ApprovalRecord{Card: card}
+		d.approvals[card.ID] = ownApproval(port.ApprovalRecord{Card: card})
 
 		return nil
 	}
@@ -363,7 +363,7 @@ func (t *tx) Approval(_ context.Context, id port.ApprovalID) (port.ApprovalRecor
 		return rec, ok
 	})
 
-	return ownDecision(rec), err
+	return ownApproval(rec), err
 }
 
 func (t *tx) DecideApproval(_ context.Context, id port.ApprovalID, dec port.CardDecision) error {
@@ -393,15 +393,25 @@ func (t *tx) DecideApproval(_ context.Context, id port.ApprovalID, dec port.Card
 	return nil
 }
 
-// ownDecision gives rec a decision of its own, so a caller that changes the
-// decision it got changes nothing stored.
-func ownDecision(rec port.ApprovalRecord) port.ApprovalRecord {
-	if rec.Decision != nil {
-		dec := *rec.Decision
-		rec.Decision = &dec
-	}
+// ownApproval gives rec a review, scope and decision of its own, so neither
+// the caller nor the store changes what the other holds.
+func ownApproval(rec port.ApprovalRecord) port.ApprovalRecord {
+	rec.Card.Review = own(rec.Card.Review)
+	rec.Card.Scope = own(rec.Card.Scope)
+	rec.Decision = own(rec.Decision)
 
 	return rec
+}
+
+// own returns a copy of what p points to, or nil.
+func own[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+
+	v := *p
+
+	return &v
 }
 
 type usedTokens struct {

@@ -62,7 +62,8 @@ type (
 	}
 
 	decisionBody struct {
-		Verdict port.Verdict `json:"verdict"`
+		Verdict port.Verdict    `json:"verdict"`
+		Scope   *port.RuleScope `json:"scope"`
 	}
 )
 

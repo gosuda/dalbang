@@ -195,6 +195,94 @@ var schema = []step{
 			ref TEXT NOT NULL,
 			PRIMARY KEY (account, ref)
 		) STRICT, WITHOUT ROWID`},
+	// approvals is rebuilt because SQLite cannot change a CHECK in place: a
+	// card now carries its vault item, Auto Review verdict, taint and the
+	// rule scope an always_allow saves, a chat card has no expiry, and a
+	// decision may be always_allow, which names the rule it saved. review and
+	// scope hold the JSON of port.AutoReview and port.RuleScope. Nothing
+	// references approvals, so dropping the old table checks no foreign key.
+	{name: "rebuild-approvals-for-rules-and-review", sql: `
+		CREATE TABLE approvals_next (
+			id TEXT PRIMARY KEY,
+			task TEXT NOT NULL,
+			call_id TEXT NOT NULL,
+			tool TEXT NOT NULL,
+			digest BLOB NOT NULL,
+			action TEXT NOT NULL,
+			target TEXT NOT NULL,
+			vault_item TEXT NOT NULL,
+			review TEXT CHECK (json_valid(review)),
+			taint TEXT NOT NULL,
+			scope TEXT CHECK (json_valid(scope)),
+			expires_at TEXT,
+			verdict TEXT CHECK (verdict IN ('allow_once', 'always_allow', 'deny')),
+			source TEXT CHECK (source IN ('person', 'expiry', 'stop', 'abandoned')),
+			decided_at TEXT,
+			rule TEXT,
+			FOREIGN KEY (task, call_id) REFERENCES tool_calls (task, id),
+			CHECK ((verdict IS NULL) = (source IS NULL) AND (verdict IS NULL) = (decided_at IS NULL)),
+			CHECK (verdict NOT IN ('allow_once', 'always_allow') OR source = 'person'),
+			CHECK ((verdict IS 'always_allow') = (rule IS NOT NULL))
+		) STRICT;
+		INSERT INTO approvals_next (id, task, call_id, tool, digest, action, target, vault_item, taint, expires_at,
+			verdict, source, decided_at)
+		SELECT id, task, call_id, tool, digest, action, target, '', '', expires_at, verdict, source, decided_at
+		FROM approvals;
+		DROP TABLE approvals;
+		ALTER TABLE approvals_next RENAME TO approvals`},
+	// scope holds the JSON of port.RuleScope.
+	{name: "create-rules", sql: `
+		CREATE TABLE rules (
+			id TEXT PRIMARY KEY,
+			owner TEXT NOT NULL REFERENCES accounts (id),
+			kind TEXT NOT NULL CHECK (kind IN ('allow', 'ask_first')),
+			scope TEXT NOT NULL CHECK (json_valid(scope)),
+			created_at TEXT NOT NULL
+		) STRICT;
+		CREATE INDEX rules_by_owner ON rules (owner)`},
+	// Every key and value column holds an age v1 file, whose first 22 bytes
+	// are its header line, so the table itself refuses plaintext. origins
+	// holds a JSON array of port.Origin; task is NULL for an item that serves
+	// no one task.
+	{name: "create-vault", sql: `
+		CREATE TABLE vault_keys (
+			account TEXT PRIMARY KEY REFERENCES accounts (id),
+			wrapped BLOB NOT NULL CHECK (substr(wrapped, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
+			created_at TEXT NOT NULL
+		) STRICT;
+		CREATE TABLE vault_items (
+			id TEXT PRIMARY KEY,
+			owner TEXT NOT NULL REFERENCES accounts (id),
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			origins TEXT NOT NULL CHECK (json_valid(origins)),
+			username TEXT NOT NULL,
+			card_last4 TEXT NOT NULL,
+			env_name TEXT NOT NULL,
+			task TEXT REFERENCES tasks (id),
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			sealed BLOB NOT NULL CHECK (substr(sealed, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
+			UNIQUE (owner, name)
+		) STRICT`},
+	// A closure is its three columns, NULL while the request waits, and only
+	// a submission names an item.
+	{name: "create-secure-forms", sql: `
+		CREATE TABLE secure_forms (
+			id TEXT PRIMARY KEY,
+			task TEXT NOT NULL REFERENCES tasks (id),
+			kind TEXT NOT NULL,
+			name TEXT NOT NULL,
+			origins TEXT NOT NULL CHECK (json_valid(origins)),
+			env_name TEXT NOT NULL,
+			reason TEXT NOT NULL,
+			expires_at TEXT,
+			outcome TEXT CHECK (outcome IN ('submitted', 'declined', 'expired', 'stopped')),
+			item TEXT,
+			closed_at TEXT,
+			CHECK ((outcome IS NULL) = (closed_at IS NULL)),
+			CHECK ((outcome IS 'submitted') = (item IS NOT NULL))
+		) STRICT`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

@@ -10,6 +10,7 @@ covers the rest of that socket.
 ## Conventions
 
 - **Bodies.** Every request and response body is one JSON object in UTF-8,
+  except the bytes of [images](#images) and [files](#files),
   with `Content-Type: application/json`. A request body must be one object
   with only the documented fields, at most 1 MiB. Field names are snake_case.
 - **Times.** Times are RFC 3339 strings in UTC with up to nanosecond
@@ -176,7 +177,8 @@ Each account has one computer. A **computer status** answer:
   woke from hibernation by a cold boot: the files are intact, but open
   windows are gone.
 - `failure` is present only for `failed`:
-  - `cause` is `provisioning`, `booting` or `resetting`.
+  - `cause` is `provisioning`, `booting`, `resetting` or `running` (the
+    computer ended by itself while ready).
   - `fix` tells the operator what to do before a recover.
 
 All of these routes need auth and answer 200 with a computer status. A change
@@ -351,21 +353,311 @@ way, denies the card the task waits on, and moves the task to `done` with
 
 ## Approvals
 
-A tool call with an effect that needs a person's consent waits for an
-**approval card**, which arrives as the event `approval.requested`. The call
-runs only after `allow_once` on that card. A card that lapses at its
-`expires_at` denies the call.
+A tool call that needs a person's consent waits for an **approval card**,
+which arrives as the event `approval.requested`. The call runs only after
+an allow on that card. Rules and Auto Review decide which calls need one:
+an Ask-first rule always asks, Auto Review may ask or deny, and an Allow
+rule lets a call run once Auto Review finds no reason to stop it.
+
+A card raised by a chat request waits until it is decided or its task stops.
+A card raised by background work, such as a routine or an incoming message,
+carries `expires_at`, 30 minutes after it was raised; when it lapses, it
+denies the call.
+
+A **rule scope** names the calls a rule covers:
+
+```json
+{"tool": "browser", "effect": "write", "target": {"kind": "domain", "value": "example.com"}}
+```
+
+- `tool` is a tool name, such as `browser`. Absent means any tool.
+- `effect` is `read`, `write`, `external` or `gated`. Absent means any
+  effect.
+- `target` is absent for any target, or one of these:
+  - `{"kind":"domain","value":"example.com"}` covers `example.com` and every
+    name under it, such as `mail.example.com`, but not `evilexample.com`.
+    The value is lowercase ASCII, with a name outside ASCII in its `xn--`
+    form, and no trailing dot.
+  - `{"kind":"recipient","value":"bo@example.com"}` covers that address.
+    `"@example.com"` covers every address at that domain or a name under it.
+    The value is lowercase.
+  - `{"kind":"path","value":"/workspace/reports"}` covers that path and
+    everything beneath it. The value is absolute and clean, with no `..`,
+    `.` or trailing slash.
+- A scope names at least one of the three. Every scope error is `invalid`,
+  with field `tool`, `effect`, `target` or `scope`.
 
 ### `POST /v1/approvals/{id}/decision` (auth)
 
-- Request: `{"verdict":"allow_once"}` or `{"verdict":"deny"}`.
+- Request: one of
+  - `{"verdict":"allow_once"}`: the call runs, and nothing is saved.
+  - `{"verdict":"always_allow","scope":<rule scope>}`: the call runs, and
+    the scope is saved as an Allow rule of the caller's. Start from the
+    card's `scope` and let the person edit it. Only a card that carries
+    `scope` offers this. An account keeps at most 20 Allow rules of its own,
+    and a new one at the cap replaces the oldest.
+  - `{"verdict":"deny"}`: the call does not run.
 - 204, with no body.
 - Errors:
   - `conflict`: the card is decided already. The first decision, from any
     device, wins.
   - `expired`: the card lapsed, which denied the call.
   - `not_found`.
-  - `invalid`: field `verdict`.
+  - `invalid`: field `verdict`, including `always_allow` on a card without
+    `scope`; or a field of the scope.
+
+## Rules
+
+Every account has dalbang's 20 built-in Allow rules and 20 built-in
+Ask-first rules, which no one can change, and up to 20 rules of its own of
+each kind. When an Ask-first rule and an Allow rule both cover a call, the
+Ask-first rule wins, so an account's own Allow rule never loosens a built-in
+Ask-first rule.
+
+A **rule** answer:
+
+```json
+{"id": "...", "kind": "ask_first", "scope": <rule scope>, "builtin": true}
+```
+
+- `kind` is `allow` or `ask_first`.
+- `builtin` is present, as `true`, only on a built-in rule.
+
+### `GET /v1/rules` (auth)
+
+- 200: `{"rules":[<rule>, ...]}`: the built-in rules first, in their fixed
+  order, then the caller's own, oldest first.
+
+### `POST /v1/rules` (auth)
+
+- Request: `{"kind":"ask_first","scope":<rule scope>}`.
+- 201: the new rule.
+- Errors: `conflict` (the caller keeps 20 rules of that kind), `invalid`
+  (field `kind` or a field of the scope).
+
+### `PUT /v1/rules/{id}` (auth)
+
+This replaces the kind and scope of one of the caller's rules.
+
+- Request: as for create.
+- 200: the rule.
+- Errors: `not_found`, `forbidden` (a built-in rule), `conflict` (a move
+  into a kind the caller keeps 20 of), `invalid`.
+
+### `DELETE /v1/rules/{id}` (auth)
+
+- 204, with no body.
+- Errors: `not_found`, `forbidden` (a built-in rule).
+
+## Vault
+
+The vault keeps what a bot uses without seeing it: logins, payment cards,
+contact details, Secure Form values and command variables. **Values are
+write-only.** A client sends them on create and update, and no answer,
+event or socket ever returns them. A bot fills a value into a page field
+only when the origin of the frame that holds the field is one of the item's
+`origins`, and injects a command variable only into a command that its owner
+allowed on a card.
+
+A **vault item** answer:
+
+```json
+{
+  "id": "...",
+  "name": "Shop login",
+  "kind": "login",
+  "origins": ["https://shop.example.com"],
+  "username": "ada@example.com",
+  "created_at": "2026-12-08T09:30:00Z",
+  "updated_at": "2026-12-08T09:30:00Z"
+}
+```
+
+- `kind` is `login`, `card`, `contact`, `secure_value` or
+  `command_variable`.
+- `origins` lists the only origins the item is filled at: every kind but
+  `command_variable` has 1 to 20 of them. An origin is `https://host`, with
+  `:port` when the port is not 443, the host as a domain target has it; or
+  `http://localhost` with an optional port. It has no path.
+- `username` is present only on a login.
+- `card_last4` is present only on a card: the last four digits of its
+  number, the only part of a card ever shown.
+- `env_name` is present only on a command variable: the environment
+  variable a command gets its value in.
+
+**Vault item input** is the request body of create and update:
+
+```json
+{"name": "Shop login", "kind": "login", "origins": ["https://shop.example.com"],
+ "username": "ada@example.com", "values": {"password": "..."}}
+```
+
+- `name` follows the name rule. Each account's item names are unique.
+- `values` holds strings by field. The fields of each kind:
+
+  | kind | fields | needed on create |
+  |---|---|---|
+  | `login` | `password` | `password` |
+  | `card` | `number`, `expiry`, `security_code`, `holder`, `billing_address` | `number` (12 to 19 digits), `expiry` (`MM/YY`) |
+  | `contact` | `name`, `address`, `phone`, `email` | at least one |
+  | `secure_value` | `value` | `value` |
+  | `command_variable` | `value` | `value` |
+
+  Each value is 1 to 4096 bytes of text, with newline and tab as its only
+  control characters.
+- `env_name` is needed on a command variable and refused on any other kind.
+  It is an uppercase name such as `API_KEY`. A name that steers the shell or
+  the loader, such as `PATH`, `HOME` or one that starts with `LD_`, is
+  refused.
+
+Every input error is `invalid`, and its `field` is `name`, `kind`,
+`origins`, `username`, `env_name`, `values` or `values.<field>`. No
+error message quotes a value.
+
+### `GET /v1/vault/items` (auth)
+
+- 200: `{"items":[<vault item>, ...]}`, the caller's saved items by name.
+
+### `POST /v1/vault/items` (auth)
+
+- Request: vault item input.
+- 201: the new item.
+- Errors: `conflict` (the name is taken), `invalid`.
+
+### `PUT /v1/vault/items/{id}` (auth)
+
+This replaces the name, origins, username and environment name, and each
+value the request gives. A value it leaves out stays as it was. The kind
+cannot change.
+
+- Request: vault item input, with the item's `kind`.
+- 200: the item.
+- Errors: `not_found`, `conflict` (the name is taken), `invalid` (field
+  `kind` for another kind).
+
+### `DELETE /v1/vault/items/{id}` (auth)
+
+This deletes the item and its values.
+
+- 204, with no body.
+- Errors: `not_found`.
+
+## Secure Forms
+
+When a task needs a value the vault lacks, it asks for it with a **Secure
+Form**: the event `secure_form.requested` on the bot's stream. The client
+shows a form outside the chat. The person types the values into it, and the
+client sends them to the server, which seals them straight into the vault.
+The values never enter the chat, the model's context or any event.
+
+1. The bot's stream carries `secure_form.requested`, whose payload is
+   `{"form_id","task_id","kind","name","origins"?,"env_name"?,"reason","expires_at"?}`.
+   Show `reason` as the bot's words, and `origins`, where the values will
+   be filled. `expires_at` is present only for background work, as on a
+   card.
+2. The person fills the form, then the client sends the answer, or declines.
+3. The stream carries `secure_form.closed`:
+   `{"form_id","task_id","outcome","item_id"?,"at"}`. `outcome` is
+   `submitted`, `declined`, `expired` or `stopped`, and `item_id` is
+   present only for `submitted`. The first closure wins, so a form open on
+   another device closes too.
+
+### `POST /v1/secure-forms/{id}/answer` (auth)
+
+- Request: `{"username":"...","values":{"password":"..."},"save":true}`.
+  `values` holds the fields of the request's `kind`, as on a vault item,
+  and needs the fields that create needs. `username` is for a login only.
+  With `save` true, the item joins the vault under the request's `name`.
+  With `save` false or absent, it serves only the task that asked, appears
+  in no list, and is deleted when the task ends.
+- 201: the vault item the values made.
+- Errors: `not_found`, `conflict` (closed already, or a saved item has the
+  name), `expired`, `invalid`.
+
+### `POST /v1/secure-forms/{id}/decline` (auth)
+
+- 204, with no body.
+- Errors: `not_found`, `conflict` (closed already), `expired`.
+
+## Usage
+
+### `GET /v1/usage` (auth)
+
+- 200: the caller's use of models this calendar month, in UTC:
+
+  ```json
+  {"from": "2026-12-01T00:00:00Z", "to": "2027-01-01T00:00:00Z",
+   "tokens": {"input": 120450, "cached_input": 110000, "output": 8120},
+   "budget": 5000000, "reached": false}
+  ```
+
+  - `input` includes `cached_input`.
+  - `budget` is the monthly token budget, `0` for none.
+  - `reached` is true once `input` plus `output` reaches `budget`. Until
+    the month turns, the caller's tasks then block with problem `budget`.
+
+## Files
+
+These routes reach the files of the caller's computer under `/home/ubuntu`
+and `/workspace`, the two directories that survive a reset. Every route needs
+the computer `ready`, and answers `conflict` otherwise. `path` is a query
+parameter: an absolute, clean path that is one of the two directories or
+under them, else `invalid` with field `path`. No route follows a symbolic
+link.
+
+A **file entry**:
+
+```json
+{"path": "/workspace/report.md", "kind": "file", "size": 2048, "mod_time": "2026-12-08T09:30:00Z"}
+```
+
+`kind` is `file`, `dir`, `link` or `other`.
+
+### `GET /v1/computer/files?path=<dir>` (auth)
+
+- 200: `{"entries":[<file entry>, ...]}`, the directory's entries by name.
+- Errors: `not_found`, `conflict` (not a directory, or the computer is not
+  ready), `invalid`.
+
+### `GET /v1/computer/files/content?path=<file>` (auth)
+
+- 200: the file's bytes, with `Content-Type: application/octet-stream`,
+  `Content-Length`, `Content-Disposition: attachment` naming the file, and
+  `X-Content-Type-Options: nosniff`. Errors are JSON, as everywhere.
+- Errors: `not_found`, `conflict` (not a regular file, or the computer is
+  not ready), `invalid`.
+
+### `PUT /v1/computer/files/content?path=<file>` (auth)
+
+This writes the request body to the file, replacing a regular file there.
+The desktop user owns the new file.
+
+- Request: the file's bytes, with `Content-Type: application/octet-stream`,
+  at most 100 MiB.
+- 200: the file entry.
+- Errors: `invalid` (field `path`, or the body is over 100 MiB),
+  `conflict` (a directory at `path`, no directory above it, or the
+  computer is not ready).
+
+## Server
+
+### `GET /v1/server`
+
+This needs no auth, so a client can tell a new instance before anyone signs
+in.
+
+- 200: `{"setup_claimed":false}`. A client that finds `false` shows the
+  first-run screen, which takes the setup token from the operator log and
+  calls [`POST /v1/setup`](#post-v1setup).
+
+### `GET /v1/server/status` (auth)
+
+- 200: `{"voice":"unavailable","disk":"ok"}`.
+  - `voice` is `available` when the deployment has a speech endpoint
+    configured, and `unavailable` otherwise.
+  - `disk` is `nearly_full` when the disk that holds the computers has less
+    than 10 GiB or less than a tenth of its size free, so a hibernate or a
+    first wake may fail; `ok` otherwise.
 
 ## Images
 
@@ -433,7 +725,8 @@ kind or a version it does not know. No payload holds a tool call's arguments
 or result.
 
 The table lists the kinds that the server defines about a bot's work, each at
-version 1. The server decides which of them a bot's stream carries, so a
+version 1 but `approval.requested` and `approval.decided`, at version 2. The
+server decides which of them a bot's stream carries, so a
 client must not rely on any one kind arriving.
 
 | kind | payload |
@@ -442,8 +735,10 @@ client must not rely on any one kind arriving.
 | `task.state_changed` | `{"task_id","from","to","problem"?,"stopped"?}`. See the table below. |
 | `tool.called` | `{"task_id","call_id","tool","effect","digest"}`. See the table below. |
 | `tool.finished` | `{"task_id","call_id","status","result_bytes"}`. See the table below. |
-| `approval.requested` | `{"approval_id","task_id","call_id","tool","digest","action","target","expires_at"}`. See the table below. |
-| `approval.decided` | `{"approval_id","digest","verdict","source"}`. See the table below. Only the first decision of a card counts. |
+| `approval.requested` | `{"approval_id","task_id","call_id","tool","digest","action","target","vault_item"?,"review"?,"taint"?,"scope"?,"expires_at"?}`. See the table below. |
+| `approval.decided` | `{"approval_id","digest","verdict","source","rule_id"?}`. See the table below. Only the first decision of a card counts. |
+| `secure_form.requested` | See [Secure Forms](#secure-forms). |
+| `secure_form.closed` | See [Secure Forms](#secure-forms). |
 | `usage.recorded` | `{"bot_id","account_id","task_id","model":{"provider","id"},"tokens":{"input","cached_input","output"}}`. `input` includes `cached_input`. |
 
 #### `task.state_changed`
@@ -472,14 +767,20 @@ A task in `done` or `failed` has ended.
 | Field | Values |
 |---|---|
 | `action` | What the call does, written for a person. |
-| `target` | Where the call acts: a domain, a recipient or a file. |
+| `target` | Where the call acts, written for a person: a domain, a recipient, or a file with its diff. |
+| `vault_item` | The name of the vault item the call would use. Absent when it uses none. |
+| `review` | Auto Review's verdict: `{"verdict","reason"}`. `verdict` is `allow`, `ask` or `deny`, and `reason` is the review model's words. Absent when Auto Review did not run. |
+| `taint` | Why the turn that planned the call is tainted: the outside content it read, such as a page. Absent when it read none. |
+| `scope` | The rule scope an `always_allow` would save. Absent when the card offers no `always_allow`, as when an Ask-first rule raised it. |
+| `expires_at` | When the card lapses. Absent for a card that waits until it is decided. |
 
-Show these fields in the card. Decide it with
+Show these fields in the card, with the time left when `expires_at` is present. Decide it with
 [`POST /v1/approvals/{id}/decision`](#post-v1approvalsiddecision-auth).
 
 #### `approval.decided`
 
 | Field | Values |
 |---|---|
-| `verdict` | `allow_once` or `deny`. |
+| `verdict` | `allow_once`, `always_allow` or `deny`. |
+| `rule_id` | The Allow rule an `always_allow` saved. Present only for `always_allow`. |
 | `source` | `person`, `expiry`, `stop` or `abandoned`: the server stopped or the task failed while the card waited, so the call can no longer run. |

@@ -186,6 +186,38 @@ void main() {
     expect(find.text('Expired, so the call was denied'), findsOneWidget);
   });
 
+  testWidgets(
+    'a card without an expiry waits for a decision, and shows an always allow',
+    (tester) async {
+      await pump(tester);
+      await emit(
+        tester,
+        const ApprovalRequested(
+          approvalId: 'ap-1',
+          taskId: 'task-1',
+          tool: 'browser',
+          action: 'Submit the order form',
+          target: 'shop.example',
+        ),
+      );
+      await tester.pump(const Duration(hours: 2));
+
+      expect(find.text('Waiting for your decision'), findsOneWidget);
+      expect(find.text('Allow once'), findsOneWidget);
+
+      await emit(
+        tester,
+        const ApprovalDecided(
+          approvalId: 'ap-1',
+          verdict: Verdict.alwaysAllow,
+          source: DecisionSource.person,
+        ),
+      );
+      expect(find.text('Always allowed'), findsOneWidget);
+      expect(find.text('Allow once'), findsNothing);
+    },
+  );
+
   testWidgets('a card whose call can no longer run closes as denied', (
     tester,
   ) async {

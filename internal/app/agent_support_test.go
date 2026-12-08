@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -309,66 +307,6 @@ var sendToBob = model.Call("call-1", "send", map[string]string{"to": "bob"})
 func unknownCall(i int) port.ToolCall {
 	return port.ToolCall{ID: port.ToolCallID(fmt.Sprintf("call-%d", i)), Name: "nothing", Args: json.RawMessage(`{}`)}
 }
-
-// taintMarks records the cards the server log marks as following outside
-// content.
-type taintMarks struct {
-	mu sync.Mutex
-	// +checklocks:mu
-	marked []string
-}
-
-// captureTaintMarks makes the default logger record the taint marks until
-// the test ends. The test must not run in parallel, since the default
-// logger is shared.
-func captureTaintMarks(t *testing.T) *taintMarks {
-	t.Helper()
-
-	m := &taintMarks{}
-	old := slog.Default()
-	slog.SetDefault(slog.New(m))
-	t.Cleanup(func() { slog.SetDefault(old) })
-
-	return m
-}
-
-func (m *taintMarks) cards() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	return slices.Clone(m.marked)
-}
-
-func (*taintMarks) Enabled(context.Context, slog.Level) bool { return true }
-
-func (m *taintMarks) Handle(_ context.Context, r slog.Record) error {
-	var card string
-
-	tainted := false
-
-	r.Attrs(func(a slog.Attr) bool {
-		switch a.Key {
-		case "card":
-			card = a.Value.String()
-		case "tainted":
-			tainted = a.Value.Bool()
-		}
-
-		return true
-	})
-
-	if tainted {
-		m.mu.Lock()
-		m.marked = append(m.marked, card)
-		m.mu.Unlock()
-	}
-
-	return nil
-}
-
-func (m *taintMarks) WithAttrs([]slog.Attr) slog.Handler { return m }
-
-func (m *taintMarks) WithGroup(string) slog.Handler { return m }
 
 // keepImage stores data as an image of ada's account, as a tool result of
 // her bot's would, and returns its ref.

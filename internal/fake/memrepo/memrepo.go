@@ -48,6 +48,10 @@ func New() *Repo {
 		calls:     map[callKey]storedCall{},
 		approvals: map[port.ApprovalID]port.ApprovalRecord{},
 		images:    map[imageKey]bool{},
+		rules:     map[port.RuleID]port.RuleRecord{},
+		vaultKeys: map[port.AccountID]port.AccountKeyRecord{},
+		vault:     map[port.VaultItemID]port.VaultRecord{},
+		forms:     map[port.SecureFormID]port.SecureFormRecord{},
 	}, blobs: map[port.BlobRef][]byte{}}
 }
 
@@ -105,6 +109,10 @@ type data struct {
 	approvals map[port.ApprovalID]port.ApprovalRecord
 	usage     []usedTokens
 	images    map[imageKey]bool
+	rules     map[port.RuleID]port.RuleRecord
+	vaultKeys map[port.AccountID]port.AccountKeyRecord
+	vault     map[port.VaultItemID]port.VaultRecord
+	forms     map[port.SecureFormID]port.SecureFormRecord
 }
 
 // imageKey is one image an account keeps.
@@ -114,8 +122,8 @@ type imageKey struct {
 }
 
 // clone copies every map and list. Stored event payloads, computer
-// failures, messages and decisions are never written to, so the copies share
-// them; an append to a copied list goes through slices.Clip, so it never
+// failures, messages, cards, decisions, vault records and closures are never
+// written to, so the copies share them; an append to a copied list goes through slices.Clip, so it never
 // writes into an array the original shares.
 func (d data) clone() data {
 	d.accounts = maps.Clone(d.accounts)
@@ -135,6 +143,10 @@ func (d data) clone() data {
 	d.approvals = maps.Clone(d.approvals)
 	d.usage = slices.Clip(d.usage)
 	d.images = maps.Clone(d.images)
+	d.rules = maps.Clone(d.rules)
+	d.vaultKeys = maps.Clone(d.vaultKeys)
+	d.vault = maps.Clone(d.vault)
+	d.forms = maps.Clone(d.forms)
 
 	return d
 }

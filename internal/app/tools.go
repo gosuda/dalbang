@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"gosuda.org/dalbang/internal/app/approval"
@@ -17,7 +16,14 @@ import (
 
 // approvalLifetime is how long a card waits for a decision before it lapses
 // and denies its call.
-const approvalLifetime = 30 * time.Minute
+//
+// shortcut: every card lapses after port.BackgroundCardLifetime, since a task
+// does not yet know whether a chat request or background work started it;
+// the contract gives a chat card no expiry.
+const approvalLifetime = port.BackgroundCardLifetime
+
+// taintReason is the card's taint for a turn that read outside content.
+const taintReason = "this turn read outside content, such as a page, a file or a search result"
 
 var (
 	// errNoGrant refuses a gated call that holds no grant for its digest.
@@ -320,6 +326,9 @@ func (r *runner) approve(ctx context.Context, rec port.ToolCallRecord, p prepare
 		Target:    p.target,
 		ExpiresAt: time.Now().Add(approvalLifetime),
 	}
+	if r.tainted {
+		card.Taint = taintReason
+	}
 	rec.Status, rec.Approval = port.CallAwaitingApproval, card.ID
 
 	err := r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
@@ -335,12 +344,6 @@ func (r *runner) approve(ctx context.Context, rec port.ToolCallRecord, p prepare
 	})
 	if err != nil {
 		return approval.Grant{}, err
-	}
-
-	if r.tainted {
-		// shortcut: the card has no field for the taint, so the mark goes to
-		// the server log beside the card's ID.
-		slog.WarnContext(ctx, "an approval card follows a turn that read outside content", "card", card.ID, "task", r.task, "tainted", true)
 	}
 
 	stored, err := r.awaitDecision(ctx, card)
@@ -374,8 +377,14 @@ func (r *runner) awaitDecision(ctx context.Context, card port.ApprovalCard) (por
 		return port.ApprovalRecord{}, err
 	}
 
-	lapse := time.NewTimer(time.Until(card.ExpiresAt))
-	defer lapse.Stop()
+	// A card without an expiry never lapses: its nil channel never fires.
+	var lapse <-chan time.Time
+	if !card.ExpiresAt.IsZero() {
+		timer := time.NewTimer(time.Until(card.ExpiresAt))
+		defer timer.Stop()
+
+		lapse = timer.C
+	}
 
 	for {
 		rec, err := r.card(ctx, card.ID)
@@ -387,7 +396,7 @@ func (r *runner) awaitDecision(ctx context.Context, card port.ApprovalCard) (por
 			return rec, r.move(ctx, port.TaskStatus{State: port.TaskWorking}, botStream(r.bot))
 		}
 
-		if err := r.awaitChange(ctx, lapse.C, card.ID); err != nil {
+		if err := r.awaitChange(ctx, lapse, card.ID); err != nil {
 			return port.ApprovalRecord{}, err
 		}
 	}
