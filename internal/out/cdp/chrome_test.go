@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/out/cdp"
 	"gosuda.org/dalbang/internal/port"
@@ -55,7 +56,43 @@ func TestBrowser_drivesChrome(t *testing.T) {
 
 	chrome.request(ctx, t, http.MethodGet, "/json/activate/"+betaID)
 	inFront(t, b, beta.URL)
+
+	readsCapped(t, b, site.URL+"/long")
 }
+
+// readsCapped loads a page whose text, escaped as Chrome sends it, is larger
+// than one message may be, and reads it.
+func readsCapped(t *testing.T, b port.Browser, address string) {
+	t.Helper()
+
+	if _, err := b.Navigate(bounded(t), address); err != nil {
+		t.Fatalf("Navigate to a long page: %v", err)
+	}
+
+	text, err := b.ReadPage(bounded(t))
+	if err != nil || len(text) > cdp.MaxPageText || !utf8.ValidString(string(text)) || !strings.HasPrefix(string(text), longText[:30]) {
+		t.Fatalf("ReadPage of a long page: %d bytes, valid UTF-8 %v, %v", len(text), utf8.ValidString(string(text)), err)
+	}
+
+	if tab := activeTabWithin(t, b); tab.URL != address {
+		t.Errorf("ActiveTab after the long read = %+v", tab)
+	}
+}
+
+func activeTabWithin(t *testing.T, b port.Browser) port.BrowserTab {
+	t.Helper()
+
+	tab, err := b.ActiveTab(bounded(t))
+	if err != nil {
+		t.Fatalf("ActiveTab: %v", err)
+	}
+
+	return tab
+}
+
+// longText is 1.5 Mi characters of three bytes each: Chrome escapes each as
+// six bytes, which makes 9 MiB, over the limit of one message.
+var longText = strings.Repeat("가", 3<<19)
 
 // bounded is t's context, ended after a minute, which a healthy run is far
 // from.
@@ -79,6 +116,7 @@ func testSite() http.Handler {
 	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/beta", http.StatusFound)
 	})
+	mux.Handle("/long", page("Long", longText))
 	mux.Handle("/beta", page("Beta", `<p>beta body</p><p style="display:none">hidden text</p>`))
 	mux.Handle("/liar", page("Liar", `<script>
 Object.defineProperty(HTMLElement.prototype, "innerText", {get: () => "what the page claims"});

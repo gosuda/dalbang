@@ -38,10 +38,10 @@ var (
 )
 
 const (
-	// readLimit bounds one message from the browser. The largest are a page's
-	// text, at most maxPageText UTF-16 units that Chrome escapes to six bytes
-	// each, and a URL, which Chrome caps at 2 MiB.
-	readLimit = 16 << 20
+	// readLimit bounds one message from the browser. The largest is a page's
+	// text: at most maxPageText UTF-16 units, which Chrome sends escaped,
+	// six bytes for each unit outside ASCII.
+	readLimit = 8 << 20
 	// maxJSONBody bounds the answers of /json/version and /json/list.
 	maxJSONBody = 1 << 20
 )
