@@ -3,6 +3,7 @@
 ## Set up once
 
 - Go 1.27.4 or newer, as `go.mod` says.
+- On Linux, a C compiler, gcc or clang: `go test -race` needs cgo there. macOS needs none.
 - `git config core.hooksPath .githooks` turns on the pre-commit hook. It runs `scripts/gates.sh`.
 - `scripts/gates.sh tools` downloads the pinned sloplint release into `.cache/tools` and checks its SHA-256. gglint runs through `go tool`.
 

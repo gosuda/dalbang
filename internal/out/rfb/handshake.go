@@ -92,7 +92,7 @@ func (c *Client) authenticate(version int, password string) error {
 		return err
 	}
 
-	kind, err := chooseSecurity(offered)
+	kind, err := chooseSecurity(offered, password)
 	if err != nil {
 		return err
 	}
@@ -158,9 +158,16 @@ func (c *Client) offeredSecurity(version int) ([]SecurityType, error) {
 	return offered, nil
 }
 
-// chooseSecurity prefers None, which needs no secret, over VNC Authentication.
-func chooseSecurity(offered []SecurityType) (SecurityType, error) {
-	for _, want := range []SecurityType{SecurityNone, SecurityVNC} {
+// chooseSecurity takes VNC Authentication alone when the caller has a
+// password, since a server that offers None then runs without the
+// authentication the caller relies on; without one it prefers None.
+func chooseSecurity(offered []SecurityType, password string) (SecurityType, error) {
+	accepted := []SecurityType{SecurityNone, SecurityVNC}
+	if password != "" {
+		accepted = []SecurityType{SecurityVNC}
+	}
+
+	for _, want := range accepted {
 		if slices.Contains(offered, want) {
 			return want, nil
 		}

@@ -21,7 +21,7 @@ These rules come from the approved design plan (human supplied).
 
 ## Gates
 
-- `scripts/gates.sh` must pass: `go vet`, `go test -race`, gglint in strict mode and sloplint at standard strictness.
+- `scripts/gates.sh` must pass: `go vet`, `go test -race`, govulncheck, gglint in strict mode and sloplint at standard strictness.
 - A `//nolint`, `sloplint-allow`, `[[exclude]]`, mode change or baseline needs the user's explicit approval naming the rule and the invariant that makes the finding wrong. Without that, it is a finding.
 - `go.mod` carries no `replace` pointing at a local checkout.
 - A test earns its place by failing when the behaviour it guards breaks. Reject tests that pin incidental output or restate the implementation. The trust-boundary rules above are covered by property tests whose oracle does not reuse the code under test.

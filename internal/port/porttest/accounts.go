@@ -1,0 +1,82 @@
+package porttest
+
+import (
+	"context"
+	"testing"
+
+	"gosuda.org/dalbang/internal/port"
+)
+
+func accountByID(id port.AccountID) func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
+	return func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
+		return tx.Account(ctx, id)
+	}
+}
+
+func accountByEmail(email string) func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
+	return func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
+		a, _, err := tx.AccountByEmail(ctx, email)
+
+		return a, err
+	}
+}
+
+// checkAccountsByIDAndEmail: an account is found by its ID and by its email
+// in any ASCII letter case, keeps the case it was stored with, and comes with
+// the password hash sign-in verifies.
+func checkAccountsByIDAndEmail(t *testing.T, repo port.Repo) {
+	ada := newAccount("acc-ada", "Ada.Lovelace@Example.com")
+	hash := newPasswordHash()
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		return tx.CreateAccount(ctx, ada, hash)
+	})
+
+	equalAccount(t, "account by ID", read(t, repo, accountByID(ada.ID)), ada)
+
+	var gotHash port.PasswordHash
+	byEmail := read(t, repo, func(ctx context.Context, tx port.RepoTx) (port.Account, error) {
+		a, h, err := tx.AccountByEmail(ctx, "ada.lovelace@EXAMPLE.COM")
+		gotHash = h
+
+		return a, err
+	})
+	equalAccount(t, "account by email in other case", byEmail, ada)
+	equal(t, "password hash", gotHash, hash)
+
+	failsWith(t, repo, port.ErrNotFound, onlyErr(accountByID("acc-nobody")))
+	failsWith(t, repo, port.ErrNotFound, onlyErr(accountByEmail("nobody@example.com")))
+}
+
+// checkAccountConflicts: an account ID, and an email ignoring ASCII letter
+// case, belong to one account only.
+func checkAccountConflicts(t *testing.T, repo port.Repo) {
+	addAccount(t, repo, "acc-ada", "ada@example.com")
+
+	for _, a := range []port.Account{
+		newAccount("acc-ada", "other@example.com"),
+		newAccount("acc-other", "ADA@example.COM"),
+	} {
+		failsWith(t, repo, port.ErrConflict, func(ctx context.Context, tx port.RepoTx) error {
+			return tx.CreateAccount(ctx, a, newPasswordHash())
+		})
+	}
+}
+
+// checkAccountEmailFoldsASCIIOnly: emails match ignoring ASCII letter case
+// only. U+212A KELVIN SIGN folds to k under Unicode rules, so a store that
+// folds Unicode would merge two different addresses, and disagree with the
+// invite email check of internal/app.
+func checkAccountEmailFoldsASCIIOnly(t *testing.T, repo port.Repo) {
+	addAccount(t, repo, "acc-kim", "kim@example.com")
+	kelvin := addAccount(t, repo, "acc-kelvin", "\u212aim@example.com")
+
+	equal(t, "account by Kelvin sign email", read(t, repo, accountByEmail(kelvin.Email)).ID, kelvin.ID)
+}
+
+// checkAccountNeedsPasswordHash: an account is never stored without a
+// password hash, so CreateAccount refuses an empty one.
+func checkAccountNeedsPasswordHash(t *testing.T, repo port.Repo) {
+	refused(t, repo, "CreateAccount with an empty password hash", func(ctx context.Context, tx port.RepoTx) error {
+		return tx.CreateAccount(ctx, newAccount("acc-ada", "ada@example.com"), "")
+	})
+}

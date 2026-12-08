@@ -1,0 +1,463 @@
+// Package computer is an in-process port.ComputerHost for tests. Its
+// computers serve internal/fake/rfbserver on port.GuestScreenPort, run Exec
+// through a script the test gives, and fail or stall on command, so a test
+// can drive a computer through every state of its life, failures included.
+package computer
+
+import (
+	"archive/tar"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"io"
+	"maps"
+	"net"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"gosuda.org/dalbang/internal/fake/rfbserver"
+	"gosuda.org/dalbang/internal/port"
+)
+
+// Op is a step of a host or a computer that a test can make fail or stall.
+type Op string
+
+const (
+	OpBoot       Op = "boot"
+	OpRestore    Op = "restore"
+	OpCheckpoint Op = "checkpoint"
+	OpStop       Op = "stop"
+	OpDiscard    Op = "discard"
+)
+
+// Exec answers a guest command in place of a shell.
+type Exec func(ctx context.Context, spec port.ExecSpec) (int, error)
+
+// Host is a port.ComputerHost whose computers run in the process. Like the
+// real host it refuses a second computer beside an owner's running one, and
+// it counts each refusal, since the app must never ask for one.
+type Host struct {
+	desktop *image.RGBA
+	exec    Exec
+
+	mu sync.Mutex
+	// +checklocks:mu
+	running map[port.AccountID]*Computer
+	// +checklocks:mu
+	checkpoints map[port.CheckpointRef]port.AccountID
+	// +checklocks:mu
+	saves int
+	// +checklocks:mu
+	refused int
+	// +checklocks:mu
+	failures map[Op][]error
+	// +checklocks:mu
+	delays map[Op][]time.Duration
+}
+
+var _ port.ComputerHost = (*Host)(nil)
+
+// NewHost returns a Host whose computers start showing desktop and answer
+// Exec with exec; a nil exec fails every command.
+func NewHost(desktop *image.RGBA, exec Exec) *Host {
+	return &Host{
+		desktop:     desktop,
+		exec:        exec,
+		running:     map[port.AccountID]*Computer{},
+		checkpoints: map[port.CheckpointRef]port.AccountID{},
+		failures:    map[Op][]error{},
+		delays:      map[Op][]time.Duration{},
+	}
+}
+
+// FailNext makes the next call of op fail with err. Calls queue: each
+// failure is used once, in the order given.
+func (h *Host) FailNext(op Op, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.failures[op] = append(h.failures[op], err)
+}
+
+// DelayNext makes the next call of op wait d before it does anything, as a
+// slow host would. Calls queue as for FailNext.
+func (h *Host) DelayNext(op Op, d time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.delays[op] = append(h.delays[op], d)
+}
+
+// Running returns owner's running computer.
+func (h *Host) Running(owner port.AccountID) (*Computer, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	c, ok := h.running[owner]
+
+	return c, ok
+}
+
+// Refused counts the starts the host refused because the owner's computer
+// was running: each one is a second computer the app asked for.
+func (h *Host) Refused() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.refused
+}
+
+// Checkpoints returns the saved states the host holds, in order.
+func (h *Host) Checkpoints() []port.CheckpointRef {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return slices.Sorted(maps.Keys(h.checkpoints))
+}
+
+// step waits out op's next delay, then returns its next failure, if any.
+func (h *Host) step(ctx context.Context, op Op) error {
+	h.mu.Lock()
+	var d time.Duration
+	if q := h.delays[op]; len(q) > 0 {
+		d, h.delays[op] = q[0], q[1:]
+	}
+	h.mu.Unlock()
+
+	if d > 0 {
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if q := h.failures[op]; len(q) > 0 {
+		var err error
+		err, h.failures[op] = q[0], q[1:]
+
+		return fmt.Errorf("fake %s: %w", op, err)
+	}
+
+	return nil
+}
+
+func (h *Host) Boot(ctx context.Context, spec port.ComputerSpec) (port.Computer, error) {
+	if err := errors.Join(checkPassword(spec.ScreenPassword), h.step(ctx, OpBoot)); err != nil {
+		return nil, err
+	}
+
+	return h.start(spec, "")
+}
+
+// Restore uses ref up before it can fail, as the port says it does.
+func (h *Host) Restore(ctx context.Context, spec port.ComputerSpec, ref port.CheckpointRef) (port.Computer, error) {
+	h.mu.Lock()
+	owner, saved := h.checkpoints[ref]
+	delete(h.checkpoints, ref)
+	h.mu.Unlock()
+
+	if err := errors.Join(checkPassword(spec.ScreenPassword), h.step(ctx, OpRestore)); err != nil {
+		return nil, err
+	}
+
+	if !saved || owner != spec.Owner {
+		return nil, fmt.Errorf("fake restore: no checkpoint %s of %s", ref, spec.Owner)
+	}
+
+	return h.start(spec, ref)
+}
+
+func (h *Host) start(spec port.ComputerSpec, from port.CheckpointRef) (*Computer, error) {
+	life, end := context.WithCancel(context.Background())
+	c := &Computer{host: h, spec: spec, from: from, desktop: h.desktop, life: life, endLife: end, done: make(chan struct{})}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if _, busy := h.running[spec.Owner]; busy {
+		h.refused++
+		end()
+
+		return nil, fmt.Errorf("fake start: the computer of %s is running", spec.Owner)
+	}
+
+	h.running[spec.Owner] = c
+
+	return c, nil
+}
+
+func (h *Host) DiscardCheckpoint(ctx context.Context, ref port.CheckpointRef) error {
+	if err := h.step(ctx, OpDiscard); err != nil {
+		return err
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	delete(h.checkpoints, ref)
+
+	return nil
+}
+
+func (h *Host) save(owner port.AccountID) port.CheckpointRef {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.saves++
+	ref := port.CheckpointRef(fmt.Sprintf("checkpoint-%d", h.saves))
+	h.checkpoints[ref] = owner
+
+	return ref
+}
+
+func (h *Host) forget(c *Computer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.running[c.spec.Owner] == c {
+		delete(h.running, c.spec.Owner)
+	}
+}
+
+// checkPassword holds the app to the screen password the port describes.
+func checkPassword(p string) error {
+	if len(p) < 6 || len(p) > 8 || strings.ContainsFunc(p, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return fmt.Errorf("fake start: screen password of %d bytes is not 6 to 8 bytes of printable ASCII without spaces", len(p))
+	}
+
+	return nil
+}
+
+// Computer is one running fake computer.
+type Computer struct {
+	host    *Host
+	spec    port.ComputerSpec
+	from    port.CheckpointRef
+	life    context.Context
+	endLife context.CancelFunc
+	done    chan struct{}
+	serving sync.WaitGroup
+
+	mu sync.Mutex
+	// +checklocks:mu
+	desktop *image.RGBA
+	// +checklocks:mu
+	screens []*rfbserver.Server
+	// +checklocks:mu
+	open int
+	// +checklocks:mu
+	execs int
+	// +checklocks:mu
+	ended bool
+	// +checklocks:mu
+	err error
+}
+
+var _ port.Computer = (*Computer)(nil)
+
+// Spec is what the computer was started with.
+func (c *Computer) Spec() port.ComputerSpec { return c.spec }
+
+// RestoredFrom is the checkpoint the computer was restored from, empty for
+// a cold boot.
+func (c *Computer) RestoredFrom() port.CheckpointRef { return c.from }
+
+// Crash ends the computer by itself with cause, as a crash or the memory
+// cap would.
+func (c *Computer) Crash(cause error) {
+	c.end(cause)
+}
+
+// SetDesktop makes img what the computer shows, on every screen connection
+// open now and every later one.
+func (c *Computer) SetDesktop(img *image.RGBA) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.desktop = img
+
+	var errs []error
+	for _, s := range c.screens {
+		errs = append(errs, s.SetImage(img))
+	}
+
+	return errors.Join(errs...)
+}
+
+// Inputs returns every input message the computer's screen connections
+// received, in the order of the connections and, within one, of arrival.
+// Each is the whole RFB message, type byte first.
+func (c *Computer) Inputs() [][]byte {
+	c.mu.Lock()
+	screens := slices.Clone(c.screens)
+	c.mu.Unlock()
+
+	var all [][]byte
+	for _, s := range screens {
+		msgs, _ := s.Inputs(context.Background(), 0)
+		all = append(all, msgs...)
+	}
+
+	return all
+}
+
+// DialGuest serves a new rfbserver on GuestScreenPort, locked with the
+// screen password the computer started with, and refuses every other port.
+func (c *Computer) DialGuest(_ context.Context, guestPort uint16) (io.ReadWriteCloser, error) {
+	if guestPort != port.GuestScreenPort {
+		return nil, fmt.Errorf("fake dial: nothing listens on guest port %d", guestPort)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.ended {
+		return nil, errors.New("fake dial: the computer has ended")
+	}
+
+	server := rfbserver.New(rfbserver.Config{Image: c.desktop, Password: c.spec.ScreenPassword})
+	guestEnd, hostEnd := net.Pipe()
+
+	c.serving.Go(func() { _ = server.Serve(c.life, guestEnd) })
+
+	c.screens = append(c.screens, server)
+	c.open++
+
+	return &guestConn{Conn: hostEnd, closed: c.closed}, nil
+}
+
+func (c *Computer) closed() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.open--
+}
+
+type guestConn struct {
+	net.Conn
+	once   sync.Once
+	closed func()
+}
+
+func (g *guestConn) Close() error {
+	g.once.Do(g.closed)
+
+	return g.Conn.Close()
+}
+
+// Exec runs the host's script, counted as running until it returns.
+func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
+	c.mu.Lock()
+	if c.ended {
+		c.mu.Unlock()
+
+		return 0, errors.New("fake exec: the computer has ended")
+	}
+	c.execs++
+	c.mu.Unlock()
+
+	defer func() {
+		c.mu.Lock()
+		c.execs--
+		c.mu.Unlock()
+	}()
+
+	if c.host.exec == nil {
+		return 0, fmt.Errorf("fake exec: no script runs %q", spec.Argv)
+	}
+
+	return c.host.exec(ctx, spec)
+}
+
+// Import reads the archive to its end and keeps nothing of it.
+func (c *Computer) Import(_ context.Context, _ string, archive io.Reader) error {
+	r := tar.NewReader(archive)
+	for {
+		_, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("fake import: %w", err)
+		}
+	}
+
+	_, err := io.Copy(io.Discard, archive)
+
+	return err
+}
+
+// Checkpoint refuses while a guest connection is open or a command runs,
+// as the real host's save fails then.
+func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
+	if err := c.host.step(ctx, OpCheckpoint); err != nil {
+		return "", err
+	}
+
+	c.mu.Lock()
+	open, execs, ended := c.open, c.execs, c.ended
+	saving := !ended && open == 0 && execs == 0
+	c.ended = c.ended || saving
+	c.mu.Unlock()
+
+	switch {
+	case ended:
+		return "", errors.New("fake checkpoint: the computer has ended")
+	case !saving:
+		return "", fmt.Errorf("fake checkpoint: %d guest connections open and %d commands running", open, execs)
+	}
+
+	ref := c.host.save(c.spec.Owner)
+	c.finish()
+
+	return ref, nil
+}
+
+// Stop ends the computer. One told to fail still ends it, as the kill after
+// the grace period would, and returns the failure.
+func (c *Computer) Stop(ctx context.Context) error {
+	err := c.host.step(ctx, OpStop)
+	c.end(nil)
+
+	return err
+}
+
+func (*Computer) Memory() (port.MemoryUsage, error) { return port.MemoryUsage{}, nil }
+
+func (c *Computer) Done() <-chan struct{} { return c.done }
+
+func (c *Computer) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.err
+}
+
+func (c *Computer) end(cause error) {
+	c.mu.Lock()
+	if c.ended {
+		c.mu.Unlock()
+
+		return
+	}
+	c.ended, c.err = true, cause
+	c.mu.Unlock()
+
+	c.finish()
+}
+
+// finish lets go of an ended computer: its screen servers stop, the host
+// forgets it, and Done closes. Only the call that marked it ended runs it.
+func (c *Computer) finish() {
+	c.endLife()
+	c.serving.Wait()
+	c.host.forget(c)
+	close(c.done)
+}

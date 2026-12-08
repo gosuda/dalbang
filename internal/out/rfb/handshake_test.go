@@ -2,6 +2,7 @@ package rfb_test
 
 import (
 	"errors"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -91,6 +92,8 @@ func handshakes() []handshake {
 	return []handshake{
 		{"3.8 none", rfb.Config{}, flow(hello("003.008", "003.008"), noneChoice, []step{say(be32(0))}, enc)},
 		{"3.8 vnc authentication", password, flow(hello("003.008", "003.008"), vncAuth, enc)},
+		{"3.8 password picks vnc authentication over none", password, flow(hello("003.008", "003.008"),
+			[]step{say(lit(2, 1, 2)), hear(lit(2)), say(challenge()), hear(answer()), say(be32(0))}, enc)},
 		{"3.7 none", rfb.Config{}, flow(hello("003.007", "003.007"), noneChoice, enc)},
 		{"3.7 vnc authentication", password, flow(hello("003.007", "003.007"), vncAuth, enc)},
 		{"3.3 none", rfb.Config{}, flow(hello("003.003", "003.003"), []step{say(be32(1))}, enc)},
@@ -212,6 +215,38 @@ func TestConnect_unsupportedSecurity(t *testing.T) {
 
 			if !strings.Contains(err.Error(), "TLS (18)") {
 				t.Errorf("error %q does not name TLS", err)
+			}
+		})
+	}
+}
+
+// TestConnect_passwordRefusesNoAuthentication: a client given a password
+// refuses a server that offers no authentication, so a VNC server that lost
+// its password cannot pass for a guarded one.
+func TestConnect_passwordRefusesNoAuthentication(t *testing.T) {
+	cases := []struct {
+		name   string
+		server func(t *testing.T) net.Conn
+	}{
+		{"3.8 fake server without a password", func(t *testing.T) net.Conn {
+			conn, _, _ := serve(t.Context(), t, rfbserver.Config{Image: testImage(8, 8)})
+			return conn
+		}},
+		{"3.7 offers none", func(t *testing.T) net.Conn {
+			return scripted(t, flow(hello("003.007", "003.007"), []step{say(lit(1, 1))})...)
+		}},
+		{"3.3 dictates none", func(t *testing.T) net.Conn {
+			return scripted(t, flow(hello("003.003", "003.003"), []step{say(be32(1))})...)
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := connect(t, tc.server(t), rfb.Config{Password: randomPassword(t)})
+
+			var refused *rfb.UnsupportedSecurityError
+			if !errors.As(err, &refused) || !slices.Equal(refused.Offered, []rfb.SecurityType{rfb.SecurityNone}) {
+				t.Fatalf("Connect() = %v, want an UnsupportedSecurityError that names only None", err)
 			}
 		})
 	}

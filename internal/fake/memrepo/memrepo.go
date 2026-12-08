@@ -1,0 +1,505 @@
+// Package memrepo is an in-memory port.Repo for tests. Transactions run one
+// at a time, each on a copy of the data that replaces it only on commit, so a
+// transaction that fails or panics leaves no trace.
+package memrepo
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sync/atomic"
+
+	"golang.org/x/sync/semaphore"
+
+	"gosuda.org/dalbang/internal/port"
+)
+
+var errTxDone = errors.New("memrepo: transaction used after it ended")
+
+// Repo keeps one in-memory copy of everything a port.Repo stores. Only the
+// transaction holding turn reads or replaces data.
+type Repo struct {
+	turn *semaphore.Weighted
+	data data
+}
+
+var _ port.Repo = (*Repo)(nil)
+
+// New returns an empty Repo.
+func New() *Repo {
+	return &Repo{turn: semaphore.NewWeighted(1), data: data{
+		accounts:  map[port.AccountID]storedAccount{},
+		emails:    map[string]port.AccountID{},
+		sessions:  map[port.SessionID]port.SessionRecord{},
+		access:    map[port.TokenHash]port.SessionID{},
+		refresh:   map[port.TokenHash]port.SessionID{},
+		invites:   map[port.InviteID]port.InviteRecord{},
+		codes:     map[port.TokenHash]port.InviteID{},
+		computers: map[port.AccountID]port.ComputerRecord{},
+		eventIDs:  map[port.EventID]bool{},
+	}}
+}
+
+// Tx runs fn on a copy of the data and keeps the copy only when fn returns
+// nil. Holding turn for the whole of fn makes every transaction
+// serializable. A Tx whose ctx ends while it waits for turn fails with
+// ErrUnavailable, as dal does while its connection is in use.
+func (r *Repo) Tx(ctx context.Context, fn func(context.Context, port.RepoTx) error) error {
+	if err := r.turn.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("memrepo: wait for the running transaction: %w: %w", port.ErrUnavailable, context.Cause(ctx))
+	}
+	defer r.turn.Release(1)
+
+	t := &tx{data: r.data.clone()}
+	defer t.done.Store(true)
+
+	if err := fn(ctx, t); err != nil {
+		return err
+	}
+
+	r.data = t.data
+
+	return nil
+}
+
+// Ready returns nil: memory is always reachable and has nothing to migrate.
+func (*Repo) Ready(context.Context) error { return nil }
+
+type storedAccount struct {
+	account port.Account
+	hash    port.PasswordHash
+}
+
+type data struct {
+	setupToken   port.TokenHash
+	setupIssued  bool
+	setupClaimed bool
+	accounts     map[port.AccountID]storedAccount
+	emails       map[string]port.AccountID
+	sessions     map[port.SessionID]port.SessionRecord
+	access       map[port.TokenHash]port.SessionID
+	refresh      map[port.TokenHash]port.SessionID
+	invites      map[port.InviteID]port.InviteRecord
+	codes        map[port.TokenHash]port.InviteID
+	computers    map[port.AccountID]port.ComputerRecord
+	events       []port.Event
+	eventIDs     map[port.EventID]bool
+}
+
+// clone copies every map and the event list. Stored event payloads and
+// computer failures are never written to, so the copies share them.
+func (d data) clone() data {
+	d.accounts = maps.Clone(d.accounts)
+	d.emails = maps.Clone(d.emails)
+	d.sessions = maps.Clone(d.sessions)
+	d.access = maps.Clone(d.access)
+	d.refresh = maps.Clone(d.refresh)
+	d.invites = maps.Clone(d.invites)
+	d.codes = maps.Clone(d.codes)
+	d.computers = maps.Clone(d.computers)
+	d.events = slices.Clone(d.events)
+	d.eventIDs = maps.Clone(d.eventIDs)
+
+	return d
+}
+
+type tx struct {
+	data data
+	done atomic.Bool
+}
+
+var _ port.RepoTx = (*tx)(nil)
+
+// live returns the transaction's data, or an error once Tx has returned.
+func (t *tx) live() (*data, error) {
+	if t.done.Load() {
+		return nil, errTxDone
+	}
+
+	return &t.data, nil
+}
+
+func (t *tx) SetupToken(context.Context) (port.TokenHash, error) {
+	d, err := t.live()
+
+	switch {
+	case err != nil:
+		return port.TokenHash{}, err
+	case d.setupClaimed:
+		return port.TokenHash{}, port.ErrSetupClaimed
+	case !d.setupIssued:
+		return port.TokenHash{}, port.ErrNotFound
+	default:
+		return d.setupToken, nil
+	}
+}
+
+func (t *tx) PutSetupToken(_ context.Context, h port.TokenHash) error {
+	d, err := t.live()
+
+	switch {
+	case err != nil:
+		return err
+	case d.setupClaimed:
+		return port.ErrSetupClaimed
+	default:
+		d.setupToken, d.setupIssued = h, true
+
+		return nil
+	}
+}
+
+func (t *tx) ClaimSetup(context.Context) error {
+	d, err := t.live()
+
+	switch {
+	case err != nil:
+		return err
+	case d.setupClaimed:
+		return port.ErrSetupClaimed
+	default:
+		d.setupToken, d.setupIssued, d.setupClaimed = port.TokenHash{}, false, true
+
+		return nil
+	}
+}
+
+func (t *tx) CreateAccount(_ context.Context, a port.Account, h port.PasswordHash) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	if h == "" {
+		return errors.New("memrepo: an account needs a password hash")
+	}
+
+	email := asciiLower(a.Email)
+	if _, taken := d.accounts[a.ID]; taken {
+		return port.ErrConflict
+	}
+
+	if _, taken := d.emails[email]; taken {
+		return port.ErrConflict
+	}
+
+	d.accounts[a.ID] = storedAccount{account: a, hash: h}
+	d.emails[email] = a.ID
+
+	return nil
+}
+
+func (t *tx) Account(_ context.Context, id port.AccountID) (port.Account, error) {
+	d, err := t.live()
+	if err != nil {
+		return port.Account{}, err
+	}
+
+	stored, ok := d.accounts[id]
+	if !ok {
+		return port.Account{}, port.ErrNotFound
+	}
+
+	return stored.account, nil
+}
+
+func (t *tx) AccountByEmail(_ context.Context, email string) (port.Account, port.PasswordHash, error) {
+	d, err := t.live()
+	if err != nil {
+		return port.Account{}, "", err
+	}
+
+	id, ok := d.emails[asciiLower(email)]
+	if !ok {
+		return port.Account{}, "", port.ErrNotFound
+	}
+
+	stored := d.accounts[id]
+
+	return stored.account, stored.hash, nil
+}
+
+func (t *tx) CreateSession(_ context.Context, s port.SessionRecord) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	_, idTaken := d.sessions[s.ID]
+	_, accessTaken := d.access[s.Current.AccessHash]
+	_, refreshTaken := d.refresh[s.Current.RefreshHash]
+
+	if idTaken || accessTaken || refreshTaken {
+		return port.ErrConflict
+	}
+
+	if _, stored := d.accounts[s.AccountID]; !stored {
+		return fmt.Errorf("memrepo: session %s names account %s, which is not stored", s.ID, s.AccountID)
+	}
+
+	d.sessions[s.ID] = s
+	d.access[s.Current.AccessHash] = s.ID
+	d.refresh[s.Current.RefreshHash] = s.ID
+
+	return nil
+}
+
+func (t *tx) SessionByAccess(_ context.Context, h port.TokenHash) (port.SessionRecord, error) {
+	return t.sessionBy(func(d *data) (port.SessionID, bool) {
+		id, ok := d.access[h]
+
+		return id, ok
+	})
+}
+
+func (t *tx) SessionByRefresh(_ context.Context, h port.TokenHash) (port.SessionRecord, error) {
+	return t.sessionBy(func(d *data) (port.SessionID, bool) {
+		id, ok := d.refresh[h]
+
+		return id, ok
+	})
+}
+
+func (t *tx) sessionBy(index func(*data) (port.SessionID, bool)) (port.SessionRecord, error) {
+	d, err := t.live()
+	if err != nil {
+		return port.SessionRecord{}, err
+	}
+
+	id, ok := index(d)
+	if !ok {
+		return port.SessionRecord{}, port.ErrNotFound
+	}
+
+	return d.sessions[id], nil
+}
+
+// RotateSession forgets the replaced access hash and keeps the replaced
+// refresh hash, which is how SessionByRefresh catches a reuse.
+func (t *tx) RotateSession(_ context.Context, id port.SessionID, next port.SessionHashes) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	s, ok := d.sessions[id]
+	if !ok {
+		return port.ErrNotFound
+	}
+
+	_, accessTaken := d.access[next.AccessHash]
+	_, refreshTaken := d.refresh[next.RefreshHash]
+
+	if accessTaken || refreshTaken {
+		return port.ErrConflict
+	}
+
+	delete(d.access, s.Current.AccessHash)
+	s.Current = next
+	d.sessions[id] = s
+	d.access[next.AccessHash] = id
+	d.refresh[next.RefreshHash] = id
+
+	return nil
+}
+
+func (t *tx) RevokeSession(_ context.Context, id port.SessionID) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	s, ok := d.sessions[id]
+
+	switch {
+	case !ok:
+		return port.ErrNotFound
+	case s.Revoked:
+		return port.ErrConflict
+	default:
+		s.Revoked = true
+		d.sessions[id] = s
+
+		return nil
+	}
+}
+
+func (t *tx) CreateInvite(_ context.Context, inv port.InviteRecord) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	_, idTaken := d.invites[inv.ID]
+	_, codeTaken := d.codes[inv.CodeHash]
+
+	if idTaken || codeTaken {
+		return port.ErrConflict
+	}
+
+	if _, stored := d.accounts[inv.CreatedBy]; !stored {
+		return fmt.Errorf("memrepo: invite %s names account %s, which is not stored", inv.ID, inv.CreatedBy)
+	}
+
+	d.invites[inv.ID] = inv
+	d.codes[inv.CodeHash] = inv.ID
+
+	return nil
+}
+
+func (t *tx) InviteByCode(_ context.Context, h port.TokenHash) (port.InviteRecord, error) {
+	d, err := t.live()
+	if err != nil {
+		return port.InviteRecord{}, err
+	}
+
+	id, ok := d.codes[h]
+	if !ok {
+		return port.InviteRecord{}, port.ErrNotFound
+	}
+
+	return d.invites[id], nil
+}
+
+func (t *tx) AcceptInvite(_ context.Context, id port.InviteID) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	inv, ok := d.invites[id]
+
+	switch {
+	case !ok:
+		return port.ErrNotFound
+	case inv.Accepted:
+		return port.ErrConflict
+	default:
+		inv.Accepted = true
+		d.invites[id] = inv
+
+		return nil
+	}
+}
+
+func (t *tx) Computer(_ context.Context, owner port.AccountID) (port.ComputerRecord, error) {
+	d, err := t.live()
+	if err != nil {
+		return port.ComputerRecord{}, err
+	}
+
+	rec, ok := d.computers[owner]
+	if !ok {
+		return port.ComputerRecord{}, port.ErrNotFound
+	}
+
+	return ownFailure(rec), nil
+}
+
+func (t *tx) PutComputer(_ context.Context, rec port.ComputerRecord) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	if _, stored := d.accounts[rec.Owner]; !stored {
+		return fmt.Errorf("memrepo: computer names account %s, which is not stored", rec.Owner)
+	}
+
+	d.computers[rec.Owner] = ownFailure(rec)
+
+	return nil
+}
+
+func (t *tx) Computers(context.Context) ([]port.ComputerRecord, error) {
+	d, err := t.live()
+	if err != nil {
+		return nil, err
+	}
+
+	records := make([]port.ComputerRecord, 0, len(d.computers))
+	for _, owner := range slices.Sorted(maps.Keys(d.computers)) {
+		records = append(records, ownFailure(d.computers[owner]))
+	}
+
+	return records, nil
+}
+
+// ownFailure gives rec a failure of its own, so a caller that changes the
+// failure it put or got changes nothing stored.
+func ownFailure(rec port.ComputerRecord) port.ComputerRecord {
+	if rec.Status.Failure != nil {
+		f := *rec.Status.Failure
+		rec.Status.Failure = &f
+	}
+
+	return rec
+}
+
+// AppendEvents checks every event before it appends any, so a failed call
+// appends nothing. It checks each event's payload before its ID, the order
+// in which SQLite's constraints fire in dal. It keeps its own copy of each
+// payload.
+func (t *tx) AppendEvents(_ context.Context, events ...port.Event) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	batch := make(map[port.EventID]bool, len(events))
+	for _, e := range events {
+		if !json.Valid(e.Payload) {
+			return fmt.Errorf("memrepo: payload of event %s is not JSON", e.ID)
+		}
+
+		if d.eventIDs[e.ID] || batch[e.ID] {
+			return port.ErrConflict
+		}
+
+		batch[e.ID] = true
+	}
+
+	for _, e := range events {
+		e.Seq = int64(len(d.events)) + 1
+		e.Payload = bytes.Clone(e.Payload)
+		d.events = append(d.events, e)
+		d.eventIDs[e.ID] = true
+	}
+
+	return nil
+}
+
+// Events relies on Seq being the position in the log plus one.
+func (t *tx) Events(_ context.Context, after int64, limit int) ([]port.Event, error) {
+	d, err := t.live()
+	if err != nil {
+		return nil, err
+	}
+
+	start := int(min(max(after, 0), int64(len(d.events))))
+	page := d.events[start:min(start+max(limit, 0), len(d.events))]
+
+	out := make([]port.Event, len(page))
+	for i, e := range page {
+		e.Payload = bytes.Clone(e.Payload)
+		out[i] = e
+	}
+
+	return out, nil
+}
+
+// asciiLower folds ASCII letters only, the way the port matches emails.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+
+	return string(b)
+}

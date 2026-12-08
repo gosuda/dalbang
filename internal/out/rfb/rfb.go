@@ -63,7 +63,8 @@ func (t SecurityType) String() string {
 }
 
 // UnsupportedSecurityError is returned when the server offers no security
-// type this client implements, for example VeNCrypt or TLS only. Offered lists
+// type this client accepts: none it implements, such as VeNCrypt or TLS only,
+// or, when Config.Password is set, no VNC Authentication. Offered lists
 // everything the server offered.
 type UnsupportedSecurityError struct {
 	Offered []SecurityType
@@ -75,7 +76,7 @@ func (e *UnsupportedSecurityError) Error() string {
 		names[i] = t.String()
 	}
 
-	return "rfb: server offers no supported security type, only " + strings.Join(names, ", ")
+	return "rfb: server offers no security type this client accepts, only " + strings.Join(names, ", ")
 }
 
 // Encoding is a rectangle encoding or pseudo-encoding number of SetEncodings.
@@ -105,7 +106,8 @@ func (e Encoding) supported() bool {
 // Config tunes one connection.
 type Config struct {
 	// Password answers VNC Authentication; only its first eight bytes count.
-	// Leave it empty for servers that offer security type None.
+	// When it is set, Connect accepts VNC Authentication alone and refuses a
+	// server that offers None. Leave it empty for servers without a password.
 	Password string
 	// Encodings is the preference order sent in SetEncodings. nil selects ZRLE,
 	// CopyRect and Raw plus every pseudo-encoding; an empty slice asks for
