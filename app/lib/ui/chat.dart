@@ -7,6 +7,7 @@ import '../api/api.dart';
 import '../state/bot_feed.dart';
 import '../state/surfaces.dart';
 import '../state/workspace.dart';
+import 'act.dart';
 import 'approval_card.dart';
 import 'secure_form.dart';
 
@@ -52,14 +53,6 @@ class _ChatViewState extends State<ChatView> {
     }
   }
 
-  Future<void> _act(Future<void> Function() call, String failure) async {
-    try {
-      await call();
-    } on Exception catch (e) {
-      _snack('$failure: $e');
-    }
-  }
-
   void _snack(String text) {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -96,7 +89,8 @@ class _ChatViewState extends State<ChatView> {
                 trailing: task.to.ended
                     ? null
                     : TextButton(
-                        onPressed: () => _act(
+                        onPressed: () => act(
+                          context,
                           () => feed.stop(task.taskId),
                           'Could not stop the task',
                         ),
@@ -122,11 +116,13 @@ class _ChatViewState extends State<ChatView> {
   }
 
   Future<void> _banner(BannerAction action) => switch (action) {
-    BannerAction.wake => _act(
+    BannerAction.wake => act(
+      context,
       widget.workspace.wake,
       'Could not wake the computer',
     ),
-    BannerAction.recover => _act(
+    BannerAction.recover => act(
+      context,
       widget.workspace.recover,
       'Could not recover the computer',
     ),

@@ -291,6 +291,42 @@ void main() {
     await h.close();
   });
 
+  testWidgets('a refused Wake or Recover says why', (tester) async {
+    Future<void> refused(String button, ComputerStatus status) async {
+      final change = Completer<ComputerStatus>();
+      api
+        ..computerStatus = status
+        ..change = change;
+      h = ShellHarness(tester, api, FakeNotifier());
+      await h.open();
+      await h.openPanel();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(LiveViewPanel),
+          matching: find.text(button),
+        ),
+      );
+      await tester.pump();
+      change.completeError(const ApiException(ErrorCode.conflict, 'not now'));
+      await tester.pump();
+      await tester.pump();
+      expect(
+        find.textContaining('Could not ${button.toLowerCase()} the computer: '),
+        findsOneWidget,
+      );
+      await h.close();
+    }
+
+    await refused('Wake', const ComputerStatus(ComputerState.destroyed));
+    await refused(
+      'Recover',
+      ComputerStatus(
+        ComputerState.failed,
+        failure: const ComputerFailure(FailureCause.booting, 'free memory'),
+      ),
+    );
+  });
+
   testWidgets('on a narrow window the chip opens the full screen', (
     tester,
   ) async {

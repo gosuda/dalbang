@@ -7,6 +7,7 @@ import '../screen/input.dart';
 import '../screen/session.dart';
 import '../state/surfaces.dart';
 import '../state/workspace.dart';
+import 'act.dart';
 
 /// The live view comes in three sizes that share the workspace's one
 /// screen session: LiveViewChip in the chat's bar, LiveViewPanel beside the
@@ -507,7 +508,13 @@ class _OverlayView extends StatelessWidget {
             const Text('Computer failed'),
             Text('Fix: $fix', textAlign: TextAlign.center),
             TextButton(
-              onPressed: workspace.busy ? null : workspace.recover,
+              onPressed: workspace.busy
+                  ? null
+                  : () => act(
+                      context,
+                      workspace.recover,
+                      'Could not recover the computer',
+                    ),
               child: const Text('Recover'),
             ),
           ],
@@ -521,7 +528,13 @@ class _OverlayView extends StatelessWidget {
           AsleepOverlay() => [
             const Text('Your computer is not running.'),
             TextButton(
-              onPressed: workspace.busy ? null : workspace.wake,
+              onPressed: workspace.busy
+                  ? null
+                  : () => act(
+                      context,
+                      workspace.wake,
+                      'Could not wake the computer',
+                    ),
               child: const Text('Wake'),
             ),
           ],
