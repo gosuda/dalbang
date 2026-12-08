@@ -285,8 +285,9 @@ func buildBinary(t *testing.T) string {
 
 // serveProcess is a running dalbang serve and the log lines it has written.
 type serveProcess struct {
-	cmd  *exec.Cmd
-	base string
+	api
+
+	cmd *exec.Cmd
 
 	reading sync.WaitGroup
 	// ended closes once the process has closed its log; readErr is final
@@ -441,11 +442,16 @@ func (r request) as(bearer string) request {
 	return r
 }
 
+// api is the HTTP API of a running server at base.
+type api struct {
+	base string
+}
+
 // expect sends r, requires the status want, and returns the answer.
-func (p *serveProcess) expect(t *testing.T, r request, want int) []byte {
+func (a api) expect(t *testing.T, r request, want int) []byte {
 	t.Helper()
 
-	resp, err := nethttp.DefaultClient.Do(r.build(t, p.base))
+	resp, err := nethttp.DefaultClient.Do(r.build(t, a.base))
 	if err != nil {
 		t.Fatalf("%s %s: %v", r.method, r.path, err)
 	}
@@ -533,8 +539,9 @@ type (
 		Code string `json:"code"`
 	}
 	accountBody struct {
-		Email string `json:"email"`
-		Role  string `json:"role"`
+		ID    port.AccountID `json:"id"`
+		Email string         `json:"email"`
+		Role  string         `json:"role"`
 	}
 	errorBody struct {
 		Code    string `json:"code"`

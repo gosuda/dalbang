@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -25,7 +26,7 @@ import (
 func TestOpenServer_logsNoSecrets(t *testing.T) {
 	var logs bytes.Buffer
 
-	srv, err := openServer(config{DataDir: t.TempDir()}, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	srv, err := openServer(config{DataDir: t.TempDir()}, app.Computers{}, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +43,7 @@ func TestOpenServer_logsNoSecrets(t *testing.T) {
 	api.enroll(setupToken)
 	api.failOnStoredHash(srv)
 
-	if err := srv.close(); err != nil {
+	if err := srv.close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	api.failOnClosedStorage()

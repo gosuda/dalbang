@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"gosuda.org/dalbang/internal/app"
 	httpin "gosuda.org/dalbang/internal/in/http"
 )
 
@@ -64,10 +65,12 @@ func serveCommand(args []string) error {
 		return cfg.Listen.explain(err)
 	}
 
-	srv, err := openServer(cfg, logger)
+	// No computer backend is part of this build, so the server runs no
+	// computers and its computer routes say so.
+	srv, err := openServer(cfg, app.Computers{}, logger)
 	if err != nil {
 		return errors.Join(err, listeners.Close())
 	}
 
-	return errors.Join(srv.run(ctx, listeners), srv.close())
+	return errors.Join(srv.run(ctx, listeners), srv.close(ctx))
 }

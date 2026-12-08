@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"time"
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/dal"
@@ -24,10 +25,17 @@ type server struct {
 	logger  *slog.Logger
 }
 
-// openServer wires storage, the use cases and the HTTP API. It takes no
-// context because the database pool it opens lives until close, past the
-// signal context that run serves under.
-func openServer(cfg config, logger *slog.Logger) (*server, error) {
+// computerShutdownWait bounds how long a stop waits for the hibernations of
+// the running computers. A checkpoint took 2.6 to 3.5 s in the Wave 0 spikes
+// (docs/spikes.md) and the app saves four at a time, so a minute covers some
+// sixty computers. A save still under way then is abandoned, and the next
+// start finds its computer Failed.
+const computerShutdownWait = time.Minute
+
+// openServer wires storage, the use cases with computers as their computer
+// backend, and the HTTP API. It takes no context because the database pool it
+// opens lives until close, past the signal context that run serves under.
+func openServer(cfg config, computers app.Computers, logger *slog.Logger) (*server, error) {
 	// The directory holds the database, its backups and the ACME account
 	// key, so only its owner may enter it.
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
@@ -39,9 +47,7 @@ func openServer(cfg config, logger *slog.Logger) (*server, error) {
 		return nil, err
 	}
 
-	// No computer backend is part of this build, so the server runs no
-	// computers.
-	a, err := app.New(repo, app.Computers{})
+	a, err := app.New(repo, computers)
 	if err != nil {
 		return nil, errors.Join(err, repo.Close())
 	}
@@ -59,11 +65,16 @@ func openServer(cfg config, logger *slog.Logger) (*server, error) {
 	}, nil
 }
 
-// run migrates storage, logs a setup token while the instance is unclaimed,
-// and serves on listeners until ctx ends. The listeners are bound already, so
-// a logged token belongs to a server that accepts connections.
+// run migrates storage, settles the computers that ran when the server last
+// stopped, logs a setup token while the instance is unclaimed, and serves on
+// listeners until ctx ends. The listeners are bound already, so a logged
+// token belongs to a server that accepts connections.
 func (s *server) run(ctx context.Context, listeners *httpin.Listeners) error {
 	err := s.repo.Migrate(ctx)
+	if err == nil {
+		err = s.app.ReconcileComputers(ctx)
+	}
+
 	if err == nil {
 		err = s.announceSetup(ctx)
 	}
@@ -95,8 +106,16 @@ func (s *server) announceSetup(ctx context.Context) error {
 	return nil
 }
 
-func (s *server) close() error {
-	return s.repo.Close()
+// close hibernates every running computer, then closes storage, which the
+// hibernations write to. The signal context has ended by the time a stop
+// gets here, so the hibernations wait on a deadline of their own.
+func (s *server) close(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), computerShutdownWait)
+	defer cancel()
+
+	shutdownErr := s.app.Shutdown(ctx)
+
+	return errors.Join(shutdownErr, s.repo.Close())
 }
 
 // buildVersion is the module version the binary was built at, which
