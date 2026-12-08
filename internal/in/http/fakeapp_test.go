@@ -122,6 +122,46 @@ func (f *fakeApp) Authenticate(_ context.Context, accessToken string) (port.Prin
 	}
 }
 
+func (*fakeApp) ComputerStatus(context.Context, port.Principal) (port.ComputerStatus, error) {
+	return port.ComputerStatus{}, port.ErrUnavailable
+}
+
+func (*fakeApp) WakeComputer(context.Context, port.Principal) (port.ComputerStatus, error) {
+	return port.ComputerStatus{}, port.ErrUnavailable
+}
+
+func (*fakeApp) HibernateComputer(context.Context, port.Principal) (port.ComputerStatus, error) {
+	return port.ComputerStatus{}, port.ErrUnavailable
+}
+
+func (*fakeApp) ResetComputer(context.Context, port.Principal) (port.ComputerStatus, error) {
+	return port.ComputerStatus{}, port.ErrUnavailable
+}
+
+func (*fakeApp) RecoverComputer(context.Context, port.Principal) (port.ComputerStatus, error) {
+	return port.ComputerStatus{}, port.ErrUnavailable
+}
+
+func (*fakeApp) WatchScreen(context.Context, port.Principal, func(port.ScreenView) error) error {
+	return port.ErrUnavailable
+}
+
+func (*fakeApp) AcquireScreen(context.Context, port.Principal) (port.ScreenLease, error) {
+	return port.ScreenLease{}, port.ErrUnavailable
+}
+
+func (*fakeApp) RenewScreen(context.Context, port.Principal, port.LeaseID) (port.ScreenLease, error) {
+	return port.ScreenLease{}, port.ErrUnavailable
+}
+
+func (*fakeApp) ReleaseScreen(context.Context, port.Principal, port.LeaseID) error {
+	return port.ErrUnavailable
+}
+
+func (*fakeApp) SendScreenInput(context.Context, port.Principal, port.LeaseID, port.ScreenInput) error {
+	return port.ErrUnavailable
+}
+
 func (f *fakeApp) Ready(ctx context.Context) error {
 	f.calls = append(f.calls, readyCall{})
 

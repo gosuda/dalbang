@@ -1,0 +1,230 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"gosuda.org/dalbang/internal/port"
+)
+
+func (m *machine) wake(ctx context.Context, actor string) (port.ComputerStatus, error) {
+	rec, err := m.settle(ctx)
+	if err != nil {
+		return port.ComputerStatus{}, err
+	}
+
+	switch rec.Status.State {
+	case port.StateReady:
+		m.used()
+
+		return rec.Status, nil
+	case port.StateAbsent:
+		return m.provision(ctx, rec, actor)
+	case port.StateHibernated:
+		booting, err := m.move(ctx, rec, transition{to: to(port.StateBooting), cause: port.CauseRequested, actor: actor})
+		if err != nil {
+			return port.ComputerStatus{}, err
+		}
+
+		return m.boot(ctx, booting, actor, resumption{ref: rec.Checkpoint, fallback: port.DetailColdBootFallback})
+	case port.StateFailed:
+		return port.ComputerStatus{}, fmt.Errorf("the computer failed; recover it instead: %w", port.ErrConflict)
+	default:
+		return port.ComputerStatus{}, fmt.Errorf("a %s computer cannot wake: %w", rec.Status.State, port.ErrConflict)
+	}
+}
+
+// provision makes rec's volumes ready and boots the computer cold. The
+// host's first Boot creates the volumes, so the work happens while Booting.
+func (m *machine) provision(ctx context.Context, rec port.ComputerRecord, actor string) (port.ComputerStatus, error) {
+	provisioning, err := m.move(ctx, rec, transition{to: to(port.StateProvisioning), cause: port.CauseRequested, actor: actor})
+	if err != nil {
+		return port.ComputerStatus{}, err
+	}
+
+	booting, err := m.move(ctx, provisioning, transition{to: to(port.StateBooting), cause: port.CauseFinished, actor: actor})
+	if err != nil {
+		return port.ComputerStatus{}, err
+	}
+
+	return m.boot(ctx, booting, actor, resumption{})
+}
+
+// resumption is where a boot starts from: the checkpoint ref when it
+// restores, and otherwise the volumes, with fallback as the detail of the
+// Ready status. The zero resumption boots cold.
+type resumption struct {
+	ref      port.CheckpointRef
+	fallback port.StatusDetail
+}
+
+// boot starts the Booting computer of rec with a new screen password, from
+// where resume says. The computer ends Ready, or Failed when it does not
+// start.
+func (m *machine) boot(ctx context.Context, rec port.ComputerRecord, actor string, resume resumption) (port.ComputerStatus, error) {
+	spec := port.ComputerSpec{Owner: m.owner, ScreenPassword: newScreenPassword()}
+
+	comp, detail, err := m.start(ctx, spec, resume)
+	if err != nil {
+		slog.ErrorContext(ctx, "the computer did not start", "owner", m.owner, "err", err)
+
+		failed, err := m.fail(ctx, rec, port.FailedBooting)
+
+		return failed.Status, err
+	}
+
+	ready, err := m.move(ctx, rec, transition{to: port.ComputerStatus{State: port.StateReady, Detail: detail}, cause: port.CauseFinished, actor: actor})
+	if err != nil {
+		stopQuietly(ctx, m.owner, comp)
+
+		return port.ComputerStatus{}, err
+	}
+
+	m.enterReady(ctx, comp, spec.ScreenPassword)
+
+	return ready.Status, nil
+}
+
+func (m *machine) start(ctx context.Context, spec port.ComputerSpec, resume resumption) (port.Computer, port.StatusDetail, error) {
+	if resume.ref != "" {
+		comp, err := m.c.host.Restore(ctx, spec, resume.ref)
+		if err == nil {
+			return comp, "", nil
+		}
+
+		slog.WarnContext(ctx, "the checkpoint did not restore; booting the computer cold from its volumes", "owner", m.owner, "err", err)
+	}
+
+	comp, err := m.c.host.Boot(ctx, spec)
+
+	return comp, resume.fallback, err
+}
+
+// hibernate saves rec's Ready computer and stops it. Its lease and screen
+// connection end first, since the save needs every guest connection closed
+// and must not keep a key held. A save that fails still stops the computer,
+// and its next wake boots cold.
+func (m *machine) hibernate(ctx context.Context, rec port.ComputerRecord, cause port.StateChangeCause, actor string) (port.ComputerStatus, error) {
+	if rec.Status.State == port.StateHibernated {
+		return rec.Status, nil
+	}
+
+	if err := port.CheckTransition(rec.Status.State, to(port.StateHibernated)); err != nil {
+		return port.ComputerStatus{}, err
+	}
+
+	comp, holder := m.leaveReady(ctx)
+
+	ref, err := comp.Checkpoint(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "the computer could not be saved; it stops, and its next wake boots cold", "owner", m.owner, "err", err)
+	}
+
+	stopQuietly(ctx, m.owner, comp)
+
+	hibernated, err := m.move(ctx, rec, transition{to: to(port.StateHibernated), checkpoint: ref, cause: cause, actor: actor, also: m.humanChanged(holder)})
+	if err != nil {
+		m.discardQuietly(ctx, ref)
+
+		return port.ComputerStatus{}, err
+	}
+
+	return hibernated.Status, nil
+}
+
+// reset stops a Ready computer or drops a Hibernated one's checkpoint, then
+// boots it cold from its volumes.
+func (m *machine) reset(ctx context.Context, actor string) (port.ComputerStatus, error) {
+	rec, err := m.settle(ctx)
+	if err != nil {
+		return port.ComputerStatus{}, err
+	}
+
+	if err := port.CheckTransition(rec.Status.State, to(port.StateResetting)); err != nil {
+		return port.ComputerStatus{}, err
+	}
+
+	comp, holder := m.leaveReady(ctx)
+
+	resetting, err := m.move(ctx, rec, transition{to: to(port.StateResetting), checkpoint: rec.Checkpoint, cause: port.CauseRequested, actor: actor, also: m.humanChanged(holder)})
+	if err != nil {
+		stopQuietly(ctx, m.owner, comp)
+
+		return port.ComputerStatus{}, err
+	}
+
+	var drop []error
+	if comp != nil {
+		drop = append(drop, comp.Stop(ctx))
+	}
+	if rec.Checkpoint != "" {
+		drop = append(drop, m.c.host.DiscardCheckpoint(ctx, rec.Checkpoint))
+	}
+
+	if err := errors.Join(drop...); err != nil {
+		slog.ErrorContext(ctx, "the computer could not be reset", "owner", m.owner, "err", err)
+
+		failed, err := m.fail(ctx, resetting, port.FailedResetting)
+
+		return failed.Status, err
+	}
+
+	booting, err := m.move(ctx, resetting, transition{to: to(port.StateBooting), cause: port.CauseFinished, actor: actor})
+	if err != nil {
+		return port.ComputerStatus{}, err
+	}
+
+	return m.boot(ctx, booting, actor, resumption{})
+}
+
+// recover redoes the step a Failed computer failed in: provisioning, or a
+// cold boot from its volumes. It drops any checkpoint first, so a recovered
+// computer never resumes a state from before its failure.
+func (m *machine) recover(ctx context.Context, actor string) (port.ComputerStatus, error) {
+	rec, err := m.settle(ctx)
+	if err != nil {
+		return port.ComputerStatus{}, err
+	}
+
+	if rec.Status.State != port.StateFailed {
+		return port.ComputerStatus{}, fmt.Errorf("only a failed computer recovers, not a %s one: %w", rec.Status.State, port.ErrConflict)
+	}
+
+	m.discardQuietly(ctx, rec.Checkpoint)
+
+	if f := rec.Status.Failure; f != nil && f.Cause == port.FailedProvisioning {
+		return m.provision(ctx, rec, actor)
+	}
+
+	booting, err := m.move(ctx, rec, transition{to: to(port.StateBooting), cause: port.CauseRequested, actor: actor})
+	if err != nil {
+		return port.ComputerStatus{}, err
+	}
+
+	return m.boot(ctx, booting, actor, resumption{})
+}
+
+func stopQuietly(ctx context.Context, owner port.AccountID, comp port.Computer) {
+	if comp == nil {
+		return
+	}
+
+	if err := comp.Stop(ctx); err != nil {
+		slog.ErrorContext(ctx, "the computer did not stop cleanly", "owner", owner, "err", err)
+	}
+}
+
+// discardQuietly deletes ref, if any. A checkpoint it cannot delete stays on
+// the host, unnamed by any record and so never restored, and the server log
+// names it for the operator to delete.
+func (m *machine) discardQuietly(ctx context.Context, ref port.CheckpointRef) {
+	if ref == "" {
+		return
+	}
+
+	if err := m.c.host.DiscardCheckpoint(ctx, ref); err != nil {
+		slog.ErrorContext(ctx, "a checkpoint no record names could not be deleted", "owner", m.owner, "checkpoint", ref, "err", err)
+	}
+}

@@ -21,7 +21,7 @@ import (
 func TestApp_IssueSetupToken_latestOnly(t *testing.T) {
 	t.Parallel()
 
-	a, _ := newApp()
+	a, _ := newApp(t)
 	older, newer := issue(t, a), issue(t, a)
 
 	_, err := a.Setup(t.Context(), claimWith(older))
@@ -37,7 +37,7 @@ func TestApp_IssueSetupToken_latestOnly(t *testing.T) {
 func TestApp_IssueSetupToken_claimed(t *testing.T) {
 	t.Parallel()
 
-	a, _ := newApp()
+	a, _ := newApp(t)
 	setUp(t, a)
 
 	_, err := a.IssueSetupToken(t.Context())
@@ -49,7 +49,7 @@ func TestApp_IssueSetupToken_claimed(t *testing.T) {
 func TestApp_Setup(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	claim, sess := setUp(t, a)
 
 	p := authenticate(t, a, sess.AccessToken)
@@ -75,7 +75,7 @@ func TestApp_Setup(t *testing.T) {
 func TestApp_Setup_storesOWASPArgon2id(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	claim, _ := setUp(t, a)
 	stored := string(storedPasswordHash(t, repo, claim.Email))
 
@@ -98,7 +98,7 @@ func TestApp_Setup_storesOWASPArgon2id(t *testing.T) {
 func TestApp_passwordsAreSalted(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	claim, admin := setUp(t, a)
 	acceptance := acceptanceOf(invite(t, a, admin, ""), inviteeEmail)
 	acceptance.Password = claim.Password
@@ -117,7 +117,7 @@ func TestApp_passwordsAreSalted(t *testing.T) {
 func TestApp_tokenShape(t *testing.T) {
 	t.Parallel()
 
-	a, _ := newApp()
+	a, _ := newApp(t)
 	setupToken := issue(t, a)
 
 	sess, err := a.Setup(t.Context(), claimWith(setupToken))
@@ -159,7 +159,7 @@ func TestApp_Setup_rejected(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			a, repo := newApp()
+			a, repo := newApp(t)
 			claim := claimWith(rand.Text())
 
 			if tc.issue {
@@ -186,7 +186,7 @@ func TestApp_Setup_rejected(t *testing.T) {
 func TestApp_Setup_claimed(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	claim := claimWith(issue(t, a))
 
 	if _, err := a.Setup(t.Context(), claim); err != nil {
@@ -205,7 +205,7 @@ func TestApp_Setup_claimed(t *testing.T) {
 func TestApp_Setup_wrongTokensNeverLockOut(t *testing.T) {
 	t.Parallel()
 
-	a, _ := newApp()
+	a, _ := newApp(t)
 	claim := claimWith(issue(t, a))
 
 	for range 10 {
@@ -224,7 +224,7 @@ func TestApp_Setup_wrongTokensNeverLockOut(t *testing.T) {
 // allocates its whole memory cost, so the process's allocation counter shows
 // whether one ran. Not parallel: the counter is process-wide.
 func TestApp_refusalsSkipArgon2(t *testing.T) {
-	a, _ := newApp()
+	a, _ := newApp(t)
 	claim, admin := setUp(t, a)
 	bound := invite(t, a, admin, inviteeEmail)
 	accepted := invite(t, a, admin, "")
@@ -233,7 +233,7 @@ func TestApp_refusalsSkipArgon2(t *testing.T) {
 		t.Fatalf("AcceptInvite: %v", err)
 	}
 
-	unclaimed, _ := newApp()
+	unclaimed, _ := newApp(t)
 	issue(t, unclaimed)
 
 	cases := []struct {
@@ -290,7 +290,7 @@ func TestApp_CreateInvite(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		a, repo := newApp()
+		a, repo := newApp(t)
 		_, admin := setUp(t, a)
 		p := authenticate(t, a, admin.AccessToken)
 		start := time.Now()
@@ -316,7 +316,7 @@ func TestApp_CreateInvite(t *testing.T) {
 func TestApp_CreateInvite_rejected(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	_, admin := setUp(t, a)
 	p := authenticate(t, a, admin.AccessToken)
 	member := p
@@ -336,7 +336,7 @@ func TestApp_CreateInvite_rejected(t *testing.T) {
 func TestApp_AcceptInvite(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	_, admin := setUp(t, a)
 	inv := invite(t, a, admin, inviteeEmail)
 	before := len(storedEvents(t, repo))
@@ -381,7 +381,7 @@ func TestApp_AcceptInvite_rejected(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			a, repo := newApp()
+			a, repo := newApp(t)
 			_, admin := setUp(t, a)
 			inv := invite(t, a, admin, tc.bound)
 			before := len(storedEvents(t, repo))
@@ -408,7 +408,7 @@ func TestApp_AcceptInvite_rejected(t *testing.T) {
 func TestApp_AcceptInvite_used(t *testing.T) {
 	t.Parallel()
 
-	a, _ := newApp()
+	a, _ := newApp(t)
 	_, admin := setUp(t, a)
 	inv := invite(t, a, admin, "")
 
@@ -425,7 +425,7 @@ func TestApp_AcceptInvite_expired(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		a, _ := newApp()
+		a, _ := newApp(t)
 		_, admin := setUp(t, a)
 		late, inTime := invite(t, a, admin, ""), invite(t, a, admin, "")
 

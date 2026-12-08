@@ -1,0 +1,580 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
+
+	"gosuda.org/dalbang/internal/port"
+)
+
+var (
+	errNoHost       = fmt.Errorf("this server runs no computers: %w", port.ErrUnavailable)
+	errShuttingDown = fmt.Errorf("the server is shutting down: %w", port.ErrUnavailable)
+	errNotReady     = fmt.Errorf("the computer is not ready: %w", port.ErrConflict)
+)
+
+// shutdownSaves bounds the saves a shutdown runs at once: each writes a
+// computer's memory to disk, and a few at a time keep the disk busy without
+// making every save wait on all the others.
+const shutdownSaves = 4
+
+// computers runs each account's one computer through the states of
+// port.ComputerState (Invariant 4 of the design plan) and shows its screen.
+// Each account's computer is a machine, made on first use and kept for the
+// life of the process.
+type computers struct {
+	repo    port.Repo
+	host    port.ComputerHost
+	screens port.ScreenDialer
+	opts    port.ComputerOptions
+
+	// work tracks every goroutine that changes a computer or watches for
+	// its end, so a shutdown can wait for the last of them.
+	work sync.WaitGroup
+
+	mu sync.Mutex
+	// +checklocks:mu
+	machines map[port.AccountID]*machine
+	// +checklocks:mu
+	closing bool
+}
+
+func newComputers(repo port.Repo, host port.ComputerHost, screens port.ScreenDialer, opts port.ComputerOptions) *computers {
+	return &computers{repo: repo, host: host, screens: screens, opts: opts, machines: map[port.AccountID]*machine{}}
+}
+
+func (c *computers) machine(owner port.AccountID) *machine {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	m, ok := c.machines[owner]
+	if !ok {
+		m = &machine{c: c, owner: owner, turn: semaphore.NewWeighted(1)}
+		c.machines[owner] = m
+	}
+
+	return m
+}
+
+func (c *computers) isClosing() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.closing
+}
+
+// machine is one account's computer as this process runs it. A change of
+// its state holds turn from its first read of the record to its last write,
+// so changes run one at a time. mu guards what the screen use cases share
+// with the changes: the Ready computer, the screen lease and the idle timer.
+type machine struct {
+	c     *computers
+	owner port.AccountID
+	turn  *semaphore.Weighted
+
+	mu sync.Mutex
+	// +checklocks:mu
+	run *running // set exactly while the computer is Ready
+	// +checklocks:mu
+	lease *lease
+	// +checklocks:mu
+	ended []endedLease // oldest first
+	// +checklocks:mu
+	watchers int
+	// +checklocks:mu
+	idle *time.Timer // set while Ready
+	// +checklocks:mu
+	lastUse time.Time
+}
+
+type step func(ctx context.Context, m *machine) (port.ComputerStatus, error)
+
+// change runs fn on owner's computer as exclusive does, while the server
+// has a host and is not shutting down.
+func (c *computers) change(ctx context.Context, owner port.AccountID, fn step) (port.ComputerStatus, error) {
+	if c.host == nil {
+		return port.ComputerStatus{}, errNoHost
+	}
+
+	return c.machine(owner).exclusive(ctx, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
+		if c.isClosing() {
+			return port.ComputerStatus{}, errShuttingDown
+		}
+
+		return fn(ctx, m)
+	})
+}
+
+// exclusive runs fn once m's turn is free and holds the turn until fn
+// returns. ctx bounds only the wait: fn runs to its end on a ctx detached
+// from it, since a computer left halfway through a boot or a save would need
+// the operator, and exclusive then fails with the cause of ctx.
+func (m *machine) exclusive(ctx context.Context, fn step) (port.ComputerStatus, error) {
+	if err := m.turn.Acquire(ctx, 1); err != nil {
+		return port.ComputerStatus{}, context.Cause(ctx)
+	}
+
+	type outcome struct {
+		status port.ComputerStatus
+		err    error
+	}
+
+	done := make(chan outcome, 1)
+
+	m.c.work.Go(func() {
+		defer m.turn.Release(1)
+
+		status, err := fn(context.WithoutCancel(ctx), m)
+		done <- outcome{status, err}
+	})
+
+	select {
+	case o := <-done:
+		return o.status, o.err
+	case <-ctx.Done():
+		return port.ComputerStatus{}, context.Cause(ctx)
+	}
+}
+
+func (c *computers) ComputerStatus(ctx context.Context, p port.Principal) (port.ComputerStatus, error) {
+	rec, err := c.record(ctx, p.Account.ID)
+	if err != nil {
+		return port.ComputerStatus{}, fmt.Errorf("computer status: %w", err)
+	}
+
+	return rec.Status, nil
+}
+
+func (c *computers) WakeComputer(ctx context.Context, p port.Principal) (port.ComputerStatus, error) {
+	status, err := c.change(ctx, p.Account.ID, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
+		return m.wake(ctx, sessionStream(p.SessionID))
+	})
+	if err != nil {
+		return port.ComputerStatus{}, fmt.Errorf("wake computer: %w", err)
+	}
+
+	return status, nil
+}
+
+func (c *computers) HibernateComputer(ctx context.Context, p port.Principal) (port.ComputerStatus, error) {
+	status, err := c.change(ctx, p.Account.ID, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
+		rec, err := m.settle(ctx)
+		if err != nil {
+			return port.ComputerStatus{}, err
+		}
+
+		return m.hibernate(ctx, rec, port.CauseRequested, sessionStream(p.SessionID))
+	})
+	if err != nil {
+		return port.ComputerStatus{}, fmt.Errorf("hibernate computer: %w", err)
+	}
+
+	return status, nil
+}
+
+func (c *computers) ResetComputer(ctx context.Context, p port.Principal) (port.ComputerStatus, error) {
+	status, err := c.change(ctx, p.Account.ID, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
+		return m.reset(ctx, sessionStream(p.SessionID))
+	})
+	if err != nil {
+		return port.ComputerStatus{}, fmt.Errorf("reset computer: %w", err)
+	}
+
+	return status, nil
+}
+
+func (c *computers) RecoverComputer(ctx context.Context, p port.Principal) (port.ComputerStatus, error) {
+	status, err := c.change(ctx, p.Account.ID, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
+		return m.recover(ctx, sessionStream(p.SessionID))
+	})
+	if err != nil {
+		return port.ComputerStatus{}, fmt.Errorf("recover computer: %w", err)
+	}
+
+	return status, nil
+}
+
+// Shutdown hibernates every Ready computer, as a graceful stop of the
+// server must, and refuses every change after it. Once every save is done
+// it waits for the app's last background goroutine, so storage can close
+// after it. ctx bounds the wait for changes under way; a save that has
+// started runs to its end, and a Shutdown that fails returns without
+// waiting.
+func (c *computers) Shutdown(ctx context.Context) error {
+	c.mu.Lock()
+	c.closing = true
+	machines := slices.Collect(maps.Values(c.machines))
+	c.mu.Unlock()
+
+	errs := make([]error, len(machines))
+
+	var saves errgroup.Group
+	saves.SetLimit(shutdownSaves)
+
+	for i, m := range machines {
+		saves.Go(func() error {
+			_, errs[i] = m.exclusive(ctx, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
+				rec, err := m.settle(ctx)
+				if err != nil || rec.Status.State != port.StateReady {
+					return rec.Status, err
+				}
+
+				return m.hibernate(ctx, rec, port.CauseShutdown, instanceStream)
+			})
+
+			return nil
+		})
+	}
+
+	_ = saves.Wait()
+
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+
+	c.work.Wait()
+
+	return nil
+}
+
+// ReconcileComputers settles every stored computer. Run it once storage is
+// migrated and before the server takes requests: no computer outlives the
+// server that ran it, so a record left Ready or in the middle of a step
+// becomes Failed, or Hibernated when it is Ready and names a checkpoint.
+func (c *computers) ReconcileComputers(ctx context.Context) error {
+	var records []port.ComputerRecord
+
+	err := c.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		records, err = tx.Computers(ctx)
+
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("reconcile computers: %w", err)
+	}
+
+	var errs []error
+	for _, rec := range records {
+		_, err := c.machine(rec.Owner).exclusive(ctx, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
+			settled, err := m.settle(ctx)
+
+			return settled.Status, err
+		})
+		errs = append(errs, err)
+	}
+
+	return errors.Join(errs...)
+}
+
+// record returns owner's stored record, an Absent one before the first
+// wake.
+func (c *computers) record(ctx context.Context, owner port.AccountID) (port.ComputerRecord, error) {
+	var rec port.ComputerRecord
+
+	err := c.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		rec, err = tx.Computer(ctx, owner)
+
+		return err
+	})
+
+	switch {
+	case errors.Is(err, port.ErrNotFound):
+		return port.ComputerRecord{Owner: owner, Status: port.ComputerStatus{State: port.StateAbsent}}, nil
+	case err != nil:
+		return port.ComputerRecord{}, err
+	default:
+		return rec, nil
+	}
+}
+
+// transition is one change of a computer's status, which move stores.
+type transition struct {
+	to         port.ComputerStatus
+	checkpoint port.CheckpointRef
+	cause      port.StateChangeCause
+	actor      string
+	also       []fact
+}
+
+func to(state port.ComputerState) port.ComputerStatus {
+	return port.ComputerStatus{State: state}
+}
+
+// move makes tr the computer's status, once CheckTransition allows it from
+// rec, and logs computer.state_changed and tr.also in the same transaction.
+// It returns the record as stored.
+func (m *machine) move(ctx context.Context, rec port.ComputerRecord, tr transition) (port.ComputerRecord, error) {
+	next := port.ComputerRecord{Owner: m.owner, Status: tr.to, Checkpoint: tr.checkpoint}
+	next.Status.Since = time.Now()
+
+	if err := port.CheckTransition(rec.Status.State, next.Status); err != nil {
+		return rec, err
+	}
+
+	changed := fact{computerStream(m.owner), port.ComputerStateChanged{
+		From:    rec.Status.State,
+		To:      next.Status.State,
+		Cause:   tr.cause,
+		Detail:  next.Status.Detail,
+		Failure: next.Status.Failure,
+	}}
+
+	err := m.c.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.PutComputer(ctx, next); err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, tr.actor, append([]fact{changed}, tr.also...)...)
+	})
+	if err != nil {
+		return rec, fmt.Errorf("store the computer of %s as %s: %w", m.owner, next.Status.State, err)
+	}
+
+	return next, nil
+}
+
+// fail moves rec to Failed with cause and its fix, as the server found it.
+// It keeps rec's checkpoint, which a recovery drops.
+func (m *machine) fail(ctx context.Context, rec port.ComputerRecord, cause port.FailureCause, also ...fact) (port.ComputerRecord, error) {
+	failure := &port.ComputerFailure{Cause: cause, Fix: fixFor(cause)}
+
+	return m.move(ctx, rec, transition{
+		to:         port.ComputerStatus{State: port.StateFailed, Failure: failure},
+		checkpoint: rec.Checkpoint,
+		cause:      port.CauseFailed,
+		actor:      instanceStream,
+		also:       also,
+	})
+}
+
+// fixFor tells the operator what to do about a failure; the adapter's error,
+// which can name host paths, goes to the server log beside it.
+func fixFor(cause port.FailureCause) string {
+	switch cause {
+	case port.FailedProvisioning:
+		return "Read the server log for why the computer's volumes or desktop image could not be made ready, fix that, then recover the computer."
+	case port.FailedBooting:
+		return "Read the server log for why the computer did not start, fix that, then recover the computer: it boots cold from its volumes."
+	case port.FailedResetting:
+		return "Read the server log for why the computer could not be stopped or its checkpoint deleted, fix that, then recover the computer."
+	default:
+		return "The computer stopped while it ran, by itself or with the server. Read the server log for why, then recover the computer: it boots cold from its volumes."
+	}
+}
+
+// settle returns m's record once it is true. The caller holds the turn, so
+// no step is under way: a record left in a step was cut short by a stopped
+// server or a failed write and becomes Failed, and a Ready record whose
+// computer no longer runs becomes Failed too, or Hibernated when it names a
+// checkpoint.
+func (m *machine) settle(ctx context.Context) (port.ComputerRecord, error) {
+	rec, err := m.c.record(ctx, m.owner)
+	if err != nil {
+		return port.ComputerRecord{}, err
+	}
+
+	var cause port.FailureCause
+
+	switch rec.Status.State {
+	case port.StateProvisioning:
+		cause = port.FailedProvisioning
+	case port.StateBooting:
+		cause = port.FailedBooting
+	case port.StateResetting:
+		cause = port.FailedResetting
+	case port.StateReady:
+		return m.settleReady(ctx, rec)
+	default:
+		return rec, nil
+	}
+
+	return m.fail(ctx, rec, cause)
+}
+
+func (m *machine) settleReady(ctx context.Context, rec port.ComputerRecord) (port.ComputerRecord, error) {
+	m.mu.Lock()
+	r := m.run
+	m.mu.Unlock()
+
+	if r != nil && !ended(r.comp) {
+		return rec, nil
+	}
+
+	comp, holder := m.leaveReady(ctx)
+	if comp != nil {
+		slog.ErrorContext(ctx, "the computer ended by itself", "owner", m.owner, "err", comp.Err())
+		stopQuietly(ctx, m.owner, comp)
+	}
+
+	also := m.humanChanged(holder)
+	if rec.Checkpoint != "" {
+		return m.move(ctx, rec, transition{to: to(port.StateHibernated), checkpoint: rec.Checkpoint, cause: port.CauseShutdown, actor: instanceStream, also: also})
+	}
+
+	return m.fail(ctx, rec, port.FailedRunning, also...)
+}
+
+func ended(comp port.Computer) bool {
+	select {
+	case <-comp.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// enterReady makes comp m's Ready computer, with its idle timer running and
+// a watch on its end. The screen connection takes password and no other.
+func (m *machine) enterReady(ctx context.Context, comp port.Computer, password string) {
+	life, leave := context.WithCancel(ctx)
+	screens := m.c.screens
+	r := &running{
+		comp: comp,
+		connect: func(ctx context.Context, onChange func(port.ScreenChange)) (port.Screen, error) {
+			return screens.DialScreen(ctx, comp, password, onChange)
+		},
+		life:     life,
+		leave:    leave,
+		watchers: map[*watcher]struct{}{},
+	}
+
+	m.mu.Lock()
+	m.run = r
+	m.idle = time.AfterFunc(m.c.opts.IdleTimeout, func() { m.idleOut(ctx, r) })
+	m.touch()
+	m.mu.Unlock()
+
+	m.c.work.Go(func() { m.watchEnd(ctx, r) })
+}
+
+// leaveReady takes m's computer out of Ready ahead of a step that ends it:
+// the lease ends and lets go of what its holder held, the watchers and the
+// screen connection end, and the idle timer stops. It returns the computer,
+// nil when none was Ready, and the holder whose lease it ended.
+func (m *machine) leaveReady(ctx context.Context) (port.Computer, string) {
+	m.mu.Lock()
+	r := m.run
+	holder := m.endLease(ctx, endByLeavingReady)
+	m.run = nil
+	if m.idle != nil {
+		m.idle.Stop()
+		m.idle = nil
+	}
+	m.mu.Unlock()
+
+	if r == nil {
+		return nil, ""
+	}
+
+	r.leave()
+	r.closeScreen()
+
+	return r.comp, holder
+}
+
+// watchEnd settles m when r's computer ends by itself while Ready. A step
+// that ends the computer takes it out of Ready first, which ends r.life.
+func (m *machine) watchEnd(ctx context.Context, r *running) {
+	select {
+	case <-r.comp.Done():
+	case <-r.life.Done():
+		return
+	}
+
+	if r.life.Err() != nil {
+		return
+	}
+
+	_, err := m.c.change(ctx, m.owner, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
+		rec, err := m.settle(ctx)
+
+		return rec.Status, err
+	})
+	if err != nil && !errors.Is(err, errShuttingDown) {
+		slog.ErrorContext(ctx, "the end of a computer could not be recorded", "owner", m.owner, "err", err)
+	}
+}
+
+// used records a use of m's computer that changes nothing else.
+func (m *machine) used() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.touch()
+}
+
+// touch records a use of the computer now and restarts the idle timer.
+//
+// +checklocks:m.mu
+func (m *machine) touch() {
+	m.lastUse = time.Now()
+
+	if m.idle != nil {
+		m.idle.Reset(m.c.opts.IdleTimeout)
+	}
+}
+
+// idleOut hibernates r's computer when it is still Ready, nobody watches
+// its screen or holds its lease, and it has gone unused for the idle
+// timeout. A watcher or holder that leaves counts as a use, which starts
+// the timer again.
+func (m *machine) idleOut(ctx context.Context, r *running) {
+	_, err := m.c.change(ctx, m.owner, func(ctx context.Context, m *machine) (port.ComputerStatus, error) {
+		m.mu.Lock()
+		idle := m.run == r && m.watchers == 0 && m.lease == nil && time.Since(m.lastUse) >= m.c.opts.IdleTimeout
+		m.mu.Unlock()
+
+		if !idle {
+			return port.ComputerStatus{}, nil
+		}
+
+		rec, err := m.settle(ctx)
+		if err != nil || rec.Status.State != port.StateReady {
+			return rec.Status, err
+		}
+
+		return m.hibernate(ctx, rec, port.CauseIdle, instanceStream)
+	})
+	if err != nil && !errors.Is(err, errShuttingDown) {
+		slog.ErrorContext(ctx, "an idle computer could not hibernate", "owner", m.owner, "err", err)
+	}
+}
+
+func computerStream(owner port.AccountID) string { return "computer/" + string(owner) }
+
+// screenPasswordBytes is all VNC Authentication uses: it keys DES with the
+// first eight bytes of the password.
+const screenPasswordBytes = 8
+
+// newScreenPassword returns screenPasswordBytes characters of printable
+// ASCII without the space, each drawn uniformly: a byte at or above the
+// largest multiple of the alphabet's size is drawn again.
+func newScreenPassword() string {
+	const first, size = '!', '~' - '!' + 1
+
+	b := make([]byte, 0, screenPasswordBytes)
+
+	var draw [1]byte
+	for len(b) < screenPasswordBytes {
+		_, _ = rand.Read(draw[:])
+		if draw[0] < 256/size*size {
+			b = append(b, first+draw[0]%size)
+		}
+	}
+
+	return string(b)
+}

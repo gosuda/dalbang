@@ -39,7 +39,12 @@ func openServer(cfg config, logger *slog.Logger) (*server, error) {
 		return nil, err
 	}
 
-	a := app.New(repo)
+	// No computer backend is part of this build, so the server runs no
+	// computers.
+	a, err := app.New(repo, app.Computers{})
+	if err != nil {
+		return nil, errors.Join(err, repo.Close())
+	}
 
 	return &server{
 		repo:    repo,
