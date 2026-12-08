@@ -395,4 +395,8 @@ type UsageStore interface {
 	// that meet count each record once. An account with none, stored or
 	// not, used zero.
 	AccountTokens(ctx context.Context, account AccountID, from, to time.Time) (TokenUsage, error)
+
+	// TaskModelCalls returns how many records name task: the model calls of
+	// the task that answered. A task with none, stored or not, made zero.
+	TaskModelCalls(ctx context.Context, task TaskID) (int, error)
 }

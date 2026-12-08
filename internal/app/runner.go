@@ -60,7 +60,9 @@ type runner struct {
 	decided chan struct{}
 
 	// Only the runner's goroutine uses these.
-	status  port.TaskStatus
+	status port.TaskStatus
+	// tainted is whether the next card follows a turn that read outside
+	// content (Invariant 5).
 	tainted bool
 	env     *taskEnv
 
@@ -240,7 +242,7 @@ func (r *runner) exit() {
 // drive runs the task until it ends: it returns a *taskEnd, or the error
 // that cut it short.
 func (r *runner) drive(ctx context.Context) error {
-	b, err := r.resume(ctx)
+	b, taken, err := r.resume(ctx)
 	if err != nil {
 		return err
 	}
@@ -253,7 +255,7 @@ func (r *runner) drive(ctx context.Context) error {
 	r.env = &taskEnv{r: r, owner: b.Owner, caps: caps}
 	tools := r.a.toolsFor(caps)
 
-	for steps, cut := 0, 0; ; steps++ {
+	for steps, cut := taken, 0; ; steps++ {
 		if steps == maxSteps {
 			return failed(port.ProblemStepLimit)
 		}
@@ -298,6 +300,8 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 	if err != nil {
 		return answer{}, err
 	}
+
+	r.tainted = r.tainted || readsOutside(transcript)
 
 	ans, err := r.ask(ctx, port.ModelRequest{
 		Model:           b.Model,
@@ -389,11 +393,16 @@ func unrunResults(calls []port.ToolCall, why string) port.Message {
 // serverStopped says why a call cut short by a restart did not finish.
 const serverStopped = "the server stopped before the call finished"
 
-// resume loads the task and its bot. A task this process did not start, or
-// started and lost, is settled first: its calls cut short are answered and
-// recorded as failed. A task that has ended makes the runner exit.
-func (r *runner) resume(ctx context.Context) (port.Bot, error) {
-	var b port.Bot
+// resume loads the task and its bot, and how many model calls the task has
+// made, which count toward maxSteps however often it resumes. A task this
+// process did not start, or started and lost, is settled first: its calls
+// cut short are answered and recorded as failed. A task that has ended makes
+// the runner exit.
+func (r *runner) resume(ctx context.Context) (port.Bot, int, error) {
+	var (
+		b     port.Bot
+		taken int
+	)
 
 	err := r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		rec, err := tx.Task(ctx, r.task)
@@ -412,6 +421,11 @@ func (r *runner) resume(ctx context.Context) (port.Bot, error) {
 			return err
 		}
 
+		taken, err = tx.TaskModelCalls(ctx, r.task)
+		if err != nil {
+			return err
+		}
+
 		if rec.Status.State == port.TaskIdle {
 			return nil
 		}
@@ -419,7 +433,22 @@ func (r *runner) resume(ctx context.Context) (port.Bot, error) {
 		return r.settleCalls(ctx, tx, serverStopped, false)
 	})
 
-	return b, err
+	return b, taken, err
+}
+
+// readsOutside reports whether transcript holds an untrusted result. The
+// model reads the whole transcript, the bot's earlier tasks included, so
+// outside content taints every turn after it, in this task and the next.
+func readsOutside(transcript []port.Message) bool {
+	for _, m := range transcript {
+		for _, p := range m.Parts {
+			if res, ok := p.(port.ToolResultPart); ok && res.Untrusted {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // readTranscript appends the messages posted since the last model call and

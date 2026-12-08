@@ -664,6 +664,7 @@ func checkRaceToDecideApproval(t *testing.T, repo port.Repo) {
 // checkUsageSumsHalfOpenRange: the sum counts the account's records at or
 // after from and before to, to the nanosecond, so two months that meet
 // count a record at the turn once; other accounts' records do not count.
+// The count of a task's model calls is its records of every account.
 func checkUsageSumsHalfOpenRange(t *testing.T, repo port.Repo) {
 	task := addTask(t, repo)
 	ada := read(t, repo, botOf(task.Bot)).Owner
@@ -692,6 +693,12 @@ func checkUsageSumsHalfOpenRange(t *testing.T, repo port.Repo) {
 	equal(t, "January", sum(ada, jan, feb), port.TokenUsage{Input: 1100, CachedInput: 50, Output: 2200})
 	equal(t, "the turn's nanosecond", sum(ada, turn, turn.Add(time.Nanosecond)), port.TokenUsage{Input: 100, CachedInput: 50, Output: 200})
 	equal(t, "an account without records", sum("acc-missing", dec, turn.AddDate(1, 0, 0)), port.TokenUsage{})
+
+	calls := func(task port.TaskID) int {
+		return read(t, repo, func(ctx context.Context, tx port.RepoTx) (int, error) { return tx.TaskModelCalls(ctx, task) })
+	}
+	equal(t, "the task's model calls", calls(task.ID), 5)
+	equal(t, "the model calls of a task without records", calls("task-missing"), 0)
 
 	refused(t, repo, "RecordUsage for a missing account", used("acc-missing", turn, port.TokenUsage{Input: 1, CachedInput: 0, Output: 1}))
 	for what, rec := range map[string]port.UsageRecord{

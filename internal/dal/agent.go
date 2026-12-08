@@ -389,6 +389,15 @@ func (t *tx) AccountTokens(ctx context.Context, account port.AccountID, from, to
 	return sum, nil
 }
 
+func (t *tx) TaskModelCalls(ctx context.Context, task port.TaskID) (int, error) {
+	var n int
+	if err := t.sql.QueryRowContext(ctx, `SELECT count(*) FROM usage WHERE task = ?`, string(task)).Scan(&n); err != nil {
+		return 0, fmt.Errorf("model calls of task %s: %w", task, classify(err))
+	}
+
+	return n, nil
+}
+
 type scanner interface{ Scan(dest ...any) error }
 
 // scanAll scans every row of a query with scan, given what QueryContext

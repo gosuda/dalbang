@@ -427,6 +427,22 @@ func (t *tx) AccountTokens(_ context.Context, account port.AccountID, from, to t
 	return sum, nil
 }
 
+func (t *tx) TaskModelCalls(_ context.Context, task port.TaskID) (int, error) {
+	d, err := t.live()
+	if err != nil {
+		return 0, err
+	}
+
+	n := 0
+	for _, u := range d.usage {
+		if u.rec.Task == task {
+			n++
+		}
+	}
+
+	return n, nil
+}
+
 func hasKey[K comparable, V any](m map[K]V, k K) bool {
 	_, ok := m[k]
 

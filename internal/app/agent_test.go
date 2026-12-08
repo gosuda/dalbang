@@ -88,6 +88,52 @@ func TestTask_stepLimit(t *testing.T) {
 	})
 }
 
+// TestTask_stepLimitHoldsAcrossRestarts: the step limit counts every model
+// call of the task, so a task resumed after a restart gets only the calls
+// it has left.
+func TestTask_stepLimitHoldsAcrossRestarts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		for i := range 30 {
+			b.model.Script(model.Calls(unknownCall(i)))
+		}
+
+		b.model.Script(model.Hold())
+
+		task := b.post("Keep going")
+		synctest.Wait()
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+
+		for i := range 30 {
+			b.model.Script(model.Calls(unknownCall(30 + i)))
+		}
+
+		b.model.Script(model.Text("Done at last."))
+
+		if err := next.ResumeTasks(t.Context()); err != nil {
+			t.Fatalf("ResumeTasks: %v", err)
+		}
+
+		synctest.Wait()
+
+		if got, want := b.status(task), (port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemStepLimit}); got != want {
+			t.Fatalf("the task is %+v, want %+v", got, want)
+		}
+
+		// The held request before the restart got no answer, so it is not
+		// one of the 50.
+		if got := len(b.model.Requests()); got != 51 {
+			t.Errorf("the model got %d requests, want 30 answered, the held one, then 20", got)
+		}
+	})
+}
+
 // TestTask_budget: once the owner's tokens this month reach the budget, the
 // task fails on the budget without another model call, so does a new task
 // that month, and a task of the next month runs.
@@ -842,6 +888,41 @@ func TestShutdown_keepsAJoinedMessage(t *testing.T) {
 		last := sent[len(sent)-1]
 		if text, ok := last.Parts[0].(port.TextPart); !ok || text.Text != "Also tell Carol" {
 			t.Errorf("the request after the restart ends %+v, want the joined message", last)
+		}
+	})
+}
+
+// TestResumeTasks_staysTainted: a task that read outside content before a
+// restart reads it again in its transcript after, so a card it raises then
+// is still marked as following outside content.
+func TestResumeTasks_staysTainted(t *testing.T) {
+	marks := captureTaintMarks(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, echoExec, 0)
+		b.model.Script(model.Calls(model.Call("call-1", "shell", map[string]string{"command": "echo hi"})), model.Hold())
+
+		b.post("Read the page")
+		synctest.Wait()
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+		app.AddGatedTool(next)
+		b.model.Script(model.Calls(model.Call("call-2", "send", map[string]string{"to": "bob"})))
+
+		if err := next.ResumeTasks(t.Context()); err != nil {
+			t.Fatalf("ResumeTasks: %v", err)
+		}
+
+		synctest.Wait()
+
+		card := b.cards()[0]
+		if got := marks.cards(); !slices.Contains(got, string(card.ID)) {
+			t.Errorf("the cards marked tainted are %v, want %s, raised after the shell's output", got, card.ID)
 		}
 	})
 }

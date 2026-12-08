@@ -186,7 +186,8 @@ var schema = []step{
 			output INTEGER NOT NULL,
 			at INTEGER NOT NULL
 		) STRICT;
-		CREATE INDEX usage_by_account ON usage (account, at)`},
+		CREATE INDEX usage_by_account ON usage (account, at);
+		CREATE INDEX usage_by_task ON usage (task)`},
 }
 
 // migrate applies the steps the database lacks, in order, in one
