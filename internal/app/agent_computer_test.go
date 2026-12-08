@@ -109,6 +109,48 @@ func TestComputer_looksBeforeItActsAndYieldsToAPerson(t *testing.T) {
 	})
 }
 
+// TestComputer_looksAfterAPersonUsedTheScreen: a call that only looks or
+// waits acts on nothing a person did, so after a person used the screen it
+// runs and answers with the screen as it is.
+func TestComputer_looksAfterAPersonUsedTheScreen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		lease, err := b.app.AcquireScreen(t.Context(), b.p)
+		if err != nil {
+			t.Fatalf("AcquireScreen: %v", err)
+		}
+
+		if err := b.app.ReleaseScreen(t.Context(), b.p, lease.ID); err != nil {
+			t.Fatalf("ReleaseScreen: %v", err)
+		}
+
+		b.model.Script(
+			model.Calls(computerCall("call-1", look)),
+			model.Calls(computerCall("call-2", map[string]any{"type": "wait", "seconds": 1})),
+			model.Text("Seen."),
+		)
+
+		task := b.post("Look")
+		time.Sleep(time.Minute)
+
+		if got := b.status(task).State; got != port.TaskDone {
+			t.Fatalf("the task is %s, want done", got)
+		}
+
+		msgs := b.transcript()
+		for _, id := range []port.ToolCallID{"call-1", "call-2"} {
+			res, _ := lastResult(msgs, id)
+			if res.Failed {
+				t.Errorf("%s failed: %s", id, resultText(res))
+			}
+
+			wantScreenshot(t, b, res)
+		}
+	})
+}
+
 // wantScreenshot checks that res holds a PNG screenshot of the 64x48
 // desktop scaled to the model's 32 pixels a side.
 func wantScreenshot(t *testing.T, b *bots, res port.ToolResultPart) {
