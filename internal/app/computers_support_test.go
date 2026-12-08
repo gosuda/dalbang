@@ -260,6 +260,8 @@ type flakyRepo struct {
 	failRead error
 	// +checklocks:mu
 	failWrite error
+	// +checklocks:mu
+	failTranscript error
 	// txs counts the transactions the app began.
 	txs atomic.Int64
 }
@@ -276,6 +278,23 @@ func (f *flakyRepo) failNextRead(err error) {
 	defer f.mu.Unlock()
 
 	f.failRead = err
+}
+
+func (f *flakyRepo) failNextTranscript(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.failTranscript = err
+}
+
+func (f *flakyRepo) takeTranscriptFailure() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	err := f.failTranscript
+	f.failTranscript = nil
+
+	return err
 }
 
 func (f *flakyRepo) failNextWrite(err error) {
@@ -331,6 +350,14 @@ func (t flakyTx) Computer(ctx context.Context, owner port.AccountID) (port.Compu
 	}
 
 	return t.RepoTx.Computer(ctx, owner)
+}
+
+func (t flakyTx) Transcript(ctx context.Context, bot port.BotID) ([]port.Message, error) {
+	if err := t.f.takeTranscriptFailure(); err != nil {
+		return nil, err
+	}
+
+	return t.RepoTx.Transcript(ctx, bot)
 }
 
 func (t flakyTx) PutComputer(ctx context.Context, rec port.ComputerRecord) error {

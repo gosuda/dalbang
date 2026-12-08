@@ -956,6 +956,42 @@ func TestResumeTasks_staysTainted(t *testing.T) {
 	})
 }
 
+// TestTask_failedReadKeepsAJoinedMessage: a message that joined a task is
+// kept for the bot's next task when the read that would hand it to the
+// model fails and ends the task.
+func TestTask_failedReadKeepsAJoinedMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		b := newBots(t, func(context.Context, port.ExecSpec) (int, error) {
+			<-release
+
+			return 0, nil
+		}, 0)
+		b.model.Script(model.Calls(model.Call("call-1", "shell", map[string]string{"command": "true"})), model.Text("Done."))
+
+		task := b.post("Run it")
+		synctest.Wait()
+
+		if joined := b.post("Also tell Carol"); joined != task {
+			t.Fatalf("the message started task %s, want it to join %s", joined, task)
+		}
+
+		b.store.failNextTranscript(errInjected)
+		close(release)
+		synctest.Wait()
+
+		if got := b.status(task); got.State != port.TaskFailed {
+			t.Fatalf("the task is %+v, want it failed on the read", got)
+		}
+
+		msgs := b.transcript()
+		last := msgs[len(msgs)-1]
+		if text, ok := last.Parts[0].(port.TextPart); last.Role != port.MessageUser || !ok || text.Text != "Also tell Carol" {
+			t.Errorf("the transcript ends %+v, want the joined message", last)
+		}
+	})
+}
+
 // wantAbandoned checks that card id is stored and logged as denied, its call
 // abandoned.
 func wantAbandoned(t *testing.T, b *bots, id port.ApprovalID) {
