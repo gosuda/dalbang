@@ -50,7 +50,7 @@ func TestNew_computerRoutes(t *testing.T) {
 
 	failed := port.ComputerStatus{
 		State:   port.StateFailed,
-		Since:   time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC),
+		Since:   time.Date(2026, 12, 1, 20, 0, 0, 0, seoul),
 		Failure: &port.ComputerFailure{Cause: port.FailedBooting, Fix: "free memory on the host"},
 	}
 

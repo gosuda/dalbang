@@ -76,9 +76,9 @@ func jsonObject(t *testing.T, fields map[string]any) string {
 func sessionJSON(s port.Session) map[string]any {
 	return map[string]any{
 		"access_token":       s.AccessToken,
-		"access_expires_at":  s.AccessExpiresAt.Format(time.RFC3339Nano),
+		"access_expires_at":  s.AccessExpiresAt.UTC().Format(time.RFC3339Nano),
 		"refresh_token":      s.RefreshToken,
-		"refresh_expires_at": s.RefreshExpiresAt.Format(time.RFC3339Nano),
+		"refresh_expires_at": s.RefreshExpiresAt.UTC().Format(time.RFC3339Nano),
 	}
 }
 
@@ -138,7 +138,7 @@ func TestNew_routes(t *testing.T) {
 				"email":      "ada@example.com",
 				"name":       "Ada",
 				"role":       "admin",
-				"created_at": f.principal.Account.CreatedAt.Format(time.RFC3339Nano),
+				"created_at": f.principal.Account.CreatedAt.UTC().Format(time.RFC3339Nano),
 			},
 		},
 		{
@@ -149,7 +149,7 @@ func TestNew_routes(t *testing.T) {
 				"code":       f.invite.Code,
 				"email":      "bo@example.com",
 				"role":       "member",
-				"expires_at": f.invite.ExpiresAt.Format(time.RFC3339Nano),
+				"expires_at": f.invite.ExpiresAt.UTC().Format(time.RFC3339Nano),
 				"created_by": "account-ada",
 			},
 			wantCall: createInviteCall{by: f.principal, req: port.InviteRequest{Email: "bo@example.com", Role: port.RoleMember}},

@@ -72,7 +72,7 @@ type (
 )
 
 func newFakeAgent() *fakeAgent {
-	created := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	created := time.Date(2026, 12, 2, 17, 0, 0, 0, seoul)
 
 	return &fakeAgent{
 		bot: port.Bot{

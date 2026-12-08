@@ -216,12 +216,12 @@ func (s *apiSocket) sendError(ctx context.Context, replyTo string, err error) po
 }
 
 func (s *apiSocket) writeJSON(ctx context.Context, frame any) error {
-	data, err := json.Marshal(frame)
-	if err != nil {
+	var data bytes.Buffer
+	if err := port.WriteJSON(&data, frame); err != nil {
 		return fmt.Errorf("encode %T: %w", frame, err)
 	}
 
-	return s.write(ctx, websocket.MessageText, data)
+	return s.write(ctx, websocket.MessageText, data.Bytes())
 }
 
 // write sends one frame. A failed write leaves the socket closed.

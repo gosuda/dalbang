@@ -304,7 +304,7 @@ func TestApp_CreateInvite(t *testing.T) {
 			t.Errorf("invite %+v, want a code, created by %s, expiring 7 days after %v", inv, p.Account.ID, start)
 		}
 
-		want := port.InviteCreated{InviteID: inv.ID, Email: inviteeEmail, Role: port.RoleMember, ExpiresAt: inv.ExpiresAt}
+		want := port.InviteCreated{InviteID: inv.ID, Email: inviteeEmail, Role: port.RoleMember, ExpiresAt: inv.ExpiresAt.UTC()}
 		if got := decode[port.InviteCreated](t, storedEvents(t, repo), port.KindInviteCreated); got != want {
 			t.Errorf("invite.created payload %+v, want %+v", got, want)
 		}

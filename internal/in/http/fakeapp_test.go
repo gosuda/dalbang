@@ -43,9 +43,13 @@ type signOutCall struct{ p port.Principal }
 
 type readyCall struct{}
 
+// seoul is a zone other than UTC. The fakes make their times in it, so the
+// tests check that every time goes out in UTC.
+var seoul = time.FixedZone("KST", 9*60*60)
+
 // newFakeApp returns a fake whose tokens and codes are fresh random secrets.
 func newFakeApp() *fakeApp {
-	created := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	created := time.Date(2026, 12, 1, 18, 30, 0, 0, seoul)
 
 	return &fakeApp{
 		fakeComputer: newFakeComputer(),

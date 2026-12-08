@@ -45,7 +45,7 @@ func botJSON(b port.Bot) map[string]any {
 		"model":        map[string]any{"provider": string(b.Model.Provider), "id": b.Model.ID},
 		"instructions": b.Instructions,
 		"status":       string(b.Status),
-		"created_at":   b.CreatedAt.Format(time.RFC3339Nano),
+		"created_at":   b.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 }
 

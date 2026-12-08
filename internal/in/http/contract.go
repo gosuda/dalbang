@@ -209,7 +209,7 @@ func statusOf(code port.Code) int {
 
 // writeJSON sends body with the headers every JSON answer needs. Cache-Control
 // is no-store because answers carry tokens and account data (RFC 6749,
-// section 5.1). An error from Encode means the client is gone.
+// section 5.1). An error from WriteJSON means the client is gone.
 func writeJSON(w nethttp.ResponseWriter, status int, body any) {
 	header := w.Header()
 	header.Set("Content-Type", "application/json")
@@ -217,7 +217,7 @@ func writeJSON(w nethttp.ResponseWriter, status int, body any) {
 	header.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 
-	_ = json.NewEncoder(w).Encode(body)
+	_ = port.WriteJSON(w, body)
 }
 
 // readJSON decodes the body of r into dst. It takes one JSON object, at most
