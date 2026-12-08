@@ -14,6 +14,9 @@ dest=internal/in/web/dist/web
 (
 	cd app
 	flutter pub get --enforce-lockfile
+	# flutter build web keeps files it did not write, so a stale one would
+	# be embedded and served.
+	rm -rf build/web
 	flutter build web --web-content-hash --no-web-resources-cdn --csp
 )
 rm -rf "$dest"
