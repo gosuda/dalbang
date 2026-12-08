@@ -28,10 +28,12 @@ var dist embed.FS
 
 // policy is the Content-Security-Policy of every file. The Flutter build
 // runs its CanvasKit renderer as WebAssembly, which needs
-// 'wasm-unsafe-eval', and the engine writes style elements and attributes,
-// which need 'unsafe-inline' for styles. Text in a script that the bundled
-// fonts lack makes the engine fetch a fallback font from fonts.gstatic.com.
-// The WebSockets and the API are same origin, which 'self' covers.
+// 'wasm-unsafe-eval', and the engine writes inline style elements, which
+// need 'unsafe-inline' for styles. Headless Chrome confirms both: without
+// either, it reports the violation, and without the first the client never
+// starts. Text in a script that the bundled fonts lack makes the engine
+// fetch a fallback font from fonts.gstatic.com. The WebSockets and the API
+// are same origin, which 'self' covers.
 const policy = "default-src 'self'; " +
 	"script-src 'self' 'wasm-unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; " +
