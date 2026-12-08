@@ -69,6 +69,9 @@ What works now:
 | Accounts with argon2id passwords, closed sign-up and the setup claim | `internal/app`, `internal/dal` |
 | Sessions with rotating refresh tokens, and invites | `internal/app`, `internal/dal` |
 | Serving on loopback until TLS is set up, then behind a reverse proxy or with ACME | `internal/in/http` |
+| Each account's computer: wake, hibernate, reset and recover, settled at start and hibernated at stop. It runs only against the in-process fake host, since no computer backend is part of the build | `internal/app`, `internal/fake/computer` |
+| The live screen: tiles over a WebSocket, with a screen lease the server holds | `internal/app`, `internal/in/http`, `internal/out/rfb` |
+| Browser driving over the Chrome DevTools Protocol, not yet wired to a computer | `internal/out/cdp` |
 
 What does not exist yet:
 
@@ -153,7 +156,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 
 A client may send `Dalbang-Api: 1`; a `/v1/` request with any other value gets 400.
 
-This build has no computer backend, so every `/v1/computer` route answers 503 with code `unavailable` and a message that says so.
+This build has no computer backend. Every `/v1/computer` route therefore answers 503 with code `unavailable`, and the live screen sends an error frame with that code and then closes. The message says why and what the operator must do.
 
 ### Configuration
 
@@ -189,15 +192,17 @@ The layout follows a hexagonal service: business decisions in `internal/app`, co
 
 | Path | Holds |
 |---|---|
-| `cmd/dalbang` | The `dalbang serve` command: config, wiring and the end-to-end test |
+| `cmd/dalbang` | The `dalbang serve` command: config, wiring and the end-to-end tests |
 | `internal/port` | The contracts between the application and its adapters, the event log envelope and the error codes |
 | `internal/port/porttest` | The conformance suite every storage implementation passes |
-| `internal/app` | Enrollment and sessions |
+| `internal/app` | Enrollment, sessions, and each account's computer and its live screen |
 | `internal/dal` | SQLite storage and the event log |
 | `internal/in/http` | The HTTP API and TLS serving |
-| `internal/out/rfb` | The RFB client |
+| `internal/out/rfb` | The RFB client, and the screen dialer the app reaches a computer's screen with |
+| `internal/out/cdp` | The Chrome DevTools Protocol client that drives a computer's browser |
 | `internal/fake/rfbserver` | An in-process RFB server for tests |
 | `internal/fake/memrepo` | In-memory storage for tests |
+| `internal/fake/computer` | An in-process computer host for tests, whose computers serve `internal/fake/rfbserver` |
 | `internal/out/gvx/boot` | Files the server will write into each desktop guest at boot |
 | `image` | The desktop image recipe |
 | `docs/spikes.md` | Receipts from the Wave 0 spikes |
