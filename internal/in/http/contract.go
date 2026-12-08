@@ -84,6 +84,13 @@ type (
 		Status string `json:"status"`
 	}
 
+	computerStatusBody struct {
+		State   port.ComputerState    `json:"state"`
+		Since   time.Time             `json:"since,omitzero"`
+		Detail  port.StatusDetail     `json:"detail,omitempty"`
+		Failure *port.ComputerFailure `json:"failure,omitempty"`
+	}
+
 	errorBody struct {
 		Code      port.Code `json:"code"`
 		Message   string    `json:"message"`
