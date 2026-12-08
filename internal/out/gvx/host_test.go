@@ -1,0 +1,400 @@
+//go:build linux
+
+package gvx_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"gosuda.org/dalbang/internal/out/gvx"
+	"gosuda.org/dalbang/internal/port"
+)
+
+// newHost is a host under a fresh directory whose image is an empty file, so
+// a computer it starts fails before its desktop runs. Its workers log to log.
+func newHost(t *testing.T, log *slog.Logger) (*gvx.Host, string) {
+	t.Helper()
+
+	// The control socket path must stay under 100 bytes; t.TempDir can be long.
+	dir, err := os.MkdirTemp("", "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	image := filepath.Join(dir, "desktop.oci.tar")
+	if err := os.WriteFile(image, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := gvx.NewHost(gvx.HostConfig{Platform: gvx.PlatformKVM, Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30, Log: log})
+	if err != nil {
+		t.Fatalf("NewHost() = %v", err)
+	}
+
+	return h, filepath.Join(dir, "c")
+}
+
+var errLaunch = errors.New("launch refused by the test")
+
+// saveBundle stores a well-formed bundle where a Checkpoint of owner's
+// computer would, the checkpoint dir h gives that computer.
+func saveBundle(t *testing.T, h *gvx.Host, owner port.AccountID) port.CheckpointRef {
+	t.Helper()
+
+	var dir string
+
+	h.SetLaunch(func(_ context.Context, cfg gvx.Config) (*gvx.Computer, error) {
+		dir = cfg.CheckpointDir
+		return nil, errLaunch
+	})
+	defer h.SetLaunch(gvx.Start)
+
+	if _, err := h.Boot(t.Context(), spec(owner)); !errors.Is(err, errLaunch) {
+		t.Fatalf("Boot() = %v, want the launch error", err)
+	}
+
+	ref, err := gvx.StoreBundle(dir, func(w io.Writer) error {
+		_, err := bundleTar(t, fullBundle()...).WriteTo(w)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("StoreBundle() = %v", err)
+	}
+
+	return ref
+}
+
+// files lists every entry under dir that is not a directory.
+func files(t *testing.T, dir string) []string {
+	t.Helper()
+
+	var found []string
+
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			found = append(found, path)
+		}
+
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return found
+}
+
+func spec(owner port.AccountID) port.ComputerSpec {
+	return port.ComputerSpec{Owner: owner, ScreenPassword: rand.Text()[:8]}
+}
+
+// TestHost_restoreUsesUpTheCheckpoint: a restore that fails still uses its
+// ref up, as the port requires, and leaves no bundle, unpacked state or
+// socket behind; a second restore of the ref is refused.
+func TestHost_restoreUsesUpTheCheckpoint(t *testing.T) {
+	h, dir := newHost(t, nil)
+	ref := saveBundle(t, h, "ada")
+
+	if _, err := h.Restore(t.Context(), spec("ada"), ref); err == nil {
+		t.Fatal("Restore() from an image that does not load succeeded")
+	}
+
+	if left := files(t, dir); len(left) != 0 {
+		t.Errorf("after the failed restore the host dir holds %q", left)
+	}
+
+	if _, err := h.Restore(t.Context(), spec("ada"), ref); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("second Restore() = %v, want the checkpoint gone", err)
+	}
+}
+
+// TestHost_discardCheckpoint deletes the bundle, and discarding it again
+// succeeds.
+func TestHost_discardCheckpoint(t *testing.T) {
+	h, dir := newHost(t, nil)
+	ref := saveBundle(t, h, "ada")
+
+	for range 2 {
+		if err := h.DiscardCheckpoint(t.Context(), ref); err != nil {
+			t.Fatalf("DiscardCheckpoint() = %v", err)
+		}
+	}
+
+	if left := files(t, dir); len(left) != 0 {
+		t.Errorf("after the discard the host dir holds %q", left)
+	}
+}
+
+// TestHost_refusesRefsItDidNotMake: a ref comes back from storage, so one
+// shaped like a path must not reach a file outside the checkpoints.
+func TestHost_refusesRefsItDidNotMake(t *testing.T) {
+	h, dir := newHost(t, nil)
+
+	victim := filepath.Join(dir, "victim.tar")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ref := range []port.CheckpointRef{"", "../victim", "../../c/victim", port.CheckpointRef(strings.Repeat("a", 26))} {
+		if err := h.DiscardCheckpoint(t.Context(), ref); err == nil {
+			t.Errorf("DiscardCheckpoint(%q) succeeded", ref)
+		}
+
+		if _, err := h.Restore(t.Context(), spec("ada"), ref); err == nil {
+			t.Errorf("Restore(%q) succeeded", ref)
+		}
+	}
+
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("the file outside the checkpoints: %v", err)
+	}
+}
+
+// TestStoreBundle_failedSaveLeavesNothing: a save that fails midway leaves
+// no file a later restore could take for a bundle.
+func TestStoreBundle_failedSaveLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	broken := errors.New("stream broke")
+
+	_, err := gvx.StoreBundle(dir, func(w io.Writer) error {
+		_, _ = w.Write([]byte("partial"))
+		return broken
+	})
+	if !errors.Is(err, broken) {
+		t.Fatalf("StoreBundle() = %v, want the write error", err)
+	}
+
+	if left := files(t, dir); len(left) != 0 {
+		t.Errorf("the failed save left %q", left)
+	}
+}
+
+// TestNewHost_refuses a host its workers could not run under, before any
+// computer starts.
+func TestNewHost_refuses(t *testing.T) {
+	dir := t.TempDir()
+
+	image := filepath.Join(dir, "desktop.oci.tar")
+	if err := os.WriteFile(image, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	valid := gvx.HostConfig{Platform: gvx.PlatformSystrap, Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30}
+
+	cases := []struct {
+		name   string
+		mutate func(*gvx.HostConfig)
+	}{
+		{"missing image", func(c *gvx.HostConfig) { c.Image = filepath.Join(dir, "missing.oci.tar") }},
+		{"unknown platform", func(c *gvx.HostConfig) { c.Platform = "hvf" }},
+		{"memory below the gvx minimum", func(c *gvx.HostConfig) { c.MemoryBytes = 1 << 20 }},
+		{"socket path too long", func(c *gvx.HostConfig) { c.Dir = filepath.Join("/", strings.Repeat("d", 90)) }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := valid
+			tc.mutate(&cfg)
+
+			if _, err := gvx.NewHost(cfg); err == nil {
+				t.Fatal("NewHost() succeeded")
+			}
+		})
+	}
+
+	if _, err := os.Stat(filepath.Join("/", strings.Repeat("d", 90))); err == nil {
+		t.Error("NewHost created the directory of a host it refused")
+	}
+}
+
+// TestHost_restoreRefusesAnotherOwnersCheckpoint: a ref restores only the
+// computer of the owner whose computer saved it. Another owner's attempt
+// leaves the bundle, which its own owner can still restore.
+func TestHost_restoreRefusesAnotherOwnersCheckpoint(t *testing.T) {
+	h, _ := newHost(t, nil)
+	ref := saveBundle(t, h, "ada")
+
+	if _, err := h.Restore(t.Context(), spec("bob"), ref); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Restore() by another owner = %v, want the checkpoint not found", err)
+	}
+
+	var unpacked []string
+
+	h.SetLaunch(func(_ context.Context, cfg gvx.Config) (*gvx.Computer, error) {
+		unpacked = files(t, cfg.RestoreDir)
+		return nil, errLaunch
+	})
+
+	if _, err := h.Restore(t.Context(), spec("ada"), ref); !errors.Is(err, errLaunch) {
+		t.Fatalf("Restore() by the owner = %v, want the launch error", err)
+	}
+
+	if len(unpacked) != 4 {
+		t.Errorf("the owner's restore unpacked %q, want the four bundle files", unpacked)
+	}
+}
+
+// TestHost_oneComputerPerOwner: a start for an owner whose computer runs is
+// refused before any worker starts, other owners start beside
+// it, and the owner's next start is admitted once the worker has exited.
+func TestHost_oneComputerPerOwner(t *testing.T) {
+	h, _ := newHost(t, nil)
+
+	launched := make(chan gvx.Config, 4)
+	release := make(chan struct{})
+
+	h.SetLaunch(func(_ context.Context, cfg gvx.Config) (*gvx.Computer, error) {
+		launched <- cfg
+		<-release
+
+		return nil, nil
+	})
+
+	var starts sync.WaitGroup
+
+	boots := make(chan error, 2)
+	starts.Go(func() { _, err := h.Boot(t.Context(), spec("ada")); boots <- err })
+
+	ada := <-launched
+
+	refused := func(when string) {
+		t.Helper()
+
+		if _, err := h.Boot(t.Context(), spec("ada")); err == nil {
+			t.Fatalf("Boot() of ada %s succeeded", when)
+		}
+
+		select {
+		case <-launched:
+			t.Fatalf("the refused Boot() of ada %s launched a worker", when)
+		default:
+		}
+	}
+
+	refused("while her computer starts")
+
+	starts.Go(func() { _, err := h.Boot(t.Context(), spec("bob")); boots <- err })
+
+	<-launched
+	close(release)
+	starts.Wait()
+
+	for range 2 {
+		if err := <-boots; err != nil {
+			t.Fatalf("Boot() = %v", err)
+		}
+	}
+
+	refused("while her computer runs")
+
+	ada.OnExit()()
+
+	if _, err := h.Boot(t.Context(), spec("ada")); err != nil {
+		t.Fatalf("Boot() of ada after her worker exited = %v", err)
+	}
+}
+
+// TestHost_logsWorkerOutput: what a worker prints reaches the host's logger
+// at debug level, with the owner of its computer, and nothing above debug.
+func TestHost_logsWorkerOutput(t *testing.T) {
+	var out bytes.Buffer
+
+	h, dir := newHost(t, slog.New(slog.NewJSONHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	// A socket dir others can use makes the worker print its refusal and
+	// exit before it opens a sandbox.
+	if err := os.Chmod(filepath.Join(dir, "run"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.Boot(t.Context(), spec("ada")); err == nil {
+		t.Fatal("Boot() with a shared socket dir succeeded")
+	}
+
+	var found bool
+
+	for line := range strings.Lines(out.String()) {
+		var rec struct{ Level, Owner, Line string }
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log record %q: %v", line, err)
+		}
+
+		if rec.Level != slog.LevelDebug.String() {
+			t.Errorf("record %q is not at debug level", line)
+		}
+
+		found = found || rec.Owner == "ada" && strings.HasPrefix(rec.Line, "worker: ")
+	}
+
+	if !found {
+		t.Errorf("no record of the worker's error with owner ada in %q", out.String())
+	}
+}
+
+// TestLogOutput_splitsLines: each line is one record whatever the writes
+// cut it into, an endless line is cut at 4 KiB, and a last line without a
+// newline still comes out.
+func TestLogOutput_splitsLines(t *testing.T) {
+	var out bytes.Buffer
+
+	gvx.LogOutput(slog.New(slog.NewJSONHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		"a\nb", "c\n", strings.Repeat("x", 5000), "\ntail")
+
+	var got []string
+
+	for line := range strings.Lines(out.String()) {
+		var rec struct{ Line string }
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+
+		got = append(got, rec.Line)
+	}
+
+	want := []string{"a", "bc", strings.Repeat("x", 4096), strings.Repeat("x", 904), "tail"}
+	if !slices.Equal(got, want) {
+		t.Errorf("records = %q, want %q", got, want)
+	}
+}
+
+// TestWorkerEnv_passesOnlyWhatTheWorkerReads: secrets in the server's
+// environment, gvx-named ones included, never reach a worker.
+func TestWorkerEnv_passesOnlyWhatTheWorkerReads(t *testing.T) {
+	secret := rand.Text()
+	environ := []string{
+		"PATH=/usr/bin:/bin",
+		"ANTHROPIC_API_KEY=" + secret,
+		"HOME=/home/dalbang",
+		"OPENAI_API_KEY=" + secret,
+		"DALBANG_VAULT_KEY=" + secret,
+		"GVX_CONTROL_TOKEN=" + secret,
+		"DOCKER_CONFIG=/home/dalbang/.docker",
+		"TMPDIR=/var/tmp",
+		"PATHEXT=" + secret,
+		"GVX_DEBUG_LOG=2",
+		"HOME",
+	}
+
+	want := []string{"PATH=/usr/bin:/bin", "HOME=/home/dalbang", "TMPDIR=/var/tmp", "GVX_DEBUG_LOG=2"}
+	if got := gvx.WorkerEnv(environ); !slices.Equal(got, want) {
+		t.Errorf("WorkerEnv() = %q, want %q", got, want)
+	}
+
+	// exec.Cmd passes the whole environment for a nil Env.
+	if got := gvx.WorkerEnv([]string{"OPENAI_API_KEY=" + secret}); got == nil || len(got) != 0 {
+		t.Errorf("WorkerEnv() of secrets only = %#v, want an empty, non-nil list", got)
+	}
+}

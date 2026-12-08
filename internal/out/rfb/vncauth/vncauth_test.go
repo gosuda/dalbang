@@ -99,3 +99,22 @@ func TestResponse_ignoresPasswordPastEightBytes(t *testing.T) {
 		t.Error("the eighth byte did not change the response")
 	}
 }
+
+// TestPasswordFile_matchesVncpasswd pins the output of "vncpasswd -f" from
+// TigerVNC 1.13.1 in the desktop image, run through exec on passwords drawn
+// with crypto/rand.Text; the six-byte one checks the zero padding.
+func TestPasswordFile_matchesVncpasswd(t *testing.T) {
+	vectors := []struct{ password, file string }{
+		{"5RWPHQIM", "50877656ec017321"},
+		{"5YQYY7", "736701e2369699a2"},
+	}
+
+	for _, v := range vectors {
+		t.Run(v.password, func(t *testing.T) {
+			got := vncauth.PasswordFile(v.password)
+			if hex.EncodeToString(got[:]) != v.file {
+				t.Errorf("PasswordFile(%q) = %x, want %s", v.password, got, v.file)
+			}
+		})
+	}
+}

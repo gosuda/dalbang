@@ -154,6 +154,21 @@ func TestLoadConfig(t *testing.T) {
 			wantErr: []string{"listen.mode", "DALBANG_LISTEN_MODE"},
 		},
 		{
+			name: "computers from the file, on kvm unless a platform is set",
+			file: "[computers]\nimage = \"/srv/desktop.oci.tar\"\n",
+			env:  map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
+			check: func(t *testing.T, c config) {
+				if c.Computers != (computers{Image: "/srv/desktop.oci.tar", Platform: "kvm"}) {
+					t.Errorf("computers %+v, want the file's image on kvm", c.Computers)
+				}
+			},
+		},
+		{
+			name:    "a computer platform without an image",
+			env:     map[string]string{"DALBANG_COMPUTERS_PLATFORM": "systrap", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			wantErr: []string{"computers.image", "DALBANG_COMPUTERS_IMAGE"},
+		},
+		{
 			name:    "a config file named on the command line must exist",
 			path:    "missing.toml",
 			env:     map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},

@@ -20,6 +20,7 @@ Follow the go-ultimate skill except where this list says otherwise. Both deviati
 
 - `go.mod` never carries a `replace` that points at a local checkout.
 - Pin each Go tool with `go get -tool` and run it through `go tool`.
+- gglint is pinned to the release v0.1.4, never to unreleased commits.
 - In `.github/workflows`, pin every action by its full commit SHA with the version in a comment. Give each job only the permissions it uses.
 
 ## Publication boundary

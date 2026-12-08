@@ -1,5 +1,6 @@
 // Command dalbang is the dalbang server. Its subcommand serve runs the API
-// until SIGINT or SIGTERM.
+// until SIGINT or SIGTERM. On Linux, serve launches the subcommand computer
+// once for each running computer, as that computer's locked gvx worker.
 package main
 
 import (
@@ -12,20 +13,28 @@ import (
 	"os/signal"
 	"syscall"
 
-	"gosuda.org/dalbang/internal/app"
 	httpin "gosuda.org/dalbang/internal/in/http"
 )
 
 const usage = "usage: dalbang serve [-config file]"
 
 func main() {
-	if len(os.Args) < 2 || os.Args[1] != "serve" {
+	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 
-	if err := serveCommand(os.Args[2:]); err != nil {
-		fmt.Fprintln(os.Stderr, "dalbang serve:", err)
+	commands := platformCommands()
+	commands["serve"] = serveCommand
+
+	command, ok := commands[os.Args[1]]
+	if !ok {
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
+	}
+
+	if err := command(os.Args[2:]); err != nil {
+		fmt.Fprintf(os.Stderr, "dalbang %s: %v\n", os.Args[1], err)
 		os.Exit(1)
 	}
 }
@@ -65,9 +74,12 @@ func serveCommand(args []string) error {
 		return cfg.Listen.explain(err)
 	}
 
-	// No computer backend is part of this build, so the server runs no
-	// computers and its computer routes say so.
-	srv, err := openServer(cfg, app.Computers{}, logger)
+	computers, err := cfg.computers(logger)
+	if err != nil {
+		return errors.Join(err, listeners.Close())
+	}
+
+	srv, err := openServer(cfg, computers, logger)
 	if err != nil {
 		return errors.Join(err, listeners.Close())
 	}

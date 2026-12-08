@@ -1,0 +1,119 @@
+//go:build linux
+
+// Package gvx runs one dalbang computer, a Linux desktop, inside a gvx
+// sandbox. The sandbox locks its whole host process for good, so each
+// computer lives in its own worker subprocess (RunWorker), and the unlocked
+// server drives it over the gvx control protocol (Start and Computer). It
+// builds on Linux only, the one OS of the kvm and systrap backends it runs.
+package gvx
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+
+	gvxsdk "z.gfire.dev/gvx/pkg/gvx"
+)
+
+// ErrInvalidConfig marks a Config that Validate rejects.
+var ErrInvalidConfig = errors.New("gvx: invalid computer config")
+
+// Platform is the gvx execution backend of a computer.
+type Platform string
+
+// The Linux backends gvx offers.
+const (
+	PlatformKVM     Platform = "kvm"
+	PlatformSystrap Platform = "systrap"
+)
+
+// maxSocketPath is the limit gvx's control.Listen puts on a Unix socket path,
+// a little under the 108-byte sun_path of Linux.
+const maxSocketPath = 100
+
+// Config describes one computer. Start sends it to the worker as JSON on
+// stdin, all but the VNC password, which only Start uses.
+type Config struct {
+	Platform Platform `json:"platform"`
+	// Image is the path of the desktop OCI archive.
+	Image string `json:"image"`
+	// LayerCacheDir holds the EROFS layers gvx compiles from the image. Share
+	// it between computers: the first boot of an image fills it.
+	LayerCacheDir string `json:"layer_cache_dir"`
+	// VolumeDir holds this computer's named volumes, the ones mounted at
+	// /home/ubuntu and /workspace. Only one worker may use it at a time.
+	VolumeDir string `json:"volume_dir"`
+	// ControlSocket is the Unix socket the worker serves control on. Its
+	// directory must be private to the user (mode 0700).
+	ControlSocket string `json:"control_socket"`
+	// MemoryBytes caps the guest; the sandbox kills a guest that passes it.
+	MemoryBytes int64 `json:"memory_bytes"`
+	// VNCPassword is the password of the guest VNC server on port 5901,
+	// which reaches the guest only as a root-owned password file. A restore
+	// writes it too, so a restored computer takes the password of its Config.
+	VNCPassword string `json:"-"`
+	// RestoreDir, when set, is a directory with an unpacked checkpoint bundle
+	// (see UnpackBundle); the computer resumes from it instead of booting.
+	// The rest of the Config must match the computer that was checkpointed.
+	RestoreDir string `json:"restore_dir,omitempty"`
+	// CheckpointDir is where Checkpoint saves the bundle, as a file named by
+	// the CheckpointRef it returns. Only Start uses it: the worker streams
+	// the bundle and never writes it.
+	CheckpointDir string `json:"-"`
+	// onExit, when set, runs once the worker Start launched has exited.
+	onExit func()
+	// Log receives the output of the worker and of the guest's init, a
+	// record at debug level for each line. Nil discards it.
+	Log *slog.Logger `json:"-"`
+}
+
+// Validate reports the first field the worker could not run with.
+func (c Config) Validate() error {
+	if c.Platform != PlatformKVM && c.Platform != PlatformSystrap {
+		return fmt.Errorf("%w: platform %q, want %q or %q", ErrInvalidConfig, c.Platform, PlatformKVM, PlatformSystrap)
+	}
+
+	paths := []struct{ name, path string }{
+		{"image", c.Image},
+		{"layer cache dir", c.LayerCacheDir},
+		{"volume dir", c.VolumeDir},
+		{"control socket", c.ControlSocket},
+	}
+	if c.RestoreDir != "" {
+		paths = append(paths, struct{ name, path string }{"restore dir", c.RestoreDir})
+	}
+
+	for _, p := range paths {
+		if !filepath.IsAbs(p.path) || filepath.Clean(p.path) != p.path {
+			return fmt.Errorf("%w: %s %q is not a clean absolute path", ErrInvalidConfig, p.name, p.path)
+		}
+	}
+
+	if len(c.ControlSocket) > maxSocketPath {
+		return fmt.Errorf("%w: control socket path has %d bytes, limit %d", ErrInvalidConfig, len(c.ControlSocket), maxSocketPath)
+	}
+
+	if c.MemoryBytes < gvxsdk.MinMemoryLimit {
+		return fmt.Errorf("%w: memory limit %d bytes, want at least %d", ErrInvalidConfig, c.MemoryBytes, gvxsdk.MinMemoryLimit)
+	}
+
+	return nil
+}
+
+// validVNCPassword keeps the password to the eight bytes VNC authentication
+// keys DES with, above the six-byte floor of TigerVNC's vncpasswd, in
+// printable ASCII without spaces.
+func validVNCPassword(pw string) error {
+	if len(pw) < 6 || len(pw) > 8 {
+		return fmt.Errorf("%w: VNC password has %d bytes, want 6 to 8", ErrInvalidConfig, len(pw))
+	}
+
+	for _, b := range []byte(pw) {
+		if b <= ' ' || b > '~' {
+			return fmt.Errorf("%w: VNC password holds byte %#x, want printable ASCII without spaces", ErrInvalidConfig, b)
+		}
+	}
+
+	return nil
+}
