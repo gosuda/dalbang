@@ -100,8 +100,9 @@ type (
 //
 // When the request carries an Origin header, which browsers always send, it
 // must be the server's public origin, or the answer is 403 with the error
-// contract and code forbidden. A request without Origin comes from a client
-// that is not a browser and passes. A request that is not a WebSocket
+// contract and code forbidden; a server with no public origin refuses every
+// Origin. A request without Origin comes from a client that is not a browser
+// and passes. A request that is not a WebSocket
 // handshake gets the WebSocket layer's own 4xx answer in plain text. The
 // server reads no token from the URL, so none reaches an access log.
 //
@@ -225,7 +226,7 @@ func (h *handler) viewScreen(w nethttp.ResponseWriter, r *nethttp.Request) {
 func (h *handler) trustedOrigin(header nethttp.Header) bool {
 	origins := header.Values("Origin")
 
-	return len(origins) == 0 || len(origins) == 1 && strings.EqualFold(origins[0], h.publicOrigin)
+	return len(origins) == 0 || h.publicOrigin != "" && len(origins) == 1 && strings.EqualFold(origins[0], h.publicOrigin)
 }
 
 // parsePublicOrigin returns the origin of the URL that browsers reach the
@@ -235,7 +236,7 @@ func parsePublicOrigin(s string) (string, error) {
 	u, err := url.Parse(s)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
 		!strings.EqualFold(strings.TrimSuffix(s, "/"), u.Scheme+"://"+u.Host) {
-		return "", fmt.Errorf("public origin %q: must be http:// or https:// and a host, with an optional port and nothing after", s)
+		return "", fmt.Errorf("%q must be http:// or https:// and a host, with an optional port and nothing after", s)
 	}
 
 	defaultPort := ":443"
@@ -438,11 +439,9 @@ func messageType(typ websocket.MessageType, data []byte) (string, error) {
 
 // act runs the use case of one client message under the socket's lease.
 func (v *viewer) act(ctx context.Context, kind string, input port.ScreenInput) error {
-	screens := v.h.liveView
-
 	switch kind {
 	case "acquire":
-		lease, err := screens.AcquireScreen(ctx, v.principal)
+		lease, err := v.h.app.AcquireScreen(ctx, v.principal)
 		if err != nil {
 			return err
 		}
@@ -451,14 +450,14 @@ func (v *viewer) act(ctx context.Context, kind string, input port.ScreenInput) e
 
 		return v.writeJSON(ctx, leaseFrame{Type: "lease", Held: true, ExpiresAt: lease.ExpiresAt})
 	case "renew":
-		lease, err := screens.RenewScreen(ctx, v.principal, v.lease)
+		lease, err := v.h.app.RenewScreen(ctx, v.principal, v.lease)
 		if err != nil {
 			return err
 		}
 
 		return v.writeJSON(ctx, leaseFrame{Type: "lease", Held: true, ExpiresAt: lease.ExpiresAt})
 	case "release":
-		if err := screens.ReleaseScreen(ctx, v.principal, v.lease); err != nil {
+		if err := v.h.app.ReleaseScreen(ctx, v.principal, v.lease); err != nil {
 			return err
 		}
 
@@ -466,14 +465,14 @@ func (v *viewer) act(ctx context.Context, kind string, input port.ScreenInput) e
 
 		return v.writeJSON(ctx, leaseFrame{Type: "lease"})
 	default:
-		return screens.SendScreenInput(ctx, v.principal, v.lease, input)
+		return v.h.app.SendScreenInput(ctx, v.principal, v.lease, input)
 	}
 }
 
 // watch sends the screen until the session ends or the computer leaves
 // Ready.
 func (v *viewer) watch(ctx context.Context) {
-	err := v.h.liveView.WatchScreen(ctx, v.principal, func(view port.ScreenView) error {
+	err := v.h.app.WatchScreen(ctx, v.principal, func(view port.ScreenView) error {
 		return v.send(ctx, view)
 	})
 	if ctx.Err() != nil {
@@ -565,7 +564,7 @@ func (v *viewer) releaseLease(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaseReleaseTimeout)
 	defer cancel()
 
-	if err := v.h.liveView.ReleaseScreen(ctx, v.principal, v.lease); err != nil {
+	if err := v.h.app.ReleaseScreen(ctx, v.principal, v.lease); err != nil {
 		v.h.logger.LogAttrs(ctx, slog.LevelError, "release the lease of a closed screen socket",
 			slog.String("request_id", v.requestID),
 			slog.Any("error", err),

@@ -117,14 +117,21 @@ func startServe(t *testing.T, cfg http.Config, app *fakeApp, logs *logRecorder) 
 		t.Fatalf("Listen: %v", err)
 	}
 
+	logger := slog.New(logs)
+
+	handler, err := http.New(app, cfg, testVersion, logger)
+	if err != nil {
+		_ = ls.Close()
+		t.Fatalf("New: %v", err)
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	result := make(chan error, 1)
 
 	var wg sync.WaitGroup
 
 	wg.Go(func() {
-		logger := slog.New(logs)
-		result <- http.Serve(ctx, ls, http.New(app, testVersion, logger), logger)
+		result <- http.Serve(ctx, ls, handler, logger)
 	})
 
 	t.Cleanup(func() {

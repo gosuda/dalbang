@@ -46,10 +46,15 @@ func openServer(cfg config, logger *slog.Logger) (*server, error) {
 		return nil, errors.Join(err, repo.Close())
 	}
 
+	handler, err := httpin.New(a, cfg.Listen.http(), buildVersion(), logger)
+	if err != nil {
+		return nil, errors.Join(err, repo.Close())
+	}
+
 	return &server{
 		repo:    repo,
 		app:     a,
-		handler: httpin.New(a, buildVersion(), logger),
+		handler: handler,
 		logger:  logger,
 	}, nil
 }

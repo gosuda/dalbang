@@ -19,12 +19,17 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+
+	"gosuda.org/dalbang/internal/port"
 )
 
 // TestServe_firstRunAndRestart runs the built binary as an operator would:
 // a first run on loopback logs one setup token, which claims the instance;
 // the admin invites a member; a replayed refresh token revokes its session;
-// SIGTERM stops the server cleanly; and a restart on the same data
+// the computer routes say why this build runs no computer; SIGTERM stops the
+// server cleanly; and a restart on the same data
 // directory logs no token and keeps every account. No log line holds the
 // model key.
 func TestServe_firstRunAndRestart(t *testing.T) {
@@ -51,6 +56,7 @@ func TestServe_firstRunAndRestart(t *testing.T) {
 	}
 	token := first.onlySetupToken(t)
 	admin, member := enroll(t, first, token)
+	refusesComputers(t, first, admin)
 	first.expect(t, get("/healthz"), nethttp.StatusOK)
 	first.expect(t, get("/readyz"), nethttp.StatusOK)
 	firstLog := first.stop(t, syscall.SIGTERM)
@@ -208,6 +214,61 @@ func enroll(t *testing.T, p *serveProcess, token string) (admin, member credenti
 	p.expect(t, post("/v1/sessions/refresh", refreshBody{RefreshToken: rotated.RefreshToken}), nethttp.StatusUnauthorized)
 
 	return admin, member
+}
+
+// refusesComputers holds a build without a computer backend to its error
+// contract: the computer routes stay served, and each one, the live screen
+// included, tells the client that no computer runs here and what the
+// operator does about it.
+func refusesComputers(t *testing.T, p *serveProcess, c credentialsBody) {
+	t.Helper()
+
+	session := decodeAnswer[sessionBody](t, p.expect(t, post("/v1/sessions", c), nethttp.StatusCreated))
+	want := errorBody{Code: "unavailable", Message: port.ErrNoComputerBackend.Error()}
+
+	for _, r := range []request{get("/v1/computer"), post("/v1/computer/wake", nil), post("/v1/computer/recover", nil)} {
+		if got := decodeAnswer[errorBody](t, p.expect(t, r.as(session.AccessToken), nethttp.StatusServiceUnavailable)); got != want {
+			t.Errorf("%s %s: %+v, want %+v", r.method, r.path, got, want)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	conn := dialScreen(t, p.base, session.AccessToken)
+
+	_, frame, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read the screen: %v", err)
+	}
+	if got := decodeAnswer[errorBody](t, frame); got != want {
+		t.Errorf("screen frame %s, want an error frame with %+v", frame, want)
+	}
+	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
+		t.Errorf("screen after the error: %v, want close status %d", err, websocket.StatusTryAgainLater)
+	}
+}
+
+// dialScreen opens the live screen of the server at base, as a client that
+// is not a browser, and authenticates with accessToken.
+func dialScreen(t *testing.T, base, accessToken string) *websocket.Conn {
+	t.Helper()
+
+	conn, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(base, "http")+"/v1/computer/screen", nil)
+	if err != nil {
+		t.Fatalf("dial the screen: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+
+	auth, err := json.Marshal(map[string]string{"type": "auth", "access_token": accessToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(t.Context(), websocket.MessageText, auth); err != nil {
+		t.Fatalf("authenticate the screen: %v", err)
+	}
+
+	return conn
 }
 
 func buildBinary(t *testing.T) string {
@@ -474,5 +535,9 @@ type (
 	accountBody struct {
 		Email string `json:"email"`
 		Role  string `json:"role"`
+	}
+	errorBody struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
 	}
 )

@@ -15,17 +15,6 @@ import (
 // GET /v1/computer shows how far it got.
 const computerWait = 10 * time.Minute
 
-func (h *handler) computerRoutes() []route {
-	return []route{
-		{nethttp.MethodGet, "/v1/computer", h.authenticated(h.computer(h.lifecycle.ComputerStatus))},
-		{nethttp.MethodPost, "/v1/computer/wake", h.authenticated(h.computer(h.lifecycle.WakeComputer))},
-		{nethttp.MethodPost, "/v1/computer/hibernate", h.authenticated(h.computer(h.lifecycle.HibernateComputer))},
-		{nethttp.MethodPost, "/v1/computer/reset", h.authenticated(h.computer(h.lifecycle.ResetComputer))},
-		{nethttp.MethodPost, "/v1/computer/recover", h.authenticated(h.computer(h.lifecycle.RecoverComputer))},
-		{nethttp.MethodGet, "/v1/computer/screen", h.viewScreen},
-	}
-}
-
 // computer answers with the status that use returns for the caller's
 // computer.
 func (h *handler) computer(

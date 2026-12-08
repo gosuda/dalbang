@@ -210,7 +210,7 @@ func decodeTile(t *testing.T, frame []byte) port.Tile {
 	return port.Tile{Rect: image.Rect(x, y, x+w, y+h), Codec: codecs[frame[0]], Data: frame[tileHeaderLength:]}
 }
 
-func TestNewWithComputer_screenSession(t *testing.T) {
+func TestNew_screenSession(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
@@ -278,7 +278,7 @@ func TestNewWithComputer_screenSession(t *testing.T) {
 	})
 }
 
-func TestNewWithComputer_screenTileFrames(t *testing.T) {
+func TestNew_screenTileFrames(t *testing.T) {
 	t.Parallel()
 
 	fits := []port.Tile{
@@ -345,7 +345,7 @@ func TestNewWithComputer_screenTileFrames(t *testing.T) {
 	}
 }
 
-func TestNewWithComputer_screenAuthDeadline(t *testing.T) {
+func TestNew_screenAuthDeadline(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -412,7 +412,7 @@ func TestNewWithComputer_screenAuthDeadline(t *testing.T) {
 	}
 }
 
-func TestNewWithComputer_screenAuthRefusals(t *testing.T) {
+func TestNew_screenAuthRefusals(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -495,26 +495,34 @@ func TestNewWithComputer_screenAuthRefusals(t *testing.T) {
 	}
 }
 
-func TestNewWithComputer_screenOrigin(t *testing.T) {
+func TestNew_screenOrigin(t *testing.T) {
 	t.Parallel()
+
+	public := http.Config{PublicOrigin: publicOrigin}
+	proxied := http.Config{Mode: http.ModeProxy, Addr: "127.0.0.1:9000"}
 
 	cases := []struct {
 		name        string
-		configured  string
+		cfg         http.Config
 		origins     []string
 		wantUpgrade bool
 	}{
-		{"the public origin", publicOrigin, []string{publicOrigin}, true},
-		{"no origin, as from a native client", publicOrigin, nil, true},
-		{"another site", publicOrigin, []string{"https://evil.example"}, false},
-		{"the Host the request names", publicOrigin, []string{"http://dalbang.test"}, false},
-		{"another scheme", publicOrigin, []string{"http://dalbang.example"}, false},
-		{"another port", publicOrigin, []string{"https://dalbang.example:8443"}, false},
-		{"a sandboxed page", publicOrigin, []string{"null"}, false},
-		{"two origins", publicOrigin, []string{publicOrigin, publicOrigin}, false},
-		{"configured with a default port and a slash", "HTTPS://Dalbang.Example:443/", []string{"https://dalbang.example"}, true},
-		{"configured plain on loopback", "http://127.0.0.1:8080", []string{"http://127.0.0.1:8080"}, true},
-		{"configured plain on port 80", "http://localhost:80", []string{"http://localhost"}, true},
+		{"the public origin", public, []string{publicOrigin}, true},
+		{"no origin, as from a native client", public, nil, true},
+		{"another site", public, []string{"https://evil.example"}, false},
+		{"the Host the request names", public, []string{"http://dalbang.test"}, false},
+		{"another scheme", public, []string{"http://dalbang.example"}, false},
+		{"another port", public, []string{"https://dalbang.example:8443"}, false},
+		{"a sandboxed page", public, []string{"null"}, false},
+		{"two origins", public, []string{publicOrigin, publicOrigin}, false},
+		{"configured with a default port and a slash", http.Config{PublicOrigin: "HTTPS://Dalbang.Example:443/"}, []string{"https://dalbang.example"}, true},
+		{"configured plain on loopback", http.Config{PublicOrigin: "http://127.0.0.1:8080"}, []string{"http://127.0.0.1:8080"}, true},
+		{"configured plain on port 80", http.Config{PublicOrigin: "http://localhost:80"}, []string{"http://localhost"}, true},
+		{"loopback by default: the address it listens on", http.Config{Addr: "localhost:9000"}, []string{"http://localhost:9000"}, true},
+		{"loopback by default: another name for it", http.Config{}, []string{"http://localhost:8080"}, false},
+		{"none configured: a page", proxied, []string{"http://127.0.0.1:9000"}, false},
+		{"none configured: an empty origin", proxied, []string{""}, false},
+		{"none configured: a native client", proxied, nil, true},
 	}
 
 	for _, tc := range cases {
@@ -522,10 +530,7 @@ func TestNewWithComputer_screenOrigin(t *testing.T) {
 			t.Parallel()
 
 			synctest.Test(t, func(t *testing.T) {
-				f := newFakeApp()
-				c := newFakeComputer()
-
-				h, err := http.NewWithComputer(f, http.Computer{Lifecycle: c, LiveView: c, PublicOrigin: tc.configured}, testVersion, discardLogs())
+				h, err := http.New(newFakeApp(), tc.cfg, testVersion, discardLogs())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -561,11 +566,12 @@ func TestNewWithComputer_screenOrigin(t *testing.T) {
 	}
 }
 
-func TestNewWithComputer_publicOrigin(t *testing.T) {
+// TestNew_publicOrigin: an origin a browser can never send would refuse
+// every page, so New and Validate refuse it and name the field.
+func TestNew_publicOrigin(t *testing.T) {
 	t.Parallel()
 
 	for _, origin := range []string{
-		"",
 		"dalbang.example",
 		"wss://dalbang.example",
 		"https://",
@@ -574,11 +580,14 @@ func TestNewWithComputer_publicOrigin(t *testing.T) {
 		"https://dalbang.example?tab=1",
 		"https://dalbang.example#top",
 	} {
-		c := newFakeComputer()
+		cfg := http.Config{PublicOrigin: origin}
 
-		_, err := http.NewWithComputer(newFakeApp(), http.Computer{Lifecycle: c, LiveView: c, PublicOrigin: origin}, testVersion, discardLogs())
-		if err == nil {
-			t.Errorf("NewWithComputer took public origin %q, want an error", origin)
+		if _, err := http.New(newFakeApp(), cfg, testVersion, discardLogs()); err == nil {
+			t.Errorf("New took public origin %q, want an error", origin)
+		}
+
+		if field, ok := errors.AsType[*http.FieldError](cfg.Validate()); !ok || field.Field != "public_origin" {
+			t.Errorf("Validate with public origin %q: %v, want a FieldError for public_origin", origin, cfg.Validate())
 		}
 	}
 }
@@ -604,7 +613,7 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-func TestNewWithComputer_screenTokenStaysOutOfLogs(t *testing.T) {
+func TestNew_screenTokenStaysOutOfLogs(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
@@ -648,7 +657,7 @@ func TestNewWithComputer_screenTokenStaysOutOfLogs(t *testing.T) {
 	})
 }
 
-func TestNewWithComputer_screenMessageSize(t *testing.T) {
+func TestNew_screenMessageSize(t *testing.T) {
 	t.Parallel()
 
 	const head, tail = `{"type":"text","text":"`, `"}`
@@ -698,7 +707,7 @@ func TestNewWithComputer_screenMessageSize(t *testing.T) {
 	}
 }
 
-func TestNewWithComputer_screenRateLimit(t *testing.T) {
+func TestNew_screenRateLimit(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
@@ -752,7 +761,7 @@ func TestNewWithComputer_screenRateLimit(t *testing.T) {
 	})
 }
 
-func TestNewWithComputer_screenLeaseEndsWithSocket(t *testing.T) {
+func TestNew_screenLeaseEndsWithSocket(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -832,7 +841,7 @@ func TestNewWithComputer_screenLeaseEndsWithSocket(t *testing.T) {
 	}
 }
 
-func TestNewWithComputer_screenKeepAlive(t *testing.T) {
+func TestNew_screenKeepAlive(t *testing.T) {
 	t.Parallel()
 
 	t.Run("an answering client stays", func(t *testing.T) {
@@ -922,7 +931,7 @@ func TestNewWithComputer_screenKeepAlive(t *testing.T) {
 
 // A viewer that stops reading must not hold up the screen: its socket ends
 // once a frame has waited 10 s to go out.
-func TestNewWithComputer_screenSlowViewer(t *testing.T) {
+func TestNew_screenSlowViewer(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
@@ -958,7 +967,7 @@ func TestNewWithComputer_screenSlowViewer(t *testing.T) {
 	})
 }
 
-func TestNewWithComputer_screenMalformedMessages(t *testing.T) {
+func TestNew_screenMalformedMessages(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -1014,7 +1023,7 @@ func TestNewWithComputer_screenMalformedMessages(t *testing.T) {
 	}
 }
 
-func TestNewWithComputer_screenUseCaseErrors(t *testing.T) {
+func TestNew_screenUseCaseErrors(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {

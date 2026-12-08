@@ -135,6 +135,20 @@ func TestLoadConfig(t *testing.T) {
 			wantErr: []string{"listen.acme_hosts", "DALBANG_LISTEN_ACME_HOSTS"},
 		},
 		{
+			name: "public origin from the environment",
+			env:  map[string]string{"DALBANG_LISTEN_PUBLIC_ORIGIN": "https://dalbang.example", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			check: func(t *testing.T, c config) {
+				if c.Listen.PublicOrigin != "https://dalbang.example" {
+					t.Errorf("public origin %q, want the one from DALBANG_LISTEN_PUBLIC_ORIGIN", c.Listen.PublicOrigin)
+				}
+			},
+		},
+		{
+			name:    "public origin with a path",
+			env:     map[string]string{"DALBANG_LISTEN_PUBLIC_ORIGIN": "https://dalbang.example/app", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			wantErr: []string{"listen.public_origin", "DALBANG_LISTEN_PUBLIC_ORIGIN", "nothing after"},
+		},
+		{
 			name:    "unknown listen mode",
 			env:     map[string]string{"DALBANG_LISTEN_MODE": "tls", "DALBANG_PROVIDERS_XAI_API_KEY": key},
 			wantErr: []string{"listen.mode", "DALBANG_LISTEN_MODE"},

@@ -35,6 +35,7 @@ type listen struct {
 	ACMEHosts    []string    `toml:"acme_hosts"`
 	ACMECacheDir string      `toml:"acme_cache_dir"`
 	ACMEHTTPAddr string      `toml:"acme_http_addr"`
+	PublicOrigin string      `toml:"public_origin"`
 }
 
 type providers struct {
@@ -83,6 +84,7 @@ func (c *config) settings() []setting {
 		}},
 		text("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
 		text("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
+		text("listen.public_origin", &c.Listen.PublicOrigin),
 	}
 
 	for _, n := range c.Providers.named() {
@@ -202,6 +204,7 @@ func (l listen) http() httpin.Config {
 		ACMEHosts:    l.ACMEHosts,
 		ACMECacheDir: l.ACMECacheDir,
 		ACMEHTTPAddr: l.ACMEHTTPAddr,
+		PublicOrigin: l.PublicOrigin,
 	}
 }
 

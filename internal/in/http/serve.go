@@ -50,6 +50,12 @@ type Config struct {
 	// ACMEHTTPAddr answers HTTP-01 challenges and redirects every other
 	// request to HTTPS; :80 by default.
 	ACMEHTTPAddr string
+	// PublicOrigin is where browsers reach the API, as scheme://host[:port]:
+	// the live view refuses pages of every other origin. Empty, it is http://
+	// and Addr in loopback mode, since plain HTTP on loopback is reached at
+	// the address it listens on, and in the other modes no page may open the
+	// live view.
+	PublicOrigin string
 }
 
 // ErrNotLoopback means a plain HTTP address would accept connections from
@@ -58,7 +64,7 @@ var ErrNotLoopback = errors.New("plain HTTP listens on loopback addresses only")
 
 // FieldError is a Config field that Listen refuses or cannot bind. Field is
 // the field's name in snake case, as a config file spells it: mode, addr,
-// acme_hosts, acme_cache_dir or acme_http_addr.
+// acme_hosts, acme_cache_dir, acme_http_addr or public_origin.
 type FieldError struct {
 	Field string
 	Err   error
@@ -79,17 +85,48 @@ const (
 
 // Validate checks c as far as it can without the network: the mode, that a
 // plain HTTP address names a host, that a literal IP there is a loopback
-// address, and that acme mode has its hosts and cache. Only Listen resolves
-// a host name, so only Listen checks where a name points.
+// address, that acme mode has its hosts and cache, and the public origin.
+// Only Listen resolves a host name, so only Listen checks where a name
+// points.
 func (c Config) Validate() error {
+	var err error
+
 	switch c.Mode {
 	case ModeLoopback, "", ModeProxy:
-		return c.validatePlain()
+		err = c.validatePlain()
 	case ModeACME:
-		return c.validateACME()
+		err = c.validateACME()
 	default:
 		return &FieldError{Field: "mode", Err: fmt.Errorf("%q is not %s, %s or %s", c.Mode, ModeLoopback, ModeProxy, ModeACME)}
 	}
+
+	if err != nil {
+		return err
+	}
+
+	_, err = c.browserOrigin()
+
+	return err
+}
+
+// browserOrigin is the origin whose pages the live view admits, as a
+// browser writes it in an Origin header, and empty when it admits none.
+func (c Config) browserOrigin() (string, error) {
+	public := c.PublicOrigin
+
+	switch {
+	case public == "" && (c.Mode == ModeLoopback || c.Mode == ""):
+		public = "http://" + c.apiAddr()
+	case public == "":
+		return "", nil
+	}
+
+	origin, err := parsePublicOrigin(public)
+	if err != nil {
+		return "", &FieldError{Field: "public_origin", Err: err}
+	}
+
+	return origin, nil
 }
 
 func (c Config) validatePlain() error {

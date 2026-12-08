@@ -1,14 +1,13 @@
 // Package http serves port.App over HTTP: the /v1 JSON API with its version
-// handshake, bearer authentication and error contract, the liveness and
-// readiness probes, and the listeners that keep plain HTTP on loopback or get
-// certificates through ACME.
+// handshake, bearer authentication and error contract, the live screen over a
+// WebSocket, the liveness and readiness probes, and the listeners that keep
+// plain HTTP on loopback or get certificates through ACME.
 package http
 
 import (
 	"crypto/rand"
 	"log/slog"
 	nethttp "net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,59 +23,31 @@ const apiVersion = 1
 const requestIDHeader = "X-Request-Id"
 
 type handler struct {
-	app          port.App
-	lifecycle    port.ComputerLifecycle
-	liveView     port.LiveView
+	app port.App
+	// publicOrigin is the one origin whose pages may open the live view;
+	// empty, none may.
 	publicOrigin string
 	version      string
 	logger       *slog.Logger
 }
 
-type route struct {
-	method, path string
-	serve        nethttp.HandlerFunc
-}
-
 // New returns the handler of the API. version is the build version of the
-// server, which GET /v1/version reports.
-func New(app port.App, version string, logger *slog.Logger) nethttp.Handler {
-	h := &handler{app: app, version: version, logger: logger}
-
-	return h.serveRoutes(h.appRoutes())
-}
-
-// Computer is what the routes of the caller's computer serve.
-type Computer struct {
-	Lifecycle port.ComputerLifecycle
-	LiveView  port.LiveView
-	// PublicOrigin is the URL that browsers reach the server at. The live
-	// view refuses pages of any other origin.
-	PublicOrigin string
-}
-
-// NewWithComputer is New serving the caller's computer too: its lifecycle
-// under /v1/computer, and its screen, live, at /v1/computer/screen. New
-// serves port.App alone, which does not hold the computer use cases.
-func NewWithComputer(app port.App, computer Computer, version string, logger *slog.Logger) (nethttp.Handler, error) {
-	origin, err := parsePublicOrigin(computer.PublicOrigin)
+// server, which GET /v1/version reports. The live view admits browser pages
+// of cfg's public origin only, and New fails on a PublicOrigin that Validate
+// refuses.
+func New(app port.App, cfg Config, version string, logger *slog.Logger) (nethttp.Handler, error) {
+	origin, err := cfg.browserOrigin()
 	if err != nil {
 		return nil, err
 	}
 
-	h := &handler{
-		app:          app,
-		lifecycle:    computer.Lifecycle,
-		liveView:     computer.LiveView,
-		publicOrigin: origin,
-		version:      version,
-		logger:       logger,
-	}
+	h := &handler{app: app, publicOrigin: origin, version: version, logger: logger}
 
-	return h.serveRoutes(slices.Concat(h.appRoutes(), h.computerRoutes())), nil
-}
-
-func (h *handler) appRoutes() []route {
-	return []route{
+	mux := nethttp.NewServeMux()
+	for _, route := range []struct {
+		method, path string
+		serve        nethttp.HandlerFunc
+	}{
 		{nethttp.MethodGet, "/healthz", h.health},
 		{nethttp.MethodGet, "/readyz", h.ready},
 		{nethttp.MethodGet, "/v1/version", h.versionInfo},
@@ -87,12 +58,13 @@ func (h *handler) appRoutes() []route {
 		{nethttp.MethodGet, "/v1/me", h.authenticated(h.me)},
 		{nethttp.MethodPost, "/v1/invites", h.authenticated(h.createInvite)},
 		{nethttp.MethodPost, "/v1/invites/accept", h.acceptInvite},
-	}
-}
-
-func (h *handler) serveRoutes(routes []route) nethttp.Handler {
-	mux := nethttp.NewServeMux()
-	for _, route := range routes {
+		{nethttp.MethodGet, "/v1/computer", h.authenticated(h.computer(app.ComputerStatus))},
+		{nethttp.MethodPost, "/v1/computer/wake", h.authenticated(h.computer(app.WakeComputer))},
+		{nethttp.MethodPost, "/v1/computer/hibernate", h.authenticated(h.computer(app.HibernateComputer))},
+		{nethttp.MethodPost, "/v1/computer/reset", h.authenticated(h.computer(app.ResetComputer))},
+		{nethttp.MethodPost, "/v1/computer/recover", h.authenticated(h.computer(app.RecoverComputer))},
+		{nethttp.MethodGet, "/v1/computer/screen", h.viewScreen},
+	} {
 		mux.Handle(route.method+" "+route.path, route.serve)
 		mux.Handle(route.path, h.wrongMethod(route.method))
 	}
@@ -101,7 +73,7 @@ func (h *handler) serveRoutes(routes []route) nethttp.Handler {
 		h.writeError(w, r, port.ErrNotFound)
 	})
 
-	return h.observe(h.checkAPIVersion(mux))
+	return h.observe(h.checkAPIVersion(mux)), nil
 }
 
 // observe gives each request a random ID, returned in X-Request-Id, and logs

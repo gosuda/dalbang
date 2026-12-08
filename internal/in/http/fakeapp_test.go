@@ -9,8 +9,11 @@ import (
 )
 
 // fakeApp is a port.App whose answers each test sets. Authenticate accepts
-// accessToken alone, and every use case records its input in calls.
+// accessToken alone, and every use case records its input in calls, but the
+// computer use cases, which the fakeComputer answers and records.
 type fakeApp struct {
+	*fakeComputer
+
 	accessToken string
 	principal   port.Principal
 	session     port.Session
@@ -43,7 +46,8 @@ func newFakeApp() *fakeApp {
 	created := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
 
 	return &fakeApp{
-		accessToken: rand.Text(),
+		fakeComputer: newFakeComputer(),
+		accessToken:  rand.Text(),
 		principal: port.Principal{
 			Account: port.Account{
 				ID:        "account-ada",
@@ -120,46 +124,6 @@ func (f *fakeApp) Authenticate(_ context.Context, accessToken string) (port.Prin
 	default:
 		return f.principal, nil
 	}
-}
-
-func (*fakeApp) ComputerStatus(context.Context, port.Principal) (port.ComputerStatus, error) {
-	return port.ComputerStatus{}, port.ErrUnavailable
-}
-
-func (*fakeApp) WakeComputer(context.Context, port.Principal) (port.ComputerStatus, error) {
-	return port.ComputerStatus{}, port.ErrUnavailable
-}
-
-func (*fakeApp) HibernateComputer(context.Context, port.Principal) (port.ComputerStatus, error) {
-	return port.ComputerStatus{}, port.ErrUnavailable
-}
-
-func (*fakeApp) ResetComputer(context.Context, port.Principal) (port.ComputerStatus, error) {
-	return port.ComputerStatus{}, port.ErrUnavailable
-}
-
-func (*fakeApp) RecoverComputer(context.Context, port.Principal) (port.ComputerStatus, error) {
-	return port.ComputerStatus{}, port.ErrUnavailable
-}
-
-func (*fakeApp) WatchScreen(context.Context, port.Principal, func(port.ScreenView) error) error {
-	return port.ErrUnavailable
-}
-
-func (*fakeApp) AcquireScreen(context.Context, port.Principal) (port.ScreenLease, error) {
-	return port.ScreenLease{}, port.ErrUnavailable
-}
-
-func (*fakeApp) RenewScreen(context.Context, port.Principal, port.LeaseID) (port.ScreenLease, error) {
-	return port.ScreenLease{}, port.ErrUnavailable
-}
-
-func (*fakeApp) ReleaseScreen(context.Context, port.Principal, port.LeaseID) error {
-	return port.ErrUnavailable
-}
-
-func (*fakeApp) SendScreenInput(context.Context, port.Principal, port.LeaseID, port.ScreenInput) error {
-	return port.ErrUnavailable
 }
 
 func (f *fakeApp) Ready(ctx context.Context) error {

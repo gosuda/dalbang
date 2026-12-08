@@ -144,11 +144,16 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /v1/me` | bearer | none | 200 and the account: `id`, `email`, `name`, `role`, `created_at` |
 | `POST /v1/invites` | bearer, admin | `role` (`admin` or `member`) and an optional `email` | 201 and the invite, with its `code` and `expires_at` |
 | `POST /v1/invites/accept` | none | `code`, `email`, `name`, `password` | 201 and a session for the new account |
+| `GET /v1/computer` | bearer | none | 200 and the caller's computer: `state`, `since`, and `detail` or `failure` when they apply |
+| `POST /v1/computer/wake`, `/hibernate`, `/reset`, `/recover` | bearer | none | 200 and the computer once the change is done |
+| `GET /v1/computer/screen` | in the first message | WebSocket | The caller's screen, live, and control of it under a lease. The doc comment on `viewScreen` in [`internal/in/http/screen.go`](internal/in/http/screen.go) is its wire format |
 | `GET /v1/version` | none | none | 200, with `server` (the build version) and `api` (the API version) |
 | `GET /healthz` | none | none | 200 while the server runs |
 | `GET /readyz` | none | none | 200 when the server can reach its storage |
 
 A client may send `Dalbang-Api: 1`; a `/v1/` request with any other value gets 400.
+
+This build has no computer backend, so every `/v1/computer` route answers 503 with code `unavailable` and a message that says so.
 
 ### Configuration
 
@@ -162,6 +167,7 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `listen.acme_hosts` | none | acme mode: the host names to get certificates for. The environment variable takes them separated by commas or spaces |
 | `listen.acme_cache_dir` | `<data_dir>/acme` | acme mode: the ACME account key and the certificates |
 | `listen.acme_http_addr` | `:80` | acme mode: HTTP-01 challenges, and redirects to HTTPS |
+| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The live screen refuses pages of any other origin, and with none it refuses every page; clients that are not browsers send no origin and pass |
 | `providers.xai.api_key` | none | The xAI key. `providers.openai` and `providers.anthropic` take the same keys |
 | `providers.xai.api_key_env` | none | In place of `api_key`: the name of the environment variable that holds the key |
 
@@ -171,6 +177,7 @@ The server listens only on loopback until TLS is configured. As an example, this
 [listen]
 mode = "acme"
 acme_hosts = ["dalbang.example.com"]
+public_origin = "https://dalbang.example.com"
 
 [providers.xai]
 api_key_env = "XAI_API_KEY"

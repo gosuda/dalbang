@@ -17,10 +17,14 @@ import (
 // publicOrigin is where browsers reach the server under test.
 const publicOrigin = "https://dalbang.example"
 
+// newComputerHandler serves f, with c answering its computer use cases, at
+// publicOrigin.
 func newComputerHandler(t *testing.T, f *fakeApp, c *fakeComputer, logger *slog.Logger) nethttp.Handler {
 	t.Helper()
 
-	h, err := http.NewWithComputer(f, http.Computer{Lifecycle: c, LiveView: c, PublicOrigin: publicOrigin}, testVersion, logger)
+	f.fakeComputer = c
+
+	h, err := http.New(f, http.Config{PublicOrigin: publicOrigin}, testVersion, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +45,7 @@ var computerRoutes = []struct {
 	{"POST", "/v1/computer/recover", "recover"},
 }
 
-func TestNewWithComputer_routes(t *testing.T) {
+func TestNew_computerRoutes(t *testing.T) {
 	t.Parallel()
 
 	failed := port.ComputerStatus{
@@ -108,7 +112,7 @@ func TestNewWithComputer_routes(t *testing.T) {
 	}
 }
 
-func TestNewWithComputer_routeErrors(t *testing.T) {
+func TestNew_computerRouteErrors(t *testing.T) {
 	t.Parallel()
 
 	errs := []struct {
@@ -154,7 +158,7 @@ func TestNewWithComputer_routeErrors(t *testing.T) {
 	}
 }
 
-func TestNewWithComputer_routesNeedAuthentication(t *testing.T) {
+func TestNew_computerRoutesNeedAuthentication(t *testing.T) {
 	t.Parallel()
 
 	for _, route := range computerRoutes {
@@ -180,7 +184,7 @@ func TestNewWithComputer_routesNeedAuthentication(t *testing.T) {
 	}
 }
 
-func TestNewWithComputer_wrongMethod(t *testing.T) {
+func TestNew_computerWrongMethod(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct{ method, path, allow string }{
@@ -211,7 +215,7 @@ func TestNewWithComputer_wrongMethod(t *testing.T) {
 
 // A first wake provisions and boots, which takes longer than the server's
 // 30 s write timeout. The answer must still arrive.
-func TestNewWithComputer_changeOutlastsWriteTimeout(t *testing.T) {
+func TestNew_computerChangeOutlastsWriteTimeout(t *testing.T) {
 	t.Parallel()
 
 	for _, route := range computerRoutes {

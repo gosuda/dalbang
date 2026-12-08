@@ -20,8 +20,15 @@ import (
 
 const testVersion = "v0.0.0-test"
 
-func newHandler(f *fakeApp) nethttp.Handler {
-	return http.New(f, testVersion, slog.New(slog.DiscardHandler))
+func newHandler(t *testing.T, f *fakeApp) nethttp.Handler {
+	t.Helper()
+
+	h, err := http.New(f, http.Config{}, testVersion, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return h
 }
 
 // newRequest builds a request that sends body as JSON when body is not
@@ -172,7 +179,7 @@ func TestNew_routes(t *testing.T) {
 				r.Header.Set("Authorization", "Bearer "+f.accessToken)
 			}
 
-			rec, got := serve(t, newHandler(&fake), r)
+			rec, got := serve(t, newHandler(t, &fake), r)
 
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d; body %s", rec.Code, tc.wantStatus, rec.Body)
@@ -230,7 +237,7 @@ func TestNew_errorContract(t *testing.T) {
 			f.err = fmt.Errorf("%s: %w", wrapping, tc.err)
 
 			body := jsonObject(t, map[string]any{"email": "ada@example.com", "password": "secret"})
-			rec, got := serve(t, newHandler(f), newRequest(t, "POST", "/v1/sessions", body))
+			rec, got := serve(t, newHandler(t, f), newRequest(t, "POST", "/v1/sessions", body))
 
 			if rec.Code != tc.wantStatus {
 				t.Errorf("status = %d, want %d", rec.Code, tc.wantStatus)
@@ -267,7 +274,7 @@ func TestNew_readinessFailure(t *testing.T) {
 	f := newFakeApp()
 	f.err = fmt.Errorf("ping storage: %w", port.ErrUnavailable)
 
-	rec, got := serve(t, newHandler(f), newRequest(t, "GET", "/readyz", ""))
+	rec, got := serve(t, newHandler(t, f), newRequest(t, "GET", "/readyz", ""))
 	if rec.Code != 503 || got["code"] != "unavailable" {
 		t.Errorf("GET /readyz = %d %v, want 503 with code unavailable", rec.Code, got)
 	}
@@ -298,7 +305,7 @@ func TestNew_unknownRoutesAndMethods(t *testing.T) {
 			r := newRequest(t, tc.method, tc.path, "")
 			r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
-			rec, got := serve(t, newHandler(f), r)
+			rec, got := serve(t, newHandler(t, f), r)
 
 			if rec.Code != tc.wantStatus || got["code"] != tc.wantCode {
 				t.Errorf("status %d code %v, want %d %s", rec.Code, got["code"], tc.wantStatus, tc.wantCode)
@@ -347,7 +354,7 @@ func TestNew_apiVersionHeader(t *testing.T) {
 				r.Header.Add("Dalbang-Api", v)
 			}
 
-			rec, got := serve(t, newHandler(newFakeApp()), r)
+			rec, got := serve(t, newHandler(t, newFakeApp()), r)
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d; body %s", rec.Code, tc.wantStatus, rec.Body)
 			}
@@ -395,7 +402,7 @@ func TestNew_bearerAuthentication(t *testing.T) {
 				r.Header.Add("Authorization", v)
 			}
 
-			rec, got := serve(t, newHandler(&fake), r)
+			rec, got := serve(t, newHandler(t, &fake), r)
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d; body %s", rec.Code, tc.wantStatus, rec.Body)
 			}
@@ -464,7 +471,7 @@ func TestNew_requestBody(t *testing.T) {
 			r := httptest.NewRequestWithContext(t.Context(), "POST", "/v1/sessions", strings.NewReader(tc.body))
 			r.Header.Set("Content-Type", tc.contentType)
 
-			rec, got := serve(t, newHandler(f), r)
+			rec, got := serve(t, newHandler(t, f), r)
 
 			if tc.wantField == "" {
 				if rec.Code != 201 || len(f.calls) != 1 {
@@ -488,7 +495,7 @@ func TestNew_requestBody(t *testing.T) {
 func TestNew_requestID(t *testing.T) {
 	t.Parallel()
 
-	h := newHandler(newFakeApp())
+	h := newHandler(t, newFakeApp())
 	seen := map[string]bool{}
 
 	for range 3 {
@@ -529,7 +536,10 @@ func TestNew_logsNoSecrets(t *testing.T) {
 	var logs bytes.Buffer
 
 	f := newFakeApp()
-	h := http.New(f, testVersion, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	h, err := http.New(f, http.Config{}, testVersion, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	password, setupToken, refreshToken, inviteCode, query := rand.Text(), rand.Text(), rand.Text(), rand.Text(), rand.Text()
 	secrets := map[string]string{
