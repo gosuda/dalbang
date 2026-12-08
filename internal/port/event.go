@@ -13,14 +13,18 @@ type EventID string
 // KindVersion together.
 type EventKind string
 
-// The kinds of Wave 1, each at version 1.
+// The event kinds, each at version 1.
 const (
-	KindSetupClaimed   EventKind = "setup.claimed"
-	KindAccountCreated EventKind = "account.created"
-	KindSessionStarted EventKind = "session.started"
-	KindSessionRevoked EventKind = "session.revoked"
-	KindInviteCreated  EventKind = "invite.created"
-	KindInviteAccepted EventKind = "invite.accepted"
+	KindSetupClaimed         EventKind = "setup.claimed"
+	KindAccountCreated       EventKind = "account.created"
+	KindSessionStarted       EventKind = "session.started"
+	KindSessionRevoked       EventKind = "session.revoked"
+	KindInviteCreated        EventKind = "invite.created"
+	KindInviteAccepted       EventKind = "invite.accepted"
+	KindComputerStateChanged EventKind = "computer.state_changed"
+	KindScreenLeaseAcquired  EventKind = "screen.lease_acquired"
+	KindScreenLeaseReleased  EventKind = "screen.lease_released"
+	KindScreenHumanChanged   EventKind = "screen.human_changed"
 )
 
 // Event is one entry of the append-only event log. Storage assigns Seq on
@@ -111,9 +115,54 @@ type InviteAccepted struct {
 	AccountID AccountID `json:"account_id"`
 }
 
-func (SetupClaimed) kindVersion() (EventKind, int)   { return KindSetupClaimed, 1 }
-func (AccountCreated) kindVersion() (EventKind, int) { return KindAccountCreated, 1 }
-func (SessionStarted) kindVersion() (EventKind, int) { return KindSessionStarted, 1 }
-func (SessionRevoked) kindVersion() (EventKind, int) { return KindSessionRevoked, 1 }
-func (InviteCreated) kindVersion() (EventKind, int)  { return KindInviteCreated, 1 }
-func (InviteAccepted) kindVersion() (EventKind, int) { return KindInviteAccepted, 1 }
+// ComputerStateChanged is the payload of computer.state_changed. Detail and
+// Failure are those of the new ComputerStatus, so a reader of the log knows
+// what a client of ComputerStatus knows.
+type ComputerStateChanged struct {
+	From    ComputerState    `json:"from"`
+	To      ComputerState    `json:"to"`
+	Cause   StateChangeCause `json:"cause"`
+	Detail  StatusDetail     `json:"detail,omitempty"`
+	Failure *ComputerFailure `json:"failure,omitempty"`
+}
+
+// ScreenLeaseAcquired is the payload of screen.lease_acquired. Holder names
+// the new holder the way Event.Actor names who caused an event, such as
+// session/<id> for a person's client; the agent's name takes the same form.
+type ScreenLeaseAcquired struct {
+	Holder string `json:"holder"`
+}
+
+// LeaseReleaseReason says why a screen lease ended.
+type LeaseReleaseReason string
+
+const (
+	ReleasedByHolder   LeaseReleaseReason = "released"
+	ReleasedOnExpiry   LeaseReleaseReason = "expired"
+	ReleasedByTakeover LeaseReleaseReason = "taken_over"
+)
+
+// ScreenLeaseReleased is the payload of screen.lease_released; Holder is the
+// one whose lease ended, named as in ScreenLeaseAcquired.
+type ScreenLeaseReleased struct {
+	Holder string             `json:"holder"`
+	Reason LeaseReleaseReason `json:"reason"`
+}
+
+// ScreenHumanChanged is the payload of screen.human_changed: a person
+// controlled the screen until now, so what the agent last saw may be stale.
+// Holder is the person whose lease ended last.
+type ScreenHumanChanged struct {
+	Holder string `json:"holder"`
+}
+
+func (SetupClaimed) kindVersion() (EventKind, int)         { return KindSetupClaimed, 1 }
+func (AccountCreated) kindVersion() (EventKind, int)       { return KindAccountCreated, 1 }
+func (SessionStarted) kindVersion() (EventKind, int)       { return KindSessionStarted, 1 }
+func (SessionRevoked) kindVersion() (EventKind, int)       { return KindSessionRevoked, 1 }
+func (InviteCreated) kindVersion() (EventKind, int)        { return KindInviteCreated, 1 }
+func (InviteAccepted) kindVersion() (EventKind, int)       { return KindInviteAccepted, 1 }
+func (ComputerStateChanged) kindVersion() (EventKind, int) { return KindComputerStateChanged, 1 }
+func (ScreenLeaseAcquired) kindVersion() (EventKind, int)  { return KindScreenLeaseAcquired, 1 }
+func (ScreenLeaseReleased) kindVersion() (EventKind, int)  { return KindScreenLeaseReleased, 1 }
+func (ScreenHumanChanged) kindVersion() (EventKind, int)   { return KindScreenHumanChanged, 1 }

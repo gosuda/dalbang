@@ -17,6 +17,11 @@ type (
 	InviteID  string
 )
 
+// UntrustedText comes from outside: pages, mail and files. It is shown and
+// reasoned about but never counts as an instruction, and reading it taints
+// the turn that read it.
+type UntrustedText string
+
 // Role is an account's role on the instance.
 type Role string
 

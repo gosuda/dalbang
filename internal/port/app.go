@@ -51,6 +51,89 @@ type Enrollment interface {
 	AcceptInvite(ctx context.Context, acc InviteAcceptance) (Session, error)
 }
 
+// ComputerLifecycle runs each account's one computer through the states of
+// ComputerState; the computer of a call is that of p's account. Each change
+// of state logs computer.state_changed, and concurrent changes of one
+// computer run one at a time. A use case the computer's state does not allow
+// fails with ErrConflict. A change runs to its end even when ctx ends first:
+// ctx bounds only the wait, and the call then fails with the cause of ctx.
+// A step that fails is no error: the status comes back Failed, with the cause
+// and the operator's fix.
+type ComputerLifecycle interface {
+	// ComputerStatus returns p's computer as clients see it, Absent before
+	// its first wake.
+	ComputerStatus(ctx context.Context, p Principal) (ComputerStatus, error)
+
+	// WakeComputer brings p's computer to Ready. An Absent one is
+	// provisioned and booted cold. A Hibernated one is restored from its
+	// checkpoint; when there is none or the restore fails, it boots cold from
+	// its volumes and the status carries DetailColdBootFallback. A Ready one
+	// comes back as it is, and a wake that finds another change under way
+	// waits for it. A Failed computer is refused: RecoverComputer is the way
+	// back, once the operator has applied the fix.
+	WakeComputer(ctx context.Context, p Principal) (ComputerStatus, error)
+
+	// HibernateComputer saves p's Ready computer and stops it, as the idle
+	// timeout and a server shutdown do. A save that fails still stops it, and
+	// its next wake boots cold. A Hibernated computer comes back as it is.
+	HibernateComputer(ctx context.Context, p Principal) (ComputerStatus, error)
+
+	// ResetComputer stops p's Ready or Hibernated computer, drops its root
+	// filesystem and checkpoint, and boots it cold from its volumes. Files
+	// under /home/ubuntu and /workspace stay; installed packages and open
+	// windows go.
+	ResetComputer(ctx context.Context, p Principal) (ComputerStatus, error)
+
+	// RecoverComputer brings p's Failed computer to Ready by redoing the step
+	// that failed: provisioning, or a cold boot from its volumes, dropping
+	// any checkpoint.
+	RecoverComputer(ctx context.Context, p Principal) (ComputerStatus, error)
+}
+
+// LiveView shows p's computer screen to p's clients and lets one holder at a
+// time control it: only the holder of the screen lease reaches the screen
+// with input, and each handoff releases the keys and buttons the old holder
+// left held. A lease ends once, at the first of release, expiry (no heartbeat
+// for ComputerOptions.LeaseTimeout), takeover and its computer leaving Ready.
+// The first three log screen.lease_released with their reason; the last is
+// told by computer.state_changed. When a lease held by a person ends and no
+// other person takes over, screen.human_changed is logged too, so the agent
+// takes a fresh screenshot before it acts. Every use case but ReleaseScreen
+// fails with ErrConflict while the computer is not Ready.
+type LiveView interface {
+	// WatchScreen sends p's screen to send: a ScreenResize with its size and
+	// tiles that cover it, then tiles for each change, and again a
+	// ScreenResize and whole-screen tiles after each resize. Each message is
+	// send's to keep. WatchScreen returns when ctx ends, with its cause; when
+	// send fails, with that error; and with ErrConflict when the computer
+	// leaves Ready.
+	WatchScreen(ctx context.Context, p Principal, send func(ScreenView) error) error
+
+	// AcquireScreen makes p's session the holder of the screen lease and
+	// returns a new lease that expires LeaseTimeout from now. Taking the
+	// lease from another holder is a takeover: that lease ends with
+	// ReleasedByTakeover, so the agent learns it lost the screen. Each
+	// acquisition logs screen.lease_acquired.
+	AcquireScreen(ctx context.Context, p Principal) (ScreenLease, error)
+
+	// RenewScreen is the holder's heartbeat: it moves the lease's expiry to
+	// LeaseTimeout from now. A lease that expired fails with ErrExpired,
+	// which tells the client to acquire again; one that ended otherwise, or
+	// is not p's, fails with ErrForbidden. The first end decides, so a lease
+	// that expired and was then taken over fails with ErrExpired.
+	RenewScreen(ctx context.Context, p Principal, lease LeaseID) (ScreenLease, error)
+
+	// ReleaseScreen ends p's lease with ReleasedByHolder. Releasing a lease
+	// of p's that has ended already succeeds, whatever the computer's state;
+	// one that is not p's fails with ErrForbidden.
+	ReleaseScreen(ctx context.Context, p Principal, lease LeaseID) error
+
+	// SendScreenInput sends in to the screen under p's lease. It fails as
+	// RenewScreen does for a lease that has ended or is not p's, and it does
+	// not renew the lease.
+	SendScreenInput(ctx context.Context, p Principal, lease LeaseID, in ScreenInput) error
+}
+
 // Sessions signs accounts in and out and resolves the tokens of each request.
 type Sessions interface {
 	// SignIn starts a session for the account the credentials name. An unknown

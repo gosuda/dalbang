@@ -1,0 +1,39 @@
+package port
+
+import "context"
+
+// BrowserDialer connects to the browser of a running computer, implemented
+// by internal/out/cdp.
+type BrowserDialer interface {
+	// DialBrowser connects to the DevTools endpoint on GuestBrowserPort of
+	// guest, dialling it as often as the protocol needs. ctx bounds the
+	// connection and the life of the Browser: when ctx ends, the Browser
+	// closes.
+	DialBrowser(ctx context.Context, guest GuestDialer) (Browser, error)
+}
+
+// Browser drives the computer's browser. Its methods are safe for concurrent
+// use. Everything it reads comes from pages, so it comes back as
+// UntrustedText.
+type Browser interface {
+	// ActiveTab returns the tab in front.
+	ActiveTab(ctx context.Context) (BrowserTab, error)
+
+	// Navigate loads url in the active tab and returns the tab once the page
+	// has loaded, where redirects took it.
+	Navigate(ctx context.Context, url string) (BrowserTab, error)
+
+	// ReadPage returns the text of the active tab's page as a reader shows
+	// it.
+	ReadPage(ctx context.Context) (UntrustedText, error)
+
+	// Close ends the connection; the browser keeps running in the guest.
+	Close() error
+}
+
+// BrowserTab is one tab of the browser.
+type BrowserTab struct {
+	// URL is the address of the tab's page, which origin checks compare.
+	URL   string
+	Title UntrustedText
+}
