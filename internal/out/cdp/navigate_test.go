@@ -122,22 +122,28 @@ func TestBrowser_navigateReportsWhatChromeSays(t *testing.T) {
 	}
 }
 
-func TestBrowser_navigateRefusesARelativeURL(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		fc := newFakeChrome(t, frontPage())
-		b := dial(t, fc)
+// TestBrowser_navigateRefusesWhatLoadsNoPage: a relative URL names no page,
+// and Chrome runs a javascript: URL in the page in front.
+func TestBrowser_navigateRefusesWhatLoadsNoPage(t *testing.T) {
+	for _, address := range []string{"example.com/no-scheme", "javascript:document.title='ran'", "JavaScript:void(0)"} {
+		t.Run(address, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fc := newFakeChrome(t, frontPage())
+				b := dial(t, fc)
 
-		_, err := b.Navigate(t.Context(), "example.com/no-scheme")
+				_, err := b.Navigate(t.Context(), address)
 
-		invalid, ok := errors.AsType[*port.InvalidError](err)
-		if !ok || invalid.Field != "url" {
-			t.Fatalf("Navigate: error %v, want an *InvalidError for url", err)
-		}
+				invalid, ok := errors.AsType[*port.InvalidError](err)
+				if !ok || invalid.Field != "url" {
+					t.Fatalf("Navigate: error %v, want an *InvalidError for url", err)
+				}
 
-		if got := activeTab(t, b); got.URL != "https://front.example/" {
-			t.Errorf("the tab moved to %s", got.URL)
-		}
-	})
+				if got := activeTab(t, b); got.URL != "https://front.example/" {
+					t.Errorf("the tab moved to %s", got.URL)
+				}
+			})
+		})
+	}
 }
 
 // TestBrowser_navigateOutlivesAFloodOfEvents: events that pile up unread end

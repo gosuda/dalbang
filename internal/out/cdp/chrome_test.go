@@ -44,6 +44,14 @@ func TestBrowser_drivesChrome(t *testing.T) {
 
 	readsAs(t, b, "beta body", "hidden text")
 
+	if _, err := b.Navigate(ctx, "javascript:document.title='script ran'"); err == nil {
+		t.Fatal("Navigate took a javascript: URL")
+	}
+
+	if tab := activeTabWithin(t, b); tab != beta {
+		t.Fatalf("after a javascript: URL the tab is %+v, want %+v", tab, beta)
+	}
+
 	betaID := chrome.pageID(ctx, t, beta.URL)
 	chrome.request(ctx, t, http.MethodPut, "/json/new")
 	inFront(t, b, "about:blank")

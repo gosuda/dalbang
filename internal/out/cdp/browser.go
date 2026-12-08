@@ -60,8 +60,8 @@ func (b *browser) ActiveTab(ctx context.Context) (port.BrowserTab, error) {
 
 // Navigate loads address in the tab in front and waits for its load event.
 func (b *browser) Navigate(ctx context.Context, address string) (port.BrowserTab, error) {
-	if u, err := url.Parse(address); err != nil || !u.IsAbs() {
-		return port.BrowserTab{}, &port.InvalidError{Field: "url", Reason: "must be an absolute URL such as https://example.com/"}
+	if err := checkPageURL(address); err != nil {
+		return port.BrowserTab{}, err
 	}
 
 	t, err := b.frontTab(ctx)
@@ -308,6 +308,24 @@ func (t *tab) eventsLost() error {
 	}
 
 	return fmt.Errorf("cdp: more than %d page events arrived unread", eventBuffer)
+}
+
+// checkPageURL accepts an absolute URL that loads a page. Chrome runs a
+// javascript: URL given to Page.navigate in the page in front and reports
+// net::ERR_ABORTED, so Navigate would evaluate script instead of loading a
+// page. url.Parse lowers the scheme and refuses the tabs and newlines Chrome
+// would strip from it.
+func checkPageURL(address string) error {
+	u, err := url.Parse(address)
+
+	switch {
+	case err != nil || !u.IsAbs():
+		return &port.InvalidError{Field: "url", Reason: "must be an absolute URL such as https://example.com/"}
+	case u.Scheme == "javascript":
+		return &port.InvalidError{Field: "url", Reason: "must load a page; a javascript: URL runs script in the page instead"}
+	default:
+		return nil
+	}
 }
 
 // truncateUTF8 cuts s to at most n bytes without splitting a character.
