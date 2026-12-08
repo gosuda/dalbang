@@ -31,7 +31,8 @@ const (
 	pongTimeout      = 10 * time.Second
 	writeTimeout     = 10 * time.Second
 	maxMessageBytes  = 64 << 10
-	messageBurst     = 250
+	pointerBurst     = 250
+	otherBurst       = 100
 	tileHeaderLength = 9
 )
 
@@ -738,25 +739,121 @@ func TestNew_screenRateLimit(t *testing.T) {
 			}
 		}
 
-		move(messageBurst)
+		move(pointerBurst)
 
-		if n := inputs(); n != messageBurst {
-			t.Fatalf("%d of a burst of %d moves reached the screen", n, messageBurst)
+		if n := inputs(); n != pointerBurst {
+			t.Fatalf("%d of a burst of %d moves reached the screen", n, pointerBurst)
 		}
 
 		time.Sleep(time.Second)
-		move(messageBurst)
+		move(pointerBurst)
 
-		if n := inputs(); n != 2*messageBurst {
-			t.Fatalf("%d moves reached the screen after a second's refill, want %d", n, 2*messageBurst)
+		if n := inputs(); n != 2*pointerBurst {
+			t.Fatalf("%d moves reached the screen after a second's refill, want %d", n, 2*pointerBurst)
 		}
 
 		move(1)
 		wantError(t, conn, errorWant{code: "rate_limited"})
 		wantClose(t, conn, websocket.StatusPolicyViolation)
 
-		if n := inputs(); n != 2*messageBurst {
+		if n := inputs(); n != 2*pointerBurst {
 			t.Errorf("%d moves reached the screen, want the one past the budget refused", n)
+		}
+	})
+}
+
+// readToClose reads until the socket closes, answering pings meanwhile, and
+// returns the last frame and the close status.
+func readToClose(conn *websocket.Conn) ([]byte, websocket.StatusCode) {
+	var last []byte
+
+	for {
+		_, data, err := conn.Read(context.Background())
+		if err != nil {
+			return last, websocket.CloseStatus(err)
+		}
+
+		last = data
+	}
+}
+
+func inputCalls(calls []any) []inputCall {
+	var out []inputCall
+
+	for _, call := range calls {
+		if in, ok := call.(inputCall); ok {
+			out = append(out, in)
+		}
+	}
+
+	return out
+}
+
+// TestNew_screenRateLimitLeavesRoomToType: a holder that moves the pointer at
+// the documented 240 Hz while it types eight characters a second stays
+// connected, since keys do not compete with pointer moves. Keys still have a
+// budget of their own, which a flood of them runs out.
+func TestNew_screenRateLimitLeavesRoomToType(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeApp()
+		c := newFakeComputer()
+
+		conn, stop := startScreen(t, f, c, discardLogs())
+		defer stop()
+
+		sendAuth(t, conn, f.accessToken)
+
+		// The reader answers the server's pings until the socket closes.
+		var (
+			reader sync.WaitGroup
+			last   []byte
+			status websocket.StatusCode
+		)
+
+		closed := make(chan struct{})
+
+		reader.Go(func() {
+			defer close(closed)
+
+			last, status = readToClose(conn)
+		})
+
+		const seconds, moves, keys = 60, 240, 16
+
+		for second := range seconds {
+			for i := range moves {
+				sendJSON(t, conn, map[string]any{"type": "pointer", "x": i, "y": second, "buttons": 0})
+			}
+
+			for i := range keys {
+				sendJSON(t, conn, map[string]any{"type": "key", "keysym": 97, "down": i%2 == 0})
+			}
+
+			time.Sleep(time.Second)
+		}
+
+		synctest.Wait()
+
+		select {
+		case <-closed:
+			t.Fatalf("the server closed the socket with status %v", status)
+		default:
+		}
+
+		if n, want := len(inputCalls(c.recorded())), seconds*(moves+keys); n != want {
+			t.Fatalf("%d inputs reached the screen, want all %d", n, want)
+		}
+
+		for range otherBurst + 1 {
+			sendJSON(t, conn, map[string]any{"type": "key", "keysym": 97, "down": false})
+		}
+
+		reader.Wait()
+
+		if status != websocket.StatusPolicyViolation || !strings.Contains(string(last), `"rate_limited"`) {
+			t.Errorf("a flood of keys closed the socket with status %v after %q, want %v after a rate_limited error", status, last, websocket.StatusPolicyViolation)
 		}
 	})
 }
