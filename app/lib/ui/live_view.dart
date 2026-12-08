@@ -28,6 +28,7 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
   final _text = TextEditingController();
   late final _lease = LeaseKeeper(_send);
   late final _pointer = PointerPacer(_sendInput);
+  late final AppLifecycleListener _lifecycle;
   ScreenLink? _link;
   StreamSubscription<ScreenFrame>? _frames;
   String? _notice;
@@ -37,6 +38,7 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
     super.initState();
     _lease.addListener(_changed);
     _canvas.addListener(_changed);
+    _lifecycle = AppLifecycleListener(onStateChange: _onLifecycle);
     _connect();
   }
 
@@ -44,6 +46,7 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
   void dispose() {
     unawaited(_frames?.cancel());
     unawaited(_link?.close());
+    _lifecycle.dispose();
     _pointer.dispose();
     _lease.dispose();
     _canvas.dispose();
@@ -144,6 +147,22 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
     return KeyEventResult.handled;
   }
 
+  /// A key let go after the screen lost focus, to the text field or with the
+  /// window, never reaches the screen, so leaving lets go of every key held.
+  void _onFocusChange(bool focused) {
+    if (!focused) {
+      _releaseKeys();
+    }
+  }
+
+  void _onLifecycle(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _releaseKeys();
+    }
+  }
+
+  void _releaseKeys() => _keys.releaseAll().forEach(_sendInput);
+
   void _type() {
     final value = _text.value;
     if (value.text.isEmpty ||
@@ -201,6 +220,7 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
                 : Focus(
                     focusNode: _focus,
                     onKeyEvent: _onKey,
+                    onFocusChange: _onFocusChange,
                     child: FittedBox(
                       child: SizedBox(
                         width: image.width.toDouble(),
