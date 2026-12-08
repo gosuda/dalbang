@@ -67,8 +67,8 @@ var errNoKey = errors.New("anthropic: no API key")
 
 // New returns a Model for cfg that reads the images of requests from blobs.
 // It makes no request, and fails on a table that offers a model twice or
-// claims what the API does not do: a computer other than the toolset or a
-// function, or a search of X.
+// claims what the API does not do: a computer use other than none, the
+// toolset or a function, or a search of X.
 func New(cfg Config, blobs port.BlobStore) (*Model, error) {
 	if cfg.APIKey == "" {
 		return nil, errNoKey
@@ -116,7 +116,7 @@ func New(cfg Config, blobs port.BlobStore) (*Model, error) {
 
 func checkCapabilities(c port.ModelCapabilities) error {
 	switch {
-	case c.Computer != port.ComputerToolset && c.Computer != port.ComputerFunctions:
+	case c.Computer != "" && c.Computer != port.ComputerToolset && c.Computer != port.ComputerFunctions:
 		return fmt.Errorf("computer use %q is not one Claude offers", c.Computer)
 	case c.Search.X:
 		return errors.New("Claude cannot search X")
