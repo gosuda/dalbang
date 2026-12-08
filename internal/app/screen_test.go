@@ -132,6 +132,43 @@ func TestWatchScreen_tilesFollowTheDesktop(t *testing.T) {
 	})
 }
 
+// TestWatchScreen_leavingReadyWhileSending: a watcher still sending when its
+// computer hibernates finds both the computer's life and its screen
+// connection over once it looks again. It must report the computer leaving
+// Ready, the conflict a client acts on, not a screen that stopped answering.
+// A select between the two picks either at random, so the test runs often
+// enough that a coin toss fails it.
+func TestWatchScreen_leavingReadyWhileSending(t *testing.T) {
+	for i := range 20 {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				ada := r.person("ada")
+				r.wake(ada)
+
+				sending, hibernated := make(chan struct{}), make(chan struct{})
+
+				var first sync.Once
+
+				done := r.watch(t.Context(), ada, func(port.ScreenView) error {
+					first.Do(func() {
+						close(sending)
+						<-hibernated
+					})
+
+					return nil
+				})
+
+				<-sending
+				r.hibernate(ada)
+				close(hibernated)
+
+				wantCode(t, "WatchScreen once the computer hibernated", <-done, port.CodeConflict)
+			})
+		})
+	}
+}
+
 // TestWatchScreen_returnsSendError: a watcher whose client is gone stops
 // with the error of its send, whether a size or a tile failed to go out.
 func TestWatchScreen_returnsSendError(t *testing.T) {

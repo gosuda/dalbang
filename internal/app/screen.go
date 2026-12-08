@@ -168,6 +168,13 @@ func (w *watcher) next(ctx context.Context, r *running, screen port.Screen) erro
 	case <-r.life.Done():
 		return fmt.Errorf("watch the screen: %w", errNotReady)
 	case <-screen.Done():
+		// Leaving Ready ends r.life before it closes the screen, so a
+		// screen that ended with its computer reads as the computer's
+		// leaving, whichever case the select picked.
+		if r.life.Err() != nil {
+			return fmt.Errorf("watch the screen: %w", errNotReady)
+		}
+
 		return fmt.Errorf("watch the screen: the screen connection ended: %w: %w", port.ErrUnavailable, screen.Err())
 	}
 }
