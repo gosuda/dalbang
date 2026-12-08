@@ -210,12 +210,16 @@ type ComputerUse string
 
 const (
 	// ComputerToolset: the provider's computer toolset, one member tool per
-	// action, as Anthropic's computer_toolset_20260801. Only screenshot and
-	// zoom calls are answered with an image.
+	// action, as Anthropic's computer_toolset_20260801. A result goes back
+	// with its text and images, marked as an error when it failed.
 	ComputerToolset ComputerUse = "toolset"
 	// ComputerActions: one built-in computer tool whose calls carry a list
-	// of actions, as OpenAI's computer tool. Every call is answered with a
-	// screenshot.
+	// of actions, as OpenAI's computer tool, whose output is one screenshot
+	// and nothing else. A result's text, such as why the call failed, goes
+	// to the model after the outputs. The agent loop adds the screen to a
+	// result that holds no image, as for a call that failed or never ran,
+	// when the computer is Ready; for one that is not, the provider's
+	// required screenshot is a blank image, and the text says why.
 	ComputerActions ComputerUse = "actions"
 	// ComputerFunctions: no built-in tool, so the computer tool is offered
 	// as a function named ComputerToolName, as for xAI.

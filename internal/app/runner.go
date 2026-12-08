@@ -324,13 +324,13 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 func (r *runner) act(ctx context.Context, ans answer, tools toolbox, cut int) (int, error) {
 	switch ans.stop {
 	case port.StopRefusal:
-		return 0, errors.Join(r.answerUnrun(ctx, ans, "the provider refused the request"), failed(port.ProblemModel))
+		return 0, errors.Join(r.answerUnrun(ctx, ans, tools, "the provider refused the request"), failed(port.ProblemModel))
 	case port.StopMaxTokens:
 		if cut+1 == maxCutAnswers {
-			return 0, errors.Join(r.answerUnrun(ctx, ans, "the answer was cut short"), failed(port.ProblemModel))
+			return 0, errors.Join(r.answerUnrun(ctx, ans, tools, "the answer was cut short"), failed(port.ProblemModel))
 		}
 
-		return cut + 1, r.goOnAfterCut(ctx, ans)
+		return cut + 1, r.goOnAfterCut(ctx, ans, tools)
 	case port.StopEndTurn, port.StopToolUse, port.StopPaused:
 	}
 
@@ -392,23 +392,29 @@ func imagesOf(res port.ToolResultPart) []port.BlobRef {
 }
 
 // answerUnrun answers each call of ans with a failed result that says why it
-// did not run, since a call cut short can still parse.
-func (r *runner) answerUnrun(ctx context.Context, ans answer, why string) error {
+// did not run, since a call cut short can still parse, with the screen when
+// the model's built-in computer tool needs one.
+func (r *runner) answerUnrun(ctx context.Context, ans answer, tools toolbox, why string) error {
 	if len(ans.calls) == 0 {
 		return nil
 	}
 
+	parts := make([]port.Part, len(ans.calls))
+	for i, call := range ans.calls {
+		parts[i] = r.withScreen(ctx, call, unrunResult(call, why), tools)
+	}
+
 	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		return tx.AppendMessages(ctx, r.bot, unrunResults(ans.calls, why))
+		return tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageTool, Parts: parts})
 	})
 }
 
 // goOnAfterCut answers the calls of the cut answer ans, or asks the model to
 // go on when it made none, so the transcript does not end with the answer:
 // port.Model sends one that does as a prefill, which providers refuse.
-func (r *runner) goOnAfterCut(ctx context.Context, ans answer) error {
+func (r *runner) goOnAfterCut(ctx context.Context, ans answer, tools toolbox) error {
 	if len(ans.calls) > 0 {
-		return r.answerUnrun(ctx, ans, "the answer was cut short, so the call did not run")
+		return r.answerUnrun(ctx, ans, tools, "the answer was cut short, so the call did not run")
 	}
 
 	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
@@ -419,10 +425,14 @@ func (r *runner) goOnAfterCut(ctx context.Context, ans answer) error {
 func unrunResults(calls []port.ToolCall, why string) port.Message {
 	parts := make([]port.Part, len(calls))
 	for i, c := range calls {
-		parts[i] = port.ToolResultPart{CallID: c.ID, Parts: []port.Part{port.TextPart{Text: why}}, Failed: true}
+		parts[i] = unrunResult(c, why)
 	}
 
 	return port.Message{Role: port.MessageTool, Parts: parts}
+}
+
+func unrunResult(c port.ToolCall, why string) port.ToolResultPart {
+	return port.ToolResultPart{CallID: c.ID, Parts: []port.Part{port.TextPart{Text: why}}, Failed: true}
 }
 
 // serverStopped says why a call cut short by a restart did not finish.

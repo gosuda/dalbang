@@ -88,14 +88,16 @@ func TestLoadConfig(t *testing.T) {
 			hidden:  []string{key},
 		},
 		{
-			name:    "the computer toolset",
-			file:    "[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\ncomputer = \"toolset\"\n",
-			wantErr: []string{"providers.anthropic.models[0].computer", `"toolset"`, `use "functions"`},
-		},
-		{
-			name:    "the built-in computer tool",
-			file:    "[[providers.openai.models]]\nid = \"gpt-6\"\n[[providers.openai.models]]\nid = \"computer-use\"\ncomputer = \"actions\"\n",
-			wantErr: []string{"providers.openai.models[1].computer", `"actions"`, `use "functions"`},
+			name: "the built-in computer tools",
+			file: "[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\ncomputer = \"toolset\"\n" +
+				"[[providers.openai.models]]\nid = \"computer-use\"\ncomputer = \"actions\"\n",
+			check: func(t *testing.T, c config) {
+				anthropic, openai := c.Providers.Anthropic.Models, c.Providers.OpenAI.Models
+				if len(anthropic) != 1 || anthropic[0].capabilities().Computer != port.ComputerToolset ||
+					len(openai) != 1 || openai[0].capabilities().Computer != port.ComputerActions {
+					t.Errorf("anthropic models %+v, openai models %+v; want the toolset and the actions tool", anthropic, openai)
+				}
+			},
 		},
 		{
 			name:    "default model not listed",

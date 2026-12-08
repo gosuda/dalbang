@@ -7,11 +7,13 @@
 // the model that wrote it. A text block that carries citations keeps the
 // block as its Native for the same reason.
 //
-// The computer tool is the toolset computer_toolset_20260801. A call of one of
+// The computer tool is the toolset computer_toolset_20260801, offered
+// without the members the computer tool has no action for. A call of one of
 // its members comes out as a call of port.ComputerToolName whose arguments
-// are the member's input with the member's name added as action, such as
-// {"action":"left_click","coordinate":[10,20]}. Its Native is the tool_use
-// block, and its result goes back as the result of that member.
+// hold the one action the member is, such as {"actions":[{"type":"click",
+// "at":{"x":10,"y":20},"button":"left"}]}. Its Native is the tool_use block,
+// and its result goes back as the tool_result of that member, its text and
+// screenshot together, marked as an error when the call failed.
 //
 // Web search is web_search_20250305. Unlike its later versions it runs in no
 // container, so a paused answer resumes from the transcript alone.

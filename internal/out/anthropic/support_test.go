@@ -96,6 +96,7 @@ type sentTool struct {
 	Type         string          `json:"type"`
 	Name         string          `json:"name"`
 	InputSchema  json.RawMessage `json:"input_schema"`
+	Configs      json.RawMessage `json:"configs"`
 	CacheControl *cacheControl   `json:"cache_control"`
 }
 

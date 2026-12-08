@@ -2,15 +2,19 @@ package anthropic_test
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"testing"
 
 	"gosuda.org/dalbang/internal/port"
 )
 
 // TestGenerate_computerToolsetRoundTrip: a member call comes out as a call
-// of the computer tool with the member as action, and going back it is the
-// member's own tool_use, answered by a tool_result that names the toolset
-// and carries the screenshot.
+// of the computer tool holding the one action the member is, and going back
+// it is the member's own tool_use, answered by a tool_result that names the
+// toolset and carries the screenshot.
 func TestGenerate_computerToolsetRoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -30,7 +34,7 @@ func TestGenerate_computerToolsetRoundTrip(t *testing.T) {
 	}
 
 	if call.Call.ID != "toolu_c1" || call.Call.Name != port.ComputerToolName ||
-		compact(t, call.Call.Args) != `{"action":"left_click","coordinate":[10,20],"text":"shift"}` {
+		compact(t, call.Call.Args) != `{"actions":[{"type":"click","at":{"x":10,"y":20},"button":"left","hold":["shift"]}]}` {
 		t.Errorf("call = %+v args %s", call.Call, call.Call.Args)
 	}
 
@@ -64,7 +68,14 @@ func TestGenerate_computerToolsetRoundTrip(t *testing.T) {
 		checkImage(t, r.Content, screenshot)
 
 		if len(sent.Tools) != 1 || sent.Tools[0].Type != "computer_toolset_20260801" {
-			t.Errorf("tools = %+v, want the computer toolset alone", sent.Tools)
+			t.Fatalf("tools = %+v, want the computer toolset alone", sent.Tools)
+		}
+
+		// The members the computer tool has no action for are withheld.
+		want := `{"cursor_position":{"enabled":false},"hold_key":{"enabled":false},"left_mouse_down":{"enabled":false},` +
+			`"left_mouse_up":{"enabled":false},"zoom":{"enabled":false}}`
+		if got := compact(t, sent.Tools[0].Configs); got != compact(t, []byte(want)) {
+			t.Errorf("toolset configs = %s, want %s", got, want)
 		}
 	})
 
@@ -75,7 +86,7 @@ func TestGenerate_computerToolsetRoundTrip(t *testing.T) {
 
 		c := block(t, sent.Messages[1].Content[0])
 		if c.Type != "tool_use" || c.Name != "computer" || c.ToolsetName != "" ||
-			compact(t, c.Input) != `{"action":"left_click","coordinate":[10,20],"text":"shift"}` {
+			compact(t, c.Input) != `{"actions":[{"type":"click","at":{"x":10,"y":20},"button":"left","hold":["shift"]}]}` {
 			t.Errorf("the call went to sonnet as %+v", c)
 		}
 
@@ -120,6 +131,133 @@ func TestGenerate_unknownComputerMember(t *testing.T) {
 		t.Fatal("Generate took a call of the member teleport")
 	} else if code, _ := port.Classify(err); code != port.CodeInternal {
 		t.Errorf("code = %s, want internal", code)
+	}
+}
+
+// TestGenerate_computerFailedResult: a failed computer call goes back as an
+// error tool_result of its member holding the failure's text and the
+// screenshot, so the next request stays valid.
+func TestGenerate_computerFailedResult(t *testing.T) {
+	t.Parallel()
+
+	m, _, _ := newModel(t, fixture(t, "computer.sse"))
+
+	req := request(opus, userText("click it"))
+	req.Computer = true
+
+	events, err := collect(t.Context(), m, req)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	call, _ := events[1].(port.ToolCallPart)
+	screenshot := []byte("\x89PNG fake screenshot")
+	next := request(opus, userText("click it"),
+		port.Message{Role: port.MessageAssistant, Parts: []port.Part{call}},
+		port.Message{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{CallID: "toolu_c1", Failed: true, Parts: []port.Part{
+			port.TextPart{Text: "Action 1 (click) failed: a person took the screen."}, port.ImagePart{PNG: port.BlobRefOf(screenshot)},
+		}}}},
+		userText("go on"),
+	)
+	next.Computer = true
+
+	sent := sendWithBlob(t, next, screenshot)
+
+	if len(sent.Messages) != 3 || len(sent.Messages[2].Content) != 2 {
+		t.Fatalf("messages = %+v, want the result and the next text in one user message", sent.Messages)
+	}
+
+	r := block(t, sent.Messages[2].Content[0])
+	if got := fmt.Sprintf("%s %s %s error=%t parts=%d", r.Type, r.ToolUseID, r.ToolsetName, r.IsError, len(r.Content)); got != "tool_result toolu_c1 computer error=true parts=2" {
+		t.Fatalf("result = %s, want an error tool_result of the member with the text and the screenshot", got)
+	}
+
+	if r.Content[0].Text != "Action 1 (click) failed: a person took the screen." {
+		t.Errorf("the result says %q, want the failure", r.Content[0].Text)
+	}
+
+	checkImage(t, r.Content[1:], screenshot)
+}
+
+// TestGenerate_computerMembers: each member a request offers comes out as
+// the one action it is, and a member input the adapter cannot translate
+// whole fails the answer. The streams are hand-written after
+// anthropic-sdk-go v2.19.0's Computer*Input types.
+func TestGenerate_computerMembers(t *testing.T) {
+	t.Parallel()
+
+	translations := []struct{ member, input, want string }{
+		{"key", `{"text":"ctrl+shift+t","repeat":2}`, `{"type":"key","keys":["ctrl","shift","t"],"repeat":2}`},
+		{"type", `{"text":"안녕"}`, `{"type":"type","text":"안녕"}`},
+		{"mouse_move", `{"coordinate":[1,2]}`, `{"type":"move","at":{"x":1,"y":2}}`},
+		{"left_click", `{}`, `{"type":"click","button":"left"}`},
+		{"right_click", `{"coordinate":[3,4]}`, `{"type":"click","at":{"x":3,"y":4},"button":"right"}`},
+		{"middle_click", `{"coordinate":[3,4]}`, `{"type":"click","at":{"x":3,"y":4},"button":"middle"}`},
+		{"double_click", `{"coordinate":[5,6],"text":"alt"}`, `{"type":"click","at":{"x":5,"y":6},"button":"left","count":2,"hold":["alt"]}`},
+		{"triple_click", `{"coordinate":[5,6]}`, `{"type":"click","at":{"x":5,"y":6},"button":"left","count":3}`},
+		{"left_click_drag", `{"start_coordinate":[1,1],"coordinate":[9,9]}`, `{"type":"drag","path":[{"x":1,"y":1},{"x":9,"y":9}]}`},
+		{"scroll", `{"scroll_amount":4,"scroll_direction":"up"}`, `{"type":"scroll","down":-4}`},
+		{"scroll", `{"scroll_amount":2,"scroll_direction":"right","coordinate":[7,8]}`, `{"type":"scroll","at":{"x":7,"y":8},"right":2}`},
+		{"wait", `{"duration":3}`, `{"type":"wait","seconds":3}`},
+		{"screenshot", `{}`, `{"type":"screenshot"}`},
+	}
+
+	for _, c := range translations {
+		m, _, _ := newModel(t, memberStream(c.member, c.input))
+
+		req := request(opus, userText("go"))
+		req.Computer = true
+
+		events, err := collect(t.Context(), m, req)
+		if err != nil {
+			t.Errorf("%s %s: Generate: %v", c.member, c.input, err)
+
+			continue
+		}
+
+		call, _ := events[1].(port.ToolCallPart)
+		if want := `{"actions":[` + c.want + "]}"; compact(t, call.Call.Args) != compact(t, []byte(want)) {
+			t.Errorf("%s %s came out as %s, want %s", c.member, c.input, call.Call.Args, want)
+		}
+	}
+
+	for _, c := range []struct{ member, input string }{
+		{"zoom", `{"region":[0,0,10,10]}`},
+		{"hold_key", `{"text":"shift","duration":1}`},
+		{"mouse_move", `{"coordinate":[1,2,3]}`},
+		{"mouse_move", `{"coordinate":[1,2],"text":"x"}`},
+		{"left_click_drag", `{"coordinate":[9,9]}`},
+		{"scroll", `{"scroll_amount":1,"scroll_direction":"sideways"}`},
+	} {
+		m, _, _ := newModel(t, memberStream(c.member, c.input))
+
+		req := request(opus, userText("go"))
+		req.Computer = true
+
+		if _, err := collect(t.Context(), m, req); err == nil {
+			t.Errorf("Generate took %s %s", c.member, c.input)
+		} else if code, _ := port.Classify(err); code != port.CodeInternal {
+			t.Errorf("%s %s: code = %s, want internal", c.member, c.input, code)
+		}
+	}
+}
+
+// memberStream replies with a stream holding one call of the computer
+// member with input, shaped as testdata/computer.sse.
+func memberStream(member, input string) http.HandlerFunc {
+	block, _ := json.Marshal(map[string]any{"type": "tool_use", "id": "toolu_m", "name": member, "toolset_name": "computer", "input": map[string]any{}})
+	delta, _ := json.Marshal(map[string]any{"type": "input_json_delta", "partial_json": input})
+	stream := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_m\",\"type\":\"message\",\"role\":\"assistant\"," +
+		"\"model\":\"claude-opus-5-5\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":" + string(block) + "}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":" + string(delta) + "}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":9}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, stream)
 	}
 }
 

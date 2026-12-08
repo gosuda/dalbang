@@ -50,8 +50,8 @@ func TestAgent_endToEnd(t *testing.T) {
 
 	const answer = "The heading is Example Domain."
 	m.Script(
-		model.Calls(computerCall("call-look", map[string]any{"action": "screenshot"})),
-		model.Calls(computerCall("call-click", map[string]any{"action": "click", "at": map[string]int{"x": 10, "y": 6}})),
+		model.Calls(computerCall("call-look", map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
+		model.Calls(computerCall("call-click", map[string]any{"actions": []map[string]any{{"type": "click", "at": map[string]int{"x": 10, "y": 6}}}})),
 		model.Text(answer),
 	)
 

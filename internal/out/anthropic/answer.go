@@ -3,7 +3,11 @@ package anthropic
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 
@@ -215,43 +219,150 @@ func toolCallPart(block sdk.ContentBlockUnion, native port.Continuation) (port.T
 	}
 }
 
-// computerArgs is a call of a computer toolset member as the arguments of
-// the computer tool: the member's input with its name as Action. Pointers
-// keep an argument the model sent as zero apart from one it left out.
-type computerArgs struct {
-	Action          string  `json:"action"`
-	Coordinate      []int64 `json:"coordinate,omitempty"`
-	StartCoordinate []int64 `json:"start_coordinate,omitempty"`
-	Region          []int64 `json:"region,omitempty"`
-	Text            *string `json:"text,omitempty"`
-	Repeat          *int64  `json:"repeat,omitempty"`
-	Duration        *int64  `json:"duration,omitempty"`
-	ScrollAmount    *int64  `json:"scroll_amount,omitempty"`
-	ScrollDirection *string `json:"scroll_direction,omitempty"`
+// memberInput is the input of a computer toolset member, in its own field
+// names (anthropic-sdk-go v2 Computer*Input).
+type memberInput struct {
+	Coordinate      []int64 `json:"coordinate"`
+	StartCoordinate []int64 `json:"start_coordinate"`
+	Text            string  `json:"text"`
+	Repeat          int64   `json:"repeat"`
+	Duration        int64   `json:"duration"`
+	ScrollAmount    int64   `json:"scroll_amount"`
+	ScrollDirection string  `json:"scroll_direction"`
 }
 
-// computerArgsOf translates the input of the member named member. A member
-// the toolset version does not have, or an input field no member takes,
-// fails rather than being dropped.
-func computerArgsOf(member string, input json.RawMessage) (json.RawMessage, error) {
-	if (sdk.ComputerToolUseBlockUnion{Name: member}).AsAny() == nil {
-		return nil, fmt.Errorf("%w: computer member %q", errProtocol, member)
+// member is a computer toolset member a request offers (see tools): the
+// fields of its input, and the action a call of it is.
+type member struct {
+	fields []string
+	action func(in memberInput, at *port.ScreenPoint, hold []string) (port.ComputerAction, error)
+}
+
+func click(button port.MouseButton, count int64) member {
+	return member{[]string{"coordinate", "text"}, func(_ memberInput, at *port.ScreenPoint, hold []string) (port.ComputerAction, error) {
+		return port.ClickAction{At: at, Button: button, Count: count, Hold: hold}, nil
+	}}
+}
+
+// members are the members a request offers. A call of another member, or
+// with a field its member lacks, fails rather than being cut short.
+var members = map[string]member{
+	"key": {[]string{"text", "repeat"}, func(in memberInput, _ *port.ScreenPoint, _ []string) (port.ComputerAction, error) {
+		return port.KeyAction{Keys: strings.Split(in.Text, "+"), Repeat: in.Repeat}, nil
+	}},
+	"type": {[]string{"text"}, func(in memberInput, _ *port.ScreenPoint, _ []string) (port.ComputerAction, error) {
+		return port.TypeAction{Text: in.Text}, nil
+	}},
+	"mouse_move": {[]string{"coordinate"}, func(_ memberInput, at *port.ScreenPoint, _ []string) (port.ComputerAction, error) {
+		return port.MoveAction{At: at}, nil
+	}},
+	"left_click":      click(port.ButtonLeft, 0),
+	"right_click":     click(port.ButtonRight, 0),
+	"middle_click":    click(port.ButtonMiddle, 0),
+	"double_click":    click(port.ButtonLeft, 2),
+	"triple_click":    click(port.ButtonLeft, 3),
+	"left_click_drag": {[]string{"start_coordinate", "coordinate", "text"}, dragOf},
+	"scroll":          {[]string{"scroll_amount", "scroll_direction", "coordinate", "text"}, scrollOf},
+	"wait": {[]string{"duration"}, func(in memberInput, _ *port.ScreenPoint, _ []string) (port.ComputerAction, error) {
+		return port.WaitAction{Seconds: in.Duration}, nil
+	}},
+	"screenshot": {nil, func(memberInput, *port.ScreenPoint, []string) (port.ComputerAction, error) {
+		return port.ScreenshotAction{}, nil
+	}},
+}
+
+// computerArgsOf translates a call of the member named name into the
+// computer tool's arguments: one action.
+func computerArgsOf(name string, input json.RawMessage) (json.RawMessage, error) {
+	action, err := actionOf(name, input)
+	if err != nil {
+		return nil, fmt.Errorf("%w: computer member %q with input %s: %w", errProtocol, name, input, err)
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(input))
-	dec.DisallowUnknownFields()
-
-	var args computerArgs
-	if err := dec.Decode(&args); err != nil || args.Action != "" {
-		return nil, fmt.Errorf("%w: input of computer member %q: %s", errProtocol, member, input)
-	}
-
-	args.Action = member
-
-	out, err := json.Marshal(args)
+	out, err := json.Marshal(port.ComputerArgs{Actions: []port.ComputerAction{action}})
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: encode computer arguments: %w", err)
 	}
 
 	return out, nil
+}
+
+func actionOf(name string, input json.RawMessage) (port.ComputerAction, error) {
+	m, ok := members[name]
+	if !ok {
+		return nil, errors.New("no request offers this member")
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(input, &fields); err != nil {
+		return nil, err
+	}
+
+	for field := range maps.Keys(fields) {
+		if !slices.Contains(m.fields, field) {
+			return nil, fmt.Errorf("the member takes no field %q", field)
+		}
+	}
+
+	var in memberInput
+	if err := json.Unmarshal(input, &in); err != nil {
+		return nil, err
+	}
+
+	at, err := pointOf(in.Coordinate)
+	if err != nil {
+		return nil, err
+	}
+
+	var hold []string
+	if in.Text != "" {
+		hold = strings.Split(in.Text, "+")
+	}
+
+	return m.action(in, at, hold)
+}
+
+// pointOf reads an (x, y) coordinate, nil when there is none.
+func pointOf(c []int64) (*port.ScreenPoint, error) {
+	switch len(c) {
+	case 0:
+		return nil, nil
+	case 2:
+		return &port.ScreenPoint{X: c[0], Y: c[1]}, nil
+	default:
+		return nil, fmt.Errorf("a coordinate of %d numbers, not 2", len(c))
+	}
+}
+
+func dragOf(in memberInput, _ *port.ScreenPoint, hold []string) (port.ComputerAction, error) {
+	start, err := pointOf(in.StartCoordinate)
+	if err != nil || start == nil {
+		return nil, errors.Join(errors.New("a drag needs a start and an end"), err)
+	}
+
+	end, err := pointOf(in.Coordinate)
+	if err != nil || end == nil {
+		return nil, errors.Join(errors.New("a drag needs a start and an end"), err)
+	}
+
+	return port.DragAction{Path: []port.ScreenPoint{*start, *end}, Hold: hold}, nil
+}
+
+func scrollOf(in memberInput, at *port.ScreenPoint, hold []string) (port.ComputerAction, error) {
+	s := port.ScrollAction{At: at, Hold: hold}
+
+	switch in.ScrollDirection {
+	case "up":
+		s.Down = -in.ScrollAmount
+	case "down":
+		s.Down = in.ScrollAmount
+	case "left":
+		s.Right = -in.ScrollAmount
+	case "right":
+		s.Right = in.ScrollAmount
+	default:
+		return nil, fmt.Errorf("the scroll direction %q", in.ScrollDirection)
+	}
+
+	return s, nil
 }

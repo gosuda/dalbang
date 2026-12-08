@@ -82,7 +82,7 @@ func tools(req port.ModelRequest) []sdk.ToolUnionParam {
 	}
 
 	if req.Computer {
-		out = append(out, sdk.ToolUnionParam{OfComputerToolset20260801: &sdk.ComputerToolset20260801Param{}})
+		out = append(out, sdk.ToolUnionParam{OfComputerToolset20260801: &sdk.ComputerToolset20260801Param{Configs: computerMembers}})
 	}
 
 	if req.Search.Web {
@@ -94,6 +94,18 @@ func tools(req port.ModelRequest) []sdk.ToolUnionParam {
 	}
 
 	return out
+}
+
+// computerMembers withholds the members of the computer toolset that the
+// computer tool has no action for: holding a key or the left button down
+// across calls, reading the pointer's position, and zooming. Every other
+// member translates into one action (see memberFields).
+var computerMembers = sdk.ComputerToolsetConfigsParam{
+	CursorPosition: sdk.ComputerCursorPositionConfigParam{Enabled: param.NewOpt(false)},
+	HoldKey:        sdk.ComputerHoldKeyConfigParam{Enabled: param.NewOpt(false)},
+	LeftMouseDown:  sdk.ComputerLeftMouseDownConfigParam{Enabled: param.NewOpt(false)},
+	LeftMouseUp:    sdk.ComputerLeftMouseUpConfigParam{Enabled: param.NewOpt(false)},
+	Zoom:           sdk.ComputerZoomConfigParam{Enabled: param.NewOpt(false)},
 }
 
 // builder turns a transcript into the messages of one request to model.
