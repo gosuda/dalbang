@@ -167,8 +167,10 @@ type EventLog interface {
 	// AppendEvents appends events in order and gives each the next Seq,
 	// ignoring any Seq they carry. It fails with ErrConflict when an ID is
 	// taken. Every payload must be valid JSON: a call holding one that is
-	// not, nil included, fails with a storage failure, even when an ID is
-	// taken too.
+	// not, nil included, fails with a storage failure. When one call breaks
+	// both rules, the first offending event in order decides the error; an
+	// event whose payload is not JSON and whose ID is taken fails with a
+	// storage failure.
 	AppendEvents(ctx context.Context, events ...Event) error
 
 	// Events returns up to limit events whose Seq is greater than after, in
