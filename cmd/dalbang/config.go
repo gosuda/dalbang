@@ -35,6 +35,16 @@ type config struct {
 	MonthlyTokenBudget port.TokenBudget `toml:"monthly_token_budget"`
 	Providers          providers        `toml:"providers"`
 	Media              mediaModels      `toml:"media"`
+	Computers          computers        `toml:"computers"`
+}
+
+// computers turns on the gvx computer backend: without an image the server
+// runs no computers, and its computer routes say so.
+type computers struct {
+	// Image is the path of the desktop OCI archive.
+	Image string `toml:"image"`
+	// Platform is the gvx backend: kvm or systrap.
+	Platform string `toml:"platform"`
 }
 
 // listen says where the API listens and how it gets TLS; internal/in/http
@@ -142,6 +152,8 @@ func (c *config) settings() []setting {
 		}},
 		text("media.image", &c.Media.Image),
 		text("media.video", &c.Media.Video),
+		text("computers.image", &c.Computers.Image),
+		text("computers.platform", &c.Computers.Platform),
 	}
 
 	for _, n := range c.Providers.named() {
@@ -258,11 +270,29 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, fmt.Errorf("%w (%s)", err, envName("monthly_token_budget"))
 	}
 
+	if err := c.Computers.resolve(); err != nil {
+		return config{}, err
+	}
+
 	if err := c.checkDefaultModel(); err != nil {
 		return config{}, err
 	}
 
 	return c, c.Media.check()
+}
+
+// resolve defaults the platform to kvm when computers are on, and refuses a
+// platform without an image, which would silently run no computers.
+func (c *computers) resolve() error {
+	switch {
+	case c.Image != "" && c.Platform == "":
+		c.Platform = "kvm"
+	case c.Image == "" && c.Platform != "":
+		return fmt.Errorf("computers.platform (%s) is set but computers.image (%s) is not; set the image to run computers",
+			envName("computers.platform"), envName("computers.image"))
+	}
+
+	return nil
 }
 
 // resolve fills in the listen defaults and checks the listen config as far

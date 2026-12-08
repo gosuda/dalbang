@@ -9,7 +9,8 @@ Recipe for the dalbang desktop image: the upstream xfce-novnc recipe (Ubuntu 24.
 - `wallpaper.patch`: the wallpaper of unknown origin is not shipped; every xfdesktop entry uses a two-colour vertical gradient (color-style 2; 1 is horizontal) with colors sampled from the old picture instead.
 - `labels-licenses.patch`: OCI labels, and `licenses/` copied to /usr/share/doc/dalbang-desktop/.
 - `licenses/`: NOTICE and the licence texts (WhiteSur MIT and GPL-3.0, OFL-1.1 fonts).
-- Boot files, which the server writes into the guest, live in internal/out/gvx/boot/: `chromium` to /usr/local/bin/chromium (0755) and `chromium-policy.json` to /etc/chromium/policies/managed/.
+- Boot files, which the server writes into the guest, live in internal/out/gvx/boot/: `chromium` to /usr/local/bin/chromium (0755), `chromium-policy.json` to /etc/chromium/policies/managed/, and `xfwm4.xml` to /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/, which locks xfwm4 compositing off for the desktop user.
+- The dalbang worker does not run the image's entrypoint. internal/out/gvx/boot.go starts the desktop itself, from the image's tini, xauth, install, Xtigervnc, /etc/init.d/dbus, xdpyinfo, /etc/skel and /usr/local/share/xstartup, and overrides the image's VNC_RESOLUTION, VNC_PORT, VNC_DPI, DISPLAY and NOVNC_PORT with what it starts. websockify and TigerVNC's wrapper serve plain Docker runs only.
 
 Build from the repository root; the patches apply in this order:
 

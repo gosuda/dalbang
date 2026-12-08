@@ -69,7 +69,8 @@ What works now:
 | Accounts with argon2id passwords, closed sign-up and the setup claim | `internal/app`, `internal/dal` |
 | Sessions with rotating refresh tokens, and invites | `internal/app`, `internal/dal` |
 | Serving on loopback until TLS is set up, then behind a reverse proxy or with ACME | `internal/in/http` |
-| Each account's computer: wake, hibernate, reset and recover, settled at start and hibernated at stop. It runs only against the in-process fake host, since no computer backend is part of the build | `internal/app`, `internal/fake/computer` |
+| Each account's computer: wake, hibernate, reset and recover, settled at start and hibernated at stop | `internal/app` |
+| The computer backend: each desktop in a locked gvx worker of its own, which boots the desktop itself, with the account's volumes and checkpoints on disk. Checkpoints are stored unencrypted | `internal/out/gvx` |
 | The live screen: tiles over a WebSocket, with a screen lease the server holds | `internal/app`, `internal/in/http`, `internal/out/rfb` |
 | Browser driving over the Chrome DevTools Protocol, offered to bots whose computer runs | `internal/out/cdp` |
 | Bots: create, list, update and archive; chat, and each bot's events over a WebSocket | `internal/app`, `internal/in/http` ([API](docs/api.md)) |
@@ -82,7 +83,7 @@ What works now:
 
 What does not exist yet:
 
-- The computer: the locked gvx worker that runs each user's desktop, hibernation, and egress control.
+- Egress control for the computers, and encryption of their checkpoints.
 - A tool that asks first: no Wave 3 tool is gated, so no card is raised until the approval rules arrive in Wave 4.
 - A provider's built-in computer tool, OpenAI's or Anthropic's: a model gets the computer as a function, as xAI's do.
 - The credentials vault.
@@ -166,7 +167,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 
 A client may send `Dalbang-Api: 1`; a `/v1/` request with any other value gets 400.
 
-This build has no computer backend. Every `/v1/computer` route therefore answers 503 with code `unavailable`, and the live screen sends an error frame with that code and then closes. The message says why and what the operator must do.
+Without `computers.image` the server has no computer backend. Every `/v1/computer` route then answers 503 with code `unavailable`, and the live screen sends an error frame with that code and then closes. The message says why and what the operator must do.
 
 ### Configuration
 
@@ -174,7 +175,7 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 
 | Key | Default | What it sets |
 |---|---|---|
-| `data_dir` | `data` | The directory of the database, and of the ACME cache unless `listen.acme_cache_dir` names another |
+| `data_dir` | `data` | The directory of the database, of the computers' volumes, checkpoints and image layer cache, and of the ACME cache unless `listen.acme_cache_dir` names another |
 | `listen.mode` | `loopback` | `loopback`; `proxy`, plain HTTP for a reverse proxy on the same host; or `acme`, HTTPS with certificates from Let's Encrypt |
 | `listen.addr` | `127.0.0.1:8080`, or `:443` in acme mode | The API address. In loopback and proxy mode its host must resolve to loopback addresses only, and proxy mode also takes the absolute path of a Unix socket |
 | `listen.acme_hosts` | none | acme mode: the host names to get certificates for. The environment variable takes them separated by commas or spaces |
@@ -188,13 +189,14 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `default_model` | the first model listed | The model clients offer first, as `provider/id` |
 | `monthly_token_budget` | `0`, none | The most tokens each account's bots may use in a calendar month (UTC) |
 | `media.image`, `media.video` | none | The image and video models of the media tools, as `provider/model`: `xai` or `openai` for images, `xai` for videos. Their provider's key pays for them |
+| `computers.image` | none | The desktop OCI archive. Without it the server runs no computers. Computers run on Linux only |
+| `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
 
 The server listens only on loopback until TLS is configured. As an example, this `dalbang.toml` serves a public host name with ACME, reads the xAI key from `XAI_API_KEY`, offers one xAI model and makes images with xAI. The capabilities are the operator's to state; the values here are an example, not a provider's published limits:
 
 ```toml
 default_model = "xai/grok-5"
 monthly_token_budget = 50000000
-
 [listen]
 mode = "acme"
 acme_hosts = ["dalbang.example.com"]
@@ -222,7 +224,7 @@ The layout follows a hexagonal service: business decisions in `internal/app`, co
 
 | Path | Holds |
 |---|---|
-| `cmd/dalbang` | The `dalbang serve` command: config, wiring and the end-to-end tests |
+| `cmd/dalbang` | The `dalbang serve` command: config, wiring and the end-to-end tests; and `dalbang computer`, the worker that serve starts for each computer |
 | `internal/port` | The contracts between the application and its adapters, the event log envelope and the error codes |
 | `internal/port/porttest` | The conformance suite every storage implementation passes |
 | `internal/app` | Enrollment, sessions, each account's computer and its live screen, bots and the agent loop |
@@ -241,7 +243,8 @@ The layout follows a hexagonal service: business decisions in `internal/app`, co
 | `internal/fake/rfbserver` | An in-process RFB server for tests |
 | `internal/fake/memrepo` | In-memory storage for tests |
 | `internal/fake/computer` | An in-process computer host for tests, whose computers serve `internal/fake/rfbserver` |
-| `internal/out/gvx/boot` | Files the server will write into each desktop guest at boot |
+| `internal/out/gvx` | The computer backend: the gvx worker, the desktop boot, checkpoints and volumes |
+| `internal/out/gvx/boot` | Files the server writes into each desktop guest at boot |
 | `image` | The desktop image recipe |
 | `docs/spikes.md` | Receipts from the Wave 0 spikes |
 
