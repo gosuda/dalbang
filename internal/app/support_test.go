@@ -21,10 +21,24 @@ const (
 	inviteeEmail = "bob@example.com"
 )
 
-func newApp() (*app.App, *memrepo.Repo) {
+// newApp returns an App without computers on a fresh memrepo.
+func newApp(t *testing.T) (*app.App, *memrepo.Repo) {
+	t.Helper()
+
 	repo := memrepo.New()
 
-	return app.New(repo), repo
+	return appOn(t, repo, app.Computers{}), repo
+}
+
+func appOn(t *testing.T, repo port.Repo, c app.Computers) *app.App {
+	t.Helper()
+
+	a, err := app.New(repo, c)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	return a
 }
 
 // issue returns a fresh setup token.

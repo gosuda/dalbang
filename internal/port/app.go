@@ -11,11 +11,14 @@ import "context"
 // its input first, so every adapter gets the same rules without calling it. A
 // failure wraps a port error, so Classify gives its code: bad input is an
 // *InvalidError, and each method names its other codes. ErrUnavailable means
-// storage cannot serve, or ctx ended while the call waited for an argon2id
-// slot to hash or check a password. Anything else is internal.
+// storage cannot serve, ctx ended while the call waited for an argon2id slot
+// to hash or check a password, the server runs no computers or is shutting
+// down, or a computer's screen does not answer. Anything else is internal.
 type App interface {
 	Enrollment
 	Sessions
+	ComputerLifecycle
+	LiveView
 
 	// Ready returns nil when the application can serve, which takes storage
 	// that is reachable and migrated, and fails with ErrUnavailable otherwise.

@@ -1,5 +1,7 @@
 // Package app holds dalbang's business decisions behind port.App: who may
-// enroll, how passwords and tokens are kept, and how sessions live and end.
+// enroll, how passwords and tokens are kept, how sessions live and end, how
+// each account's computer moves through its lifecycle, and who may control
+// its screen.
 package app
 
 import (
@@ -7,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"time"
 
 	"gosuda.org/dalbang/internal/port"
@@ -18,25 +21,48 @@ const (
 	inviteLifetime  = 7 * 24 * time.Hour
 )
 
-// App keeps its data in a port.Repo and its brute-force counters and
-// argon2id slots in memory, so one App serves the whole process.
+// App keeps its data in a port.Repo, and its brute-force counters, argon2id
+// slots and running computers in memory, so one App serves the whole process.
 type App struct {
 	repo      port.Repo
 	signIns   *limiter
 	passwords passwords
 	dummyHash port.PasswordHash
+	*computers
 }
 
 var _ port.App = (*App)(nil)
 
-// New returns an App on repo with empty brute-force counters.
-func New(repo port.Repo) *App {
+// Computers is what the app runs computers with: Host and Screens together,
+// or neither. A server without a computer backend leaves both nil and runs
+// no computers, so every use case that would start or change one fails with
+// port.ErrUnavailable.
+type Computers struct {
+	Host    port.ComputerHost
+	Screens port.ScreenDialer
+	Options port.ComputerOptions
+}
+
+// New returns an App on repo with empty brute-force counters and no
+// computer running. It refuses a Host without Screens or the other way
+// round, and options with a negative timeout.
+func New(repo port.Repo, c Computers) (*App, error) {
+	opts, err := c.Options.Resolve()
+	if err != nil {
+		return nil, fmt.Errorf("computer options: %w", err)
+	}
+
+	if (c.Host == nil) != (c.Screens == nil) {
+		return nil, errors.New("computers need a host and a screen dialer together")
+	}
+
 	return &App{
 		repo:      repo,
 		signIns:   newLimiter(),
 		passwords: newPasswords(),
 		dummyHash: encodePassword(make([]byte, saltBytes), make([]byte, keyBytes)),
-	}
+		computers: newComputers(repo, c.Host, c.Screens, opts),
+	}, nil
 }
 
 func (a *App) Ready(ctx context.Context) error {

@@ -45,7 +45,7 @@ func refresh(t *testing.T, a *app.App, refreshToken string) port.Session {
 func TestApp_SignIn(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	claim, first := setUp(t, a)
 	sess := signIn(t, a, strings.ToUpper(claim.Email), claim.Password)
 
@@ -73,7 +73,7 @@ func TestApp_SignIn(t *testing.T) {
 // argon2id allocates its whole memory cost, so the process's allocation
 // counter shows whether one ran. Not parallel: the counter is process-wide.
 func TestApp_SignIn_unknownEmail(t *testing.T) {
-	a, _ := newApp()
+	a, _ := newApp(t)
 	claim, _ := setUp(t, a)
 
 	var before, after runtime.MemStats
@@ -95,7 +95,7 @@ func TestApp_SignIn_unknownEmail(t *testing.T) {
 func TestApp_SignIn_storedCost(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	password, salt := rand.Text(), []byte(rand.Text())
 	key := argon2.IDKey([]byte(password), salt, 3, 64, 2, 32)
 	stored := port.PasswordHash(fmt.Sprintf("$argon2id$v=19$m=64,t=3,p=2$%s$%s",
@@ -134,7 +134,7 @@ func TestApp_SignIn_malformedStoredHash(t *testing.T) {
 		{"key of 31 bytes", "$argon2id$v=19$m=64,t=1,p=1$" + salt + "$" + b64(31)},
 	}
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 
 	for _, tc := range cases {
 		email := strings.ToLower(rand.Text()) + "@example.com"
@@ -159,7 +159,7 @@ func TestApp_SignIn_rateLimited(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		a, _ := newApp()
+		a, _ := newApp(t)
 		claim, _ := setUp(t, a)
 
 		for _, email := range []string{claim.Email, "Ada@example.com", "ADA@example.com", "aDa@example.com", "adA@EXAMPLE.com"} {
@@ -196,7 +196,7 @@ func TestApp_SignIn_rateLimited(t *testing.T) {
 func TestApp_SignIn_successForgives(t *testing.T) {
 	t.Parallel()
 
-	a, _ := newApp()
+	a, _ := newApp(t)
 	claim, _ := setUp(t, a)
 	wrong := port.Credentials{Email: claim.Email, Password: rand.Text()}
 
@@ -215,7 +215,7 @@ func TestApp_SignIn_successForgives(t *testing.T) {
 func TestApp_Refresh(t *testing.T) {
 	t.Parallel()
 
-	a, _ := newApp()
+	a, _ := newApp(t)
 	_, sess := setUp(t, a)
 	p := authenticate(t, a, sess.AccessToken)
 	next := refresh(t, a, sess.RefreshToken)
@@ -241,7 +241,7 @@ func TestApp_Refresh(t *testing.T) {
 func TestApp_Refresh_reuse(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	_, stolen := setUp(t, a)
 	p := authenticate(t, a, stolen.AccessToken)
 	current := refresh(t, a, stolen.RefreshToken)
@@ -271,7 +271,7 @@ func TestApp_Refresh_reuse(t *testing.T) {
 func TestApp_Refresh_concurrent(t *testing.T) {
 	t.Parallel()
 
-	a, _ := newApp()
+	a, _ := newApp(t)
 	_, sess := setUp(t, a)
 
 	var (
@@ -303,7 +303,7 @@ func TestApp_sessionLifetimes(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		a, _ := newApp()
+		a, _ := newApp(t)
 		start := time.Now()
 		claim, early := setUp(t, a)
 		late := signIn(t, a, claim.Email, claim.Password)
@@ -333,7 +333,7 @@ func TestApp_sessionLifetimes(t *testing.T) {
 func TestApp_SignOut(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	claim, sess := setUp(t, a)
 	other := signIn(t, a, claim.Email, claim.Password)
 	p := authenticate(t, a, sess.AccessToken)
@@ -362,7 +362,7 @@ func TestApp_SignOut(t *testing.T) {
 func TestApp_SignOut_revokedBefore(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	_, sess := setUp(t, a)
 	p := authenticate(t, a, sess.AccessToken)
 
@@ -389,7 +389,7 @@ func TestApp_SignOut_revokedBefore(t *testing.T) {
 func TestApp_SignOut_unknownSession(t *testing.T) {
 	t.Parallel()
 
-	a, _ := newApp()
+	a, _ := newApp(t)
 	err := a.SignOut(t.Context(), port.Principal{Account: port.Account{ID: "ghost"}, SessionID: "ghost"})
 	wantCode(t, "SignOut of a session storage lacks", err, port.CodeInternal)
 }
@@ -401,9 +401,9 @@ func TestApp_SignOut_unknownSession(t *testing.T) {
 func TestApp_Authenticate_orphanSession(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	_, admin := setUp(t, a)
-	orphaned := app.New(accountlessRepo{repo})
+	orphaned := appOn(t, accountlessRepo{repo}, app.Computers{})
 
 	_, err := orphaned.Authenticate(t.Context(), admin.AccessToken)
 	wantCode(t, "Authenticate for an account storage lacks", err, port.CodeInternal)
@@ -443,7 +443,7 @@ func (downRepo) Ready(context.Context) error {
 func TestApp_Ready(t *testing.T) {
 	t.Parallel()
 
-	a, _ := newApp()
+	a, _ := newApp(t)
 	if err := a.Ready(t.Context()); err != nil {
 		t.Errorf("Ready on a ready repo: %v", err)
 	}
@@ -456,7 +456,7 @@ func TestApp_storageDown(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	a := app.New(downRepo{})
+	a := appOn(t, downRepo{}, app.Computers{})
 	admin := port.Principal{Account: port.Account{ID: "ada", Role: port.RoleAdmin}, SessionID: "session"}
 	calls := map[string]func() error{
 		"Ready": func() error { return a.Ready(ctx) },
@@ -509,7 +509,7 @@ func TestApp_storageDown(t *testing.T) {
 func TestApp_eventsHoldNoSecrets(t *testing.T) {
 	t.Parallel()
 
-	a, repo := newApp()
+	a, repo := newApp(t)
 	setupToken := issue(t, a)
 	claim := claimWith(setupToken)
 

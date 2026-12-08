@@ -32,7 +32,7 @@ func takeEverySlot(a *App) int {
 func TestApp_passwordWorkWaitsForASlot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		claimed, admin, invite := claimedApp(t)
-		unclaimed := New(memrepo.New())
+		unclaimed := withoutComputers(t)
 		token := issueSetupToken(t, unclaimed)
 
 		if slots := takeEverySlot(claimed); slots != runtime.GOMAXPROCS(0) {
@@ -78,7 +78,7 @@ func TestApp_passwordWorkWaitsForASlot(t *testing.T) {
 // password waits to be hashed no longer claims.
 func TestApp_Setup_tokenReplacedWhileHashing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a := New(memrepo.New())
+		a := withoutComputers(t)
 		older := issueSetupToken(t, a)
 		takeEverySlot(a)
 
@@ -176,12 +176,24 @@ func codeOnceCanceled(t *testing.T, call func(context.Context) error) (port.Code
 	return code, waited
 }
 
+// withoutComputers returns an App with no computers on a fresh memrepo.
+func withoutComputers(t *testing.T) *App {
+	t.Helper()
+
+	a, err := New(memrepo.New(), Computers{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	return a
+}
+
 // claimedApp returns an App claimed by an admin, the admin's credentials and
 // the code of an open invite.
 func claimedApp(t *testing.T) (*App, port.Credentials, string) {
 	t.Helper()
 
-	a := New(memrepo.New())
+	a := withoutComputers(t)
 	admin := port.Credentials{Email: "ada@example.com", Password: rand.Text()}
 
 	sess, err := a.Setup(t.Context(), port.SetupClaim{Token: issueSetupToken(t, a), Email: admin.Email, Name: "Ada", Password: admin.Password})

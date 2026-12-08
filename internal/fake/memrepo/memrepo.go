@@ -32,14 +32,15 @@ var _ port.Repo = (*Repo)(nil)
 // New returns an empty Repo.
 func New() *Repo {
 	return &Repo{turn: semaphore.NewWeighted(1), data: data{
-		accounts: map[port.AccountID]storedAccount{},
-		emails:   map[string]port.AccountID{},
-		sessions: map[port.SessionID]port.SessionRecord{},
-		access:   map[port.TokenHash]port.SessionID{},
-		refresh:  map[port.TokenHash]port.SessionID{},
-		invites:  map[port.InviteID]port.InviteRecord{},
-		codes:    map[port.TokenHash]port.InviteID{},
-		eventIDs: map[port.EventID]bool{},
+		accounts:  map[port.AccountID]storedAccount{},
+		emails:    map[string]port.AccountID{},
+		sessions:  map[port.SessionID]port.SessionRecord{},
+		access:    map[port.TokenHash]port.SessionID{},
+		refresh:   map[port.TokenHash]port.SessionID{},
+		invites:   map[port.InviteID]port.InviteRecord{},
+		codes:     map[port.TokenHash]port.InviteID{},
+		computers: map[port.AccountID]port.ComputerRecord{},
+		eventIDs:  map[port.EventID]bool{},
 	}}
 }
 
@@ -84,12 +85,13 @@ type data struct {
 	refresh      map[port.TokenHash]port.SessionID
 	invites      map[port.InviteID]port.InviteRecord
 	codes        map[port.TokenHash]port.InviteID
+	computers    map[port.AccountID]port.ComputerRecord
 	events       []port.Event
 	eventIDs     map[port.EventID]bool
 }
 
-// clone copies every map and the event list. Stored event payloads are never
-// written to, so the copies share them.
+// clone copies every map and the event list. Stored event payloads and
+// computer failures are never written to, so the copies share them.
 func (d data) clone() data {
 	d.accounts = maps.Clone(d.accounts)
 	d.emails = maps.Clone(d.emails)
@@ -98,6 +100,7 @@ func (d data) clone() data {
 	d.refresh = maps.Clone(d.refresh)
 	d.invites = maps.Clone(d.invites)
 	d.codes = maps.Clone(d.codes)
+	d.computers = maps.Clone(d.computers)
 	d.events = slices.Clone(d.events)
 	d.eventIDs = maps.Clone(d.eventIDs)
 
@@ -381,6 +384,60 @@ func (t *tx) AcceptInvite(_ context.Context, id port.InviteID) error {
 
 		return nil
 	}
+}
+
+func (t *tx) Computer(_ context.Context, owner port.AccountID) (port.ComputerRecord, error) {
+	d, err := t.live()
+	if err != nil {
+		return port.ComputerRecord{}, err
+	}
+
+	rec, ok := d.computers[owner]
+	if !ok {
+		return port.ComputerRecord{}, port.ErrNotFound
+	}
+
+	return ownFailure(rec), nil
+}
+
+func (t *tx) PutComputer(_ context.Context, rec port.ComputerRecord) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	if _, stored := d.accounts[rec.Owner]; !stored {
+		return fmt.Errorf("memrepo: computer names account %s, which is not stored", rec.Owner)
+	}
+
+	d.computers[rec.Owner] = ownFailure(rec)
+
+	return nil
+}
+
+func (t *tx) Computers(context.Context) ([]port.ComputerRecord, error) {
+	d, err := t.live()
+	if err != nil {
+		return nil, err
+	}
+
+	records := make([]port.ComputerRecord, 0, len(d.computers))
+	for _, owner := range slices.Sorted(maps.Keys(d.computers)) {
+		records = append(records, ownFailure(d.computers[owner]))
+	}
+
+	return records, nil
+}
+
+// ownFailure gives rec a failure of its own, so a caller that changes the
+// failure it put or got changes nothing stored.
+func ownFailure(rec port.ComputerRecord) port.ComputerRecord {
+	if rec.Status.Failure != nil {
+		f := *rec.Status.Failure
+		rec.Status.Failure = &f
+	}
+
+	return rec
 }
 
 // AppendEvents checks every event before it appends any, so a failed call

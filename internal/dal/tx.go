@@ -244,6 +244,76 @@ func (t *tx) AcceptInvite(ctx context.Context, id port.InviteID) error {
 	return nil
 }
 
+const computerColumns = `owner, state, since, detail, failure_cause, failure_fix, checkpoint`
+
+func (t *tx) Computer(ctx context.Context, owner port.AccountID) (port.ComputerRecord, error) {
+	rec, err := scanComputer(t.sql.QueryRowContext(ctx, `SELECT `+computerColumns+` FROM computers WHERE owner = ?`, string(owner)))
+	if err != nil {
+		return port.ComputerRecord{}, fmt.Errorf("computer of %s: %w", owner, classify(err))
+	}
+
+	return rec, nil
+}
+
+func (t *tx) PutComputer(ctx context.Context, rec port.ComputerRecord) error {
+	var cause, fix sql.NullString
+	if f := rec.Status.Failure; f != nil {
+		cause = sql.NullString{String: string(f.Cause), Valid: true}
+		fix = sql.NullString{String: f.Fix, Valid: true}
+	}
+
+	_, err := t.exec(ctx, `
+		INSERT INTO computers (`+computerColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (owner) DO UPDATE SET state = excluded.state, since = excluded.since, detail = excluded.detail,
+			failure_cause = excluded.failure_cause, failure_fix = excluded.failure_fix, checkpoint = excluded.checkpoint`,
+		string(rec.Owner), string(rec.Status.State), timeText(rec.Status.Since), string(rec.Status.Detail),
+		cause, fix, string(rec.Checkpoint))
+	if err != nil {
+		return fmt.Errorf("put computer of %s: %w", rec.Owner, err)
+	}
+
+	return nil
+}
+
+func (t *tx) Computers(ctx context.Context) ([]port.ComputerRecord, error) {
+	rows, err := t.sql.QueryContext(ctx, `SELECT `+computerColumns+` FROM computers ORDER BY owner`)
+	if err != nil {
+		return nil, fmt.Errorf("computers: %w", classify(err))
+	}
+	defer func() { _ = rows.Close() }()
+
+	var records []port.ComputerRecord
+	for rows.Next() {
+		rec, err := scanComputer(rows)
+		if err != nil {
+			return nil, fmt.Errorf("computers: %w", err)
+		}
+		records = append(records, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("computers: %w", classify(err))
+	}
+
+	return records, nil
+}
+
+func scanComputer(row interface{ Scan(dest ...any) error }) (port.ComputerRecord, error) {
+	var (
+		rec        port.ComputerRecord
+		cause, fix sql.NullString
+	)
+	err := row.Scan(&rec.Owner, &rec.Status.State, timeColumn(&rec.Status.Since), &rec.Status.Detail, &cause, &fix,
+		&rec.Checkpoint)
+	if err != nil {
+		return port.ComputerRecord{}, err
+	}
+	if cause.Valid {
+		rec.Status.Failure = &port.ComputerFailure{Cause: port.FailureCause(cause.String), Fix: fix.String}
+	}
+
+	return rec, nil
+}
+
 // AppendEvents inserts the events in one statement, so a taken ID appends
 // none of them.
 func (t *tx) AppendEvents(ctx context.Context, events ...port.Event) error {
