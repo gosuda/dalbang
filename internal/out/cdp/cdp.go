@@ -29,8 +29,9 @@ import (
 var (
 	// ErrProtocol means the endpoint sent what the protocol does not allow:
 	// a message that is not JSON, a binary message, a reply to a command
-	// never sent, or an unexpected answer from /json. The connection ends
-	// after a violation on the WebSocket.
+	// never sent, a result or an answer from /json of the wrong shape. A
+	// violation in the stream of messages ends the connection; a result of
+	// the wrong shape fails only its call.
 	ErrProtocol = errors.New("cdp: protocol violation")
 	// ErrClosed is the error of a call on a Browser its owner closed.
 	ErrClosed = errors.New("cdp: browser connection closed")
