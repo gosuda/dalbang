@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/coder/websocket"
 
 	"gosuda.org/dalbang/internal/app"
@@ -498,6 +499,7 @@ func startInProcess(t *testing.T, dataDir string, computers app.Computers, agent
 	t.Helper()
 
 	cfg := config{DataDir: dataDir, Listen: listen{Mode: httpin.ModeLoopback, Addr: "127.0.0.1:0"}}
+	cfg.Vault.identity = testVaultIdentity(t)
 
 	listeners, err := httpin.Listen(t.Context(), cfg.Listen.http())
 	if err != nil {
@@ -506,7 +508,7 @@ func startInProcess(t *testing.T, dataDir string, computers app.Computers, agent
 
 	logs := &logBuffer{}
 
-	srv, err := openServer(cfg, computers, agent, slog.New(slog.NewJSONHandler(logs, nil)))
+	srv, err := openServer(cfg, computers, agent, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err != nil {
 		_ = listeners.Close()
 		t.Fatal(err)
@@ -728,4 +730,19 @@ func (b *logBuffer) listeningAddr(t *testing.T) string {
 type computerBody struct {
 	State  string `json:"state"`
 	Detail string `json:"detail"`
+}
+
+// vaultIdentity is the vault identity of every in-process server, so a
+// server that restarts on a data directory opens what it sealed before.
+var vaultIdentity = sync.OnceValues(age.GenerateHybridIdentity)
+
+func testVaultIdentity(t *testing.T) *age.HybridIdentity {
+	t.Helper()
+
+	id, err := vaultIdentity()
+	if err != nil {
+		t.Fatalf("GenerateHybridIdentity: %v", err)
+	}
+
+	return id
 }

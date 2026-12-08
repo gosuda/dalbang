@@ -58,7 +58,12 @@ func New(repo port.Repo, c Computers, ag Agent) (*App, error) {
 		return nil, errors.New("computers need a host and a screen dialer together")
 	}
 
-	comps := newComputers(repo, c.Host, c.Screens, opts)
+	if c.Host != nil && ag.VaultIdentity == nil {
+		return nil, errors.New("computers need the vault identity, which seals their checkpoints")
+	}
+
+	c.Options = opts
+	comps := newComputers(repo, c, keyring{server: ag.VaultIdentity})
 
 	bots, err := newAgent(repo, comps, ag)
 	if err != nil {

@@ -14,8 +14,11 @@ type BrowserDialer interface {
 
 // Browser drives the computer's browser. Its methods are safe for concurrent
 // use. Everything it reads comes from pages, so it comes back as
-// UntrustedText.
+// UntrustedText. It fills vault values by reference as a FormFiller, the one
+// way a value reaches a page.
 type Browser interface {
+	FormFiller
+
 	// ActiveTab returns the tab in front.
 	ActiveTab(ctx context.Context) (BrowserTab, error)
 

@@ -60,7 +60,7 @@ func New(app port.App, cfg Config, b Build, logger *slog.Logger) (nethttp.Handle
 		return nil, err
 	}
 
-	return h.serve(slices.Concat(h.appRoutes(), h.agentRoutes())), nil
+	return h.serve(slices.Concat(h.appRoutes(), h.agentRoutes(), h.vaultRoutes())), nil
 }
 
 func newHandler(app port.App, cfg Config, b Build, logger *slog.Logger) (*handler, error) {

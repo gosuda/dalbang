@@ -33,6 +33,10 @@ type ComputerSpec struct {
 	// since the protocol keys DES with the first eight. Only the screen
 	// relay uses it, so a fresh one per start leaves nothing to store.
 	ScreenPassword string
+	// Checkpoints seals the computer's checkpoints with the owner's key. A
+	// host refuses a start without it, so no checkpoint is ever written in
+	// plaintext.
+	Checkpoints CheckpointSealer
 }
 
 // ComputerHost starts computers, implemented by internal/out/gvx and the

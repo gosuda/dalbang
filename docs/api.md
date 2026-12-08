@@ -7,10 +7,11 @@ format is documented once, in the comment on `viewScreen` in
 [internal/in/http/screen.go](../internal/in/http/screen.go); this document
 covers the rest of that socket.
 
-The sections [Vault](#vault), [Secure Forms](#secure-forms),
-[Usage](#usage), [Files](#files) and [Server](#server) are the contract of
-routes the server does not serve yet: until it does, they answer 404
-`not_found`.
+The sections [Usage](#usage), [Files](#files) and [Server](#server) are the
+contract of routes the server does not serve yet: until it does, they answer
+404 `not_found`. A server started without its vault identity answers every
+[Vault](#vault) and [Secure Forms](#secure-forms) route with 503
+`unavailable`.
 
 ## Conventions
 
@@ -499,10 +500,12 @@ This replaces the kind and scope of one of the caller's rules.
 The vault keeps what a bot uses without seeing it: logins, payment cards,
 contact details, Secure Form values and command variables. **Values are
 write-only.** A client sends them on create and update, and no answer,
-event or socket ever returns them. A bot fills a value into a page field
-only when the origin of the frame that holds the field is one of the item's
-`origins`, and injects a command variable only into a command that its owner
-allowed on a card.
+event or socket ever returns them. A bot uses an item only after its owner
+allows the use on a card whose `vault_item` names it. It fills a value into
+a page field only when the origin of the frame that holds the field is one
+of the item's `origins`, and gives a command variable only to the one
+command the card allowed. The server masks every value in what a tool
+returns to the bot.
 
 A **vault item** answer:
 

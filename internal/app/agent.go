@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync"
 
+	"filippo.io/age"
+
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -24,6 +26,11 @@ type Agent struct {
 	Browsers port.BrowserDialer
 	// Budget bounds each account's tokens a month; 0 means none.
 	Budget port.TokenBudget
+	// VaultIdentity is the server's identity, from its configuration, which
+	// wraps every account's vault key. Nil leaves out the vault, whose use
+	// cases then fail with ErrUnavailable, and sealed checkpoints, so a
+	// server with a computer host needs it.
+	VaultIdentity *age.HybridIdentity
 }
 
 var (
@@ -44,6 +51,7 @@ type agent struct {
 	web       port.Web
 	browsers  port.BrowserDialer
 	budget    port.TokenBudget
+	keys      keyring
 	// digestKey keys the CallDigest of every frozen call. A digest binds a
 	// card only for the life of the process that raised it, so a key of its
 	// own per process is enough.
@@ -79,6 +87,7 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		web:       ag.Web,
 		browsers:  ag.Browsers,
 		budget:    ag.Budget,
+		keys:      keyring{server: ag.VaultIdentity},
 		digestKey: []byte(rand.Text()),
 		bell:      newBell(),
 		runners:   map[port.BotID]*runner{},

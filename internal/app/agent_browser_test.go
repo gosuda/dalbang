@@ -64,7 +64,7 @@ func (g *guestBrowser) launched() []time.Time {
 	return slices.Clone(g.launches)
 }
 
-// frontTab is a browser showing one page.
+// frontTab is a browser showing one page, which holds no form to fill.
 type frontTab struct{}
 
 var shownTab = port.BrowserTab{URL: "https://example.com/", Title: "Example Domain"}
@@ -72,7 +72,9 @@ var shownTab = port.BrowserTab{URL: "https://example.com/", Title: "Example Doma
 func (frontTab) ActiveTab(context.Context) (port.BrowserTab, error)        { return shownTab, nil }
 func (frontTab) Navigate(context.Context, string) (port.BrowserTab, error) { return shownTab, nil }
 func (frontTab) ReadPage(context.Context) (port.UntrustedText, error)      { return "Example Domain", nil }
-func (frontTab) Close() error                                              { return nil }
+
+func (frontTab) FillForm(context.Context, port.FillRequest) error { return port.ErrFillTarget }
+func (frontTab) Close() error                                     { return nil }
 
 // browse runs one active_tab call of the browser tool against g and returns
 // its result and how long the task took.

@@ -1,0 +1,642 @@
+package app_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/model"
+	"gosuda.org/dalbang/internal/port"
+)
+
+// fillingBrowser is a computer's browser that records each fill, with the
+// values it was given, and shows a page that echoes what was filled, as a
+// page that greets its user by the name typed in does.
+type fillingBrowser struct {
+	frontTab
+
+	mu sync.Mutex
+	// +checklocks:mu
+	fills []filled
+}
+
+// filled is one fill as the page received it.
+type filled struct {
+	origins []port.Origin
+	fields  map[string]string
+	submit  string
+}
+
+func (f *fillingBrowser) DialBrowser(context.Context, port.GuestDialer) (port.Browser, error) {
+	return f, nil
+}
+
+func (f *fillingBrowser) FillForm(_ context.Context, req port.FillRequest) error {
+	got := filled{origins: req.Origins, fields: map[string]string{}, submit: req.Submit}
+	for _, field := range req.Fields {
+		_ = field.Value.Use(func(v []byte) error {
+			got.fields[field.Selector] = string(v)
+
+			return nil
+		})
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.fills = append(f.fills, got)
+
+	return nil
+}
+
+func (f *fillingBrowser) ReadPage(context.Context) (port.UntrustedText, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var b strings.Builder
+	for _, fill := range f.fills {
+		for _, v := range fill.fields {
+			fmt.Fprintf(&b, "You typed %s. ", v)
+		}
+	}
+
+	return port.UntrustedText(b.String()), nil
+}
+
+func (f *fillingBrowser) recorded() []filled {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.fills)
+}
+
+// newVaultBots returns bots whose computer answers Exec with exec and whose
+// browser fills as browser records. Make it inside a synctest bubble.
+func newVaultBots(t *testing.T, exec func(context.Context, port.ExecSpec) (int, error), browser *fillingBrowser) *bots {
+	t.Helper()
+
+	return newBotsOn(t, exec, port.ComputerFunctions, app.Agent{Browsers: browser})
+}
+
+func (b *bots) addItem(in port.VaultItemInput) port.VaultItem {
+	b.t.Helper()
+
+	item, err := b.app.CreateVaultItem(b.t.Context(), b.p, in)
+	if err != nil {
+		b.t.Fatalf("CreateVaultItem %s: %v", in.Name, err)
+	}
+
+	return item
+}
+
+func (b *bots) allow(card port.ApprovalCard) {
+	b.t.Helper()
+
+	if err := b.app.DecideApproval(b.t.Context(), b.p, card.ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce}); err != nil {
+		b.t.Fatalf("DecideApproval: %v", err)
+	}
+}
+
+func login(name port.VaultItemName, password string) port.VaultItemInput {
+	return port.VaultItemInput{
+		Name: name, Kind: port.VaultLogin, Origins: []port.Origin{"https://shop.example.com"}, Username: "ada@example.com",
+		Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte(password))},
+	}
+}
+
+// storedItems returns every vault record of the account, task values too.
+func storedItems(t *testing.T, repo port.Repo, account port.AccountID) []port.VaultRecord {
+	t.Helper()
+
+	var recs []port.VaultRecord
+
+	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		recs, err = tx.VaultItems(ctx, account)
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("VaultItems: %v", err)
+	}
+
+	return recs
+}
+
+// wantNothingHolds fails the test when any of what reaches the model, a
+// client or storage holds a secret in a form a leak would take.
+func wantNothingHolds(t *testing.T, b *bots, secrets ...string) {
+	t.Helper()
+
+	var sent bytes.Buffer
+	for _, req := range b.model.Requests() {
+		if err := port.WriteJSON(&sent, req.Transcript); err != nil {
+			t.Fatalf("encode a request: %v", err)
+		}
+	}
+
+	if err := port.WriteJSON(&sent, b.transcript()); err != nil {
+		t.Fatalf("encode the transcript: %v", err)
+	}
+
+	for _, rec := range storedItems(t, b.repo, b.p.Account.ID) {
+		if rec.Values.Validate() != nil {
+			t.Errorf("item %s is stored without its age seal", rec.Item.Name)
+		}
+
+		sent.Write(rec.Values)
+	}
+
+	wantNoForms(t, "the model requests, the transcript and the vault", sent.String(), secrets...)
+	wantNoSecrets(t, storedEvents(t, b.repo), secrets)
+}
+
+// wantNoForms fails the test when text, what what names, holds a secret in
+// a form a leak would take.
+func wantNoForms(t *testing.T, what, text string, secrets ...string) {
+	t.Helper()
+
+	for _, secret := range secrets {
+		for _, form := range leakForms(secret) {
+			if strings.Contains(text, form) {
+				t.Errorf("%s hold a secret as %q", what, form)
+			}
+		}
+	}
+}
+
+// TestVault_valuesAreWriteOnly: an item's values go in and never come out:
+// no list, event or stored byte holds them, and the item shows only what a
+// person needs to tell items apart.
+func TestVault_valuesAreWriteOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVaultBots(t, nil, &fillingBrowser{})
+		password, number := rand.Text(), "4111111111114242"
+
+		b.addItem(login("Shop", password))
+		b.addItem(port.VaultItemInput{
+			Name: "Visa", Kind: port.VaultCard, Origins: []port.Origin{"https://pay.example.com"},
+			Values: port.VaultValues{port.FieldCardNumber: port.NewSecret([]byte(number)), port.FieldCardExpiry: port.NewSecret([]byte("12/30"))},
+		})
+
+		items, err := b.app.ListVaultItems(t.Context(), b.p)
+		if err != nil || len(items) != 2 || items[0].Name != "Shop" || items[1].CardLast4 != "4242" || items[0].Username != "ada@example.com" {
+			t.Fatalf("ListVaultItems = %+v, %v; want the login and the card ending 4242, by name", items, err)
+		}
+
+		var listed bytes.Buffer
+		if err := port.WriteJSON(&listed, items); err != nil {
+			t.Fatal(err)
+		}
+
+		wantNoForms(t, "the listed items", listed.String(), password, number)
+		wantNothingHolds(t, b, password, number)
+	})
+}
+
+// TestVault_refuses: an item of another account is unknown, a name is
+// unique, a kind stays, a value a kind needs must come, and no error quotes
+// a value.
+func TestVault_refuses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVaultBots(t, nil, &fillingBrowser{})
+		item := b.addItem(login("Shop", rand.Text()))
+		bob := b.person("bob")
+		secret := rand.Text()
+
+		_, err := b.app.UpdateVaultItem(t.Context(), bob, item.ID, login("Shop", secret))
+		wantCode(t, "update another account's item", err, port.CodeNotFound)
+		wantCode(t, "delete another account's item", b.app.DeleteVaultItem(t.Context(), bob, item.ID), port.CodeNotFound)
+
+		_, err = b.app.CreateVaultItem(t.Context(), b.p, login("Shop", secret))
+		wantCode(t, "a second item named Shop", err, port.CodeConflict)
+
+		_, err = b.app.UpdateVaultItem(t.Context(), b.p, item.ID, port.VaultItemInput{
+			Name: "Shop", Kind: port.VaultSecureValue, Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(secret))},
+		})
+		wantCode(t, "a change of kind", err, port.CodeInvalid)
+
+		missing := login("Other", "")
+		missing.Values = nil
+		_, err = b.app.CreateVaultItem(t.Context(), b.p, missing)
+		wantCode(t, "a login without its password", err, port.CodeInvalid)
+
+		_, err = b.app.CreateVaultItem(t.Context(), b.p, port.VaultItemInput{
+			Name: "Card", Kind: port.VaultCard, Origins: []port.Origin{"https://pay.example.com"},
+			Values: port.VaultValues{port.FieldCardNumber: port.NewSecret([]byte(secret)), port.FieldCardExpiry: port.NewSecret([]byte("12/30"))},
+		})
+		if wantCode(t, "a card number that is not digits", err, port.CodeInvalid); err != nil && strings.Contains(err.Error(), secret) {
+			t.Errorf("the error %q quotes the value", err)
+		}
+
+		if err := b.app.DeleteVaultItem(t.Context(), b.p, item.ID); err != nil {
+			t.Fatalf("DeleteVaultItem: %v", err)
+		}
+
+		if items, _ := b.app.ListVaultItems(t.Context(), b.p); len(items) != 0 {
+			t.Errorf("after the delete the vault lists %+v", items)
+		}
+	})
+}
+
+var fillShop = model.Call("call-fill", "fill_form", map[string]any{
+	"item": "Shop", "fields": map[string]string{"username": "#user", "password": "#pw"}, "submit": "#go",
+})
+
+// TestFillForm_asksThenFillsByReference: a fill asks first on a card that
+// names the item, fills nothing until its owner allows it, then hands the
+// page the values with the item's origins, and the model sees neither the
+// values nor any trace of them.
+func TestFillForm_asksThenFillsByReference(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser := &fillingBrowser{}
+		b := newVaultBots(t, nil, browser)
+		password := rand.Text()
+		b.addItem(login("Shop", password))
+		readPage := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(fillShop), model.Calls(readPage), model.Text("Signed in."))
+
+		b.post("Sign in to the shop")
+		synctest.Wait()
+
+		cards := b.cards()
+		if len(cards) != 1 || cards[0].VaultItem != "Shop" || cards[0].Tool != "fill_form" || len(browser.recorded()) != 0 {
+			t.Fatalf("cards %+v, fills %d; want one card for Shop and no fill yet", cards, len(browser.recorded()))
+		}
+
+		b.allow(cards[0])
+		synctest.Wait()
+
+		wantFilled(t, browser, password)
+		wantResult(t, b, fillShop.ID, "Filled 2 fields")
+		wantResult(t, b, readPage.ID, "You typed [secret].")
+
+		wantNothingHolds(t, b, password)
+	})
+}
+
+// wantFilled fails the test unless the page received one fill of the Shop
+// login with password, at the shop's origin.
+func wantFilled(t *testing.T, browser *fillingBrowser, password string) {
+	t.Helper()
+
+	want := filled{origins: []port.Origin{"https://shop.example.com"}, fields: map[string]string{"#user": "ada@example.com", "#pw": password}, submit: "#go"}
+	if got := browser.recorded(); len(got) != 1 || fmt.Sprint(got[0]) != fmt.Sprint(want) {
+		t.Fatalf("the page received %+v, want %+v", got, want)
+	}
+}
+
+// wantResult fails the test unless call id answered text that holds want.
+func wantResult(t *testing.T, b *bots, id port.ToolCallID, want string) {
+	t.Helper()
+
+	if res, _ := lastResult(b.transcript(), id); !strings.Contains(resultText(res), want) {
+		t.Errorf("call %s answered %q, want it to say %q", id, resultText(res), want)
+	}
+}
+
+// TestFillForm_deniedFillsNothing: a fill its owner denies never reaches
+// the page.
+func TestFillForm_deniedFillsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser := &fillingBrowser{}
+		b := newVaultBots(t, nil, browser)
+		b.addItem(login("Shop", rand.Text()))
+		b.model.Script(model.Calls(fillShop), model.Text("Not signed in."))
+
+		b.post("Sign in to the shop")
+		synctest.Wait()
+
+		if err := b.app.DecideApproval(t.Context(), b.p, b.cards()[0].ID, port.ApprovalDecision{Verdict: port.VerdictDeny}); err != nil {
+			t.Fatal(err)
+		}
+
+		synctest.Wait()
+
+		if got := browser.recorded(); len(got) != 0 {
+			t.Errorf("a denied fill reached the page: %+v", got)
+		}
+	})
+}
+
+// echoKey is a guest whose commands print the API key they get, in the
+// encodings a command would, and whose file read prints it too, as a file a
+// command wrote it to would.
+func echoKey(onDisk string, got *[][]port.SecretVar, mu *sync.Mutex) func(context.Context, port.ExecSpec) (int, error) {
+	return func(_ context.Context, spec port.ExecSpec) (int, error) {
+		mu.Lock()
+		*got = append(*got, spec.Secrets)
+		mu.Unlock()
+
+		env, err := spec.Environ()
+		if err != nil {
+			return 1, err
+		}
+
+		for _, kv := range env {
+			if key, ok := strings.CutPrefix(kv, "API_KEY="); ok {
+				_, _ = fmt.Fprintf(spec.Stdout, "%s\n%s\n", key, base64.StdEncoding.EncodeToString([]byte(key+"\n")))
+			}
+		}
+
+		if slices.Contains(spec.Argv, "cat /home/ubuntu/key.txt") {
+			_, _ = fmt.Fprint(spec.Stdout, "the key is "+onDisk)
+		}
+
+		return 0, nil
+	}
+}
+
+// TestShellVariable_asksFirstAndScrubs: a command that gets a command
+// variable asks first, gets the value in its environment under the item's
+// name, and its output reaches the model without the value; so does a later
+// command that reads it back from a file.
+func TestShellVariable_asksFirstAndScrubs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu   sync.Mutex
+			runs [][]port.SecretVar
+		)
+
+		key := rand.Text()
+		b := newVaultBots(t, echoKey(key, &runs, &mu), &fillingBrowser{})
+		b.addItem(port.VaultItemInput{
+			Name: "OpenAI key", Kind: port.VaultCommandVariable, EnvName: "API_KEY",
+			Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(key))},
+		})
+
+		withKey := model.Call("call-key", "shell", map[string]any{"command": "echo $API_KEY | base64", "variable": "OpenAI key"})
+		readBack := model.Call("call-read", "shell", map[string]any{"command": "cat /home/ubuntu/key.txt"})
+		b.model.Script(model.Calls(withKey), model.Calls(readBack), model.Text("Done."))
+
+		b.post("Check the key")
+		synctest.Wait()
+
+		cards := b.cards()
+		if len(cards) != 1 || cards[0].VaultItem != "OpenAI key" {
+			t.Fatalf("cards %+v, want one for the command variable", cards)
+		}
+
+		mu.Lock()
+		ranBefore := len(runs)
+		mu.Unlock()
+
+		if ranBefore != 0 {
+			t.Fatalf("%d commands ran before the card was decided", ranBefore)
+		}
+
+		b.allow(cards[0])
+		synctest.Wait()
+
+		mu.Lock()
+		got := slices.Clone(runs)
+		mu.Unlock()
+
+		if seen := givenKeys(got, key); !slices.Equal(seen, []string{"API_KEY=key", ""}) {
+			t.Fatalf("the commands got %q, want the key in the first only", seen)
+		}
+
+		wantResult(t, b, withKey.ID, "[secret]")
+		wantResult(t, b, readBack.ID, "the key is [secret]")
+		wantNothingHolds(t, b, key)
+	})
+}
+
+// givenKeys says what each command got: each variable's name, with =key
+// when its value is key.
+func givenKeys(runs [][]port.SecretVar, key string) []string {
+	seen := make([]string, len(runs))
+	for i, vars := range runs {
+		for _, v := range vars {
+			seen[i] += v.Name
+			if v.Value.Equal(port.NewSecret([]byte(key))) {
+				seen[i] += "=key"
+			}
+		}
+	}
+
+	return seen
+}
+
+// secureForm asks for the Shop login, kept only for the task.
+var secureForm = model.Call("call-form", "secure_form", map[string]any{
+	"name": "Shop", "kind": "login", "origins": []string{"https://shop.example.com"}, "reason": "The shop asks me to sign in.",
+})
+
+// TestSecureForm_valuesServeOnlyTheTask: a Secure Form waits for its owner;
+// the values sent go into the vault for the task, never into an event or
+// the model's context, the task uses them by name, and they are deleted
+// when the task ends. The first answer wins.
+func TestSecureForm_valuesServeOnlyTheTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser := &fillingBrowser{}
+		b := newVaultBots(t, nil, browser)
+		password := rand.Text()
+		b.model.Script(model.Calls(secureForm), model.Calls(fillShop), model.Text("Signed in."))
+
+		task := b.post("Sign in to the shop")
+		synctest.Wait()
+
+		forms := payloads[port.SecureFormRequest](b.rig, port.KindSecureFormRequested)
+		if len(forms) != 1 || forms[0].Name != "Shop" || b.status(task).State != port.TaskWaiting {
+			t.Fatalf("forms %+v, task %+v; want one request and the task waiting", forms, b.status(task))
+		}
+
+		item, err := b.app.AnswerSecureForm(t.Context(), b.p, forms[0].ID, port.SecureFormAnswer{
+			Username: "ada@example.com", Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte(password))},
+		})
+		if err != nil || item.Task != task {
+			t.Fatalf("AnswerSecureForm = %+v, %v; want an item of the task", item, err)
+		}
+
+		_, err = b.app.AnswerSecureForm(t.Context(), b.p, forms[0].ID, port.SecureFormAnswer{Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte("x"))}})
+		wantCode(t, "a second answer", err, port.CodeConflict)
+
+		if items, _ := b.app.ListVaultItems(t.Context(), b.p); len(items) != 0 {
+			t.Errorf("the vault lists the task's values: %+v", items)
+		}
+
+		synctest.Wait()
+		b.allow(b.cards()[0])
+		synctest.Wait()
+
+		wantFilled(t, browser, password)
+		wantNothingHolds(t, b, password)
+		wantEndedWithout(t, b, task)
+		wantClosedAs(t, b, port.SecureFormClosure{ID: forms[0].ID, Task: task, Outcome: port.FormSubmitted, Item: item.ID})
+	})
+}
+
+// wantEndedWithout fails the test unless task is done and left no values
+// in the vault.
+func wantEndedWithout(t *testing.T, b *bots, task port.TaskID) {
+	t.Helper()
+
+	if got := b.status(task).State; got != port.TaskDone {
+		t.Errorf("the task is %s, want done", got)
+	}
+
+	if left := storedItems(t, b.repo, b.p.Account.ID); len(left) != 0 {
+		t.Errorf("the task's values outlived it: %+v", left)
+	}
+}
+
+// wantClosedAs fails the test unless the one secure_form.closed logged is
+// want, at any time.
+func wantClosedAs(t *testing.T, b *bots, want port.SecureFormClosure) {
+	t.Helper()
+
+	closed := payloads[port.SecureFormClosure](b.rig, port.KindSecureFormClosed)
+	if len(closed) == 1 {
+		closed[0].At = want.At
+	}
+
+	if len(closed) != 1 || closed[0] != want {
+		t.Errorf("secure_form.closed = %+v, want %+v", closed, want)
+	}
+}
+
+// TestSecureForm_closes: a request the owner declines fails the call, one
+// whose task stops closes as stopped, and one that lapses closes as
+// expired and refuses a late answer.
+func TestSecureForm_closes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		close func(b *bots, form port.SecureFormRequest, task port.TaskID)
+		want  port.SecureFormOutcome
+	}{
+		{"declined", func(b *bots, form port.SecureFormRequest, _ port.TaskID) {
+			if err := b.app.DeclineSecureForm(b.t.Context(), b.p, form.ID); err != nil {
+				b.t.Fatalf("DeclineSecureForm: %v", err)
+			}
+		}, port.FormDeclined},
+		{"stopped", func(b *bots, _ port.SecureFormRequest, task port.TaskID) { b.stop(task) }, port.FormStopped},
+		{"expired", func(b *bots, form port.SecureFormRequest, _ port.TaskID) {
+			time.Sleep(time.Until(form.ExpiresAt))
+			synctest.Wait()
+
+			_, err := b.app.AnswerSecureForm(b.t.Context(), b.p, form.ID, port.SecureFormAnswer{
+				Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte("late"))},
+			})
+			wantCode(b.t, "an answer after the lapse", err, port.CodeExpired)
+		}, port.FormExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newVaultBots(t, nil, &fillingBrowser{})
+				b.model.Script(model.Calls(secureForm), model.Text("I could not sign in."))
+
+				task := b.post("Sign in to the shop")
+				synctest.Wait()
+
+				tc.close(b, payloads[port.SecureFormRequest](b.rig, port.KindSecureFormRequested)[0], task)
+				synctest.Wait()
+
+				closed := payloads[port.SecureFormClosure](b.rig, port.KindSecureFormClosed)
+				if len(closed) != 1 || closed[0].Outcome != tc.want {
+					t.Errorf("secure_form.closed = %+v, want one closure as %s", closed, tc.want)
+				}
+
+				if got := b.status(task).State; got != port.TaskDone {
+					t.Errorf("the task is %s, want done", got)
+				}
+
+				if tc.want == port.FormStopped {
+					return
+				}
+
+				if res, _ := lastResult(b.transcript(), secureForm.ID); !res.Failed {
+					t.Errorf("the request answered %+v, want a failure", res)
+				}
+			})
+		})
+	}
+}
+
+// TestCheckpoint_sealedPerAccount: a checkpoint holds what the guest's
+// commands held, command variables included, only sealed with its owner's
+// key: the stored bytes hold no value, two accounts' checkpoints of the same
+// memory share no ciphertext, the owner's computer restores from it, and a
+// reset deletes it.
+func TestCheckpoint_sealedPerAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRigWith(t, func(context.Context, port.ExecSpec) (int, error) { return 0, nil }, app.Agent{})
+		ada, bob := r.person("ada"), r.person("bob")
+		key := rand.Text()
+
+		stored := [][]byte{checkpointHolding(t, r, ada, key), checkpointHolding(t, r, bob, key)}
+
+		if shared := commonRun(stored[0], stored[1]); shared >= 64 {
+			t.Errorf("the two accounts' checkpoints share %d bytes beyond their header", shared)
+		}
+
+		if s := r.wake(ada); s.State != port.StateReady || r.running(ada).RestoredFrom() == "" {
+			t.Fatalf("ada's computer woke %+v, want it restored from her checkpoint", s)
+		}
+
+		r.hibernate(bob)
+
+		if _, err := r.app.ResetComputer(t.Context(), bob); err != nil {
+			t.Fatalf("ResetComputer: %v", err)
+		}
+
+		for _, ref := range r.host.Checkpoints() {
+			if got, _ := r.host.Stored(ref); bytes.Equal(got, stored[1]) {
+				t.Error("bob's checkpoint outlived the reset")
+			}
+		}
+	})
+}
+
+// checkpointHolding runs a command with key in p's computer, hibernates it
+// and returns its checkpoint as the host stores it, which must be an age
+// file without the key.
+func checkpointHolding(t *testing.T, r *rig, p port.Principal, key string) []byte {
+	t.Helper()
+
+	r.wake(p)
+
+	spec := port.ExecSpec{Argv: []string{"true"}, Secrets: []port.SecretVar{{Name: "API_KEY", Value: port.NewSecret([]byte(key))}}}
+	if _, err := r.running(p).Exec(t.Context(), spec); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+
+	r.hibernate(p)
+
+	refs := r.host.Checkpoints()
+
+	got, ok := r.host.Stored(refs[len(refs)-1])
+	if !ok || !bytes.HasPrefix(got, []byte("age-encryption.org/v1\n")) {
+		t.Fatalf("the checkpoint of %s is not an age file", p.Account.ID)
+	}
+
+	wantNoForms(t, "the checkpoint", string(got), key)
+
+	return got
+}
+
+// commonRun returns the length of the longest run of bytes after the age
+// header line that a and b share at the same offset.
+func commonRun(a, b []byte) int {
+	longest, run := 0, 0
+	for i := len("age-encryption.org/v1\n-> mlkem768x25519 "); i < min(len(a), len(b)); i++ {
+		if a[i] == b[i] {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+
+	return longest
+}

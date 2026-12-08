@@ -252,7 +252,34 @@ func (t *tx) CreateSecureForm(ctx context.Context, req port.SecureFormRequest) e
 	return nil
 }
 
+const secureFormColumns = `id, task, kind, name, origins, env_name, reason, expires_at, outcome, item, closed_at`
+
 func (t *tx) SecureForm(ctx context.Context, id port.SecureFormID) (port.SecureFormRecord, error) {
+	rec, err := scanSecureForm(t.sql.QueryRowContext(ctx, `SELECT `+secureFormColumns+` FROM secure_forms WHERE id = ?`, string(id)))
+	if err != nil {
+		return port.SecureFormRecord{}, fmt.Errorf("secure form %s: %w", id, classify(err))
+	}
+
+	return rec, nil
+}
+
+func (t *tx) WaitingSecureForms(ctx context.Context, task port.TaskID) ([]port.SecureFormRequest, error) {
+	rows, err := t.sql.QueryContext(ctx, `SELECT `+secureFormColumns+` FROM secure_forms WHERE task = ? AND outcome IS NULL ORDER BY id`, string(task))
+
+	recs, err := scanAll(rows, err, scanSecureForm)
+	if err != nil {
+		return nil, fmt.Errorf("waiting secure forms of task %s: %w", task, err)
+	}
+
+	reqs := make([]port.SecureFormRequest, len(recs))
+	for i, rec := range recs {
+		reqs[i] = rec.Request
+	}
+
+	return reqs, nil
+}
+
+func scanSecureForm(row scanner) (port.SecureFormRecord, error) {
 	var (
 		rec                            port.SecureFormRecord
 		origins                        string
@@ -260,26 +287,22 @@ func (t *tx) SecureForm(ctx context.Context, id port.SecureFormID) (port.SecureF
 	)
 
 	req := &rec.Request
-	err := t.sql.QueryRowContext(ctx, `
-		SELECT id, task, kind, name, origins, env_name, reason, expires_at, outcome, item, closed_at
-		FROM secure_forms WHERE id = ?`, string(id)).
-		Scan(&req.ID, &req.Task, &req.Kind, &req.Name, &origins, &req.EnvName, &req.Reason, &expires, &outcome, &item, &closed)
-	if err != nil {
-		return port.SecureFormRecord{}, fmt.Errorf("secure form %s: %w", id, classify(err))
+	if err := row.Scan(&req.ID, &req.Task, &req.Kind, &req.Name, &origins, &req.EnvName, &req.Reason, &expires, &outcome, &item, &closed); err != nil {
+		return port.SecureFormRecord{}, err
 	}
 
 	if err := json.Unmarshal([]byte(origins), &req.Origins); err != nil {
-		return port.SecureFormRecord{}, fmt.Errorf("secure form %s: %w", id, err)
+		return port.SecureFormRecord{}, err
 	}
 
 	if err := scanTimeOrNull(expires, &req.ExpiresAt); err != nil {
-		return port.SecureFormRecord{}, fmt.Errorf("secure form %s: %w", id, err)
+		return port.SecureFormRecord{}, err
 	}
 
 	if outcome.Valid {
 		c := port.SecureFormClosure{ID: req.ID, Task: req.Task, Outcome: port.SecureFormOutcome(outcome.String), Item: port.VaultItemID(item.String)}
 		if err := timeColumn(&c.At).Scan(closed.String); err != nil {
-			return port.SecureFormRecord{}, fmt.Errorf("secure form %s: %w", id, err)
+			return port.SecureFormRecord{}, err
 		}
 
 		rec.Closure = &c

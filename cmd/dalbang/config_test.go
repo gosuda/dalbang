@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"filippo.io/age"
+
 	httpin "gosuda.org/dalbang/internal/in/http"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -20,6 +22,14 @@ func TestLoadConfig(t *testing.T) {
 	t.Chdir(t.TempDir())
 
 	key, inlineSecret := rand.Text(), "sk"+rand.Text()
+
+	vaultKey, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	identity := vaultKey.String()
+	brokenIdentity := identity[:len(identity)-8] + "QQQQQQQQ"
 
 	cases := []struct {
 		name    string
@@ -236,11 +246,38 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "computers from the file, on kvm unless a platform is set",
 			file: "[computers]\nimage = \"/srv/desktop.oci.tar\"\n",
+			env:  map[string]string{"DALBANG_VAULT_IDENTITY": identity},
 			check: func(t *testing.T, c config) {
 				if c.Computers != (computers{Image: "/srv/desktop.oci.tar", Platform: "kvm"}) {
 					t.Errorf("computers %+v, want the file's image on kvm", c.Computers)
 				}
 			},
+		},
+		{
+			name:    "computers without the vault identity, which seals their checkpoints",
+			file:    "[computers]\nimage = \"/srv/desktop.oci.tar\"\n",
+			wantErr: []string{"vault.identity", "DALBANG_VAULT_IDENTITY", "age-keygen"},
+		},
+		{
+			name: "the vault identity from the variable the file names",
+			file: "[vault]\nidentity_env = \"VAULT_KEY\"\n",
+			env:  map[string]string{"VAULT_KEY": identity},
+			check: func(t *testing.T, c config) {
+				if c.Vault.identity == nil || c.Vault.identity.String() != identity {
+					t.Error("the vault identity is not the one VAULT_KEY holds")
+				}
+			},
+		},
+		{
+			name:    "a vault identity that is not an age key",
+			env:     map[string]string{"DALBANG_VAULT_IDENTITY": brokenIdentity},
+			wantErr: []string{"vault.identity", "AGE-SECRET-KEY-PQ-1"},
+			hidden:  []string{brokenIdentity, brokenIdentity[20:40]},
+		},
+		{
+			name:    "a vault identity variable that is not set",
+			file:    "[vault]\nidentity_env = \"VAULT_KEY\"\n",
+			wantErr: []string{"VAULT_KEY"},
 		},
 		{
 			name:    "a computer platform without an image",

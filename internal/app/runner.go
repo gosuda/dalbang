@@ -438,7 +438,11 @@ func (r *runner) resume(ctx context.Context) (port.Bot, int, error) {
 			return nil
 		}
 
-		return r.settleCalls(ctx, tx, unrunAnswer{why: serverStopped}, false)
+		if err := r.settleCalls(ctx, tx, unrunAnswer{why: serverStopped}, false); err != nil {
+			return err
+		}
+
+		return r.closeForms(ctx, tx, port.FormStopped)
 	})
 
 	return b, taken, err
@@ -655,6 +659,10 @@ func (r *runner) finish(status port.TaskStatus, actor string) {
 		}
 
 		if err := r.settleCalls(ctx, tx, unrun, status.Stopped); err != nil {
+			return err
+		}
+
+		if err := r.endVaultUse(ctx, tx); err != nil {
 			return err
 		}
 
