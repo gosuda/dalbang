@@ -505,6 +505,9 @@ func (m *machine) enterReady(ctx context.Context, comp port.Computer, password s
 func (m *machine) leaveReady(ctx context.Context) (port.Computer, string) {
 	m.mu.Lock()
 	r := m.run
+	// A lease whose deadline has passed ended by expiry, though its timer
+	// may still wait for m.mu: the first end decides.
+	m.expireDue(ctx)
 	holder := m.endLease(ctx, endByLeavingReady)
 	m.run = nil
 	if m.idle != nil {
