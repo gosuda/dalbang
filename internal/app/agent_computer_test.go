@@ -530,6 +530,47 @@ func TestComputer_screenOfAnUnrunCallTaints(t *testing.T) {
 	})
 }
 
+// TestComputer_aCallThatRanKeepsItsResult: when a task is stopped, or the
+// server shuts down, during the second call of an answer, the first call,
+// which ran, is answered with its own result, not as unfinished.
+func TestComputer_aCallThatRanKeepsItsResult(t *testing.T) {
+	for name, interrupt := range map[string]func(b *bots, task port.TaskID){
+		"stopped":   func(b *bots, task port.TaskID) { b.stop(task) },
+		"shut down": func(b *bots, _ port.TaskID) { _ = b.app.Shutdown(context.Background()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBots(t, nil, 0)
+				b.wake(b.p)
+
+				b.model.Script(model.Calls(
+					computerCall("call-1", map[string]any{"type": "wait", "seconds": 1}),
+					computerCall("call-2", map[string]any{"type": "wait", "seconds": 10}),
+				))
+
+				task := b.post("Wait twice")
+				time.Sleep(6 * time.Second)
+				interrupt(b, task)
+				time.Sleep(time.Minute)
+
+				msgs := b.transcript()
+				wantAnswered(t, msgs)
+
+				first, _ := lastResult(msgs, "call-1")
+				if first.Failed {
+					t.Errorf("call-1, which ran, answered %q", resultText(first))
+				}
+
+				wantScreenshot(t, b, first)
+
+				if second, _ := lastResult(msgs, "call-2"); !second.Failed {
+					t.Errorf("call-2, cut short, answered %+v, want a failure", second)
+				}
+			})
+		})
+	}
+}
+
 // wantOwnersImage checks that the image of res is kept as the owner's, as a
 // screenshot the model was shown, so the owner's bot may take it as avatar.
 func wantOwnersImage(t *testing.T, b *bots, res port.ToolResultPart) {
