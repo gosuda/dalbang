@@ -1,0 +1,168 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../api/api.dart';
+import '../state/notifier.dart';
+import '../state/read_marks.dart';
+import '../state/workspace.dart';
+import 'chat.dart';
+import 'files.dart';
+import 'live_view.dart';
+import 'local_files.dart';
+import 'settings.dart';
+import 'sidebar.dart';
+import 'vault.dart';
+
+/// The width from which the sidebar, the chat and the live-view panel sit
+/// side by side.
+const wideLayout = 1000.0;
+
+/// Shell is the signed-in app: the Bot sidebar, the open bot's chat, and
+/// the live view as a chip, a side panel, or the full screen.
+class Shell extends StatefulWidget {
+  const Shell({
+    super.key,
+    required this.api,
+    required this.marks,
+    required this.notifier,
+    required this.local,
+    required this.signOut,
+  });
+
+  final Api api;
+  final ReadMarks marks;
+  final Notifier? notifier;
+  final LocalFiles local;
+  final Future<void> Function() signOut;
+
+  @override
+  State<Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<Shell> {
+  late final Workspace _workspace = Workspace(
+    api: widget.api,
+    marks: widget.marks,
+    notifier: widget.notifier,
+  );
+  late final AppLifecycleListener _lifecycle;
+  var _panel = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) =>
+          _workspace.foreground = state == AppLifecycleState.resumed,
+    );
+    unawaited(_workspace.start());
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _workspace.dispose();
+    super.dispose();
+  }
+
+  void _openBot(Bot bot, {required bool closeDrawer}) {
+    _workspace.select(bot.id);
+    if (closeDrawer) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  void _open(Place place) {
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => switch (place) {
+            Place.files => FilesScreen(files: widget.api, local: widget.local),
+            Place.vault => VaultScreen(vault: widget.api),
+            Place.settings => SettingsScreen(
+              api: widget.api,
+              notifier: widget.notifier,
+              signOut: widget.signOut,
+            ),
+          },
+        ),
+      ),
+    );
+  }
+
+  void _fullScreen() => unawaited(
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LiveViewScreen(workspace: _workspace),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final wide = constraints.maxWidth >= wideLayout;
+      Widget sidebar({required bool inDrawer}) => Sidebar(
+        workspace: _workspace,
+        openBot: (bot) => _openBot(bot, closeDrawer: inDrawer),
+        open: (place) {
+          if (inDrawer) {
+            Navigator.of(context).pop();
+          }
+          _open(place);
+        },
+      );
+      return ListenableBuilder(
+        listenable: _workspace,
+        builder: (context, _) {
+          final feed = _workspace.selected;
+          return Scaffold(
+            appBar: AppBar(
+              title: Text(feed?.bot.name ?? 'dalbang'),
+              actions: [
+                LiveViewChip(
+                  workspace: _workspace,
+                  open: wide
+                      ? () => setState(() => _panel = !_panel)
+                      : _fullScreen,
+                ),
+                const SizedBox(width: 8),
+              ],
+            ),
+            drawer: wide ? null : Drawer(child: sidebar(inDrawer: true)),
+            body: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (wide) ...[
+                  SizedBox(width: 300, child: sidebar(inDrawer: false)),
+                  const VerticalDivider(width: 1),
+                ],
+                Expanded(
+                  child: feed == null
+                      ? const Center(child: Text('Choose a bot to chat with.'))
+                      : ChatView(
+                          key: ValueKey(feed.bot.id),
+                          workspace: _workspace,
+                          feed: feed,
+                        ),
+                ),
+                if (wide && _panel) ...[
+                  const VerticalDivider(width: 1),
+                  SizedBox(
+                    width: 420,
+                    child: LiveViewPanel(
+                      workspace: _workspace,
+                      fullScreen: _fullScreen,
+                      close: () => setState(() => _panel = false),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      );
+    },
+  );
+}

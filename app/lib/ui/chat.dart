@@ -4,93 +4,33 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
+import '../state/bot_feed.dart';
+import '../state/surfaces.dart';
+import '../state/workspace.dart';
 import 'approval_card.dart';
+import 'secure_form.dart';
 
-/// ChatScreen shows a bot's event stream as a chat, renders the bot's
-/// answers as Markdown as they arrive, and takes new messages.
-class ChatScreen extends StatefulWidget {
-  const ChatScreen({
-    super.key,
-    required this.chat,
-    required this.bot,
-    required this.openLiveView,
-  });
+/// ChatView shows a bot's chat under the banners of its state, renders
+/// each answer as Markdown as it arrives, and takes new messages.
+class ChatView extends StatefulWidget {
+  const ChatView({super.key, required this.workspace, required this.feed});
 
-  final ChatApi chat;
-  final Bot bot;
-  final VoidCallback openLiveView;
+  final Workspace workspace;
+  final BotFeed feed;
 
   @override
-  State<ChatScreen> createState() => _ChatScreenState();
+  State<ChatView> createState() => _ChatViewState();
 }
 
-sealed class _Entry {}
-
-final class _Message extends _Entry {
-  _Message(this.posted);
-
-  final MessagePosted posted;
-}
-
-final class _Approval extends _Entry {
-  _Approval(this.request);
-
-  final ApprovalRequested request;
-  ApprovalDecided? decided;
-}
-
-class _ChatScreenState extends State<ChatScreen> {
-  final _entries = <_Entry>[];
-  final _approvals = <String, _Approval>{};
+class _ChatViewState extends State<ChatView> {
   final _draft = TextEditingController();
-  late final StreamSubscription<BotEvent> _events;
-  TaskStateChanged? _task;
-  String? _ended;
   var _sending = false;
 
   @override
-  void initState() {
-    super.initState();
-    _events = widget.chat
-        .watchBot(widget.bot.id)
-        .listen(
-          (e) => setState(() => _apply(e.payload)),
-          onError: (Object e) => setState(() => _ended = _endText(e)),
-        );
-  }
-
-  @override
   void dispose() {
-    unawaited(_events.cancel());
     _draft.dispose();
     super.dispose();
   }
-
-  void _apply(EventPayload payload) {
-    switch (payload) {
-      case MessagePosted():
-        _entries.add(_Message(payload));
-      case TaskStateChanged():
-        _task = payload;
-      case ApprovalRequested():
-        final approval = _Approval(payload);
-        _approvals[payload.approvalId] = approval;
-        _entries.add(approval);
-      case ApprovalDecided():
-        // Only a card's first decision counts.
-        final approval = _approvals[payload.approvalId];
-        if (approval != null && approval.decided == null) {
-          approval.decided = payload;
-        }
-    }
-  }
-
-  static String _endText(Object e) => switch (e) {
-    ApiException(code: ErrorCode.notFound) => 'This bot is gone.',
-    ApiException(code: ErrorCode.unauthenticated) =>
-      'Your session has ended. Sign in again.',
-    _ => 'The chat stopped: $e',
-  };
 
   Future<void> _send() async {
     final text = _draft.text;
@@ -99,7 +39,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     setState(() => _sending = true);
     try {
-      await widget.chat.postMessage(widget.bot.id, text);
+      await widget.feed.post(text);
       if (mounted) {
         _draft.clear();
       }
@@ -112,11 +52,11 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _stop(String taskId) async {
+  Future<void> _act(Future<void> Function() call, String failure) async {
     try {
-      await widget.chat.stopTask(taskId);
+      await call();
     } on Exception catch (e) {
-      _snack('Could not stop the task: $e');
+      _snack('$failure: $e');
     }
   }
 
@@ -128,76 +68,107 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final task = _task;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.bot.name),
-        actions: [
-          IconButton(
-            tooltip: 'Live view',
-            icon: const Icon(Icons.desktop_windows_outlined),
-            onPressed: widget.openLiveView,
+    final workspace = widget.workspace;
+    final feed = widget.feed;
+    return ListenableBuilder(
+      listenable: Listenable.merge([workspace, feed]),
+      builder: (context, _) {
+        final task = feed.task;
+        final banners = [
+          ...computerBanners(
+            workspace.computer,
+            workspace.server,
+            coldBootSeen: workspace.coldBootSeen,
           ),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (_ended case final ended?)
-            ColoredBox(
-              color: Theme.of(context).colorScheme.errorContainer,
-              child: ListTile(title: Text(ended)),
+          ?taskBanner(task),
+        ];
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (feed.ended case final ended?)
+              _BannerView(ChatBanner(_endText(ended), error: true)),
+            for (final banner in banners)
+              _BannerView(banner, act: () => _banner(banner.action!)),
+            if (task != null)
+              ListTile(
+                dense: true,
+                title: Text(_stateText(task)),
+                trailing: task.to.ended
+                    ? null
+                    : TextButton(
+                        onPressed: () => _act(
+                          () => feed.stop(task.taskId),
+                          'Could not stop the task',
+                        ),
+                        child: const Text('Stop'),
+                      ),
+              ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.all(12),
+                children: [for (final entry in feed.entries) _entryView(entry)],
+              ),
             ),
-          if (task != null)
-            ListTile(
-              dense: true,
-              title: Text(_stateText(task)),
-              trailing: task.to.ended
-                  ? null
-                  : TextButton(
-                      onPressed: () => _stop(task.taskId),
-                      child: const Text('Stop'),
-                    ),
-            ),
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(12),
-              children: [for (final entry in _entries) _entryView(entry)],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _draft,
-                    minLines: 1,
-                    maxLines: 6,
-                    decoration: const InputDecoration(labelText: 'Message'),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Send',
-                  icon: const Icon(Icons.send),
-                  onPressed: _sending ? null : _send,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+            _composer(workspace.server),
+          ],
+        );
+      },
     );
   }
 
-  Widget _entryView(_Entry entry) => switch (entry) {
-    _Message(posted: MessagePosted(from: Speaker.user, :final text)) => Align(
-      alignment: Alignment.centerRight,
-      child: Card(
-        color: Theme.of(context).colorScheme.primaryContainer,
-        child: Padding(padding: const EdgeInsets.all(12), child: Text(text)),
-      ),
+  Future<void> _banner(BannerAction action) => switch (action) {
+    BannerAction.wake => _act(
+      widget.workspace.wake,
+      'Could not wake the computer',
     ),
-    _Message(posted: MessagePosted(from: Speaker.assistant, :final text)) =>
+    BannerAction.recover => _act(
+      widget.workspace.recover,
+      'Could not recover the computer',
+    ),
+    BannerAction.dismissColdBoot => Future.sync(
+      widget.workspace.dismissColdBoot,
+    ),
+  };
+
+  Widget _composer(ServerStatus? server) => Padding(
+    padding: const EdgeInsets.all(12),
+    child: Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: _draft,
+            minLines: 1,
+            maxLines: 6,
+            decoration: const InputDecoration(labelText: 'Message'),
+          ),
+        ),
+        // docs/api.md has no speech route yet, so the client takes no voice;
+        // a server without voice says so where the microphone goes.
+        if (server != null && !server.voice)
+          const IconButton(
+            tooltip: 'Voice is not set up on this server',
+            icon: Icon(Icons.mic_off_outlined),
+            onPressed: null,
+          ),
+        IconButton(
+          tooltip: 'Send',
+          icon: const Icon(Icons.send),
+          onPressed: _sending ? null : _send,
+        ),
+      ],
+    ),
+  );
+
+  Widget _entryView(FeedEntry entry) => switch (entry) {
+    ChatMessage(posted: MessagePosted(from: Speaker.user, :final text)) =>
+      Align(
+        alignment: Alignment.centerRight,
+        child: Card(
+          color: Theme.of(context).colorScheme.primaryContainer,
+          child: Padding(padding: const EdgeInsets.all(12), child: Text(text)),
+        ),
+      ),
+    ChatMessage(posted: MessagePosted(from: Speaker.assistant, :final text)) =>
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         // The bot's text can carry what it read on the web, so Markdown never
@@ -208,23 +179,77 @@ class _ChatScreenState extends State<ChatScreen> {
           imageBuilder: (uri, title, alt) => Text('[image: ${alt ?? uri}]'),
         ),
       ),
-    final _Approval approval => ApprovalCard(
-      key: ValueKey(approval.request.approvalId),
-      request: approval.request,
-      decided: approval.decided,
-      decide: (verdict) =>
-          widget.chat.decide(approval.request.approvalId, verdict),
+    final CardEntry card => ApprovalCard(
+      key: ValueKey(card.request.approvalId),
+      card: card,
+      decide: (decision) => widget.feed.decide(card, decision),
     ),
+    final FormEntry form => SecureFormPrompt(
+      key: ValueKey(form.request.formId),
+      botName: widget.feed.bot.name,
+      form: form,
+      answer: (answer) => widget.feed.answer(form, answer),
+      decline: () => widget.feed.decline(form),
+    ),
+  };
+
+  static String _endText(Object e) => switch (e) {
+    ApiException(code: ErrorCode.notFound) => 'This bot is gone.',
+    ApiException(code: ErrorCode.unauthenticated) =>
+      'Your session has ended. Sign in again.',
+    _ => 'The chat stopped: $e',
   };
 
   static String _stateText(TaskStateChanged task) => switch (task.to) {
     TaskState.idle => 'Idle',
     TaskState.thinking => 'Thinking',
     TaskState.working => 'Working',
-    TaskState.waiting => 'Waiting for your approval',
-    TaskState.blocked => 'Blocked: ${task.problem}',
+    TaskState.waiting => 'Waiting for you',
+    TaskState.blocked => 'Blocked',
     TaskState.done when task.stopped => 'Stopped',
     TaskState.done => 'Done',
-    TaskState.failed => 'Failed: ${task.problem}',
+    TaskState.failed => 'Failed',
   };
+}
+
+class _BannerView extends StatelessWidget {
+  const _BannerView(this.banner, {this.act});
+
+  final ChatBanner banner;
+  final VoidCallback? act;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      liveRegion: true,
+      container: true,
+      child: ColoredBox(
+        color: banner.error ? scheme.errorContainer : scheme.secondaryContainer,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Row(
+            children: [
+              Expanded(child: Text(banner.text)),
+              if (banner.action case final action?)
+                action == BannerAction.dismissColdBoot
+                    ? IconButton(
+                        tooltip: 'Dismiss',
+                        icon: const Icon(Icons.close),
+                        onPressed: act,
+                      )
+                    : TextButton(
+                        onPressed: act,
+                        child: Text(switch (action) {
+                          BannerAction.wake => 'Wake',
+                          BannerAction.recover => 'Recover',
+                          BannerAction.dismissColdBoot => 'Dismiss',
+                        }),
+                      ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

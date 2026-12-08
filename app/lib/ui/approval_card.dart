@@ -1,27 +1,21 @@
 import 'dart:async';
 
-import 'package:clock/clock.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
+import '../state/bot_feed.dart';
+import '../state/surfaces.dart';
 
 /// ApprovalCard shows a tool call that waits for a person's consent: what it
-/// does, where, and the time left on a card that lapses, with Allow once and
-/// Deny until the card is decided or lapses. A card that lapses denies the
-/// call; one without an expiry waits until it is decided.
+/// does, where, the vault item it would use, Auto Review's verdict, why the
+/// turn is tainted, and the time left on a card that lapses. Allow once,
+/// Always allow, when the card offers a scope, and Deny stay until the card
+/// is decided, here or elsewhere, or lapses.
 class ApprovalCard extends StatefulWidget {
-  const ApprovalCard({
-    super.key,
-    required this.request,
-    required this.decided,
-    required this.decide,
-  });
+  const ApprovalCard({super.key, required this.card, required this.decide});
 
-  final ApprovalRequested request;
-
-  /// The card's first decision, from any device, or null while undecided.
-  final ApprovalDecided? decided;
-  final Future<void> Function(Verdict verdict) decide;
+  final CardEntry card;
+  final Future<void> Function(Decision decision) decide;
 
   @override
   State<ApprovalCard> createState() => _ApprovalCardState();
@@ -31,19 +25,17 @@ class _ApprovalCardState extends State<ApprovalCard> {
   Timer? _tick;
   var _busy = false;
 
-  /// What the last decision request learned: a final state the decided
-  /// event has not shown yet, or a failure that leaves the card open.
-  String? _outcome;
-  var _final = false;
+  /// A failure that leaves the card open.
+  String? _failure;
 
   @override
   void initState() {
     super.initState();
-    if (widget.request.expiresAt == null) {
+    if (widget.card.request.expiresAt == null) {
       return;
     }
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_left! <= Duration.zero) {
+      if (timeLeft(widget.card.request.expiresAt)! <= Duration.zero) {
         _tick?.cancel();
       }
       setState(() {});
@@ -56,31 +48,16 @@ class _ApprovalCardState extends State<ApprovalCard> {
     super.dispose();
   }
 
-  /// The time left to decide, or null for a card that does not lapse.
-  Duration? get _left => widget.request.expiresAt?.difference(clock.now());
-
-  Future<void> _decide(Verdict verdict) async {
+  Future<void> _decide(Decision decision) async {
     setState(() {
       _busy = true;
-      _outcome = null;
+      _failure = null;
     });
     try {
-      await widget.decide(verdict);
-    } on ApiException catch (e) {
-      final (text, ends) = switch (e.code) {
-        ErrorCode.conflict => ('Decided on another device', true),
-        ErrorCode.expired => ('Expired, so the call was denied', true),
-        _ => (e.toString(), false),
-      };
-      if (mounted) {
-        setState(() {
-          _outcome = text;
-          _final = ends;
-        });
-      }
+      await widget.decide(decision);
     } on Exception catch (e) {
       if (mounted) {
-        setState(() => _outcome = e.toString());
+        setState(() => _failure = e.toString());
       }
     } finally {
       if (mounted) {
@@ -89,27 +66,29 @@ class _ApprovalCardState extends State<ApprovalCard> {
     }
   }
 
+  Future<void> _alwaysAllow(RuleScope offered) async {
+    final draft = await showDialog<RuleDraft>(
+      context: context,
+      builder: (_) => ScopeDialog(
+        title: 'Always allow',
+        initial: offered,
+        kind: RuleKind.allow,
+        confirm: 'Always allow',
+      ),
+    );
+    if (draft case (_, final scope)) {
+      await _decide(AlwaysAllow(scope));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final request = widget.request;
-    final decided = widget.decided;
-    final left = _left;
+    final card = widget.card;
+    final request = card.request;
+    final left = timeLeft(request.expiresAt);
     final lapsed = left != null && left <= Duration.zero;
-    final open = decided == null && !_final && !lapsed;
-    final state = switch (decided) {
-      ApprovalDecided(verdict: Verdict.allowOnce) => 'Allowed once',
-      ApprovalDecided(verdict: Verdict.alwaysAllow) => 'Always allowed',
-      ApprovalDecided(source: DecisionSource.person) => 'Denied',
-      ApprovalDecided(source: DecisionSource.expiry) =>
-        'Expired, so the call was denied',
-      ApprovalDecided(source: DecisionSource.stop) =>
-        'Denied: the task was stopped',
-      ApprovalDecided(source: DecisionSource.abandoned) =>
-        'Denied: the call can no longer run',
-      null when lapsed => 'Expired, so the call was denied',
-      null when left == null => 'Waiting for your decision',
-      null => '${_clockText(left!)} left',
-    };
+    final open = card.open && !lapsed;
+    final theme = Theme.of(context);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -118,28 +97,47 @@ class _ApprovalCardState extends State<ApprovalCard> {
           children: [
             Text(
               'Approval needed: ${request.tool}',
-              style: Theme.of(context).textTheme.titleMedium,
+              style: theme.textTheme.titleMedium,
             ),
             const SizedBox(height: 8),
             Text('Action: ${request.action}'),
             Text('Target: ${request.target}'),
+            if (request.vaultItem case final item?) Text('Vault item: $item'),
+            if (request.review case final review?)
+              Text(
+                'Auto Review: ${_reviewText(review.verdict)}. ${review.reason}',
+              ),
+            if (request.taint case final taint?)
+              Text(
+                'Read outside content: $taint',
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
             const SizedBox(height: 8),
-            Text(decided == null && _final ? _outcome! : state),
-            if (open && _outcome != null) Text(_outcome!),
+            Text(
+              _stateText(card, lapsed: lapsed, left: left),
+              style: theme.textTheme.labelLarge,
+            ),
+            if (open && _failure != null) Text(_failure!),
             if (open)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
                     FilledButton(
                       onPressed: _busy
                           ? null
-                          : () => _decide(Verdict.allowOnce),
+                          : () => _decide(const AllowOnce()),
                       child: const Text('Allow once'),
                     ),
+                    if (request.scope case final scope?)
+                      OutlinedButton(
+                        onPressed: _busy ? null : () => _alwaysAllow(scope),
+                        child: const Text('Always allow…'),
+                      ),
                     OutlinedButton(
-                      onPressed: _busy ? null : () => _decide(Verdict.deny),
+                      onPressed: _busy ? null : () => _decide(const Deny()),
                       child: const Text('Deny'),
                     ),
                   ],
@@ -150,12 +148,191 @@ class _ApprovalCardState extends State<ApprovalCard> {
       ),
     );
   }
+
+  static String _reviewText(ReviewVerdict verdict) => switch (verdict) {
+    ReviewVerdict.allow => 'no objection',
+    ReviewVerdict.ask => 'asks you to check',
+    ReviewVerdict.deny => 'advises against it',
+  };
+
+  /// _stateText says where the card stands: decided by this device or
+  /// another, lapsed, or how long it still waits.
+  static String _stateText(
+    CardEntry card, {
+    required bool lapsed,
+    required Duration? left,
+  }) {
+    final here = card.sent != null;
+    return switch ((card.decided, card.refusal)) {
+      (ApprovalDecided(source: DecisionSource.expiry), _) ||
+      (null, Refusal.expired) => 'Expired: the action did not run',
+      (ApprovalDecided(source: DecisionSource.stop), _) =>
+        'Denied: the task was stopped',
+      (ApprovalDecided(source: DecisionSource.abandoned), _) =>
+        'Denied: the call can no longer run',
+      (ApprovalDecided(:final verdict), _) when here => switch (verdict) {
+        Verdict.allowOnce => 'Allowed once',
+        Verdict.alwaysAllow => 'Always allowed',
+        Verdict.deny => 'Denied',
+      },
+      (ApprovalDecided(:final verdict), _) => switch (verdict) {
+        Verdict.allowOnce => 'Allowed on another device',
+        Verdict.alwaysAllow => 'Always allowed on another device',
+        Verdict.deny => 'Denied on another device',
+      },
+      (null, Refusal.decidedElsewhere) => 'Decided on another device',
+      (null, null) when lapsed => 'Expired: the action did not run',
+      (null, null) when left == null => 'Waiting for your decision',
+      (null, null) => '${clockText(left!)} left to decide',
+    };
+  }
 }
 
-/// _clockText writes d as m:ss, or h:mm:ss from an hour on.
-String _clockText(Duration d) {
-  final seconds = (d.inMilliseconds / 1000).ceil();
-  String two(int n) => n.toString().padLeft(2, '0');
-  final (h, m, s) = (seconds ~/ 3600, seconds ~/ 60 % 60, seconds % 60);
-  return h > 0 ? '$h:${two(m)}:${two(s)}' : '$m:${two(s)}';
+/// ScopeDialog edits a rule: the tool, the effect and the target, each of
+/// which may be left as any, and, when chooseKind holds, its kind. It
+/// answers the rule, or null when the person cancels.
+class ScopeDialog extends StatefulWidget {
+  const ScopeDialog({
+    super.key,
+    required this.title,
+    required this.confirm,
+    required this.kind,
+    this.initial = const RuleScope(),
+    this.chooseKind = false,
+  });
+
+  final String title;
+  final String confirm;
+  final RuleScope initial;
+
+  final RuleKind kind;
+  final bool chooseKind;
+
+  @override
+  State<ScopeDialog> createState() => _ScopeDialogState();
+}
+
+/// What ScopeDialog answers.
+typedef RuleDraft = (RuleKind, RuleScope);
+
+class _ScopeDialogState extends State<ScopeDialog> {
+  late final _tool = TextEditingController(text: widget.initial.tool ?? '');
+  late final _target = TextEditingController(
+    text: widget.initial.target?.value ?? '',
+  );
+  late Effect? _effect = widget.initial.effect;
+  late TargetKind? _targetKind = widget.initial.target?.kind;
+  late RuleKind _kind = widget.kind;
+
+  @override
+  void dispose() {
+    _tool.dispose();
+    _target.dispose();
+    super.dispose();
+  }
+
+  RuleScope get _scope {
+    final tool = _tool.text.trim();
+    final target = _target.text.trim();
+    return RuleScope(
+      tool: tool.isEmpty ? null : tool,
+      effect: _effect,
+      target: _targetKind == null || target.isEmpty
+          ? null
+          : TargetPattern(_targetKind!, target),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = _scope;
+    final empty =
+        scope.tool == null && scope.effect == null && scope.target == null;
+    return AlertDialog(
+      title: Text(widget.title),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (widget.chooseKind)
+              DropdownButtonFormField<RuleKind>(
+                initialValue: _kind,
+                decoration: const InputDecoration(labelText: 'Kind'),
+                items: const [
+                  DropdownMenuItem(value: RuleKind.allow, child: Text('Allow')),
+                  DropdownMenuItem(
+                    value: RuleKind.askFirst,
+                    child: Text('Ask first'),
+                  ),
+                ],
+                onChanged: (k) => setState(() => _kind = k ?? _kind),
+              ),
+            TextField(
+              controller: _tool,
+              decoration: const InputDecoration(
+                labelText: 'Tool',
+                helperText: 'Empty for any tool',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            DropdownButtonFormField<Effect?>(
+              initialValue: _effect,
+              decoration: const InputDecoration(labelText: 'Effect'),
+              items: [
+                const DropdownMenuItem(child: Text('Any effect')),
+                for (final e in Effect.values)
+                  DropdownMenuItem(value: e, child: Text(e.name)),
+              ],
+              onChanged: (e) => setState(() => _effect = e),
+            ),
+            DropdownButtonFormField<TargetKind?>(
+              initialValue: _targetKind,
+              decoration: const InputDecoration(labelText: 'Target'),
+              items: [
+                const DropdownMenuItem(child: Text('Any target')),
+                for (final k in TargetKind.values)
+                  DropdownMenuItem(value: k, child: Text(k.name)),
+              ],
+              onChanged: (k) => setState(() => _targetKind = k),
+            ),
+            if (_targetKind != null)
+              TextField(
+                controller: _target,
+                decoration: InputDecoration(
+                  labelText: switch (_targetKind!) {
+                    TargetKind.domain => 'Domain, such as example.com',
+                    TargetKind.recipient =>
+                      'Address, or @domain for every address there',
+                    TargetKind.path => 'Path, such as /workspace/reports',
+                  },
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            if (empty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                  'Name a tool, an effect or a target.',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: empty
+              ? null
+              : () => Navigator.of(context).pop<RuleDraft>((_kind, _scope)),
+          child: Text(widget.confirm),
+        ),
+      ],
+    );
+  }
 }
