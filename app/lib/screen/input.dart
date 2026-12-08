@@ -97,6 +97,14 @@ final class KeyTracker {
     }
     return null;
   }
+
+  /// releaseAll lets go of every key still held, for when their key-ups can
+  /// no longer arrive, and returns one release per keysym.
+  List<KeyInput> releaseAll() {
+    final keysyms = _held.values.toSet().toList()..sort();
+    _held.clear();
+    return [for (final keysym in keysyms) KeyInput(keysym, down: false)];
+  }
 }
 
 /// buttonsOf maps Flutter's pointer buttons to the screen socket's bits.
