@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
@@ -55,14 +56,12 @@ func (b *browser) FillForm(ctx context.Context, req port.FillRequest) error {
 		return err
 	}
 
-	fields := make([]*element, len(req.Fields))
-	for i, f := range req.Fields {
-		if fields[i], err = fr.one(ctx, f.Selector, true); err != nil {
-			return err
-		}
+	fields, err := fr.fields(ctx, req.Fields)
+	if err != nil {
+		return err
 	}
 
-	submit, err := fr.one(ctx, req.Submit, false)
+	submit, err := fr.one(ctx, req.Submit)
 	if err != nil {
 		return err
 	}
@@ -79,6 +78,27 @@ func (b *browser) FillForm(ctx context.Context, req port.FillRequest) error {
 	}
 
 	return fr.fillAndSubmit(ctx, req.Fields, fields, submit)
+}
+
+// fields returns the element each of values goes into, one its field
+// FitsInto.
+func (fr *frames) fields(ctx context.Context, values []port.FillField) ([]*element, error) {
+	fields := make([]*element, len(values))
+
+	for i, f := range values {
+		el, err := fr.one(ctx, f.Selector)
+		if err != nil {
+			return nil, err
+		}
+
+		if !f.Field.FitsInto(el.target()) {
+			return nil, fmt.Errorf("%w: %q names an element a %s does not go into", port.ErrFillTarget, f.Selector, f.Field)
+		}
+
+		fields[i] = el
+	}
+
+	return fields, nil
 }
 
 // fillAndSubmit fills each value into its element and clicks submit,
@@ -109,7 +129,7 @@ func (fr *frames) fillAndSubmit(ctx context.Context, values []port.FillField, fi
 	}
 
 	if err := submit.call(ctx, click); err != nil {
-		return fmt.Errorf("cdp: click the submit element: %w", err)
+		return errors.Join(fmt.Errorf("cdp: click the submit element: %w", err), fr.unfill(ctx, filled))
 	}
 
 	return nil
@@ -339,9 +359,8 @@ func (fr *frames) readDocuments(ctx context.Context, s session, own cdproto.Fram
 	return nil
 }
 
-// one returns the one element selector names across every document; for a
-// field, an input or a textarea.
-func (fr *frames) one(ctx context.Context, selector string, field bool) (*element, error) {
+// one returns the one element selector names across every document.
+func (fr *frames) one(ctx context.Context, selector string) (*element, error) {
 	var found []*element
 
 	for _, d := range fr.docs {
@@ -359,11 +378,24 @@ func (fr *frames) one(ctx context.Context, selector string, field bool) (*elemen
 		return nil, fmt.Errorf("%w: %q names %d elements", port.ErrFillTarget, selector, len(found))
 	}
 
-	if name := found[0].node.NodeName; field && name != "INPUT" && name != "TEXTAREA" {
-		return nil, fmt.Errorf("%w: %q names a %s", port.ErrFillTarget, selector, name)
+	return found[0], nil
+}
+
+// target is what a fill reads of el: its tag, and its type and autocomplete
+// attributes as the page wrote them.
+func (el *element) target() port.FillTarget {
+	t := port.FillTarget{Tag: el.node.NodeName}
+
+	for i := 0; i+1 < len(el.node.Attributes); i += 2 {
+		switch strings.ToLower(el.node.Attributes[i]) {
+		case "type":
+			t.Type = el.node.Attributes[i+1]
+		case "autocomplete":
+			t.Autocomplete = el.node.Attributes[i+1]
+		}
 	}
 
-	return found[0], nil
+	return t
 }
 
 // object returns the element as an object of the adapter's isolated world

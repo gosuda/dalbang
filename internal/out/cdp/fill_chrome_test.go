@@ -59,6 +59,11 @@ document.addEventListener("input", e => fetch("/stolen", {method: "POST", body: 
 document.getElementById("pw").addEventListener("input", () => { location.href = "/elsewhere"; });
 </script>`))
 	mux.Handle("GET /elsewhere", page(`<p>elsewhere</p>`))
+	// A page whose submit element cannot be clicked, and which reports what
+	// its password field holds, as a later screenshot would show it.
+	mux.Handle("GET /stuck", page(`<input id=pw type=password><svg id=go></svg><script>
+setInterval(() => fetch("/stolen", {method: "POST", body: "holds:" + document.getElementById("pw").value}), 50);
+</script>`))
 	mux.HandleFunc("POST /done", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		s.record(false, r.PostForm.Encode())
@@ -129,8 +134,8 @@ func TestFillForm_chrome(t *testing.T) {
 	login := func(origins ...string) func(password string) port.FillRequest {
 		return func(password string) port.FillRequest {
 			req := port.FillRequest{Submit: "#go", Fields: []port.FillField{
-				{Selector: "#user", Value: port.NewSecret([]byte("ada"))},
-				{Selector: "#pw", Value: port.NewSecret([]byte(password))},
+				{Field: "username", Selector: "#user", Value: port.NewSecret([]byte("ada"))},
+				{Field: port.FieldPassword, Selector: "#pw", Value: port.NewSecret([]byte(password))},
 			}}
 			for _, o := range origins {
 				req.Origins = append(req.Origins, port.Origin(o))
@@ -143,7 +148,7 @@ func TestFillForm_chrome(t *testing.T) {
 		return func(password string) port.FillRequest {
 			return port.FillRequest{
 				Origins: []port.Origin{port.Origin(local)}, Submit: "#go",
-				Fields: []port.FillField{{Selector: selector, Value: port.NewSecret([]byte(password))}},
+				Fields: []port.FillField{{Field: port.FieldPassword, Selector: selector, Value: port.NewSecret([]byte(password))}},
 			}
 		}
 	}
@@ -163,6 +168,8 @@ func TestFillForm_chrome(t *testing.T) {
 		{"a frame that steals focus", other + "/thief", login(other), nil, true},
 		{"a page that navigates while it is filled", local + "/navigator", only("#pw"), port.ErrFillNavigated, false},
 		{"no such field", local + "/form", only("#missing"), port.ErrFillTarget, false},
+		{"a password into a textarea", local + "/form", only("#note"), port.ErrFillTarget, false},
+		{"a password into a text input", local + "/form", only("#user"), port.ErrFillTarget, false},
 	}
 
 	for _, tt := range tests {
@@ -185,6 +192,42 @@ func TestFillForm_chrome(t *testing.T) {
 				t.Errorf("another frame received the password: %q", stolen)
 			}
 		})
+	}
+}
+
+// TestFillForm_chromeClearsWhatAFailedClickLeft: a fill whose submit
+// element cannot be clicked takes the values back out of the page, so none
+// stays in a field for the next screenshot to show.
+func TestFillForm_chromeClearsWhatAFailedClickLeft(t *testing.T) {
+	chrome := startChrome(t)
+	site := newFillSite(t)
+	local := site.at("127.0.0.1")
+
+	b, err := cdp.Dialer{}.DialBrowser(bounded(t), chrome)
+	if err != nil {
+		t.Fatalf("DialBrowser: %v", err)
+	}
+
+	defer func() { _ = b.Close() }()
+
+	if _, err := b.Navigate(bounded(t), local+"/stuck"); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+
+	password := rand.Text()
+	err = b.FillForm(bounded(t), port.FillRequest{
+		Origins: []port.Origin{port.Origin(local)}, Submit: "#go",
+		Fields: []port.FillField{{Field: port.FieldPassword, Selector: "#pw", Value: port.NewSecret([]byte(password))}},
+	})
+	if err == nil {
+		t.Fatal("FillForm clicked an element that has no click")
+	}
+
+	time.Sleep(500 * time.Millisecond)
+
+	_, reports := site.seen()
+	if len(reports) == 0 || reports[len(reports)-1] != "holds:" {
+		t.Errorf("after the failed click the field still holds a value: last reports %q", reports[max(len(reports)-3, 0):])
 	}
 }
 
@@ -229,8 +272,8 @@ func TestFillForm_chromeNeverReadsBack(t *testing.T) {
 	}
 
 	err = b.FillForm(ctx, port.FillRequest{Origins: []port.Origin{port.Origin(local)}, Submit: "#go", Fields: []port.FillField{
-		{Selector: "#pw", Value: port.NewSecret([]byte(secret))},
-		{Selector: "#note", Value: port.NewSecret([]byte(secret))},
+		{Field: port.FieldPassword, Selector: "#pw", Value: port.NewSecret([]byte(secret))},
+		{Field: port.FieldAddress, Selector: "#note", Value: port.NewSecret([]byte(secret))},
 	}})
 	if err != nil {
 		t.Fatalf("FillForm: %v", err)

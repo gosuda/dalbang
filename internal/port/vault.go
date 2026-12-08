@@ -502,8 +502,44 @@ type FillRequest struct {
 
 // FillField is one value to fill and the CSS selector of its input field.
 type FillField struct {
+	// Field is the vault field the value comes from, which decides the
+	// elements it may go into.
+	Field    VaultField
 	Selector string
 	Value    Secret
+}
+
+// FillTarget is what a filler reads of the element a selector names: its
+// tag name in upper case, as the DOM gives it, and its type and
+// autocomplete attributes as the page wrote them.
+type FillTarget struct {
+	Tag, Type, Autocomplete string
+}
+
+// lineInputTypes are the input types that hold one line of text a person
+// types; the empty type is text.
+var lineInputTypes = []string{"", "text", "email", "tel", "number", "password"}
+
+// FitsInto reports whether a value of f may be filled into t. A password
+// goes only into a password input, which the page masks; a card's security
+// code goes into a password input or a one-line input marked cc-csc; an
+// address may also go into a textarea; and every value into a one-line
+// input of a type a person types it in. So the selector a model picked
+// never puts a value into a post, a search box or a hidden field.
+func (f VaultField) FitsInto(t FillTarget) bool {
+	typ := strings.ToLower(t.Type)
+	line := t.Tag == "INPUT" && slices.Contains(lineInputTypes, typ)
+
+	switch f {
+	case FieldPassword:
+		return t.Tag == "INPUT" && typ == "password"
+	case FieldCardCode:
+		return line && (typ == "password" || slices.Contains(strings.Fields(strings.ToLower(t.Autocomplete)), "cc-csc"))
+	case FieldAddress, FieldBillingAddress:
+		return line || t.Tag == "TEXTAREA"
+	default:
+		return line
+	}
 }
 
 // FormFiller fills vault values into the computer's browser by reference
@@ -511,7 +547,8 @@ type FillField struct {
 // runs one sequence:
 //
 //  1. It resolves each selector across every frame of the active tab, and
-//     fails with ErrFillTarget unless it names exactly one input or textarea.
+//     fails with ErrFillTarget unless it names exactly one element, which
+//     its field FitsInto.
 //  2. It reads the origin of the frame that holds each field, and of the one
 //     that holds the submit element: the origin of that frame's own
 //     document, as the browser serializes it, never the top page's. Unless
@@ -522,7 +559,8 @@ type FillField struct {
 //     show it, then clicks the submit element.
 //  4. If the tab or a frame from step 2 navigates after step 2 and before
 //     the click, it clears the fields it filled and fails with
-//     ErrFillNavigated, submitting nothing.
+//     ErrFillNavigated, submitting nothing. If the click fails, it clears
+//     the fields it filled too, so no value stays on the page unsent.
 //
 // The value of a filled field is never read back: Browser offers no script
 // evaluation, and nothing it returns holds a field's value.

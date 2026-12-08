@@ -164,9 +164,50 @@ var fillFormTool = typedTool[fillFormArgs]{
 		return textResult(fmt.Sprintf("Filled %d fields of %q into the page and submitted the form.", len(req.Fields), a.Item)), nil
 	},
 	describe: func(a fillFormArgs) (string, string) {
-		return "Fill a vault item into the page in front and submit the form", fmt.Sprintf("the fields %v", slices.Sorted(maps.Keys(a.Fields)))
+		return "Fill a vault item into the page in front and submit the form", fillPlaces(a)
+	},
+	cardTarget: func(ctx context.Context, env *taskEnv, a fillFormArgs) (string, error) {
+		page := "the tab in front, whose address could not be read"
+		if url, err := env.frontURL(ctx); err == nil {
+			page = "the tab in front, at " + url
+		} else if ctx.Err() != nil {
+			return "", context.Cause(ctx)
+		}
+
+		return "In " + page + ":\n" + fillPlaces(a), nil
 	},
 	vaultItem: func(a fillFormArgs) port.VaultItemName { return a.Item },
+}
+
+// fillPlaces says where a's fill puts each value and what it clicks, as
+// the call's arguments name them, so the person allows those places alone.
+func fillPlaces(a fillFormArgs) string {
+	var b strings.Builder
+	for _, field := range slices.Sorted(maps.Keys(a.Fields)) {
+		fmt.Fprintf(&b, "%s into %s\n", field, a.Fields[field])
+	}
+
+	fmt.Fprintf(&b, "then click %s", a.Submit)
+
+	return b.String()
+}
+
+// frontURL returns the address of the computer's tab in front.
+func (env *taskEnv) frontURL(ctx context.Context) (string, error) {
+	_, r, err := env.computer(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	b, err := env.browser(ctx, r.comp)
+	if err != nil {
+		return "", err
+	}
+	defer b.Close()
+
+	tab, err := b.ActiveTab(ctx)
+
+	return tab.URL, err
 }
 
 // fillRequest opens the values of a's item for the call g allowed and pairs
@@ -193,7 +234,7 @@ func (env *taskEnv) fillRequest(ctx context.Context, a fillFormArgs, g granted) 
 			return port.FillRequest{}, fmt.Errorf("%q has no %s to fill", a.Item, field)
 		}
 
-		req.Fields = append(req.Fields, port.FillField{Selector: a.Fields[field], Value: value})
+		req.Fields = append(req.Fields, port.FillField{Field: port.VaultField(field), Selector: a.Fields[field], Value: value})
 	}
 
 	return req, nil

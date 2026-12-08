@@ -16,6 +16,42 @@ import (
 
 func secret(s string) port.Secret { return port.NewSecret([]byte(s)) }
 
+// TestVaultField_FitsInto: a password goes only into a password input, a
+// card's code also into an input marked cc-csc, an address also into a
+// textarea, and nothing into a search box, a hidden field or a post.
+func TestVaultField_FitsInto(t *testing.T) {
+	password := port.FillTarget{Tag: "INPUT", Type: "Password"}
+	text := port.FillTarget{Tag: "INPUT"}
+	csc := port.FillTarget{Tag: "INPUT", Type: "tel", Autocomplete: "section-pay billing CC-CSC"}
+	post := port.FillTarget{Tag: "TEXTAREA"}
+
+	for _, c := range []struct {
+		field  port.VaultField
+		target port.FillTarget
+		want   bool
+	}{
+		{port.FieldPassword, password, true},
+		{port.FieldPassword, text, false},
+		{port.FieldPassword, post, false},
+		{port.FieldPassword, csc, false},
+		{port.FieldCardCode, password, true},
+		{port.FieldCardCode, csc, true},
+		{port.FieldCardCode, text, false},
+		{port.FieldCardNumber, text, true},
+		{port.FieldCardNumber, port.FillTarget{Tag: "INPUT", Type: "search"}, false},
+		{port.FieldCardNumber, port.FillTarget{Tag: "INPUT", Type: "hidden"}, false},
+		{port.FieldCardNumber, post, false},
+		{port.FieldEmail, port.FillTarget{Tag: "INPUT", Type: "email"}, true},
+		{port.FieldBillingAddress, post, true},
+		{port.FieldAddress, text, true},
+		{port.FieldName, port.FillTarget{Tag: "DIV"}, false},
+	} {
+		if got := c.field.FitsInto(c.target); got != c.want {
+			t.Errorf("%s.FitsInto(%+v) = %v, want %v", c.field, c.target, got, c.want)
+		}
+	}
+}
+
 // TestOrigin_Validate: only a canonical https origin, or http://localhost,
 // passes, since a fill compares origins as bytes.
 func TestOrigin_Validate(t *testing.T) {

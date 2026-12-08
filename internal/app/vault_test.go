@@ -310,6 +310,25 @@ func wantResult(t *testing.T, b *bots, id port.ToolCallID, want string) {
 	}
 }
 
+// TestFillForm_cardShowsWhereEachValueGoes: a fill's card names the page
+// in front and, for each field, the element its value goes into, then the
+// element it clicks, so the person allows those places and no other.
+func TestFillForm_cardShowsWhereEachValueGoes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVaultBots(t, nil, &fillingBrowser{})
+		b.addItem(login("Shop", rand.Text()))
+		b.model.Script(model.Calls(fillShop), model.Text("Not signed in."))
+
+		b.post("Sign in to the shop")
+		synctest.Wait()
+
+		want := "In the tab in front, at https://example.com/:\npassword into #pw\nusername into #user\nthen click #go"
+		if cards := b.cards(); len(cards) != 1 || cards[0].Target != want {
+			t.Errorf("cards %+v, want one whose target is %q", cards, want)
+		}
+	})
+}
+
 // TestFillForm_deniedFillsNothing: a fill its owner denies never reaches
 // the page.
 func TestFillForm_deniedFillsNothing(t *testing.T) {
