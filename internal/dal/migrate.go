@@ -128,15 +128,21 @@ var schema = []step{
 			created_at TEXT NOT NULL
 		) STRICT;
 		CREATE UNIQUE INDEX tasks_one_open_per_bot ON tasks (bot) WHERE state NOT IN ('done', 'failed')`},
-	// No row is deleted, so rowids rise in the order messages were appended.
+	// seq keeps the order messages were appended. It is an explicit INTEGER
+	// PRIMARY KEY because VACUUM, which every backup runs, may renumber the
+	// rowids of a table without one.
 	{name: "create-transcripts", sql: `
 		CREATE TABLE transcript_messages (
+			seq INTEGER PRIMARY KEY,
 			bot TEXT NOT NULL REFERENCES bots (id),
 			message TEXT NOT NULL CHECK (json_valid(message))
 		) STRICT;
 		CREATE INDEX transcript_messages_by_bot ON transcript_messages (bot)`},
+	// seq keeps the order calls were created, for the reason transcripts
+	// have theirs.
 	{name: "create-tool-calls", sql: `
 		CREATE TABLE tool_calls (
+			seq INTEGER PRIMARY KEY,
 			task TEXT NOT NULL REFERENCES tasks (id),
 			id TEXT NOT NULL,
 			tool TEXT NOT NULL,
@@ -145,7 +151,7 @@ var schema = []step{
 			status TEXT NOT NULL,
 			approval TEXT NOT NULL,
 			result_bytes INTEGER NOT NULL,
-			PRIMARY KEY (task, id)
+			UNIQUE (task, id)
 		) STRICT`},
 	// A decision is its three columns, all NULL while the card waits. Only a
 	// person allows: a lapse or a stop denies.

@@ -344,6 +344,12 @@ func unavailable(t *testing.T, repo *dal.Repo) {
 	if err := repo.Ready(t.Context()); !errors.Is(err, port.ErrUnavailable) {
 		t.Errorf("Ready: error %v, want %v", err, port.ErrUnavailable)
 	}
+	if _, err := repo.PutBlob(t.Context(), []byte("blob")); !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("PutBlob: error %v, want %v", err, port.ErrUnavailable)
+	}
+	if _, err := repo.Blob(t.Context(), port.BlobRefOf([]byte("blob"))); !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("Blob: error %v, want %v", err, port.ErrUnavailable)
+	}
 }
 
 // TestRepo_unmigratedIsUnavailable: a handle whose Migrate never ran serves
