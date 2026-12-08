@@ -268,6 +268,39 @@ void main() {
     await h.close();
   });
 
+  testWidgets('a target kind without a value cannot be saved', (tester) async {
+    await openScout(tester);
+    await h.emit(
+      card(
+        scope: const RuleScope(
+          tool: 'browser',
+          target: TargetPattern(TargetKind.domain, 'shop.example.com'),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Always allow…'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'shop.example.com'),
+      ' ',
+    );
+    await tester.pump();
+
+    expect(find.text('Enter a domain, or choose Any target.'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Always allow'),
+          )
+          .onPressed,
+      isNull,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(api.decisions, isEmpty);
+    await h.close();
+  });
+
   testWidgets('Deny sends deny and shows the card denied here', (tester) async {
     await openScout(tester);
     await h.emit(card());

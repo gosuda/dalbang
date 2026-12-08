@@ -252,6 +252,17 @@ class _ScopeDialogState extends State<ScopeDialog> {
     final scope = _scope;
     final empty =
         scope.tool == null && scope.effect == null && scope.target == null;
+    // A target kind without a value would save a rule for any target while
+    // the dialog shows one kind.
+    final missingTarget = switch (_targetKind) {
+      _ when _target.text.trim().isNotEmpty => null,
+      TargetKind.domain => 'Enter a domain, or choose Any target.',
+      TargetKind.recipient => 'Enter an address, or choose Any target.',
+      TargetKind.path => 'Enter a path, or choose Any target.',
+      null => null,
+    };
+    final problem =
+        missingTarget ?? (empty ? 'Name a tool, an effect or a target.' : null);
     return AlertDialog(
       title: Text(widget.title),
       content: SizedBox(
@@ -314,11 +325,11 @@ class _ScopeDialogState extends State<ScopeDialog> {
                 ),
                 onChanged: (_) => setState(() {}),
               ),
-            if (empty)
+            if (problem != null)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(
-                  'Name a tool, an effect or a target.',
+                  problem,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ),
@@ -331,7 +342,7 @@ class _ScopeDialogState extends State<ScopeDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: empty
+          onPressed: problem != null
               ? null
               : () => Navigator.of(context).pop<RuleDraft>((_kind, _scope)),
           child: Text(widget.confirm),
