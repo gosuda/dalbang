@@ -238,6 +238,10 @@ type BlobStore interface {
 	// Blob returns the bytes ref names, and fails with ErrNotFound when the
 	// store lacks them.
 	Blob(ctx context.Context, ref BlobRef) ([]byte, error)
+
+	// BlobSize returns how many bytes ref names without reading them, and
+	// fails with ErrNotFound when the store lacks them.
+	BlobSize(ctx context.Context, ref BlobRef) (int64, error)
 }
 
 // BlobRefOf returns the ref of data: its SHA-256, so equal bytes share one

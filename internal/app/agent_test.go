@@ -1072,6 +1072,38 @@ func TestWatchBot_readsOnlyItsStream(t *testing.T) {
 	})
 }
 
+// TestAvatar_smallImagesOnly: an avatar is served whole on each fetch, so
+// an image over 4 MiB is refused as one, and not served even when a bot
+// names it.
+func TestAvatar_smallImagesOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		small, large := keepImage(t, b, make([]byte, 4<<20)), keepImage(t, b, make([]byte, 4<<20+1))
+		settings := func(avatar port.BlobRef) port.BotSettings {
+			return port.BotSettings{Name: "Dal", Avatar: avatar, Model: testModel}
+		}
+
+		if _, err := b.app.UpdateBot(t.Context(), b.p, b.bot.ID, settings(small)); err != nil {
+			t.Errorf("UpdateBot with a 4 MiB avatar: %v", err)
+		}
+
+		_, err := b.app.UpdateBot(t.Context(), b.p, b.bot.ID, settings(large))
+		if invalid, ok := errors.AsType[*port.InvalidError](err); !ok || invalid.Field != "avatar" {
+			t.Errorf("UpdateBot with a larger avatar: %v, want it invalid as avatar", err)
+		}
+
+		named := b.bot
+		named.Avatar = large
+
+		if err := b.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error { return tx.UpdateBot(ctx, named) }); err != nil {
+			t.Fatalf("UpdateBot in storage: %v", err)
+		}
+
+		_, err = b.app.Image(t.Context(), b.p, large)
+		wantCode(t, "Image over 4 MiB", err, port.CodeNotFound)
+	})
+}
+
 // TestWatchBot_endsWithTheSession: a watch lives no longer than the session
 // that opened it, as the screen does.
 func TestWatchBot_endsWithTheSession(t *testing.T) {

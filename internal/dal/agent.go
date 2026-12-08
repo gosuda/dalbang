@@ -36,6 +36,25 @@ func (r *Repo) PutBlob(ctx context.Context, data []byte) (port.BlobRef, error) {
 }
 
 // Blob implements port.BlobStore outside any transaction.
+func (r *Repo) BlobSize(ctx context.Context, ref port.BlobRef) (int64, error) {
+	if !r.migrated.Load() {
+		return 0, fmt.Errorf("blob %s: %w", ref, errNotMigrated)
+	}
+
+	// length() of a BLOB reads the record's header, not the bytes.
+	var size int64
+	err := r.db.QueryRowContext(ctx, `SELECT length(data) FROM blobs WHERE ref = ?`, string(ref)).Scan(&size)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, fmt.Errorf("blob %s: %w", ref, port.ErrNotFound)
+	case err != nil:
+		return 0, fmt.Errorf("blob %s: %w: %w", ref, port.ErrUnavailable, err)
+	default:
+		return size, nil
+	}
+}
+
 func (r *Repo) Blob(ctx context.Context, ref port.BlobRef) ([]byte, error) {
 	if !r.migrated.Load() {
 		return nil, fmt.Errorf("blob %s: %w", ref, errNotMigrated)

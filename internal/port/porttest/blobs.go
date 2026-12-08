@@ -35,12 +35,25 @@ func checkBlobsByContent(t *testing.T, repo port.Repo) {
 		t.Errorf("different bytes share the ref %q", ref)
 	}
 	equal(t, "blob", string(readBlob(t, repo, ref)), string(data))
+	equal(t, "blob size", blobSize(t, repo, ref), int64(len(data)))
 
 	empty, err := repo.PutBlob(ctx, nil)
 	if err != nil {
 		t.Fatalf("PutBlob of no bytes: %v", err)
 	}
 	equal(t, "empty blob", len(readBlob(t, repo, empty)), 0)
+	equal(t, "empty blob size", blobSize(t, repo, empty), 0)
+}
+
+func blobSize(t *testing.T, repo port.Repo, ref port.BlobRef) int64 {
+	t.Helper()
+
+	size, err := repo.BlobSize(t.Context(), ref)
+	if err != nil {
+		t.Fatalf("BlobSize %s: %v", ref, err)
+	}
+
+	return size
 }
 
 // checkBlobsNotShared: changing the bytes after a put, or after a read,
@@ -72,7 +85,12 @@ func readBlob(t *testing.T, repo port.Repo, ref port.BlobRef) []byte {
 
 // checkBlobMissingIsNotFound: a ref the store never got names nothing.
 func checkBlobMissingIsNotFound(t *testing.T, repo port.Repo) {
-	if _, err := repo.Blob(t.Context(), port.BlobRefOf([]byte(rand.Text()))); !errors.Is(err, port.ErrNotFound) {
+	missing := port.BlobRefOf([]byte(rand.Text()))
+	if _, err := repo.Blob(t.Context(), missing); !errors.Is(err, port.ErrNotFound) {
 		t.Errorf("Blob of a ref never put: error %v, want %v", err, port.ErrNotFound)
+	}
+
+	if _, err := repo.BlobSize(t.Context(), missing); !errors.Is(err, port.ErrNotFound) {
+		t.Errorf("BlobSize of a ref never put: error %v, want %v", err, port.ErrNotFound)
 	}
 }

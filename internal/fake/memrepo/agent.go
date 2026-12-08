@@ -45,6 +45,21 @@ func (r *Repo) Blob(ctx context.Context, ref port.BlobRef) ([]byte, error) {
 	return slices.Clone(data), nil
 }
 
+// BlobSize takes the turn as PutBlob does.
+func (r *Repo) BlobSize(ctx context.Context, ref port.BlobRef) (int64, error) {
+	if err := r.turn.Acquire(ctx, 1); err != nil {
+		return 0, fmt.Errorf("memrepo: blob %s: %w: %w", ref, port.ErrUnavailable, context.Cause(ctx))
+	}
+	defer r.turn.Release(1)
+
+	data, ok := r.blobs[ref]
+	if !ok {
+		return 0, port.ErrNotFound
+	}
+
+	return int64(len(data)), nil
+}
+
 func (t *tx) CreateBot(_ context.Context, b port.Bot) error {
 	d, err := t.live()
 

@@ -215,6 +215,15 @@ func (b blobStore) Blob(_ context.Context, ref port.BlobRef) ([]byte, error) {
 	return bytes.Clone(data), nil
 }
 
+func (b blobStore) BlobSize(_ context.Context, ref port.BlobRef) (int64, error) {
+	data, ok := b[ref]
+	if !ok {
+		return 0, port.ErrNotFound
+	}
+
+	return int64(len(data)), nil
+}
+
 func compact(t *testing.T, data []byte) string {
 	t.Helper()
 

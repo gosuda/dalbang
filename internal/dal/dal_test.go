@@ -52,14 +52,18 @@ func (p *processes) Tx(ctx context.Context, fn func(context.Context, port.RepoTx
 	return p.repos[p.next.Add(1)%int64(len(p.repos))].Tx(ctx, fn)
 }
 
-// PutBlob and Blob go to different Repos, so a blob put through one
-// process is read through another.
+// PutBlob, Blob and BlobSize go to different Repos, so a blob put through
+// one process is read through another.
 func (p *processes) PutBlob(ctx context.Context, data []byte) (port.BlobRef, error) {
 	return p.repos[p.next.Add(1)%int64(len(p.repos))].PutBlob(ctx, data)
 }
 
 func (p *processes) Blob(ctx context.Context, ref port.BlobRef) ([]byte, error) {
 	return p.repos[p.next.Add(1)%int64(len(p.repos))].Blob(ctx, ref)
+}
+
+func (p *processes) BlobSize(ctx context.Context, ref port.BlobRef) (int64, error) {
+	return p.repos[p.next.Add(1)%int64(len(p.repos))].BlobSize(ctx, ref)
 }
 
 func (p *processes) Ready(ctx context.Context) error {

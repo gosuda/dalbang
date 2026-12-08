@@ -265,8 +265,8 @@ A **bot** answer:
 
 - `name` follows the name rule.
 - `avatar` is an image ref, or `""` or absent for none. It must name an
-  image that the caller's bots' tasks made, such as a screenshot or a
-  generated image of a tool result.
+  image of at most 4 MiB that the caller's bots' tasks made, such as a
+  screenshot or a generated image of a tool result.
 - `model` must be one of [`GET /v1/models`](#get-v1models-auth):
   - `provider` is `xai`, `openai` or `anthropic`.
   - `id` has 1 to 128 printable ASCII characters, without spaces.

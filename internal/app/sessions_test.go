@@ -447,6 +447,10 @@ func (downRepo) Blob(context.Context, port.BlobRef) ([]byte, error) {
 	return nil, fmt.Errorf("blob: %w", port.ErrUnavailable)
 }
 
+func (downRepo) BlobSize(context.Context, port.BlobRef) (int64, error) {
+	return 0, fmt.Errorf("blob size: %w", port.ErrUnavailable)
+}
+
 // TestApp_Ready: an App on storage that serves is ready.
 func TestApp_Ready(t *testing.T) {
 	t.Parallel()

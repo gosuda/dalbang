@@ -13,6 +13,10 @@ import (
 
 var errArchived = fmt.Errorf("the bot is archived: %w", port.ErrConflict)
 
+// maxAvatarBytes bounds an avatar, which every fetch of it reads whole into
+// memory: a generated image fits, a video or a raw capture does not.
+const maxAvatarBytes = 4 << 20
+
 func (a *agent) CreateBot(ctx context.Context, p port.Principal, s port.BotSettings) (port.Bot, error) {
 	if err := a.checkSettings(ctx, p, s); err != nil {
 		return port.Bot{}, fmt.Errorf("create bot: %w", err)
@@ -56,7 +60,13 @@ func (a *agent) checkSettings(ctx context.Context, p port.Principal, s port.BotS
 		return nil
 	}
 
-	kept, err := a.keptImage(ctx, p, s.Avatar)
+	return a.checkAvatar(ctx, p, s.Avatar)
+}
+
+// checkAvatar checks that ref is an image of p's account small enough for
+// an avatar.
+func (a *agent) checkAvatar(ctx context.Context, p port.Principal, ref port.BlobRef) error {
+	kept, err := a.keptImage(ctx, p, ref)
 	if err != nil {
 		return err
 	}
@@ -67,7 +77,27 @@ func (a *agent) checkSettings(ctx context.Context, p port.Principal, s port.BotS
 		return &port.InvalidError{Field: "avatar", Reason: "must name an image your bots' tasks made"}
 	}
 
+	small, err := a.avatarSized(ctx, ref)
+	if err != nil {
+		return err
+	}
+
+	if !small {
+		return &port.InvalidError{Field: "avatar", Reason: fmt.Sprintf("must name an image of at most %d bytes", maxAvatarBytes)}
+	}
+
 	return nil
+}
+
+// avatarSized reports whether the image ref is small enough for an avatar,
+// without reading it.
+func (a *agent) avatarSized(ctx context.Context, ref port.BlobRef) (bool, error) {
+	size, err := a.repo.BlobSize(ctx, ref)
+	if err != nil {
+		return false, err
+	}
+
+	return size <= maxAvatarBytes, nil
 }
 
 // keptImage reports whether ref is an image of p's account: a blob has no
@@ -220,6 +250,15 @@ func (a *agent) Image(ctx context.Context, p port.Principal, ref port.BlobRef) (
 
 	if ref == "" || !kept || !slices.ContainsFunc(bots, func(b port.Bot) bool { return b.Avatar == ref }) {
 		return nil, fmt.Errorf("image %s: %w", ref, port.ErrNotFound)
+	}
+
+	small, err := a.avatarSized(ctx, ref)
+	if err != nil {
+		return nil, fmt.Errorf("image %s: %w", ref, err)
+	}
+
+	if !small {
+		return nil, fmt.Errorf("image %s is larger than an avatar may be: %w", ref, port.ErrNotFound)
 	}
 
 	data, err := a.repo.Blob(ctx, ref)
