@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 )
 
 // ToolName names a tool as models call it.
@@ -92,13 +94,20 @@ func (t Tool[A]) Spec() ToolSpec {
 
 // Decode turns the arguments of a call into an A: one JSON object with no
 // field that A lacks and nothing after it, which then passes A's Validate.
-// It fails with an *InvalidError, which the model gets back as a failed
-// result so it can call again.
+// No object in it may name a member twice, in any letter case: the decoder
+// keeps the last of such members while Auto Review, which reads the raw
+// arguments, can take the first, so the value that runs would not be the
+// one reviewed. It fails with an *InvalidError, which the model gets back as
+// a failed result so it can call again.
 func (Tool[A]) Decode(args json.RawMessage) (A, error) {
 	var zero, a A
 
 	if !bytes.HasPrefix(bytes.TrimLeft(args, " \t\r\n"), []byte("{")) {
 		return zero, &InvalidError{Field: "arguments", Reason: "must be a JSON object"}
+	}
+
+	if repeated, ok := repeatedMember(args); ok {
+		return zero, &InvalidError{Field: "arguments", Reason: fmt.Sprintf("must name each member once, in one letter case; %q comes twice", repeated)}
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(args))
@@ -117,6 +126,56 @@ func (Tool[A]) Decode(args json.RawMessage) (A, error) {
 	}
 
 	return a, nil
+}
+
+// repeatedMember returns a member name that an object in args holds twice,
+// compared as encoding/json matches names to fields: without regard to
+// case. Text that is not JSON has none; Decode reports it.
+func repeatedMember(args []byte) (string, bool) {
+	if !json.Valid(args) {
+		return "", false
+	}
+
+	return repeatedIn(json.NewDecoder(bytes.NewReader(args)))
+}
+
+// repeatedIn reads the next value of dec, which holds valid JSON, and
+// returns a name an object in it holds twice.
+func repeatedIn(dec *json.Decoder) (string, bool) {
+	tok, err := dec.Token()
+	if err != nil || (tok != json.Delim('{') && tok != json.Delim('[')) {
+		return "", false
+	}
+
+	var names []string
+
+	for dec.More() {
+		if tok == json.Delim('{') {
+			name, ok := nextName(dec, names)
+			if ok {
+				return name, true
+			}
+
+			names = append(names, name)
+		}
+
+		if name, ok := repeatedIn(dec); ok {
+			return name, true
+		}
+	}
+
+	_, _ = dec.Token()
+
+	return "", false
+}
+
+// nextName reads the next member name of an object and reports whether the
+// object holds it already among names.
+func nextName(dec *json.Decoder, names []string) (string, bool) {
+	tok, err := dec.Token()
+	name, _ := tok.(string)
+
+	return name, err == nil && slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
 }
 
 // CallDigest names a frozen tool call without revealing it: an HMAC-SHA-256,

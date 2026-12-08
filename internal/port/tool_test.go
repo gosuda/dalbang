@@ -3,8 +3,11 @@ package port_test
 import (
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
+	mathrand "math/rand/v2"
 	"strings"
 	"testing"
+	"unicode"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -56,6 +59,92 @@ func TestTool_decodeIsStrict(t *testing.T) {
 
 		if err != nil && got != (openArgs{}) {
 			t.Errorf("%s: Decode returned %+v with its error, want the zero value", tc.name, got)
+		}
+	}
+}
+
+type nestedArgs struct {
+	URL    string            `json:"url"`
+	Fields map[string]string `json:"fields"`
+	Steps  []struct {
+		Name string `json:"name"`
+	} `json:"steps"`
+}
+
+func (nestedArgs) JSONSchema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+
+func (nestedArgs) Validate() error { return nil }
+
+// randomCase spells name with each letter in a random case.
+func randomCase(r *mathrand.Rand, name string) string {
+	b := []byte(name)
+	for i := range b {
+		if r.IntN(3) == 0 {
+			b[i] = byte(unicode.ToUpper(rune(b[i])))
+		}
+	}
+
+	return string(b)
+}
+
+// randomObject writes an object of 1 to 4 members whose names come from
+// pool in random case, with values from value, and reports whether two of
+// its names are the same but for case: the oracle, kept as the object is
+// built rather than read back from the JSON.
+func randomObject(r *mathrand.Rand, b *strings.Builder, pool []string, value func(name string) bool) bool {
+	seen := map[string]bool{}
+	repeated := false
+
+	b.WriteByte('{')
+
+	for i := range 1 + r.IntN(4) {
+		name := pool[r.IntN(len(pool))]
+		repeated = repeated || seen[name]
+		seen[name] = true
+
+		if i > 0 {
+			b.WriteByte(',')
+		}
+
+		fmt.Fprintf(b, "%q:", randomCase(r, name))
+		repeated = value(name) || repeated
+	}
+
+	b.WriteByte('}')
+
+	return repeated
+}
+
+// TestTool_decodeRefusesRepeatedMembers: arguments that name a member twice,
+// in any case and at any depth, never decode. The decoder keeps the last of
+// them while Auto Review reads the raw JSON and may take the first, so the
+// value that runs would differ from the one reviewed.
+func TestTool_decodeRefusesRepeatedMembers(t *testing.T) {
+	tool := port.Tool[nestedArgs]{Name: "nested", Effect: port.EffectWrite}
+	r := mathrand.New(mathrand.NewPCG(3, 4))
+
+	for range 3000 {
+		var b strings.Builder
+
+		repeated := randomObject(r, &b, []string{"url", "fields", "steps"}, func(name string) bool {
+			switch name {
+			case "fields":
+				return randomObject(r, &b, []string{"password", "user"}, func(string) bool { b.WriteString(`"x"`); return false })
+			case "steps":
+				b.WriteByte('[')
+				defer b.WriteByte(']')
+
+				return randomObject(r, &b, []string{"name"}, func(string) bool { b.WriteString(`"s"`); return false })
+			default:
+				b.WriteString(`"https://example.com"`)
+
+				return false
+			}
+		})
+
+		_, err := tool.Decode(json.RawMessage(b.String()))
+		if field := rejectedField(t, err); (field == "arguments") != repeated {
+			t.Fatalf("Decode(%s) = %v, want refused %v", b.String(), err, repeated)
 		}
 	}
 }
