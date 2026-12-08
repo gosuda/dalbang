@@ -19,31 +19,11 @@ type Agent struct {
 	// Media backs the media tools; nil offers none.
 	Media port.Media
 	// Web backs the fetch tool; nil offers none.
-	Web Web
+	Web port.Web
 	// Browsers backs the browser tool; nil offers none.
 	Browsers port.BrowserDialer
 	// Budget bounds each account's tokens a month; 0 means none.
 	Budget port.TokenBudget
-}
-
-// Web fetches pages from the server for the fetch tool, implemented by
-// internal/app/fetch. It reaches only public addresses: one that is not,
-// before or after a redirect, fails with an *InvalidError for the field
-// url, as does a page it cannot read. A server that cannot be reached or
-// answers with an error status fails with an error wrapping
-// port.ErrUnavailable.
-type Web interface {
-	Fetch(ctx context.Context, url string) (WebPage, error)
-}
-
-// WebPage is a fetched page. Everything in it comes from the page.
-type WebPage struct {
-	// URL is where redirects took the request.
-	URL      string
-	Title    port.UntrustedText
-	Markdown port.UntrustedText
-	// Truncated marks a page cut at a size cap.
-	Truncated bool
 }
 
 var (
@@ -61,7 +41,7 @@ type agent struct {
 	computers *computers
 	model     port.Model
 	media     port.Media
-	web       Web
+	web       port.Web
 	browsers  port.BrowserDialer
 	budget    port.TokenBudget
 	// digestKey keys the CallDigest of every frozen call. A digest binds a
@@ -177,6 +157,33 @@ func (a *agent) shutdown(ctx context.Context) error {
 	// Every runner has closed its done, so this waits only for their
 	// last return.
 	a.work.Wait()
+
+	return nil
+}
+
+// ResumeTasks starts a runner for every task that had not ended when the
+// server last stopped, so each goes on from where storage left it without
+// waiting for its bot's next message. A server calls it once storage is
+// migrated, before it serves.
+func (a *App) ResumeTasks(ctx context.Context) error {
+	var open []port.TaskRecord
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		open, err = tx.OpenTasks(ctx)
+
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("resume tasks: %w", err)
+	}
+
+	for _, rec := range open {
+		if err := a.start(ctx, rec.Bot, rec.ID); err != nil {
+			return fmt.Errorf("resume task %s: %w", rec.ID, err)
+		}
+	}
 
 	return nil
 }

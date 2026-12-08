@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"gosuda.org/dalbang/internal/app"
-	"gosuda.org/dalbang/internal/app/fetch"
 	"gosuda.org/dalbang/internal/dal"
 	httpin "gosuda.org/dalbang/internal/in/http"
+	"gosuda.org/dalbang/internal/out/fetch"
 	"gosuda.org/dalbang/internal/port"
 )
 

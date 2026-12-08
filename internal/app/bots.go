@@ -44,6 +44,11 @@ func (a *agent) checkSettings(ctx context.Context, s port.BotSettings) error {
 		return err
 	}
 
+	if a.model == nil || len(a.model.Offered()) == 0 {
+		return &port.InvalidError{Field: "model", Reason: "must be a model the deployment offers, and it offers none: " +
+			"the server's operator must give a model provider an API key and list its models in the server's config"}
+	}
+
 	if !a.offered(s.Model) {
 		return &port.InvalidError{Field: "model", Reason: "must be a model the deployment offers"}
 	}

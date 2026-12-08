@@ -24,7 +24,6 @@ import (
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
 	"golang.org/x/net/html/charset"
 
-	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -51,7 +50,7 @@ type Client struct {
 	dial    func(ctx context.Context, addr netip.AddrPort) (net.Conn, error)
 }
 
-var _ app.Web = (*Client)(nil)
+var _ port.Web = (*Client)(nil)
 
 // New returns a Client on the host's resolver and network.
 func New() *Client {
@@ -186,14 +185,14 @@ func Public(a netip.Addr) bool {
 }
 
 // Fetch GETs rawURL and returns its readable text as Markdown.
-func (c *Client) Fetch(ctx context.Context, rawURL string) (app.WebPage, error) {
+func (c *Client) Fetch(ctx context.Context, rawURL string) (port.WebPage, error) {
 	u, err := url.Parse(rawURL)
 	if err == nil {
 		err = checkScheme(u)
 	}
 
 	if err != nil {
-		return app.WebPage{}, &port.InvalidError{Field: "url", Reason: err.Error()}
+		return port.WebPage{}, &port.InvalidError{Field: "url", Reason: err.Error()}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
@@ -243,22 +242,22 @@ func (c *Client) follow(ctx context.Context, u *url.URL) (*http.Response, error)
 
 // read reads the page of resp, which a GET of where gave or failed with
 // err.
-func (c *Client) read(resp *http.Response, err error, where string) (app.WebPage, error) {
+func (c *Client) read(resp *http.Response, err error, where string) (port.WebPage, error) {
 	switch {
 	case errors.Is(err, errRefused):
-		return app.WebPage{}, &port.InvalidError{Field: "url", Reason: err.Error()}
+		return port.WebPage{}, &port.InvalidError{Field: "url", Reason: err.Error()}
 	case err != nil:
-		return app.WebPage{}, fmt.Errorf("fetch %s: %w: %w", where, port.ErrUnavailable, err)
+		return port.WebPage{}, fmt.Errorf("fetch %s: %w: %w", where, port.ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= http.StatusBadRequest {
-		return app.WebPage{}, fmt.Errorf("fetch %s: the server answered %s: %w", where, resp.Status, port.ErrUnavailable)
+		return port.WebPage{}, fmt.Errorf("fetch %s: the server answered %s: %w", where, resp.Status, port.ErrUnavailable)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
-		return app.WebPage{}, fmt.Errorf("fetch %s: read the page: %w: %w", where, port.ErrUnavailable, err)
+		return port.WebPage{}, fmt.Errorf("fetch %s: read the page: %w: %w", where, port.ErrUnavailable, err)
 	}
 
 	truncated := len(body) > maxBodyBytes
@@ -274,7 +273,7 @@ func (c *Client) read(resp *http.Response, err error, where string) (app.WebPage
 
 // markdown turns a page's body into Markdown by its media type: HTML
 // through the reader, plain text as it is.
-func markdown(resp *http.Response, body []byte) (app.WebPage, error) {
+func markdown(resp *http.Response, body []byte) (port.WebPage, error) {
 	contentType := resp.Header.Get("Content-Type")
 	mediaType, _, _ := mime.ParseMediaType(contentType)
 
@@ -286,10 +285,10 @@ func markdown(resp *http.Response, body []byte) (app.WebPage, error) {
 
 	utf8Body, err := io.ReadAll(decoded)
 	if err != nil {
-		return app.WebPage{}, fmt.Errorf("decode the page: %w", err)
+		return port.WebPage{}, fmt.Errorf("decode the page: %w", err)
 	}
 
-	page := app.WebPage{URL: resp.Request.URL.String()}
+	page := port.WebPage{URL: resp.Request.URL.String()}
 
 	var text []byte
 
@@ -297,20 +296,20 @@ func markdown(resp *http.Response, body []byte) (app.WebPage, error) {
 	case "text/html", "application/xhtml+xml", "":
 		article, err := readability.FromReader(bytes.NewReader(utf8Body), resp.Request.URL)
 		if err != nil || article.Node == nil {
-			return app.WebPage{}, &port.InvalidError{Field: "url", Reason: "the page has no readable text"}
+			return port.WebPage{}, &port.InvalidError{Field: "url", Reason: "the page has no readable text"}
 		}
 
 		domain := resp.Request.URL.Scheme + "://" + resp.Request.URL.Host
 		text, err = htmltomarkdown.ConvertNode(article.Node, converter.WithDomain(domain))
 		if err != nil {
-			return app.WebPage{}, fmt.Errorf("convert the page to Markdown: %w", err)
+			return port.WebPage{}, fmt.Errorf("convert the page to Markdown: %w", err)
 		}
 
 		page.Title = port.UntrustedText(article.Title())
 	case "text/plain", "text/markdown":
 		text = utf8Body
 	default:
-		return app.WebPage{}, &port.InvalidError{Field: "url", Reason: fmt.Sprintf("the page is %s, which is not HTML or text", mediaType)}
+		return port.WebPage{}, &port.InvalidError{Field: "url", Reason: fmt.Sprintf("the page is %s, which is not HTML or text", mediaType)}
 	}
 
 	if len(text) > maxMarkdownBytes {

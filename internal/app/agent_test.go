@@ -719,6 +719,49 @@ func TestTask_resumesAfterRestart(t *testing.T) {
 	})
 }
 
+// TestResumeTasks_goesOnWithoutAMessage: a task a server left waiting on a
+// card goes on as soon as the next server resumes its tasks: the call cut
+// short is answered as failed, and the task ends with the model's answer.
+func TestResumeTasks_goesOnWithoutAMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob))
+
+		task := b.post("Tell Bob")
+		synctest.Wait()
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+		app.AddGatedTool(next)
+		b.model.Script(model.Text("The server restarted; I did not send it."))
+
+		if err := next.ResumeTasks(t.Context()); err != nil {
+			t.Fatalf("ResumeTasks: %v", err)
+		}
+
+		synctest.Wait()
+
+		if got := b.status(task).State; got != port.TaskDone {
+			t.Errorf("the task is %s after ResumeTasks, want done", got)
+		}
+
+		sent := b.model.Requests()[1].Transcript
+		wantAnswered(t, sent)
+
+		if res, ok := lastResult(sent, "call-1"); !ok || !res.Failed || sent[len(sent)-1].Role != port.MessageTool {
+			t.Errorf("the request after the restart ends %+v, want the failed call last", sent[len(sent)-1])
+		}
+
+		if sent := b.sent.Load(); sent != 0 {
+			t.Errorf("send ran %d times, want none: its card was never allowed", sent)
+		}
+	})
+}
+
 // wantResumed checks that task ended Done after the restart, and that the
 // request after it answered the cut call as failed ahead of the new message.
 func wantResumed(t *testing.T, b *bots, task port.TaskID) {
