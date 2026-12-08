@@ -60,8 +60,8 @@ type agent struct {
 	runners map[port.BotID]*runner
 	// +checklocks:mu
 	closing bool
-	// extra holds tools beyond the built-in ones. No Wave 3 tool is gated,
-	// so only tests add one, to drive the approvals.
+	// extra holds tools beyond the built-in ones, which only tests add, to
+	// drive the approvals with a tool of any effect.
 	// +checklocks:mu
 	extra []tool
 }

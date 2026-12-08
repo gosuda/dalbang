@@ -65,6 +65,11 @@ type (
 		Verdict port.Verdict    `json:"verdict"`
 		Scope   *port.RuleScope `json:"scope"`
 	}
+
+	ruleInputBody struct {
+		Kind  port.RuleKind  `json:"kind"`
+		Scope port.RuleScope `json:"scope"`
+	}
 )
 
 type (
@@ -141,6 +146,17 @@ type (
 
 	postedBody struct {
 		Task port.TaskID `json:"task_id"`
+	}
+
+	ruleBody struct {
+		ID      port.RuleID    `json:"id"`
+		Kind    port.RuleKind  `json:"kind"`
+		Scope   port.RuleScope `json:"scope"`
+		Builtin bool           `json:"builtin,omitempty"`
+	}
+
+	rulesBody struct {
+		Rules []ruleBody `json:"rules"`
 	}
 
 	errorBody struct {

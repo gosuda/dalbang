@@ -17,6 +17,8 @@ type fakeAgent struct {
 	offers []port.ModelOffer
 	task   port.TaskID
 	image  []byte
+	rule   port.Rule
+	rules  []port.Rule
 	// err fails every use case.
 	err error
 
@@ -69,6 +71,20 @@ type (
 		p   port.Principal
 		ref port.BlobRef
 	}
+	listRulesCall  struct{ p port.Principal }
+	createRuleCall struct {
+		p  port.Principal
+		in port.RuleInput
+	}
+	updateRuleCall struct {
+		p  port.Principal
+		id port.RuleID
+		in port.RuleInput
+	}
+	deleteRuleCall struct {
+		p  port.Principal
+		id port.RuleID
+	}
 )
 
 func newFakeAgent() *fakeAgent {
@@ -89,7 +105,11 @@ func newFakeAgent() *fakeAgent {
 			{Model: port.ModelRef{Provider: "xai", ID: "grok-5"}, ImageInput: true, Computer: true, Search: port.SearchSources{Web: true, X: true}},
 			{Model: port.ModelRef{Provider: "openai", ID: "gpt-6-mini"}},
 		},
-		task:  "task-1",
+		task: "task-1",
+		rule: port.Rule{
+			ID: "rule-1", Kind: port.RuleAllow,
+			Scope: port.RuleScope{Tool: "fetch", Target: port.TargetPattern{Kind: port.TargetDomain, Value: "example.com"}},
+		},
 		image: []byte("\x89PNG\r\n\x1a\n image"),
 		events: []port.Event{
 			{
@@ -203,4 +223,28 @@ func (f *fakeAgent) Image(_ context.Context, p port.Principal, ref port.BlobRef)
 	f.record(imageCall{p: p, ref: ref})
 
 	return f.image, f.err
+}
+
+func (f *fakeAgent) ListRules(_ context.Context, p port.Principal) ([]port.Rule, error) {
+	f.record(listRulesCall{p: p})
+
+	return f.rules, f.err
+}
+
+func (f *fakeAgent) CreateRule(_ context.Context, p port.Principal, in port.RuleInput) (port.Rule, error) {
+	f.record(createRuleCall{p: p, in: in})
+
+	return f.rule, f.err
+}
+
+func (f *fakeAgent) UpdateRule(_ context.Context, p port.Principal, id port.RuleID, in port.RuleInput) (port.Rule, error) {
+	f.record(updateRuleCall{p: p, id: id, in: in})
+
+	return f.rule, f.err
+}
+
+func (f *fakeAgent) DeleteRule(_ context.Context, p port.Principal, id port.RuleID) error {
+	f.record(deleteRuleCall{p: p, id: id})
+
+	return f.err
 }

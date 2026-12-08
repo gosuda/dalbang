@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"gosuda.org/dalbang/internal/app/approval"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -38,6 +39,8 @@ var fileRoots = []string{"/home/ubuntu", "/workspace"}
 type taskEnv struct {
 	r     *runner
 	owner port.AccountID
+	// model is the bot's model, which also gives Auto Review's verdicts.
+	model port.ModelRef
 	caps  port.ModelCapabilities
 	view  view
 	// screenAnswers is whether every result of a computer call must hold a
@@ -168,6 +171,8 @@ var shellTool = typedTool[shellArgs]{
 	Effect:      port.EffectWrite,
 	// Its output can carry the text of files and pages.
 	Untrusted: true,
+	gated:     func(a shellArgs) bool { return approval.ShellAsksFirst(a.Command) },
+	describe:  func(a shellArgs) (string, string) { return "Run a command", a.Command },
 	run: func(ctx context.Context, env *taskEnv, a shellArgs) (toolResult, error) {
 		timeout := defaultShellTimeout
 		if a.TimeoutSeconds > 0 {

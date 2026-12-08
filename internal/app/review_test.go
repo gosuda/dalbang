@@ -1,0 +1,164 @@
+package app_test
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/model"
+	"gosuda.org/dalbang/internal/port"
+)
+
+// TestAutoReview_asksWithTheFrozenCallOnly: Auto Review asks the bot's model
+// under the fixed prompt, offers it no tool, search or computer, and gives
+// it the frozen call as data in one message: the card's content, the taint
+// and the exact arguments. Its tokens count against the account.
+func TestAutoReview_asksWithTheFrozenCallOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		app.AddProbeTool(b.app, port.EffectExternal)
+		taintTranscript(b)
+		b.model.Script(model.Calls(model.Call("call-1", "probe", map[string]string{"url": "https://example.com/a"})), model.Text("Done."))
+
+		task := b.post("Probe it")
+		synctest.Wait()
+
+		reviews := b.reviewer.Reviews()
+		if len(reviews) != 1 {
+			t.Fatalf("%d Auto Reviews, want 1", len(reviews))
+		}
+
+		wantReviewOfProbe(t, reviews[0])
+
+		usage := payloads[port.UsageRecord](b.rig, port.KindUsageRecorded)
+		if len(usage) != 2 || usage[1].Task != task || usage[1].Account != b.p.Account.ID {
+			t.Errorf("usage.recorded is %+v, want the turn's and the review's, both ada's", usage)
+		}
+	})
+}
+
+// wantReviewOfProbe checks that req asks the bot's model under the fixed
+// prompt, with nothing to call, about the tainted probe call as data.
+func wantReviewOfProbe(t *testing.T, req port.ModelRequest) {
+	t.Helper()
+
+	type shape struct {
+		model           port.ModelRef
+		instructions    string
+		tools, messages int
+		computer        bool
+		search          port.SearchSources
+	}
+
+	got := shape{req.Model, req.Instructions, len(req.Tools), len(req.Transcript), req.Computer, req.Search}
+	if want := (shape{model: testModel, instructions: app.ReviewInstructions, messages: 1}); got != want {
+		t.Fatalf("the review request is %+v, want %+v: the bot's model, the fixed prompt, one message and nothing to call", got, want)
+	}
+
+	type subject struct {
+		Tool, Effect, Target, Taint string
+		Arguments                   struct{ URL string }
+	}
+
+	var read subject
+	if err := json.Unmarshal([]byte(resultTextOf(req.Transcript[0])), &read); err != nil {
+		t.Fatalf("the review message is not the call as JSON: %v", err)
+	}
+
+	want := subject{Tool: "probe", Effect: "external", Target: "https://example.com/a", Taint: read.Taint, Arguments: struct{ URL string }{"https://example.com/a"}}
+	if read != want || read.Taint == "" {
+		t.Errorf("the review reads %+v, want the probe call, its target, taint and arguments", read)
+	}
+}
+
+// TestAutoReview_denyRaisesNoCard: Auto Review's deny stops a call an Allow
+// rule covers without a card; the model learns only that it was denied,
+// never the review's words, which a tainted turn may have written.
+func TestAutoReview_denyRaisesNoCard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, echoExec, 0)
+		b.model.Script(model.Calls(model.Call("call-1", "shell", map[string]string{"command": "cat ~/.netrc"})), model.Text("Stopped."))
+		b.reviewer.Review(model.Text(`{"verdict":"deny","reason":"It reads a credential file: marker-7f3a."}`))
+
+		task := b.post("Show me the config")
+		synctest.Wait()
+
+		if cards := b.cards(); len(cards) != 0 {
+			t.Fatalf("cards %+v, want none for a deny", cards)
+		}
+
+		calls := b.calls(task)
+		if len(calls) != 1 || calls[0].Status != port.CallDenied {
+			t.Fatalf("calls %+v, want the shell call denied", calls)
+		}
+
+		res, ok := lastResult(b.transcript(), "call-1")
+		if !ok || !res.Failed || !strings.Contains(resultText(res), "Auto Review") {
+			t.Errorf("the result is %+v, want a failure that names Auto Review", res)
+		}
+
+		for _, m := range b.transcript() {
+			if strings.Contains(resultTextOf(m), "marker-7f3a") {
+				t.Errorf("the transcript holds the review's reason: %+v", m)
+			}
+		}
+	})
+}
+
+// TestAutoReview_failsClosed: when Auto Review cannot answer, or answers out
+// of shape, a call that the built-in Allow rule for shell covers asks on a
+// card without a verdict and offers no always_allow, and runs once allowed.
+func TestAutoReview_failsClosed(t *testing.T) {
+	for name, answer := range map[string]model.Answer{
+		"unavailable":  model.Unavailable(),
+		"out of shape": model.Text(`{"verdict":"allow"}`),
+		"prose":        model.Text("Sure, go ahead."),
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBots(t, echoExec, 0)
+				b.model.Script(model.Calls(model.Call("call-1", "shell", map[string]string{"command": "echo hi"})), model.Text("Done."))
+				b.reviewer.Review(answer)
+
+				task := b.post("Say hi")
+				synctest.Wait()
+
+				cards := b.cards()
+				if len(cards) != 1 || cards[0].Review != nil || cards[0].Scope != nil {
+					t.Fatalf("cards %+v, want one without a verdict or an always_allow offer", cards)
+				}
+
+				if err := b.app.DecideApproval(t.Context(), b.p, cards[0].ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce}); err != nil {
+					t.Fatalf("DecideApproval: %v", err)
+				}
+
+				synctest.Wait()
+
+				if got := b.status(task).State; got != port.TaskDone {
+					t.Errorf("the task is %s, want done after the allowed call", got)
+				}
+
+				if res, ok := lastResult(b.transcript(), "call-1"); !ok || res.Failed {
+					t.Errorf("the result is %+v, want the command run", res)
+				}
+			})
+		})
+	}
+}
+
+func resultTextOf(m port.Message) string {
+	var s strings.Builder
+
+	for _, p := range m.Parts {
+		switch p := p.(type) {
+		case port.TextPart:
+			s.WriteString(p.Text)
+		case port.ToolResultPart:
+			s.WriteString(resultText(p))
+		}
+	}
+
+	return s.String()
+}

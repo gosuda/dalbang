@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -21,8 +23,11 @@ var testModel = port.ModelRef{Provider: port.ProviderXAI, ID: "grok-test"}
 type bots struct {
 	*rig
 	model *model.Model
-	p     port.Principal
-	bot   port.Bot
+	// reviewer is the model the app asks, which answers Auto Reviews apart
+	// from model's script.
+	reviewer *reviewer
+	p        port.Principal
+	bot      port.Bot
 	// sent counts the calls of send that ran.
 	sent *atomic.Int32
 }
@@ -52,9 +57,10 @@ func newBotsOn(t *testing.T, exec computer.Exec, use port.ComputerUse, ag app.Ag
 		Computer:   use,
 		Screenshot: port.ScreenshotLimit{LongEdge: 32, Pixels: 32 * 24},
 	}, testModel)
-	ag.Model = m
+	rv := &reviewer{Model: m}
+	ag.Model = rv
 	r := newRigWith(t, exec, ag)
-	b := &bots{rig: r, model: m, sent: app.AddGatedTool(r.app)}
+	b := &bots{rig: r, model: m, reviewer: rv, sent: app.AddGatedTool(r.app)}
 	b.p = r.person("ada")
 
 	bot, err := r.app.CreateBot(t.Context(), b.p, port.BotSettings{Name: "Dal", Model: testModel, Instructions: "Help Ada."})
@@ -299,6 +305,77 @@ func resultText(r port.ToolResultPart) string {
 	}
 
 	return s
+}
+
+// reviewer is a scripted model that answers each Auto Review with the next
+// answer queued by Review, or with allow once none is queued, and every
+// other request from its script.
+type reviewer struct {
+	*model.Model
+
+	mu sync.Mutex
+	// +checklocks:mu
+	queued []model.Answer
+	// +checklocks:mu
+	reviews []port.ModelRequest
+}
+
+var allowReview = model.Text(`{"verdict":"allow","reason":"Ordinary work for the task."}`)
+
+// Review queues answers for the next Auto Reviews.
+func (rv *reviewer) Review(answers ...model.Answer) {
+	rv.mu.Lock()
+	defer rv.mu.Unlock()
+
+	rv.queued = append(rv.queued, answers...)
+}
+
+// Reviews returns every Auto Review request, in order.
+func (rv *reviewer) Reviews() []port.ModelRequest {
+	rv.mu.Lock()
+	defer rv.mu.Unlock()
+
+	return slices.Clone(rv.reviews)
+}
+
+func (rv *reviewer) Generate(ctx context.Context, req port.ModelRequest) iter.Seq2[port.ModelEvent, error] {
+	if req.Instructions != app.ReviewInstructions {
+		return rv.Model.Generate(ctx, req)
+	}
+
+	answer, queued := rv.take(req)
+	if !queued {
+		answer = allowReview
+	}
+
+	return func(yield func(port.ModelEvent, error) bool) {
+		for _, e := range answer.Events {
+			if !yield(e, nil) {
+				return
+			}
+		}
+
+		if answer.Err != nil {
+			yield(nil, answer.Err)
+		}
+	}
+}
+
+// take records the review request req and returns the next queued answer,
+// if any.
+func (rv *reviewer) take(req port.ModelRequest) (model.Answer, bool) {
+	rv.mu.Lock()
+	defer rv.mu.Unlock()
+
+	rv.reviews = append(rv.reviews, req)
+	if len(rv.queued) == 0 {
+		return model.Answer{}, false
+	}
+
+	answer := rv.queued[0]
+	rv.queued = rv.queued[1:]
+
+	return answer, true
 }
 
 // sendToBob calls the gated tool send.

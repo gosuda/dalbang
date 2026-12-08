@@ -54,12 +54,14 @@ func TestAgent_endToEnd(t *testing.T) {
 	const answer = "The heading is Example Domain."
 	m.Script(
 		model.Calls(computerCall("call-look", map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
+		allowReview,
 		model.Calls(computerCall("call-act", map[string]any{"actions": []map[string]any{
 			{"type": "move", "at": map[string]int{"x": 2, "y": 2}},
 			{"type": "click", "at": map[string]int{"x": 10, "y": 6}},
 			{"type": "type", "text": "ok"},
 			{"type": "key", "keys": []string{"ctrl", "a"}},
 		}})),
+		allowReview,
 		model.Calls(computerCall("call-refused", map[string]any{"actions": []map[string]any{
 			{"type": "type", "text": "no"},
 			{"type": "click", "button": "thumb"},
@@ -108,12 +110,14 @@ func wantComputerTask(t *testing.T, seen []eventFrame, task port.TaskID, answer 
 }
 
 // wantComputerRequests checks that the task asked the scripted model four
-// times, with web search and the computer tool offered.
+// times, with web search and the computer tool offered, and for an Auto
+// Review of each of the two calls that ran, with nothing to call.
 func wantComputerRequests(t *testing.T, reqs []port.ModelRequest) {
 	t.Helper()
 
-	if len(reqs) != 4 || reqs[0].Model != scriptedModel || !reqs[0].Search.Web {
-		t.Fatalf("the model got %d requests, the first %+v; want 4 to the scripted model with web search", len(reqs), reqs[0])
+	reviews := slices.DeleteFunc(slices.Clone(reqs), func(r port.ModelRequest) bool { return len(r.Tools) > 0 })
+	if len(reqs) != 6 || len(reviews) != 2 || reqs[0].Model != scriptedModel || !reqs[0].Search.Web {
+		t.Fatalf("the model got %d requests, %d of them reviews, the first %+v; want 4 turns with web search and 2 reviews", len(reqs), len(reviews), reqs[0])
 	}
 
 	if !slices.ContainsFunc(reqs[0].Tools, func(s port.ToolSpec) bool { return s.Name == port.ComputerToolName }) {
@@ -300,6 +304,10 @@ func scripted() *model.Model {
 		Search:     port.SearchSources{Web: true},
 	}, scriptedModel)
 }
+
+// allowReview is Auto Review's allow, the answer the scripted model gives
+// to each review request, which comes right after the call it reviews.
+var allowReview = model.Text(`{"verdict":"allow","reason":"Ordinary work for the task."}`)
 
 // withModel builds the agent as serve does from a config with no provider,
 // with m as its model.

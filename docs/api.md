@@ -7,11 +7,10 @@ format is documented once, in the comment on `viewScreen` in
 [internal/in/http/screen.go](../internal/in/http/screen.go); this document
 covers the rest of that socket.
 
-The sections [Rules](#rules), [Vault](#vault), [Secure Forms](#secure-forms),
-[Usage](#usage), [Files](#files) and [Server](#server), and the
-`always_allow` verdict and its `scope`, are the contract of routes the
-server does not serve yet: until it does, they answer 404 `not_found`, and
-an `always_allow` answers `invalid`, since no card yet carries `scope`.
+The sections [Vault](#vault), [Secure Forms](#secure-forms),
+[Usage](#usage), [Files](#files) and [Server](#server) are the contract of
+routes the server does not serve yet: until it does, they answer 404
+`not_found`.
 
 ## Conventions
 
@@ -361,9 +360,45 @@ way, denies the card the task waits on, and moves the task to `done` with
 
 A tool call that needs a person's consent waits for an **approval card**,
 which arrives as the event `approval.requested`. The call runs only after
-an allow on that card. Rules and Auto Review decide which calls need one:
-an Ask-first rule always asks, Auto Review may ask or deny, and an Allow
-rule lets a call run once Auto Review finds no reason to stop it.
+an allow on that card. Rules and Auto Review decide which calls need one.
+
+**Auto Review** is a review by the bot's own model, under a fixed prompt,
+of the call as data: its tool, effect, action, target, taint and exact
+arguments. It answers `allow`, `ask` or `deny` with a reason, and its
+tokens count toward the account's usage and the task's step limit. It runs
+only when its verdict can change the outcome, so not for a call an
+Ask-first rule covers or a gated call. A review that fails or answers out of
+shape counts as no verdict.
+
+The **decision table**: the first row that holds decides the call. A
+_tainted_ call is one planned after the bot read outside content, such as a
+page, a file or a command's output.
+
+| Rule match | Effect | Tainted | Auto Review | Outcome |
+|---|---|---|---|---|
+| Ask-first | any | any | not run | Card |
+| any | `gated` | any | not run | Card |
+| any | any | any | no verdict | Card |
+| any | any | any | `deny` | Denied, without a card |
+| any | `external` | yes | `allow` or `ask` | Card |
+| Allow | any | any | `allow` or `ask` | Runs |
+| none | any | any | `allow` | Runs |
+| none | any | any | `ask` | Card that offers `always_allow` |
+
+So an Allow rule answers Auto Review's `ask` ahead of time, but never its
+`deny`; the built-in Allow rules for `shell`, `computer`, `browser` and
+the home and workspace files mean Auto Review can only deny those calls,
+unless an Ask-first rule or pattern asks first. A gated call runs only on a
+person's allow, and a tainted turn never runs an external or gated call
+without one. A call the table denies ends with `tool.finished` status
+`denied`, and the model learns only that Auto Review stopped it.
+
+A `shell` command is `gated`, and asks under the built-in rule
+`builtin-ask-gated`, when one of its commands installs packages (such as
+`apt install`, `pip install`, `npm i`), deletes recursively by force
+(`rm -rf`), pushes with git, or when the line downloads with `curl` or
+`wget` and runs a shell or interpreter. The match reads the words of the
+line, so `tool.called` reports the effect of each call, not of its tool.
 
 A card raised by a chat request waits until it is decided or its task stops.
 A card raised by background work, such as a routine or an incoming message,
