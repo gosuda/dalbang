@@ -508,7 +508,7 @@ func startInProcess(t *testing.T, dataDir string, computers app.Computers, agent
 
 	logs := &logBuffer{}
 
-	srv, err := openServer(cfg, computers, agent, slog.New(slog.NewJSONHandler(logs, nil)))
+	srv, err := openServer(cfg, computers, agent, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err != nil {
 		_ = listeners.Close()
 		t.Fatal(err)
