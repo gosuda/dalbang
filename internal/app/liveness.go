@@ -69,16 +69,22 @@ func (l *liveness) bind(id port.SessionID, until time.Time) {
 	}
 }
 
-// end ends session id and every use bound to it. A session this process
-// has not bound gets an ended entry until the latest refresh expiry it can
-// have, refreshLifetime from now, so a bind racing the revocation stays
-// ended.
+// end ends session id and every use bound to it. The ended entry stays
+// until the latest refresh expiry an in-flight refresh could supply,
+// refreshLifetime from now, so a bind racing the revocation stays ended,
+// whether or not this process had bound the session before.
 func (l *liveness) end(id port.SessionID) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	if life, ok := l.sessions[id]; ok {
 		life.end(errSessionEnded)
+
+		now := time.Now()
+		if until := now.Add(refreshLifetime); until.After(life.until) {
+			life.until = until
+			life.timer.Reset(until.Sub(now))
+		}
 
 		return
 	}
