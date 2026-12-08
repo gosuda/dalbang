@@ -807,6 +807,45 @@ func TestResumeTasks_deniesTheCardOfTheCutCall(t *testing.T) {
 	})
 }
 
+// TestShutdown_keepsAJoinedMessage: a message that joined a task waiting on
+// a card reaches the model after a restart, behind the answer to the call
+// the shutdown cut.
+func TestShutdown_keepsAJoinedMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob))
+
+		task := b.post("Tell Bob")
+		synctest.Wait()
+
+		if joined := b.post("Also tell Carol"); joined != task {
+			t.Fatalf("the message started task %s, want it to join %s", joined, task)
+		}
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+		app.AddGatedTool(next)
+		b.model.Script(model.Text("The server restarted; I did not send it."))
+
+		if err := next.ResumeTasks(t.Context()); err != nil {
+			t.Fatalf("ResumeTasks: %v", err)
+		}
+
+		synctest.Wait()
+		wantResumed(t, b, task)
+
+		sent := b.model.Requests()[1].Transcript
+		last := sent[len(sent)-1]
+		if text, ok := last.Parts[0].(port.TextPart); !ok || text.Text != "Also tell Carol" {
+			t.Errorf("the request after the restart ends %+v, want the joined message", last)
+		}
+	})
+}
+
 // wantAbandoned checks that card id is stored and logged as denied, its call
 // abandoned.
 func wantAbandoned(t *testing.T, b *bots, id port.ApprovalID) {

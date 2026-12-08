@@ -166,16 +166,6 @@ func (r *runner) close() []port.Message {
 	return inbox
 }
 
-func (r *runner) takeInbox() []port.Message {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	inbox := r.inbox
-	r.inbox = nil
-
-	return inbox
-}
-
 func (r *runner) run() {
 	defer r.exit()
 
@@ -192,11 +182,41 @@ func (r *runner) run() {
 
 		r.finish(port.TaskStatus{State: port.TaskDone, Stopped: true}, actor)
 	case errors.Is(cause, errShuttingDown), errors.Is(err, errTaskEnded):
+		r.keepInbox()
 	case errors.As(err, &end):
 		r.finish(end.status, botStream(r.bot))
 	default:
 		slog.ErrorContext(r.ctx, "a task failed", "bot", r.bot, "task", r.task, "err", err)
 		r.finish(port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemInternal}, botStream(r.bot))
+	}
+}
+
+// keepInbox appends the messages still waiting to the transcript when the
+// runner exits without ending its task, so they reach the model when the
+// task goes on or the bot's next task starts. The calls cut short are
+// answered first, since a call's result must follow it.
+func (r *runner) keepInbox() {
+	ctx := context.WithoutCancel(r.ctx)
+
+	inbox := r.close()
+	if len(inbox) == 0 {
+		return
+	}
+
+	err := r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		transcript, err := tx.Transcript(ctx, r.bot)
+		if err != nil {
+			return err
+		}
+
+		if calls := unanswered(transcript); len(calls) > 0 {
+			inbox = append([]port.Message{unrunResults(calls, serverStopped)}, inbox...)
+		}
+
+		return tx.AppendMessages(ctx, r.bot, inbox...)
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "the messages waiting for a task could not be stored", "bot", r.bot, "task", r.task, "err", err)
 	}
 }
 
@@ -366,6 +386,9 @@ func unrunResults(calls []port.ToolCall, why string) port.Message {
 	return port.Message{Role: port.MessageTool, Parts: parts}
 }
 
+// serverStopped says why a call cut short by a restart did not finish.
+const serverStopped = "the server stopped before the call finished"
+
 // resume loads the task and its bot. A task this process did not start, or
 // started and lost, is settled first: its calls cut short are answered and
 // recorded as failed. A task that has ended makes the runner exit.
@@ -393,16 +416,20 @@ func (r *runner) resume(ctx context.Context) (port.Bot, error) {
 			return nil
 		}
 
-		return r.settleCalls(ctx, tx, "the server stopped before the call finished", false)
+		return r.settleCalls(ctx, tx, serverStopped, false)
 	})
 
 	return b, err
 }
 
 // readTranscript appends the messages posted since the last model call and
-// returns the transcript the next call carries.
+// returns the transcript the next call carries. The inbox empties only once
+// they are stored, so a shutdown during the read loses none.
 func (r *runner) readTranscript(ctx context.Context) ([]port.Message, error) {
-	inbox := r.takeInbox()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	inbox := r.inbox
 
 	var transcript []port.Message
 
@@ -420,6 +447,8 @@ func (r *runner) readTranscript(ctx context.Context) ([]port.Message, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the transcript: %w", err)
 	}
+
+	r.inbox = nil
 
 	return transcript, nil
 }
