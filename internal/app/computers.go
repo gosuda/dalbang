@@ -123,6 +123,11 @@ type machine struct {
 	idle *time.Timer // set while Ready
 	// +checklocks:mu
 	lastUse time.Time
+
+	// unrecorded is a hibernation whose computer stopped but whose record
+	// write failed: the next settle stores it, so the save is not lost.
+	// Only the holder of turn uses it.
+	unrecorded *transition
 }
 
 type step func(ctx context.Context, m *machine) (port.ComputerStatus, error)
@@ -451,6 +456,15 @@ func (m *machine) settleReady(ctx context.Context, rec port.ComputerRecord) (por
 
 	if r != nil && !ended(r.comp) {
 		return rec, nil
+	}
+
+	if tr := m.unrecorded; tr != nil {
+		hibernated, err := m.move(ctx, rec, *tr)
+		if err == nil {
+			m.unrecorded = nil
+		}
+
+		return hibernated, err
 	}
 
 	comp, holder := m.leaveReady(ctx, leaveNow)

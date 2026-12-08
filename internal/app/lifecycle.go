@@ -134,9 +134,17 @@ func (m *machine) hibernate(ctx context.Context, rec port.ComputerRecord, cause 
 
 	stopQuietly(ctx, m.owner, comp)
 
-	hibernated, err := m.move(ctx, rec, transition{to: to(port.StateHibernated), checkpoint: ref, cause: cause, actor: actor, also: m.humanChanged(holder)})
+	tr := transition{to: to(port.StateHibernated), checkpoint: ref, cause: cause, actor: actor, also: m.humanChanged(holder)}
+
+	hibernated, err := m.move(ctx, rec, tr)
 	if err != nil {
-		m.discardQuietly(ctx, ref)
+		// The computer has stopped, so the record must not stay Ready: the
+		// next settle stores the hibernation, checkpoint and all.
+		// shortcut: only this process remembers it; a server that stops
+		// first leaves the checkpoint unnamed, and the log names it for
+		// the operator.
+		slog.ErrorContext(ctx, "the hibernation could not be stored; the next change of the computer stores it", "owner", m.owner, "checkpoint", ref, "err", err)
+		m.unrecorded = &tr
 
 		return port.ComputerStatus{}, err
 	}
@@ -145,7 +153,8 @@ func (m *machine) hibernate(ctx context.Context, rec port.ComputerRecord, cause 
 }
 
 // reset stops a Ready computer or drops a Hibernated one's checkpoint, then
-// boots it cold from its volumes.
+// boots it cold from its volumes. It stores Resetting before it ends
+// anything, so a reset whose write fails leaves the computer as it was.
 func (m *machine) reset(ctx context.Context, actor string) (port.ComputerStatus, error) {
 	rec, err := m.settle(ctx)
 	if err != nil {
@@ -156,14 +165,13 @@ func (m *machine) reset(ctx context.Context, actor string) (port.ComputerStatus,
 		return port.ComputerStatus{}, err
 	}
 
-	comp, holder := m.leaveReady(ctx, leaveNow)
-
-	resetting, err := m.move(ctx, rec, transition{to: to(port.StateResetting), checkpoint: rec.Checkpoint, cause: port.CauseRequested, actor: actor, also: m.humanChanged(holder)})
+	resetting, err := m.move(ctx, rec, transition{to: to(port.StateResetting), checkpoint: rec.Checkpoint, cause: port.CauseRequested, actor: actor})
 	if err != nil {
-		stopQuietly(ctx, m.owner, comp)
-
 		return port.ComputerStatus{}, err
 	}
+
+	comp, holder := m.leaveReady(ctx, leaveNow)
+	humanChanged := m.humanChanged(holder)
 
 	var drop []error
 	if comp != nil {
@@ -176,12 +184,12 @@ func (m *machine) reset(ctx context.Context, actor string) (port.ComputerStatus,
 	if err := errors.Join(drop...); err != nil {
 		slog.ErrorContext(ctx, "the computer could not be reset", "owner", m.owner, "err", err)
 
-		failed, err := m.fail(ctx, resetting, port.FailedResetting)
+		failed, err := m.fail(ctx, resetting, port.FailedResetting, humanChanged...)
 
 		return failed.Status, err
 	}
 
-	booting, err := m.move(ctx, resetting, transition{to: to(port.StateBooting), cause: port.CauseFinished, actor: actor})
+	booting, err := m.move(ctx, resetting, transition{to: to(port.StateBooting), cause: port.CauseFinished, actor: actor, also: humanChanged})
 	if err != nil {
 		return port.ComputerStatus{}, err
 	}
