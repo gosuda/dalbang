@@ -135,6 +135,17 @@ func TestNew_botRoutes(t *testing.T) {
 			wantStatus: 204,
 			wantCall:   decideCall{p: p, id: "approval-1", d: port.ApprovalDecision{Verdict: port.VerdictAllowOnce}},
 		},
+		{
+			name: "always allow with an edited scope", method: "POST", path: "/v1/approvals/approval-1/decision",
+			body: map[string]any{"verdict": "always_allow", "scope": map[string]any{
+				"tool": "browser", "target": map[string]any{"kind": "domain", "value": "shop.example.com"},
+			}},
+			wantStatus: 204,
+			wantCall: decideCall{p: p, id: "approval-1", d: port.ApprovalDecision{
+				Verdict: port.VerdictAlwaysAllow,
+				Scope:   &port.RuleScope{Tool: "browser", Target: port.TargetPattern{Kind: port.TargetDomain, Value: "shop.example.com"}},
+			}},
+		},
 	}
 
 	for _, tc := range cases {

@@ -291,3 +291,39 @@ func TestApprovalDecision_Validate(t *testing.T) {
 		}
 	}
 }
+
+// spoil returns a non-canonical spelling of the canonical target t that
+// names the same place, as a model might write it.
+func spoil(r *rand.Rand, t port.CallTarget) port.CallTarget {
+	if t.Kind == port.TargetPath {
+		return port.CallTarget{Kind: t.Kind, Value: []string{"/./", "/a/../", "//"}[r.IntN(3)] + strings.TrimPrefix(t.Value, "/")}
+	}
+
+	return port.CallTarget{Kind: t.Kind, Value: []string{strings.ToUpper(t.Value), t.Value + "."}[r.IntN(2)]}
+}
+
+// TestMatchRules_nonCanonicalAsks: whatever rules say of a canonical target,
+// a non-canonical spelling of it asks first and names no rule, so it never
+// slips past an Ask-first rule, nor runs on an Allow rule that could not
+// tell what it covers.
+func TestMatchRules_nonCanonicalAsks(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 8))
+
+	for range 5000 {
+		pattern, target := randomTarget(r)
+		if target.Kind == port.TargetRecipient {
+			continue
+		}
+
+		rules := []port.Rule{
+			{ID: "ask", Kind: port.RuleAskFirst, Scope: port.RuleScope{Tool: "fetch", Target: pattern}},
+			{ID: "allow", Kind: port.RuleAllow, Scope: port.RuleScope{Tool: "fetch"}},
+		}
+		raw := spoil(r, target)
+
+		got := port.MatchRules(rules, port.CallScope{Tool: "fetch", Target: raw})
+		if raw.Validate() == nil || got != (port.RuleMatch{Kind: port.RuleAskFirst}) {
+			t.Fatalf("%+v (valid %v) under %+v matched %+v, want an ask naming no rule", raw, raw.Validate() == nil, pattern, got)
+		}
+	}
+}

@@ -7,6 +7,12 @@ format is documented once, in the comment on `viewScreen` in
 [internal/in/http/screen.go](../internal/in/http/screen.go); this document
 covers the rest of that socket.
 
+The sections [Rules](#rules), [Vault](#vault), [Secure Forms](#secure-forms),
+[Usage](#usage), [Files](#files) and [Server](#server), and the
+`always_allow` verdict and its `scope`, are the contract of routes the
+server does not serve yet: until it does, they answer 404 `not_found`, and
+an `always_allow` answers `invalid`, since no card yet carries `scope`.
+
 ## Conventions
 
 - **Bodies.** Every request and response body is one JSON object in UTF-8,
@@ -362,7 +368,11 @@ rule lets a call run once Auto Review finds no reason to stop it.
 A card raised by a chat request waits until it is decided or its task stops.
 A card raised by background work, such as a routine or an incoming message,
 carries `expires_at`, 30 minutes after it was raised; when it lapses, it
-denies the call.
+denies the call. The server does not yet tell a chat request from background
+work, so today every card carries `expires_at`. A client handles both.
+
+Rules compare a call's target in canonical form, below. A call whose target
+has no canonical form, such as a page addressed by IP, always asks.
 
 A **rule scope** names the calls a rule covers:
 

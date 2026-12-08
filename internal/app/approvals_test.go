@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,6 +32,8 @@ func TestBuiltinRules(t *testing.T) {
 	}
 }
 
+// wantBuiltin checks one built-in rule: valid, built-in, new, and naming a
+// tool the app offers and a target that tool's calls carry, so it can match.
 func wantBuiltin(t *testing.T, r port.Rule, seen bool) {
 	t.Helper()
 
@@ -40,10 +41,53 @@ func wantBuiltin(t *testing.T, r port.Rule, seen bool) {
 		t.Errorf("rule %+v: valid %v, built-in %v, ID seen before %v", r, err, r.Builtin, seen)
 	}
 
-	if r.Scope.Tool != "" && !slices.Contains(app.ToolNames(), r.Scope.Tool) {
-		t.Errorf("rule %s names tool %s, which the app does not offer", r.ID, r.Scope.Tool)
+	if r.Scope.Tool == "" {
+		return
+	}
+
+	targets, offered := app.ToolTargets(r.Scope.Tool)
+	if !offered || r.Scope.Target.Kind != "" && r.Scope.Target.Kind != targets {
+		t.Errorf("rule %s names tool %s (offered %v, whose calls carry %q targets) and a %q target", r.ID, r.Scope.Tool, offered, targets, r.Scope.Target.Kind)
 	}
 }
+
+// TestCallScope_matchesBuiltinRules: a call's target reaches the rules in
+// canonical form, so an Ask-first rule covers a path that reaches its
+// directory through "..", and a host in capitals or outside ASCII; a target
+// with no canonical form, such as an address by IP, asks first.
+func TestCallScope_matchesBuiltinRules(t *testing.T) {
+	for _, c := range []struct {
+		tool port.ToolName
+		args string
+		want port.RuleMatch
+	}{
+		{"files", `{"action":"read","path":"/workspace/../home/ubuntu/.ssh/id_ed25519"}`, ask("builtin-ask-files-ssh")},
+		{"files", `{"action":"read","path":"/workspace/notes.md"}`, allowBy("builtin-allow-files-workspace")},
+		{"write_file", `{"path":"/home/ubuntu/./.bashrc","content":"x"}`, ask("builtin-ask-write-bashrc")},
+		{"browser", `{"action":"navigate","url":"https://Accounts.Google.COM/signin"}`, ask("builtin-ask-browser-google-sign-in")},
+		{"browser", `{"action":"navigate","url":"http://127.0.0.1:8080/"}`, port.RuleMatch{Kind: port.RuleAskFirst}},
+		{"fetch", `{"url":"https://de.wikipedia.org/wiki/B%C3%BCcher"}`, allowBy("builtin-allow-fetch-wikipedia")},
+		{"fetch", `{"url":"https://bücher.example/"}`, port.RuleMatch{}},
+		{"fetch", `{"url":"https://evilwikipedia.org/"}`, port.RuleMatch{}},
+	} {
+		scope, err := app.ScopeOf(c.tool, c.args)
+		if err != nil {
+			t.Fatalf("%s %s: %v", c.tool, c.args, err)
+		}
+
+		if got := port.MatchRules(approval.Builtin, scope); got != c.want {
+			t.Errorf("%s %s: scope %+v matches %+v, want %+v", c.tool, c.args, scope, got, c.want)
+		}
+	}
+
+	if scope, err := app.ScopeOf("fetch", `{"url":"https://bücher.example/"}`); err != nil || scope.Target.Value != "xn--bcher-kva.example" {
+		t.Errorf("a host outside ASCII reaches the rules as %+v (%v), want its xn-- form", scope.Target, err)
+	}
+}
+
+func ask(id port.RuleID) port.RuleMatch { return port.RuleMatch{Kind: port.RuleAskFirst, Rule: id} }
+
+func allowBy(id port.RuleID) port.RuleMatch { return port.RuleMatch{Kind: port.RuleAllow, Rule: id} }
 
 var emailScope = port.RuleScope{Tool: "send", Target: port.TargetPattern{Kind: port.TargetRecipient, Value: "@example.com"}}
 

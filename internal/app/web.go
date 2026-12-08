@@ -117,6 +117,8 @@ var browserTool = typedTool[browserArgs]{
 		}
 	},
 	describe: func(a browserArgs) (string, string) { return "Use the browser", a.URL },
+	targets:  port.TargetDomain,
+	target:   func(a browserArgs) string { return a.URL },
 }
 
 // browser connects to comp's browser. Nothing opens the browser at boot,
@@ -221,6 +223,8 @@ var fetchTool = typedTool[fetchArgs]{
 		return textResult(b.String()), nil
 	},
 	describe: func(a fetchArgs) (string, string) { return "Fetch a page", a.URL },
+	targets:  port.TargetDomain,
+	target:   func(a fetchArgs) string { return a.URL },
 }
 
 type mediaArgs struct {

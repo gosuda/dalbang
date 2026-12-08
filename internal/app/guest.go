@@ -234,6 +234,8 @@ var readFilesTool = typedTool[readFilesArgs]{
 	Description: "Read a text file or list a folder on the computer, under /home/ubuntu or /workspace.",
 	Effect:      port.EffectRead,
 	Untrusted:   true,
+	targets:     port.TargetPath,
+	target:      func(a readFilesArgs) string { return a.Path },
 	run: func(ctx context.Context, env *taskEnv, a readFilesArgs) (toolResult, error) {
 		argv := []string{"ls", "-la", "--", a.Path}
 		if a.Action == fileRead {
@@ -297,4 +299,6 @@ var writeFileTool = typedTool[writeFileArgs]{
 		}
 	},
 	describe: func(a writeFileArgs) (string, string) { return "Write a file", a.Path },
+	targets:  port.TargetPath,
+	target:   func(a writeFileArgs) string { return a.Path },
 }

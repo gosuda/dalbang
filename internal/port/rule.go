@@ -289,7 +289,8 @@ func (in RuleInput) Validate() error {
 
 // RuleMatch is what a list of rules says of one call: the kind of the rule
 // that decides it and that rule's ID, or the zero RuleMatch when no rule
-// covers the call.
+// covers the call. An Ask-first match names no rule when the call's target
+// is not canonical.
 type RuleMatch struct {
 	Kind RuleKind
 	Rule RuleID
@@ -297,8 +298,14 @@ type RuleMatch struct {
 
 // MatchRules returns what rules say of the call c. Ask-first wins: the first
 // Ask-first rule in order that covers c decides it, and only when none does,
-// the first Allow rule that covers it.
+// the first Allow rule that covers it. A call whose target is not canonical
+// asks first, naming no rule: no rule can say what such a target covers, so
+// it must not slip past an Ask-first rule that covers its canonical form.
 func MatchRules(rules []Rule, c CallScope) RuleMatch {
+	if c.Target.Validate() != nil {
+		return RuleMatch{Kind: RuleAskFirst}
+	}
+
 	var allow RuleMatch
 
 	for _, r := range rules {

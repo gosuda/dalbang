@@ -45,14 +45,18 @@ type toolInfo struct {
 	spec      port.ToolSpec
 	effect    port.EffectClass
 	untrusted bool
+	// targets is the kind of target the tool's calls act on, empty for a
+	// tool whose calls name none.
+	targets port.TargetKind
 }
 
-// prepared is a decoded call: what runs it, what its card says, and its
-// tool's effect. call sets its digest, which freezes it.
+// prepared is a decoded call: what runs it, what its card says, its tool's
+// effect, and what rules know of it. call sets its digest, which freezes it.
 type prepared struct {
 	run            func(ctx context.Context, env *taskEnv) (toolResult, error)
 	action, target string
 	effect         port.EffectClass
+	scope          port.CallScope
 	digest         port.CallDigest
 }
 
@@ -78,15 +82,19 @@ func textResult(text string) toolResult {
 }
 
 // typedTool runs a port.Tool[A] with run. describe says what a call does and
-// where, for its card; a tool without one is described by its name.
+// where, for its card; a tool without one is described by its name. target
+// returns the raw text of what a call acts on, a path or a URL as targets
+// says, for rules; a tool without one acts on nothing a rule names.
 type typedTool[A port.ToolArgs] struct {
 	port.Tool[A]
 	run      func(ctx context.Context, env *taskEnv, args A) (toolResult, error)
 	describe func(args A) (action, target string)
+	targets  port.TargetKind
+	target   func(args A) string
 }
 
 func (t typedTool[A]) info() toolInfo {
-	return toolInfo{spec: t.Spec(), effect: t.Effect, untrusted: t.Untrusted}
+	return toolInfo{spec: t.Spec(), effect: t.Effect, untrusted: t.Untrusted, targets: t.targets}
 }
 
 func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
@@ -99,9 +107,13 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 		run:    func(ctx context.Context, env *taskEnv) (toolResult, error) { return t.run(ctx, env, args) },
 		action: fmt.Sprintf("Use the %s tool", t.Name),
 		effect: t.Effect,
+		scope:  port.CallScope{Tool: t.Name, Effect: t.Effect},
 	}
 	if t.describe != nil {
 		p.action, p.target = t.describe(args)
+	}
+	if t.target != nil {
+		p.scope.Target = callTarget(t.targets, t.target(args))
 	}
 
 	return p, nil

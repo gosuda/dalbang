@@ -70,12 +70,35 @@ func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
 	return ran && err == nil
 }
 
-// ToolNames returns the name of every tool the app can offer a task.
-func ToolNames() []port.ToolName {
-	names := []port.ToolName{computerTool.Name, shellTool.Name, readFilesTool.Name, writeFileTool.Name, browserTool.Name, fetchTool.Name}
-	for _, m := range mediaTools {
-		names = append(names, m.tool.info().spec.Name)
+// allTools returns every tool the app can offer a task, by name.
+func allTools() map[port.ToolName]tool {
+	tools := map[port.ToolName]tool{}
+	for _, t := range []tool{computerTool, shellTool, readFilesTool, writeFileTool, browserTool, fetchTool} {
+		tools[t.info().spec.Name] = t
 	}
 
-	return names
+	for _, m := range mediaTools {
+		tools[m.tool.info().spec.Name] = m.tool
+	}
+
+	return tools
+}
+
+// ToolTargets returns the kind of target the calls of the tool named name
+// carry, and whether the app offers such a tool.
+func ToolTargets(name port.ToolName) (port.TargetKind, bool) {
+	t, ok := allTools()[name]
+	if !ok {
+		return "", false
+	}
+
+	return t.info().targets, true
+}
+
+// ScopeOf decodes args for the tool named name and returns what rules know
+// of the call.
+func ScopeOf(name port.ToolName, args string) (port.CallScope, error) {
+	p, err := allTools()[name].prepare(json.RawMessage(args))
+
+	return p.scope, err
 }
