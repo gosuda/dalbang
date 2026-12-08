@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"log/slog"
 	nethttp "net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,9 +24,17 @@ const apiVersion = 1
 const requestIDHeader = "X-Request-Id"
 
 type handler struct {
-	app     port.App
-	version string
-	logger  *slog.Logger
+	app          port.App
+	lifecycle    port.ComputerLifecycle
+	liveView     port.LiveView
+	publicOrigin string
+	version      string
+	logger       *slog.Logger
+}
+
+type route struct {
+	method, path string
+	serve        nethttp.HandlerFunc
 }
 
 // New returns the handler of the API. version is the build version of the
@@ -33,11 +42,41 @@ type handler struct {
 func New(app port.App, version string, logger *slog.Logger) nethttp.Handler {
 	h := &handler{app: app, version: version, logger: logger}
 
-	mux := nethttp.NewServeMux()
-	for _, route := range []struct {
-		method, path string
-		serve        nethttp.HandlerFunc
-	}{
+	return h.serveRoutes(h.appRoutes())
+}
+
+// Computer is what the routes of the caller's computer serve.
+type Computer struct {
+	Lifecycle port.ComputerLifecycle
+	LiveView  port.LiveView
+	// PublicOrigin is the URL that browsers reach the server at. The live
+	// view refuses pages of any other origin.
+	PublicOrigin string
+}
+
+// NewWithComputer is New serving the caller's computer too: its lifecycle
+// under /v1/computer, and its screen, live, at /v1/computer/screen. New
+// serves port.App alone, which does not hold the computer use cases.
+func NewWithComputer(app port.App, computer Computer, version string, logger *slog.Logger) (nethttp.Handler, error) {
+	origin, err := parsePublicOrigin(computer.PublicOrigin)
+	if err != nil {
+		return nil, err
+	}
+
+	h := &handler{
+		app:          app,
+		lifecycle:    computer.Lifecycle,
+		liveView:     computer.LiveView,
+		publicOrigin: origin,
+		version:      version,
+		logger:       logger,
+	}
+
+	return h.serveRoutes(slices.Concat(h.appRoutes(), h.computerRoutes())), nil
+}
+
+func (h *handler) appRoutes() []route {
+	return []route{
 		{nethttp.MethodGet, "/healthz", h.health},
 		{nethttp.MethodGet, "/readyz", h.ready},
 		{nethttp.MethodGet, "/v1/version", h.versionInfo},
@@ -48,7 +87,12 @@ func New(app port.App, version string, logger *slog.Logger) nethttp.Handler {
 		{nethttp.MethodGet, "/v1/me", h.authenticated(h.me)},
 		{nethttp.MethodPost, "/v1/invites", h.authenticated(h.createInvite)},
 		{nethttp.MethodPost, "/v1/invites/accept", h.acceptInvite},
-	} {
+	}
+}
+
+func (h *handler) serveRoutes(routes []route) nethttp.Handler {
+	mux := nethttp.NewServeMux()
+	for _, route := range routes {
 		mux.Handle(route.method+" "+route.path, route.serve)
 		mux.Handle(route.path, h.wrongMethod(route.method))
 	}
@@ -91,6 +135,10 @@ func (w *statusWriter) WriteHeader(status int) {
 	w.status = status
 	w.ResponseWriter.WriteHeader(status)
 }
+
+// Unwrap lets http.ResponseController reach the connection beneath, to move
+// its deadlines or hijack it.
+func (w *statusWriter) Unwrap() nethttp.ResponseWriter { return w.ResponseWriter }
 
 // checkAPIVersion runs before routing, so a client too old for a route that
 // no longer exists still learns that it must update.

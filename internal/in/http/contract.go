@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -84,6 +85,13 @@ type (
 		Status string `json:"status"`
 	}
 
+	computerStatusBody struct {
+		State   port.ComputerState    `json:"state"`
+		Since   time.Time             `json:"since,omitzero"`
+		Detail  port.StatusDetail     `json:"detail,omitempty"`
+		Failure *port.ComputerFailure `json:"failure,omitempty"`
+	}
+
 	errorBody struct {
 		Code      port.Code `json:"code"`
 		Message   string    `json:"message"`
@@ -92,31 +100,38 @@ type (
 	}
 )
 
-// writeError answers with the error contract. The code and message come
-// from port.Classify alone, so text wrapped around a port error stays in the
-// server log; a server-side failure is logged with the request ID that the
-// client sees.
+// writeError answers with the error contract.
 func (h *handler) writeError(w nethttp.ResponseWriter, r *nethttp.Request, err error) {
-	code, message := port.Classify(err)
-	body := errorBody{Code: code, Message: message, RequestID: w.Header().Get(requestIDHeader)}
+	body := h.errorBody(r.Context(), err, w.Header().Get(requestIDHeader))
 
-	if invalid, ok := errors.AsType[*port.InvalidError](err); ok && code == port.CodeInvalid {
-		body.Field = invalid.Field
-	}
-
-	status := statusOf(code)
-	if status >= nethttp.StatusInternalServerError {
-		h.logger.LogAttrs(r.Context(), slog.LevelError, "request failed",
-			slog.String("request_id", body.RequestID),
-			slog.Any("error", err),
-		)
-	}
-
+	status := statusOf(body.Code)
 	if status == nethttp.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
 
 	writeJSON(w, status, body)
+}
+
+// errorBody is err as the error contract shows it. The code and message come
+// from port.Classify alone, so text wrapped around a port error stays in the
+// server log; a server-side failure is logged with the request ID that the
+// client sees.
+func (h *handler) errorBody(ctx context.Context, err error, requestID string) errorBody {
+	code, message := port.Classify(err)
+	body := errorBody{Code: code, Message: message, RequestID: requestID}
+
+	if invalid, ok := errors.AsType[*port.InvalidError](err); ok && code == port.CodeInvalid {
+		body.Field = invalid.Field
+	}
+
+	if statusOf(code) >= nethttp.StatusInternalServerError {
+		h.logger.LogAttrs(ctx, slog.LevelError, "request failed",
+			slog.String("request_id", requestID),
+			slog.Any("error", err),
+		)
+	}
+
+	return body
 }
 
 func statusOf(code port.Code) int {
@@ -163,7 +178,13 @@ func readJSON(w nethttp.ResponseWriter, r *nethttp.Request, dst any) error {
 		return &port.InvalidError{Field: "content_type", Reason: "must be application/json"}
 	}
 
-	dec := json.NewDecoder(nethttp.MaxBytesReader(w, r.Body, maxBodyBytes))
+	return decodeObject(nethttp.MaxBytesReader(w, r.Body, maxBodyBytes), dst)
+}
+
+// decodeObject decodes the one JSON object that r holds into dst. The object
+// may name only fields that dst has.
+func decodeObject(r io.Reader, dst any) error {
+	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 
 	if err := dec.Decode(dst); err != nil {
