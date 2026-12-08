@@ -35,7 +35,8 @@ func seeds(t *testing.T, check func(t *testing.T, rng *rand.Rand)) {
 // log: every logged move is one CheckTransition allows, each account's moves
 // chain from Absent to its stored status, a computer runs exactly while its
 // account's status is Ready, the host never sees a second computer for an
-// account, and a stored checkpoint is one the host holds.
+// account, and a checkpoint stored for a wake is one the host holds. A
+// Failed record may name one a restore used up, which its recovery deletes.
 func TestComputerLifecycle_randomRuns(t *testing.T) {
 	seeds(t, func(t *testing.T, rng *rand.Rand) {
 		r := newRig(t)
@@ -120,7 +121,7 @@ func (r *rig) checkLifecycle(owner port.AccountID) {
 		r.t.Fatalf("%s: a computer runs %t while %s; the host refused %d second computers", owner, runs, from, r.host.Refused())
 	}
 
-	if from != port.StateAbsent {
+	if from != port.StateAbsent && from != port.StateFailed {
 		if ref := r.record(owner).Checkpoint; ref != "" && !slices.Contains(r.host.Checkpoints(), ref) {
 			r.t.Fatalf("%s: the stored checkpoint %s is not on the host, which holds %v", owner, ref, r.host.Checkpoints())
 		}

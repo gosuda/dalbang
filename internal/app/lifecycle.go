@@ -23,7 +23,7 @@ func (m *machine) wake(ctx context.Context, actor string) (port.ComputerStatus, 
 	case port.StateAbsent:
 		return m.provision(ctx, rec, actor)
 	case port.StateHibernated:
-		booting, err := m.move(ctx, rec, transition{to: to(port.StateBooting), cause: port.CauseRequested, actor: actor})
+		booting, err := m.move(ctx, rec, transition{to: to(port.StateBooting), checkpoint: rec.Checkpoint, cause: port.CauseRequested, actor: actor})
 		if err != nil {
 			return port.ComputerStatus{}, err
 		}
@@ -61,8 +61,9 @@ type resumption struct {
 }
 
 // boot starts the Booting computer of rec with a new screen password, from
-// where resume says. The computer ends Ready, or Failed when it does not
-// start.
+// where resume says. The computer ends Ready, which drops the checkpoint
+// the record names since a restore uses it up, or Failed, which keeps it
+// for the recovery to delete.
 func (m *machine) boot(ctx context.Context, rec port.ComputerRecord, actor string, resume resumption) (port.ComputerStatus, error) {
 	spec := port.ComputerSpec{Owner: m.owner, ScreenPassword: newScreenPassword()}
 

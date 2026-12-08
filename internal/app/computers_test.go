@@ -80,6 +80,35 @@ func TestHibernateComputer_wakeRestoresCheckpoint(t *testing.T) {
 	})
 }
 
+// TestWakeComputer_recordNamesCheckpointWhileRestoring: while a restore
+// runs, the Booting record still names the checkpoint, so a server that
+// stops then leaves it on the Failed record for the recovery to delete.
+func TestWakeComputer_recordNamesCheckpointWhileRestoring(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+		r.hibernate(ada)
+		saved := r.record(ada.Account.ID).Checkpoint
+		r.host.DelayNext(computer.OpRestore, time.Minute)
+
+		var wake errgroup.Group
+		wake.Go(func() error { _, err := r.app.WakeComputer(t.Context(), ada); return err })
+		time.Sleep(time.Second)
+		synctest.Wait()
+
+		if rec := r.record(ada.Account.ID); rec.Status.State != port.StateBooting || rec.Checkpoint != saved {
+			t.Errorf("while restoring: %s naming checkpoint %q, want booting naming %q", rec.Status.State, rec.Checkpoint, saved)
+		}
+		if err := wake.Wait(); err != nil {
+			t.Fatalf("WakeComputer: %v", err)
+		}
+		if rec := r.record(ada.Account.ID); rec.Status.State != port.StateReady || rec.Checkpoint != "" {
+			t.Errorf("after the restore: %s naming checkpoint %q, want ready naming none", rec.Status.State, rec.Checkpoint)
+		}
+	})
+}
+
 // TestWakeComputer_bootsColdWithoutCheckpoint: a wake whose checkpoint is
 // missing or does not restore boots cold from the volumes and says so.
 func TestWakeComputer_bootsColdWithoutCheckpoint(t *testing.T) {
