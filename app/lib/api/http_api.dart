@@ -20,6 +20,22 @@ final class HttpGateway implements Gateway {
   const HttpGateway();
 
   @override
+  Future<bool?> setupClaimed(Uri server) async {
+    final client = http.Client();
+    try {
+      final answer = await _request(client, 'GET', server.resolve('v1/server'));
+      return _object(answer).flag('setup_claimed');
+    } on ApiException catch (e) {
+      if (e.code == ErrorCode.notFound) {
+        return null;
+      }
+      rethrow;
+    } finally {
+      client.close();
+    }
+  }
+
+  @override
   Future<Api> signIn(
     Uri server, {
     required String email,
@@ -109,11 +125,136 @@ final class HttpApi implements Api {
       _call('POST', 'v1/tasks/${_segment(taskId)}/stop');
 
   @override
-  Future<void> decide(String approvalId, Verdict verdict) => _call(
+  Future<void> decide(String approvalId, Decision decision) => _call(
     'POST',
     'v1/approvals/${_segment(approvalId)}/decision',
-    {'verdict': verdict.wire},
+    decision.toJson(),
   );
+
+  @override
+  Future<ComputerStatus> computer() async =>
+      ComputerStatus.decode(_object(await _call('GET', 'v1/computer')));
+
+  @override
+  Future<ComputerStatus> wake() async =>
+      ComputerStatus.decode(_object(await _call('POST', 'v1/computer/wake')));
+
+  @override
+  Future<ComputerStatus> recover() async => ComputerStatus.decode(
+    _object(await _call('POST', 'v1/computer/recover')),
+  );
+
+  @override
+  Future<ServerStatus> serverStatus() async =>
+      ServerStatus.decode(_object(await _call('GET', 'v1/server/status')));
+
+  @override
+  Future<Usage> usage() async =>
+      Usage.decode(_object(await _call('GET', 'v1/usage')));
+
+  @override
+  Future<List<Rule>> rules() async => [
+    for (final rule in _object(await _call('GET', 'v1/rules')).objects('rules'))
+      Rule.decode(rule),
+  ];
+
+  @override
+  Future<Rule> createRule(RuleKind kind, RuleScope scope) async => Rule.decode(
+    _object(
+      await _call('POST', 'v1/rules', {
+        'kind': kind.wire,
+        'scope': scope.toJson(),
+      }),
+    ),
+  );
+
+  @override
+  Future<Rule> updateRule(String id, RuleKind kind, RuleScope scope) async =>
+      Rule.decode(
+        _object(
+          await _call('PUT', 'v1/rules/${_segment(id)}', {
+            'kind': kind.wire,
+            'scope': scope.toJson(),
+          }),
+        ),
+      );
+
+  @override
+  Future<void> deleteRule(String id) =>
+      _call('DELETE', 'v1/rules/${_segment(id)}');
+
+  @override
+  Future<List<VaultItem>> vaultItems() async => [
+    for (final item in _object(
+      await _call('GET', 'v1/vault/items'),
+    ).objects('items'))
+      VaultItem.decode(item),
+  ];
+
+  @override
+  Future<VaultItem> createVaultItem(VaultItemInput input) async =>
+      VaultItem.decode(
+        _object(await _call('POST', 'v1/vault/items', input.toJson())),
+      );
+
+  @override
+  Future<VaultItem> updateVaultItem(String id, VaultItemInput input) async =>
+      VaultItem.decode(
+        _object(
+          await _call('PUT', 'v1/vault/items/${_segment(id)}', input.toJson()),
+        ),
+      );
+
+  @override
+  Future<void> deleteVaultItem(String id) =>
+      _call('DELETE', 'v1/vault/items/${_segment(id)}');
+
+  @override
+  Future<VaultItem> answerForm(String formId, FormAnswer answer) async =>
+      VaultItem.decode(
+        _object(
+          await _call(
+            'POST',
+            'v1/secure-forms/${_segment(formId)}/answer',
+            answer.toJson(),
+          ),
+        ),
+      );
+
+  @override
+  Future<void> declineForm(String formId) =>
+      _call('POST', 'v1/secure-forms/${_segment(formId)}/decline');
+
+  @override
+  Future<List<FileEntry>> listFiles(String dir) async => [
+    for (final entry in _object(
+      await _call('GET', 'v1/computer/files', null, {'path': dir}),
+    ).objects('entries'))
+      FileEntry.decode(entry),
+  ];
+
+  @override
+  Future<Uint8List> download(String path) async => (await _exchange(
+    'GET',
+    'v1/computer/files/content',
+    _Body.none,
+    {'path': path},
+  )).bodyBytes;
+
+  @override
+  Future<FileEntry> upload(String path, Uint8List bytes) async =>
+      FileEntry.decode(
+        _object(
+          _decode(
+            await _exchange(
+              'PUT',
+              'v1/computer/files/content',
+              _Body.bytes(bytes),
+              {'path': path},
+            ),
+          ),
+        ),
+      );
 
   @override
   Stream<BotEvent> watchBot(String botId) =>
@@ -143,10 +284,34 @@ final class HttpApi implements Api {
   /// token another call rotated away meanwhile is retried once with the new
   /// one. A request refused at authentication never ran, so the retry cannot
   /// do anything twice.
-  Future<JsonObject?> _call(String method, String path, [Object? body]) async {
+  Future<JsonObject?> _call(
+    String method,
+    String path, [
+    Object? json,
+    Map<String, String>? query,
+  ]) async => _decode(
+    await _exchange(
+      method,
+      path,
+      json == null ? _Body.none : _Body.json(json),
+      query,
+    ),
+  );
+
+  /// _exchange sends an authenticated request, retried as _call describes,
+  /// and returns its successful answer.
+  Future<http.Response> _exchange(
+    String method,
+    String path,
+    _Body body, [
+    Map<String, String>? query,
+  ]) async {
+    final uri = query == null
+        ? _server.resolve(path)
+        : _server.resolve(path).replace(queryParameters: query);
     final sent = _session;
     try {
-      return await _send(method, path, body, sent);
+      return await _send(_http, method, uri, body, sent.accessToken);
     } on ApiException catch (e) {
       if (e.code == ErrorCode.expired) {
         await _refresh(sent);
@@ -155,21 +320,8 @@ final class HttpApi implements Api {
         rethrow;
       }
     }
-    return _send(method, path, body, _session);
+    return _send(_http, method, uri, body, _session.accessToken);
   }
-
-  Future<JsonObject?> _send(
-    String method,
-    String path,
-    Object? body,
-    Session session,
-  ) => _request(
-    _http,
-    method,
-    _server.resolve(path),
-    body: body,
-    token: session.accessToken,
-  );
 
   /// _superseded reports whether the session has changed since sent, once a
   /// refresh on the way has ended. The server forgets a rotated-away access
@@ -333,7 +485,7 @@ final class _EventWatch {
               frame.object('payload'),
             );
             if (payload != null) {
-              events.add(BotEvent(seq, payload));
+              events.add(BotEvent(seq, frame.time('time'), payload));
             }
           case 'error':
             return ErrorFrame(
@@ -462,6 +614,22 @@ String _segment(String id) => Uri.encodeComponent(id);
 JsonObject _object(JsonObject? body) =>
     body ?? (throw const ProtocolException('an answer without a body'));
 
+/// A request body: none, a JSON value, or bytes.
+final class _Body {
+  const _Body._(this.type, this.bytes);
+
+  _Body.json(Object value)
+    : this._('application/json', utf8.encode(jsonEncode(value)));
+
+  const _Body.bytes(Uint8List bytes)
+    : this._('application/octet-stream', bytes);
+
+  static const none = _Body._(null, null);
+
+  final String? type;
+  final List<int>? bytes;
+}
+
 /// _request sends one request and decodes its answer: a JSON object, null
 /// for an answer without a body, or an ApiException.
 Future<JsonObject?> _request(
@@ -469,23 +637,44 @@ Future<JsonObject?> _request(
   String method,
   Uri uri, {
   Object? body,
+}) async => _decode(
+  await _send(
+    client,
+    method,
+    uri,
+    body == null ? _Body.none : _Body.json(body),
+    null,
+  ),
+);
+
+JsonObject? _decode(http.Response answer) {
+  final text = utf8.decode(answer.bodyBytes);
+  return text.isEmpty ? null : JsonObject.decode(text);
+}
+
+/// _send sends one request and returns its answer when it succeeded, or
+/// throws the ApiException of its error body.
+Future<http.Response> _send(
+  http.Client client,
+  String method,
+  Uri uri,
+  _Body body,
   String? token,
-}) async {
+) async {
   final request = http.Request(method, uri)..headers['Dalbang-Api'] = '1';
   if (token != null) {
     request.headers['Authorization'] = 'Bearer $token';
   }
-  if (body != null) {
-    request.headers['Content-Type'] = 'application/json';
-    request.bodyBytes = utf8.encode(jsonEncode(body));
+  if (body case _Body(:final type?, :final bytes?)) {
+    request.headers['Content-Type'] = type;
+    request.bodyBytes = bytes;
   }
   final answer = await http.Response.fromStream(await client.send(request));
-  final text = utf8.decode(answer.bodyBytes);
   if (answer.statusCode >= 200 && answer.statusCode < 300) {
-    return text.isEmpty ? null : JsonObject.decode(text);
+    return answer;
   }
   try {
-    throw ApiException.decode(JsonObject.decode(text));
+    throw ApiException.decode(JsonObject.decode(utf8.decode(answer.bodyBytes)));
   } on ProtocolException {
     throw ApiException(
       ErrorCode.internal,

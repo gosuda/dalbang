@@ -3,19 +3,37 @@ import 'package:material_ui/material_ui.dart';
 
 import 'api/api.dart';
 import 'api/http_api.dart';
-import 'ui/bot_list.dart';
-import 'ui/chat.dart';
-import 'ui/live_view.dart';
+import 'state/notifier.dart';
+import 'state/device_marks.dart';
+import 'ui/local_files.dart';
+import 'ui/shell.dart';
 import 'ui/sign_in.dart';
 
-void main() => runApp(const DalbangApp(gateway: HttpGateway()));
+void main() => runApp(
+  DalbangApp(
+    gateway: const HttpGateway(),
+    notifier: platformNotifier(),
+    marks: DeviceMarks.new,
+    local: const DeviceFiles(),
+  ),
+);
 
-/// DalbangApp is the client: sign in, then bots, their chats and the
-/// computer's live view.
+/// DalbangApp is the client: first run or sign in, then the shell.
 class DalbangApp extends StatelessWidget {
-  const DalbangApp({super.key, required this.gateway});
+  const DalbangApp({
+    super.key,
+    required this.gateway,
+    required this.notifier,
+    required this.marks,
+    required this.local,
+  });
 
   final Gateway gateway;
+  final Notifier? notifier;
+
+  /// The read marks of a server's bots on this device.
+  final DeviceMarks Function(Uri server) marks;
+  final LocalFiles local;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -31,33 +49,25 @@ class DalbangApp extends StatelessWidget {
     builder: (context) => SignInScreen(
       gateway: gateway,
       initialServer: kIsWeb ? Uri.base.origin : '',
-      onSignedIn: (api) => Navigator.of(context)
-          .pushReplacement(MaterialPageRoute<void>(builder: (_) => _bots(api))),
+      onSignedIn: (api, server) => Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(builder: (_) => _shell(api, server)),
+      ),
     ),
   );
 
-  Widget _bots(Api api) => Builder(
-    builder: (context) => BotListScreen(
-      bots: api,
-      openBot: (bot) => Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (context) => ChatScreen(
-            chat: api,
-            bot: bot,
-            openLiveView: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => LiveViewScreen(screen: api),
-              ),
-            ),
-          ),
-        ),
-      ),
+  Widget _shell(Api api, Uri server) => Builder(
+    builder: (context) => Shell(
+      api: api,
+      marks: marks(server),
+      notifier: notifier,
+      local: local,
       signOut: () async {
         await api.signOut();
         if (context.mounted) {
-          await Navigator.of(
-            context,
-          ).pushReplacement(MaterialPageRoute<void>(builder: (_) => _signIn()));
+          await Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute<void>(builder: (_) => _signIn()),
+            (_) => false,
+          );
         }
       },
     ),
