@@ -523,6 +523,9 @@ func checkToolCallsFrozen(t *testing.T, repo port.Repo) {
 	task := addTask(t, repo)
 	calls := []port.ToolCallRecord{newCall(task.ID, "call-b"), newCall(task.ID, "call-a"), newCall(task.ID, "call-c")}
 	calls[2].Effect, calls[2].Status, calls[2].Approval = port.EffectRead, port.CallRunning, ""
+	if got := read(t, repo, callsOf(task.ID)); len(got) != 0 {
+		t.Errorf("calls of a new task = %+v, want none", got)
+	}
 	for _, c := range calls {
 		commit(t, repo, createCall(c))
 	}
