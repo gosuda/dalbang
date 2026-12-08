@@ -1,0 +1,57 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gosuda.org/dalbang/internal/out/gvx"
+	"gosuda.org/dalbang/internal/out/rfb"
+)
+
+// computerImage is an image file in a fresh data directory.
+func computerImage(t *testing.T) (dataDir, image string) {
+	t.Helper()
+
+	dataDir = t.TempDir()
+	image = filepath.Join(dataDir, "desktop.oci.tar")
+
+	if err := os.WriteFile(image, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return dataDir, image
+}
+
+// TestConfig_computersOffWithoutImage: without an image serve runs no
+// computers, so the app answers their routes unavailable.
+func TestConfig_computersOffWithoutImage(t *testing.T) {
+	off, err := config{DataDir: t.TempDir()}.computers(nil)
+	if err != nil || off.Host != nil || off.Screens != nil {
+		t.Errorf("computers without an image = %+v, %v; want none", off, err)
+	}
+}
+
+// TestConfig_computersOnWithImage: with an image the app gets a gvx host and
+// the RFB screen dialer together.
+func TestConfig_computersOnWithImage(t *testing.T) {
+	dataDir, image := computerImage(t)
+
+	on, err := config{DataDir: dataDir, Computers: computers{Image: image, Platform: "kvm"}}.computers(nil)
+	if _, isGVX := on.Host.(*gvx.Host); err != nil || !isGVX || on.Screens != (rfb.Dialer{}) {
+		t.Errorf("computers with an image = %+v, %v; want a gvx host and rfb.Dialer", on, err)
+	}
+}
+
+// TestConfig_computersMissingImage: a missing image stops the start with an
+// error that names it.
+func TestConfig_computersMissingImage(t *testing.T) {
+	dataDir, image := computerImage(t)
+	missing := image + ".missing"
+
+	_, err := config{DataDir: dataDir, Computers: computers{Image: missing, Platform: "kvm"}}.computers(nil)
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("computers with a missing image: %v, want an error naming it", err)
+	}
+}

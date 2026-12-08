@@ -25,6 +25,16 @@ type config struct {
 	DataDir   string    `toml:"data_dir"`
 	Listen    listen    `toml:"listen"`
 	Providers providers `toml:"providers"`
+	Computers computers `toml:"computers"`
+}
+
+// computers turns on the gvx computer backend: without an image the server
+// runs no computers, and its computer routes say so.
+type computers struct {
+	// Image is the path of the desktop OCI archive.
+	Image string `toml:"image"`
+	// Platform is the gvx backend: kvm or systrap.
+	Platform string `toml:"platform"`
 }
 
 // listen says where the API listens and how it gets TLS; internal/in/http
@@ -85,6 +95,8 @@ func (c *config) settings() []setting {
 		text("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
 		text("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
 		text("listen.public_origin", &c.Listen.PublicOrigin),
+		text("computers.image", &c.Computers.Image),
+		text("computers.platform", &c.Computers.Platform),
 	}
 
 	for _, n := range c.Providers.named() {
@@ -179,7 +191,25 @@ func (c config) resolve(name string, lookupEnv func(string) (string, bool)) (con
 		return config{}, err
 	}
 
+	if err := c.Computers.resolve(); err != nil {
+		return config{}, err
+	}
+
 	return c, nil
+}
+
+// resolve defaults the platform to kvm when computers are on, and refuses a
+// platform without an image, which would silently run no computers.
+func (c *computers) resolve() error {
+	switch {
+	case c.Image != "" && c.Platform == "":
+		c.Platform = "kvm"
+	case c.Image == "" && c.Platform != "":
+		return fmt.Errorf("computers.platform (%s) is set but computers.image (%s) is not; set the image to run computers",
+			envName("computers.platform"), envName("computers.image"))
+	}
+
+	return nil
 }
 
 // resolve fills in the listen defaults and checks the listen config as far
