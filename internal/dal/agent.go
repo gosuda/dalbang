@@ -182,7 +182,16 @@ func scanTask(row scanner) (port.TaskRecord, error) {
 // AppendMessages encodes every message before it inserts any, and inserts
 // them in one statement, so a refused message appends none.
 func (t *tx) AppendMessages(ctx context.Context, bot port.BotID, msgs ...port.Message) error {
+	// With no row to insert, no foreign key refuses a missing bot.
 	if len(msgs) == 0 {
+		err := t.botExists(ctx, bot)
+		if errors.Is(err, port.ErrNotFound) {
+			return fmt.Errorf("append to bot %s, which is not stored", bot)
+		}
+		if err != nil {
+			return fmt.Errorf("append to bot %s: %w", bot, err)
+		}
+
 		return nil
 	}
 
@@ -210,7 +219,7 @@ func (t *tx) Transcript(ctx context.Context, bot port.BotID) ([]port.Message, er
 		return nil, fmt.Errorf("transcript of bot %s: %w", bot, err)
 	}
 
-	rows, err := t.sql.QueryContext(ctx, `SELECT message FROM transcript_messages WHERE bot = ? ORDER BY rowid`, string(bot))
+	rows, err := t.sql.QueryContext(ctx, `SELECT message FROM transcript_messages WHERE bot = ? ORDER BY seq`, string(bot))
 	msgs, err := scanAll(rows, err, scanMessage)
 	if err != nil {
 		return nil, fmt.Errorf("transcript of bot %s: %w", bot, err)
@@ -271,8 +280,6 @@ func (t *tx) UpdateToolCall(ctx context.Context, rec port.ToolCallRecord) error 
 	return nil
 }
 
-// ToolCalls relies on rowids rising in the order calls were created, since
-// no call is deleted.
 func (t *tx) ToolCalls(ctx context.Context, task port.TaskID) ([]port.ToolCallRecord, error) {
 	var one int
 	if err := t.sql.QueryRowContext(ctx, `SELECT 1 FROM tasks WHERE id = ?`, string(task)).Scan(&one); err != nil {
@@ -280,7 +287,7 @@ func (t *tx) ToolCalls(ctx context.Context, task port.TaskID) ([]port.ToolCallRe
 	}
 
 	rows, err := t.sql.QueryContext(ctx, `
-		SELECT `+toolCallColumns+` FROM tool_calls WHERE task = ? ORDER BY rowid`, string(task))
+		SELECT `+toolCallColumns+` FROM tool_calls WHERE task = ? ORDER BY seq`, string(task))
 	recs, err := scanAll(rows, err, scanToolCall)
 	if err != nil {
 		return nil, fmt.Errorf("tool calls of task %s: %w", task, err)
