@@ -5,6 +5,6 @@ mode = "strict"
 # undefined. gosuda/gglint#38 fixes it; delete this entry once a gglint
 # release contains that fix.
 [[exclude]]
-paths = ["^cmd/dalbang/computers_(linux|test)\\.go$"]
+paths = ["^cmd/dalbang/[^/]+\\.go$"]
 rules = ["checklinkname"]
 text = '^remote symbol "(fastrand|fastrandn|runtime_canSpin|runtime_doSpin)" not defined in package "(runtime|sync)"$'
