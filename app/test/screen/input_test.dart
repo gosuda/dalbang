@@ -1,6 +1,7 @@
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/screen/input.dart';
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -143,4 +144,15 @@ void main() {
     expect(chunks.join(), text);
     expect(textChunks(''), isEmpty);
   });
+
+  test(
+    "Flutter's buttons map to the wire's bits: left 1, middle 2, right 4",
+    () {
+      expect(buttonsOf(kPrimaryMouseButton), 1);
+      expect(buttonsOf(kMiddleMouseButton), 2);
+      expect(buttonsOf(kSecondaryMouseButton), 4);
+      expect(buttonsOf(kPrimaryMouseButton | kSecondaryMouseButton), 5);
+      expect(buttonsOf(kBackMouseButton), 0);
+    },
+  );
 }

@@ -77,8 +77,10 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
         _canvas.resize(width, height);
       case final ScreenTile tile:
         _canvas.addTile(tile).catchError((Object e) {
-          setState(() => _notice = 'The screen stopped: $e');
-          unawaited(_link?.close());
+          if (mounted) {
+            setState(() => _notice = 'The screen stopped: $e');
+            unawaited(_link?.close());
+          }
         });
       case final LeaseFrame lease:
         _lease.onLease(lease);

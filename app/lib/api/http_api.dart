@@ -126,9 +126,12 @@ final class HttpApi implements Api {
   Future<void> signOut() async {
     try {
       await _call('DELETE', 'v1/sessions/current');
-    } finally {
-      _http.close();
+    } on ApiException catch (e) {
+      if (e.code != ErrorCode.unauthenticated) {
+        rethrow;
+      }
     }
+    _http.close();
   }
 
   /// _call sends an authenticated request. A 410 expired is either the access

@@ -100,7 +100,9 @@ class _ChatScreenState extends State<ChatScreen> {
     setState(() => _sending = true);
     try {
       await widget.chat.postMessage(widget.bot.id, text);
-      _draft.clear();
+      if (mounted) {
+        _draft.clear();
+      }
     } on Exception catch (e) {
       _snack('Not sent: $e');
     } finally {

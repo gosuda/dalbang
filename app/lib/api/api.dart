@@ -93,6 +93,7 @@ abstract interface class ScreenLink {
 
 /// A signed-in session.
 abstract interface class Api implements BotsApi, ChatApi, ScreenApi {
-  /// Ends the session on the server.
+  /// Ends the session on the server; a session that has ended already
+  /// counts as signed out. On any other failure the session stays usable.
   Future<void> signOut();
 }

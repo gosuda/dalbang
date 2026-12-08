@@ -53,14 +53,7 @@ class DalbangApp extends StatelessWidget {
         ),
       ),
       signOut: () async {
-        try {
-          await api.signOut();
-        } on ApiException catch (e) {
-          // A session that has ended already needs no sign-out.
-          if (e.code != ErrorCode.unauthenticated) {
-            rethrow;
-          }
-        }
+        await api.signOut();
         if (context.mounted) {
           await Navigator.of(
             context,

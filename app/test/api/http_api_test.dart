@@ -421,4 +421,104 @@ void main() {
       ]);
     },
   );
+
+  test('a sign-out the server cannot take leaves the session usable', () async {
+    final api = await signedIn(server);
+    server.routes['GET /v1/bots'] = onToken(1, {'bots': <Object?>[]});
+    server.routes['DELETE /v1/sessions/current'] = (r, _) =>
+        answer(r, 503, {'code': 'unavailable', 'message': 'shutting down'});
+    await expectLater(
+      api.signOut(),
+      throwsA(
+        isA<ApiException>().having(
+          (e) => e.code,
+          'code',
+          ErrorCode.unavailable,
+        ),
+      ),
+    );
+    expect(await api.bots(), isEmpty);
+
+    // A session that has ended already counts as signed out.
+    server.routes['DELETE /v1/sessions/current'] = (r, _) =>
+        answer(r, 401, {'code': 'unauthenticated', 'message': 'revoked'});
+    await api.signOut();
+  });
+
+  test('a lapsed card answers expired once the token is refreshed', () async {
+    final api = await signedIn(server);
+    var refreshes = 0;
+    server.routes['POST /v1/sessions/refresh'] = (r, _) {
+      refreshes++;
+      return answer(r, 200, session(2));
+    };
+    server.routes['POST /v1/approvals/ap-1/decision'] = (r, _) =>
+        answer(r, 410, expired);
+
+    await expectLater(
+      api.decide('ap-1', Verdict.allowOnce),
+      throwsA(
+        isA<ApiException>().having((e) => e.code, 'code', ErrorCode.expired),
+      ),
+    );
+    expect(refreshes, 1);
+    expect(server.seen.where((s) => s.startsWith('POST /v1/approvals')), [
+      'POST /v1/approvals/ap-1/decision Bearer access-1',
+      'POST /v1/approvals/ap-1/decision Bearer access-2',
+    ]);
+  });
+
+  test('the screen socket refreshes a refused access token once', () async {
+    final api = await signedIn(server);
+    server.routes['POST /v1/sessions/refresh'] = (r, _) =>
+        answer(r, 200, session(2));
+    final tokens = <Object?>[];
+    server.routes['GET /v1/computer/screen'] = (r, _) async {
+      final socket = await WebSocketTransformer.upgrade(r);
+      final auth =
+          jsonDecode(await socket.first as String) as Map<String, Object?>;
+      tokens.add(auth['access_token']);
+      socket.add(
+        jsonEncode({
+          'type': 'error',
+          'reply_to': 'auth',
+          'code': 'expired',
+          'message': 'expired',
+        }),
+      );
+      await socket.close(1008);
+    };
+
+    final frames = await api.openScreen().frames.toList();
+
+    // The second refusal is passed on, and the socket is not opened again.
+    expect(tokens, ['access-1', 'access-2']);
+    expect(
+      frames.single,
+      isA<ErrorFrame>().having((f) => f.error.code, 'code', ErrorCode.expired),
+    );
+  });
+
+  test('times keep their fraction, up to nanoseconds, and must be UTC', () {
+    final card =
+        decodeEventPayload(
+              'approval.requested',
+              1,
+              JsonObject({
+                'approval_id': 'ap-1',
+                'task_id': 'task-1',
+                'call_id': 'call-1',
+                'tool': 'browser',
+                'digest': 'd' * 64,
+                'action': 'Submit',
+                'target': 'shop.example',
+                'expires_at': '2026-12-08T09:30:15.123456789Z',
+              }),
+            )!
+            as ApprovalRequested;
+    expect(card.expiresAt, DateTime.utc(2026, 12, 8, 9, 30, 15, 123, 456));
+
+    final local = JsonObject({'at': '2026-12-08T09:30:15'});
+    expect(() => local.time('at'), throwsA(isA<ProtocolException>()));
+  });
 }
