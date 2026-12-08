@@ -70,6 +70,9 @@ func (c *Computer) bootDesktop(ctx context.Context, vncPassword string) error {
 	steps := [][]string{
 		// The home volume starts empty; the image's entrypoint seeds it so.
 		{"sh", "-c", `test -d "$1/.config/xfce4" || { cp -a /etc/skel/. "$1/" && chown -R "$2:$2" "$1"; }`, "sh", homeDir, desktopUser},
+		// The workspace volume's root is root's when gvx makes it; the
+		// desktop user, whose files the file tools write there, owns it.
+		{"chown", desktopUser + ":" + desktopUser, workspaceDir},
 		// The home volume is the agent's: rm clears whatever it left at the
 		// path, a link without following it, before install writes the copy.
 		{"sh", "-c", `xauth -q -f "$1" source "$2" && rm "$2" && rm -rf "$4/.Xauthority" && install -m 600 -o "$3" -g "$3" "$1" "$4/.Xauthority"`, "sh", xAuthority, xauthCommands, desktopUser, homeDir},

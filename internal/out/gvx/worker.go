@@ -28,6 +28,7 @@ const (
 	homeVolume      = "home"
 	workspaceVolume = "workspace"
 	homeDir         = "/home/ubuntu"
+	workspaceDir    = "/workspace"
 )
 
 // RunWorker is the "dalbang computer" subcommand: it reads a Config as JSON
@@ -167,7 +168,7 @@ func openSandbox(ctx context.Context, cfg Config, ln net.Listener, out io.Writer
 		VolumeDir:   cfg.VolumeDir,
 		Mounts: []gvxsdk.Mount{
 			{Kind: gvxsdk.MountVolume, VolumeName: homeVolume, GuestPath: homeDir},
-			{Kind: gvxsdk.MountVolume, VolumeName: workspaceVolume, GuestPath: "/workspace"},
+			{Kind: gvxsdk.MountVolume, VolumeName: workspaceVolume, GuestPath: workspaceDir},
 		},
 		Resources: gvxsdk.Resources{MemoryBytes: cfg.MemoryBytes},
 		Envv:      desktopEnv(),
