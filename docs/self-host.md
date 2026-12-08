@@ -14,7 +14,7 @@ Every command here was run on 2026-12-09 on the reference host: linux/amd64, ker
 | Virtualization | `kvm`, the default: the user that runs dalbang needs read and write access to `/dev/kvm` | Verified. The desktop boots on both backends ([spikes](spikes.md)) |
 | | `systrap`, for a host without KVM: `kernel.yama.ptrace_scope` must be 0 or 1 | Verified with `ptrace_scope` 1, outside a container. In a container, see [Troubleshooting](#troubleshooting) |
 | Memory | Each computer is capped at 6 GiB. With Chromium open and idle, a desktop took at most 1.02 GB RSS on kvm and 1.89 GB on systrap | [Spikes](spikes.md), boot row; the cap is `computerMemory` in `cmd/dalbang/computers_linux.go` |
-| Disk | The image archive takes 514 MB, and the layer cache that the first wake builds from it takes 1.5 GB in the data directory. Each computer has a home volume (32 MB fresh), and a hibernated computer with Chromium open keeps a checkpoint of about 335 MB | Measured here; checkpoint size from the [spikes](spikes.md), hibernate row |
+| Disk | The image archive takes 514 MB, and the layer cache that the first wake builds from it takes 1.5 GB in the data directory. Each computer has a home and a workspace volume (32 MB together when fresh), and a hibernated computer with Chromium open keeps a checkpoint of about 335 MB | Measured here; checkpoint size from the [spikes](spikes.md), hibernate row |
 | Tools | Go 1.27.4 or newer to build, and Flutter 3.50.2 for the web client. Docker with buildx to build the desktop image. jq and curl for this guide | |
 | Network | Outbound HTTPS to the model provider. In ACME mode, inbound ports 80 and 443 | |
 
@@ -139,7 +139,7 @@ addr = "/run/dalbang/dalbang.sock"
 public_origin = "https://dalbang.example.com"
 ```
 
-The proxy must forward every path to `addr`, pass WebSocket upgrades through (`/v1/computer/screen` and `/v1/bots/{id}/events` use them), and keep the browser's `Origin` header. To reach the socket, the proxy's user needs write permission on it. The socket takes its mode from the server's umask, so a proxy in the server's group needs a umask such as `0007`. On the reference host, the server answered on the socket:
+The server creates the socket, so its directory must exist and be writable by the server's user. The proxy must forward every path to `addr`, pass WebSocket upgrades through (`/v1/computer/screen` and `/v1/bots/{id}/events` use them), and keep the browser's `Origin` header. To reach the socket, the proxy's user needs write permission on it. The socket takes its mode from the server's umask, so a proxy in the server's group needs a umask such as `0007`. On the reference host, the server answered on the socket:
 
 ```sh
 curl -sS --unix-socket /run/dalbang/dalbang.sock http://dalbang/v1/version
@@ -170,17 +170,17 @@ Migrations only go forward. An older binary refuses a database that a newer one 
 dalbang serve: migrate data/dalbang.db: the database records migration step "create-vault", which this dalbang does not have: the binary is older than the database. Run the dalbang release that migrated it or a newer one, or restore the backup taken before that step
 ```
 
-To go back, stop the new server, copy the backup over `data/dalbang.db`, and start the old binary. This loses everything written since the upgrade. The database runs in WAL mode, and a clean stop leaves no `dalbang.db-wal` or `dalbang.db-shm` beside it; after a crash, delete those two files before you restore.
+To go back, stop the new server, copy the backup over `data/dalbang.db`, and start the old binary. This loses everything written to the database since the upgrade. A computer woken since then no longer has the checkpoint that the backup names, so it boots cold from its volumes: its files stay, and its open windows are gone. On the reference host, a computer hibernated by the old binary, woken and stopped under the new one, then woken by the old one again answered `"detail":"cold_boot_fallback"`. The database runs in WAL mode, and a clean stop leaves no `dalbang.db-wal` or `dalbang.db-shm` beside it; after a crash, delete those two files before you restore.
 
 ## Backups
 
-Back up while the server is stopped, so the database is whole and every computer is hibernated. The data directory holds the database with its password hashes, the computers' home volumes and their checkpoints, which are not encrypted yet, and the ACME account key. Keep the archive as private as the directory, which dalbang creates with mode 0700. The layer cache can be rebuilt from the image, so leave it out:
+Back up while the server is stopped, so the database is whole and every computer is hibernated. The data directory holds the database with its password hashes, the computers' volumes and their checkpoints, which are not encrypted yet, and the ACME account key. Keep the archive as private as the directory, which dalbang creates with mode 0700. The layer cache can be rebuilt from the image, so leave it out:
 
 ```sh
 tar -cf dalbang-backup.tar --exclude=data/computers/layers data
 ```
 
-To restore, stop the server, move `data` aside, unpack the archive in its place and start. A restore to another path works too. On the reference host, an account restored from such an archive signed in, and its computer woke from its checkpoint after the first wake rebuilt the layer cache (35 s).
+Keep `dalbang.toml` and the image archive with the backup: they live outside `data`, and a restore was tested only with the same image archive. To restore, stop the server, move `data` aside, unpack the archive in its place and start. A restore to another path works too. On the reference host, with the same config and image archive, an account restored from such an archive signed in, and its computer woke from its checkpoint after the first wake rebuilt the layer cache (35 s).
 
 ## Troubleshooting
 
