@@ -384,11 +384,12 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 }
 
 // awaitExec waits for the start of the command requested on stream, copies
-// its output and waits for its exit. The start is awaited on streamCtx, not
-// ctx: WaitResponse cancels the stream when its context ends, and gvx lets a
-// command whose stream is gone run on, so a command still starting when ctx
-// ends must get the kill on a live stream too. gvx reads the kill once the
-// command has started.
+// its output and waits for its exit. When ctx ends, the kill must go out on a
+// live stream: gvx lets a command whose stream is gone run on, and reads the
+// kill once the command has started. The start is therefore awaited on
+// streamCtx, which outlives ctx, so that no wait on ctx can end the stream
+// first. gfire-sigs/gvx#430 makes WaitResponse leave the stream open when its
+// ctx ends; once a gvx release with it is pinned, await the start on ctx.
 func awaitExec(ctx, streamCtx context.Context, stream *control.Stream, spec port.ExecSpec) (int, error) {
 	var tasks sync.WaitGroup
 
@@ -489,8 +490,10 @@ func (c *Computer) Import(ctx context.Context, guestDir string, r io.Reader) err
 
 	respErr := stream.WaitResponse(ctx, &resp)
 	if respErr != nil {
-		// A refused import stops reading; closing the stream frees the sender.
-		stream.Close()
+		// The worker unpacks until told to stop, and only Cancel is certain to
+		// tell it; WaitResponse and Close may not. Cancel also frees a sender
+		// that a refused import left waiting for credit.
+		stream.Cancel(nil)
 	}
 
 	sender.Wait()
@@ -530,6 +533,9 @@ func (c *Computer) streamCheckpoint(ctx context.Context, w io.Writer) error {
 
 	var resp control.CheckpointStreamResponse
 	if err := stream.WaitResponse(ctx, &resp); err != nil {
+		// The worker streams until told to stop, and only Cancel is certain to
+		// tell it; WaitResponse and Close may not.
+		stream.Cancel(err)
 		return err
 	}
 
