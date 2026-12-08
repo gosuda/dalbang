@@ -122,12 +122,15 @@ final class HttpApi implements Api {
   @override
   ScreenLink openScreen() => _ScreenSocket(this);
 
+  /// signOut ends the session. One that has ended already counts as signed
+  /// out: revoked, or past its refresh expiry, when the refresh the DELETE
+  /// needs answers expired.
   @override
   Future<void> signOut() async {
     try {
       await _call('DELETE', 'v1/sessions/current');
     } on ApiException catch (e) {
-      if (e.code != ErrorCode.unauthenticated) {
+      if (e.code != ErrorCode.unauthenticated && e.code != ErrorCode.expired) {
         rethrow;
       }
     }

@@ -445,6 +445,16 @@ void main() {
     await api.signOut();
   });
 
+  test('a session past its refresh expiry signs out', () async {
+    final api = await signedIn(server);
+    server.routes['DELETE /v1/sessions/current'] = (r, _) =>
+        answer(r, 410, expired);
+    server.routes['POST /v1/sessions/refresh'] = (r, _) =>
+        answer(r, 410, expired);
+
+    await api.signOut();
+  });
+
   test('a lapsed card answers expired once the token is refreshed', () async {
     final api = await signedIn(server);
     var refreshes = 0;
