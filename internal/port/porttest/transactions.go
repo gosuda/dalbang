@@ -24,14 +24,10 @@ func checkReady(t *testing.T, repo port.Repo) {
 func writesToEveryTable(t *testing.T, repo port.Repo) (writes txFunc, leftNoTrace func()) {
 	t.Helper()
 
-	setup := newHash()
-	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
-		return tx.PutSetupToken(ctx, setup)
-	})
 	session, invite := addSession(t, repo), addInvite(t, repo)
-	event := newEvent("evt-kept", `{}`)
+	setup, event, computer := newHash(), newEvent("evt-kept", `{}`), readyComputer(session.AccountID)
 	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
-		return tx.AppendEvents(ctx, event)
+		return errors.Join(tx.PutSetupToken(ctx, setup), tx.AppendEvents(ctx, event), tx.PutComputer(ctx, computer))
 	})
 
 	account := newAccount("acc-new", "new@example.com")
@@ -48,21 +44,15 @@ func writesToEveryTable(t *testing.T, repo port.Repo) (writes txFunc, leftNoTrac
 			tx.RotateSession(ctx, session.ID, rotation),
 			tx.RevokeSession(ctx, session.ID),
 			tx.AcceptInvite(ctx, invite.ID),
+			tx.PutComputer(ctx, failedComputer(computer.Owner)),
+			tx.PutComputer(ctx, readyComputer(account.ID)),
 		)
 	}
 
 	leftNoTrace = func() {
 		t.Helper()
 
-		// A failed transaction that storage never ended keeps holding it, and
-		// without a deadline the next Tx would wait for it until the test
-		// binary times out.
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		defer cancel()
-		if err := repo.Tx(ctx, func(context.Context, port.RepoTx) error { return nil }); err != nil {
-			t.Fatalf("Tx after the failed transaction: %v; the failed transaction still holds storage", err)
-		}
-
+		freedStorage(t, repo)
 		equal(t, "setup token", read(t, repo, setupToken), setup)
 		equalSession(t, "session the failed transaction rotated and revoked", read(t, repo, byAccess(session.Current.AccessHash)), session)
 		equalInvite(t, "invite the failed transaction accepted", read(t, repo, inviteByCode(invite.CodeHash)), invite)
@@ -74,12 +64,28 @@ func writesToEveryTable(t *testing.T, repo port.Repo) (writes txFunc, leftNoTrac
 		failsWith(t, repo, port.ErrNotFound, onlyErr(byAccess(rotation.AccessHash)))
 		failsWith(t, repo, port.ErrNotFound, onlyErr(byRefresh(rotation.RefreshHash)))
 		failsWith(t, repo, port.ErrNotFound, onlyErr(inviteByCode(addedInvite.CodeHash)))
+		equalComputer(t, "computer the failed transaction replaced", read(t, repo, computerOf(computer.Owner)), computer)
+		failsWith(t, repo, port.ErrNotFound, onlyErr(computerOf(account.ID)))
 
 		// Every key the failed transaction took is free again.
 		commit(t, repo, writes)
 	}
 
 	return writes, leftNoTrace
+}
+
+// freedStorage stops the test unless a transaction can run after a failed
+// one. A failed transaction that storage never ended keeps holding it, and
+// without a deadline the next Tx would wait for it until the test binary
+// times out.
+func freedStorage(t *testing.T, repo port.Repo) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := repo.Tx(ctx, func(context.Context, port.RepoTx) error { return nil }); err != nil {
+		t.Fatalf("Tx after the failed transaction: %v; the failed transaction still holds storage", err)
+	}
 }
 
 // checkRollbackOnError: fn runs once, and its error rolls back every write

@@ -45,6 +45,14 @@ type InviteRecord struct {
 	Accepted  bool
 }
 
+// ComputerRecord is an account's computer as storage keeps it: its status
+// and the checkpoint its next wake restores from, empty when there is none.
+type ComputerRecord struct {
+	Owner      AccountID
+	Status     ComputerStatus
+	Checkpoint CheckpointRef
+}
+
 // Repo is the persistence port, implemented by internal/dal. Raw tokens and
 // passwords never cross it; only their hashes do.
 type Repo interface {
@@ -80,6 +88,7 @@ type RepoTx interface {
 	AccountStore
 	SessionStore
 	InviteStore
+	ComputerStore
 	EventLog
 }
 
@@ -160,6 +169,24 @@ type InviteStore interface {
 	// AcceptInvite marks invite id accepted. It fails with ErrConflict when
 	// the invite was accepted before.
 	AcceptInvite(ctx context.Context, id InviteID) error
+}
+
+// ComputerStore keeps each account's computer, so its lifecycle survives a
+// restart. Each record names a stored account, and PutComputer refuses one
+// for a missing account with a storage failure. Storage keeps a status as
+// given: CheckTransition is the app's to apply.
+type ComputerStore interface {
+	// Computer returns owner's record. It fails with ErrNotFound when owner
+	// has none, as before the computer's first wake.
+	Computer(ctx context.Context, owner AccountID) (ComputerRecord, error)
+
+	// PutComputer makes rec the record of rec.Owner, replacing any earlier
+	// one.
+	PutComputer(ctx context.Context, rec ComputerRecord) error
+
+	// Computers returns every record in the byte order of Owner, so a
+	// starting server can settle the computers that ran when it stopped.
+	Computers(ctx context.Context) ([]ComputerRecord, error)
 }
 
 // EventLog is append-only: no operation changes or removes an entry.

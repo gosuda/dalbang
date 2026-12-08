@@ -85,6 +85,19 @@ var schema = []step{
 			actor TEXT NOT NULL,
 			payload TEXT NOT NULL CHECK (json_valid(payload))
 		) STRICT`},
+	// A failure is its two columns, both NULL when the computer has none. An
+	// empty checkpoint means none, as port.ComputerRecord has it.
+	{name: "create-computers", sql: `
+		CREATE TABLE computers (
+			owner TEXT PRIMARY KEY REFERENCES accounts (id),
+			state TEXT NOT NULL,
+			since TEXT NOT NULL,
+			detail TEXT NOT NULL,
+			failure_cause TEXT,
+			failure_fix TEXT,
+			checkpoint TEXT NOT NULL,
+			CHECK ((failure_cause IS NULL) = (failure_fix IS NULL))
+		) STRICT`},
 }
 
 // migrate applies the steps the database lacks, in order, in one
