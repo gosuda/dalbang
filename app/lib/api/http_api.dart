@@ -485,7 +485,7 @@ final class _EventWatch {
               frame.object('payload'),
             );
             if (payload != null) {
-              events.add(BotEvent(seq, payload));
+              events.add(BotEvent(seq, frame.time('time'), payload));
             }
           case 'error':
             return ErrorFrame(

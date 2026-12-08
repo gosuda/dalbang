@@ -253,9 +253,12 @@ enum TaskProblem {
 
 /// One event of a bot's stream.
 final class BotEvent {
-  const BotEvent(this.seq, this.payload);
+  const BotEvent(this.seq, this.time, this.payload);
 
   final int seq;
+
+  /// When the event committed, by the server's clock.
+  final DateTime time;
   final EventPayload payload;
 }
 

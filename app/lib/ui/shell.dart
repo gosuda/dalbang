@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
 import '../state/notifier.dart';
-import '../state/read_marks.dart';
+import '../state/device_marks.dart';
 import '../state/workspace.dart';
 import 'chat.dart';
 import 'files.dart';
@@ -31,7 +31,7 @@ class Shell extends StatefulWidget {
   });
 
   final Api api;
-  final ReadMarks marks;
+  final DeviceMarks marks;
   final Notifier? notifier;
   final LocalFiles local;
   final Future<void> Function() signOut;
@@ -77,15 +77,21 @@ class _ShellState extends State<Shell> {
     unawaited(
       Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => switch (place) {
-            Place.files => FilesScreen(files: widget.api, local: widget.local),
-            Place.vault => VaultScreen(vault: widget.api),
-            Place.settings => SettingsScreen(
-              api: widget.api,
-              notifier: widget.notifier,
-              signOut: widget.signOut,
-            ),
-          },
+          builder: (_) => ControlBar(
+            screen: _workspace.screen,
+            child: switch (place) {
+              Place.files => FilesScreen(
+                files: widget.api,
+                local: widget.local,
+              ),
+              Place.vault => VaultScreen(vault: widget.api),
+              Place.settings => SettingsScreen(
+                api: widget.api,
+                notifier: widget.notifier,
+                signOut: widget.signOut,
+              ),
+            },
+          ),
         ),
       ),
     );

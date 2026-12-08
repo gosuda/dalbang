@@ -103,10 +103,15 @@ class _ChatViewState extends State<ChatView> {
                         child: const Text('Stop'),
                       ),
               ),
+            // Reversed, so the chat opens at its newest entry and stays
+            // there as entries arrive.
             Expanded(
               child: ListView(
+                reverse: true,
                 padding: const EdgeInsets.all(12),
-                children: [for (final entry in feed.entries) _entryView(entry)],
+                children: [
+                  for (final entry in feed.entries.reversed) _entryView(entry),
+                ],
               ),
             ),
             _composer(workspace.server),
@@ -231,21 +236,22 @@ class _BannerView extends StatelessWidget {
           child: Row(
             children: [
               Expanded(child: Text(banner.text)),
-              if (banner.action case final action?)
-                action == BannerAction.dismissColdBoot
-                    ? IconButton(
-                        tooltip: 'Dismiss',
-                        icon: const Icon(Icons.close),
-                        onPressed: act,
-                      )
-                    : TextButton(
-                        onPressed: act,
-                        child: Text(switch (action) {
-                          BannerAction.wake => 'Wake',
-                          BannerAction.recover => 'Recover',
-                          BannerAction.dismissColdBoot => 'Dismiss',
-                        }),
-                      ),
+              ...switch (banner.action) {
+                null => const <Widget>[],
+                BannerAction.dismissColdBoot => [
+                  IconButton(
+                    tooltip: 'Dismiss',
+                    icon: const Icon(Icons.close),
+                    onPressed: act,
+                  ),
+                ],
+                BannerAction.wake => [
+                  TextButton(onPressed: act, child: const Text('Wake')),
+                ],
+                BannerAction.recover => [
+                  TextButton(onPressed: act, child: const Text('Recover')),
+                ],
+              },
             ],
           ),
         ),

@@ -235,6 +235,46 @@ void main() {
     await h.close();
   });
 
+  testWidgets("I'm done stays on a screen pushed over the live view", (
+    tester,
+  ) async {
+    final link = await openFull(tester);
+    await takeControl(tester, link);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Files'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('You have control of the computer.'), findsOneWidget);
+    await tester.tap(find.text("I'm done"));
+    await tester.pump();
+    expect(types(link), ['acquire', 'release']);
+    expect(find.text("I'm done"), findsNothing);
+    await h.close();
+  });
+
+  testWidgets('a computer whose status cannot be read says why', (
+    tester,
+  ) async {
+    api.computerFailure = const ApiException(
+      ErrorCode.unavailable,
+      'This server has no computer backend.',
+    );
+    h = ShellHarness(tester, api, FakeNotifier());
+    await h.open();
+    expect(find.text('Computer unavailable'), findsOneWidget);
+    await h.openPanel();
+    expect(find.text('This server has no computer backend.'), findsOneWidget);
+    expect(api.links, isEmpty);
+
+    api.computerFailure = null;
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('This server has no computer backend.'), findsNothing);
+    await h.close();
+  });
+
   testWidgets('a computer that is not running offers Wake', (tester) async {
     api.computerStatus = ComputerStatus(
       ComputerState.hibernated,

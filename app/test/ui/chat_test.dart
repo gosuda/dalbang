@@ -108,6 +108,21 @@ void main() {
     await h.close();
   });
 
+  testWidgets('the chat follows its newest entry', (tester) async {
+    await openScout(tester);
+    for (var i = 0; i < 60; i++) {
+      api.emit(
+        'bot-1',
+        MessagePosted(taskId: 'task-1', from: Speaker.user, text: 'message $i'),
+      );
+    }
+    await tester.pump();
+    await h.emit(card());
+    expect(find.text('Allow once').hitTestable(), findsOneWidget);
+    expect(find.text('message 0').hitTestable(), findsNothing);
+    await h.close();
+  });
+
   testWidgets('each chat shows only its own bot', (tester) async {
     await openScout(tester);
     await h.emit(

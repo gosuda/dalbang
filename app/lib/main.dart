@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'api/api.dart';
 import 'api/http_api.dart';
 import 'state/notifier.dart';
-import 'state/read_marks.dart';
+import 'state/device_marks.dart';
 import 'ui/local_files.dart';
 import 'ui/shell.dart';
 import 'ui/sign_in.dart';
@@ -13,7 +13,7 @@ void main() => runApp(
   DalbangApp(
     gateway: const HttpGateway(),
     notifier: platformNotifier(),
-    marks: ReadMarks.new,
+    marks: DeviceMarks.new,
     local: const DeviceFiles(),
   ),
 );
@@ -32,7 +32,7 @@ class DalbangApp extends StatelessWidget {
   final Notifier? notifier;
 
   /// The read marks of a server's bots on this device.
-  final ReadMarks Function(Uri server) marks;
+  final DeviceMarks Function(Uri server) marks;
   final LocalFiles local;
 
   @override

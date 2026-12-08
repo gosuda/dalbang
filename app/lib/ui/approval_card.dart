@@ -162,7 +162,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     required bool lapsed,
     required Duration? left,
   }) {
-    final here = card.sent != null;
+    final here = card.decidedHere;
     return switch ((card.decided, card.refusal)) {
       (ApprovalDecided(source: DecisionSource.expiry), _) ||
       (null, Refusal.expired) => 'Expired: the action did not run',

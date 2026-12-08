@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/state/notifier.dart';
-import 'package:dalbang/state/read_marks.dart';
+import 'package:dalbang/state/device_marks.dart';
 import 'package:dalbang/ui/local_files.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -15,8 +16,8 @@ void useMemoryPrefs() => SharedPreferencesAsyncPlatform.instance =
     InMemorySharedPreferencesAsync.empty();
 
 /// memoryMarks are read marks over the in-memory preferences.
-ReadMarks memoryMarks() =>
-    ReadMarks(Uri.parse('https://dalbang.test/'), SharedPreferencesAsync());
+DeviceMarks memoryMarks() =>
+    DeviceMarks(Uri.parse('https://dalbang.test/'), SharedPreferencesAsync());
 
 /// FakeGateway records each sign-in and answers with api, or throws
 /// failure.
@@ -89,6 +90,7 @@ final class FakeApi implements Api {
   final links = <FakeLink>[];
 
   ComputerStatus computerStatus = const ComputerStatus(ComputerState.ready);
+  Exception? computerFailure;
   final computerCalls = <String>[];
 
   /// What wake and recover answer; null answers the current status.
@@ -122,11 +124,11 @@ final class FakeApi implements Api {
   StreamController<BotEvent> stream(String botId) =>
       _streams.putIfAbsent(botId, () => StreamController(sync: true));
 
-  /// emit sends payload on botId's stream as its next event, or as event
-  /// seq, which a reconnect replays.
-  void emit(String botId, EventPayload payload, {int? seq}) {
+  /// emit sends payload on botId's stream as its next event, committed
+  /// now; or as event seq committed at time, which a reconnect replays.
+  void emit(String botId, EventPayload payload, {int? seq, DateTime? time}) {
     final next = _seq[botId] = seq ?? (_seq[botId] ?? 0) + 1;
-    stream(botId).add(BotEvent(next, payload));
+    stream(botId).add(BotEvent(next, time ?? clock.now(), payload));
   }
 
   @override
@@ -182,6 +184,9 @@ final class FakeApi implements Api {
   @override
   Future<ComputerStatus> computer() async {
     computerCalls.add('status');
+    if (computerFailure case final failure?) {
+      throw failure;
+    }
     return computerStatus;
   }
 

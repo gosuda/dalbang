@@ -40,6 +40,11 @@ class SecureFormPrompt extends StatelessWidget {
               Text('Filled only at: ${request.origins.join(', ')}'),
             if (request.envName case final env?)
               Text('Given to commands as $env'),
+            if (request.expiresAt case final expiresAt? when form.open)
+              Text(
+                'Answer by ${TimeOfDay.fromDateTime(expiresAt.toLocal()).format(context)}, '
+                'or the request lapses.',
+              ),
             const SizedBox(height: 8),
             if (_closedText(form) case final text?)
               Text(text, style: theme.textTheme.labelLarge)

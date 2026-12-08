@@ -1,12 +1,13 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 
 import '../api/api.dart';
 import '../screen/session.dart';
 import 'bot_feed.dart';
 import 'notifier.dart';
-import 'read_marks.dart';
+import 'device_marks.dart';
 import 'surfaces.dart';
 
 /// How often the computer's status is read while it changes state, and
@@ -18,6 +19,12 @@ const _computerPollIdle = Duration(seconds: 30);
 /// How often the server's status is read.
 const _serverPoll = Duration(minutes: 1);
 
+/// How old an event may be and still notify. The stream replays a bot's
+/// history on every connect, and a notice is for news: what is older shows
+/// only as the bot's badge. The age is read against the device's clock, so
+/// a device clock this far ahead of the server's mutes the notices.
+const _noticeAge = Duration(minutes: 15);
+
 /// Workspace is the signed-in account as the screens see it: every bot's
 /// feed, the computer, the server's status, and which chat is in front.
 final class Workspace extends ChangeNotifier {
@@ -25,7 +32,7 @@ final class Workspace extends ChangeNotifier {
     : screen = ScreenSession(api);
 
   final Api api;
-  final ReadMarks marks;
+  final DeviceMarks marks;
   final Notifier? notifier;
   final ScreenSession screen;
 
@@ -36,6 +43,10 @@ final class Workspace extends ChangeNotifier {
   var _foreground = true;
 
   ComputerStatus? computer;
+
+  /// Why the computer's status cannot be read, such as a server without a
+  /// computer backend; null once it is read.
+  String? computerProblem;
   ServerStatus? server;
 
   /// The since of the cold-boot fallback the person dismissed.
@@ -51,7 +62,7 @@ final class Workspace extends ChangeNotifier {
   /// start loads the bots and begins following the computer and server.
   Future<void> start() async {
     _serverTimer = Timer.periodic(_serverPoll, (_) => _readServer());
-    await Future.wait([loadBots(), _readComputer(), _readServer()]);
+    await Future.wait([loadBots(), readComputer(), _readServer()]);
   }
 
   Future<void> loadBots() async {
@@ -117,14 +128,26 @@ final class Workspace extends ChangeNotifier {
     for (final MapEntry(key: id, value: feed) in feeds.entries) {
       final unread = feed.unread;
       feed.inFront = _inFront(id);
-      if (feed.inFront && unread) {
+      if (!feed.inFront) {
+        continue;
+      }
+      if (unread) {
         notifier?.dismiss(unreadNoticeId(id));
+      }
+      if (feed.task case TaskStateChanged(
+        to: TaskState.failed,
+        :final taskId,
+      )) {
+        notifier?.dismiss(taskNoticeId(taskId));
       }
     }
   }
 
-  void _onUnseen(BotFeed feed, EventPayload payload) {
-    switch (noticeFor(feed.bot, payload)) {
+  void _onUnseen(BotFeed feed, BotEvent event) {
+    if (clock.now().difference(event.time) > _noticeAge) {
+      return;
+    }
+    switch (noticeFor(feed.bot, event.payload)) {
       case ShowNotice(:final notice):
         notifier?.show(notice);
       case DismissNotice(:final id):
@@ -137,12 +160,16 @@ final class Workspace extends ChangeNotifier {
   bool get anyCardWaiting =>
       feeds.values.any((feed) => feed.openCards.isNotEmpty);
 
-  Future<void> _readComputer() async {
+  /// readComputer reads the computer's status now, and schedules the next
+  /// read.
+  Future<void> readComputer() async {
     _computerTimer?.cancel();
     try {
       _setComputer(await api.computer());
-    } on Exception {
-      // The next poll tries again; the last status stays on screen.
+    } on ApiException catch (e) {
+      _setProblem(e.message);
+    } on Exception catch (e) {
+      _setProblem('Cannot reach the server: $e');
     }
     if (_disposed) {
       return;
@@ -155,14 +182,24 @@ final class Workspace extends ChangeNotifier {
         state == ComputerState.resetting;
     _computerTimer = Timer(
       changing ? _computerPollBusy : _computerPollIdle,
-      _readComputer,
+      readComputer,
     );
+  }
+
+  /// _setProblem keeps the last status on screen, if any, and says why the
+  /// next one could not be read.
+  void _setProblem(String problem) {
+    if (!_disposed) {
+      computerProblem = problem;
+      notifyListeners();
+    }
   }
 
   void _setComputer(ComputerStatus status) {
     if (_disposed) {
       return;
     }
+    computerProblem = null;
     final wasFailed = computer?.state == ComputerState.failed;
     computer = status;
     screen.computerReady = status.state == ComputerState.ready;
@@ -196,7 +233,7 @@ final class Workspace extends ChangeNotifier {
 
   Future<void> _change(Future<ComputerStatus> Function() call) async {
     busy = true;
-    unawaited(_readComputer());
+    unawaited(readComputer());
     try {
       _setComputer(await call());
     } finally {

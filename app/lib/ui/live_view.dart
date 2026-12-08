@@ -17,10 +17,15 @@ import '../state/workspace.dart';
 /// _statusText is the live view's state in a few words.
 String _statusText(Workspace workspace) {
   final screen = workspace.screen;
-  return switch (liveOverlay(workspace.computer, screen.phase)) {
+  return switch (liveOverlay(
+    workspace.computer,
+    screen.phase,
+    problem: workspace.computerProblem,
+  )) {
     WakingOverlay() => 'Waking your computer',
     FailedOverlay() => 'Computer failed',
     AsleepOverlay() => 'Computer asleep',
+    UnreachableOverlay() => 'Computer unavailable',
     WaitingForScreenOverlay() => 'Waiting for the screen',
     null when screen.held => 'You have control',
     null => 'Watching',
@@ -69,6 +74,45 @@ class LiveViewChip extends StatelessWidget {
         ],
       );
     },
+  );
+}
+
+/// ControlBar keeps "I'm done" on a screen pushed over the live view, such
+/// as the files or the settings, while the person holds the screen.
+class ControlBar extends StatelessWidget {
+  const ControlBar({super.key, required this.screen, required this.child});
+
+  final ScreenSession screen;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: screen,
+    builder: (context, child) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: child!),
+        if (screen.wanted)
+          Material(
+            color: Theme.of(context).colorScheme.tertiaryContainer,
+            child: SafeArea(
+              top: false,
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.all(12),
+                      child: Text('You have control of the computer.'),
+                    ),
+                  ),
+                  _DoneButton(screen: screen),
+                ],
+              ),
+            ),
+          ),
+      ],
+    ),
+    child: child,
   );
 }
 
@@ -374,7 +418,11 @@ class _ScreenAreaState extends State<_ScreenArea> {
   @override
   Widget build(BuildContext context) {
     final workspace = widget.workspace;
-    final overlay = liveOverlay(workspace.computer, _screen.phase);
+    final overlay = liveOverlay(
+      workspace.computer,
+      _screen.phase,
+      problem: workspace.computerProblem,
+    );
     final image = _screen.canvas.image;
     if (overlay != null) {
       return _OverlayView(overlay: overlay, workspace: workspace);
@@ -461,6 +509,13 @@ class _OverlayView extends StatelessWidget {
             TextButton(
               onPressed: workspace.busy ? null : workspace.recover,
               child: const Text('Recover'),
+            ),
+          ],
+          UnreachableOverlay(:final problem) => [
+            Text(problem, textAlign: TextAlign.center),
+            TextButton(
+              onPressed: workspace.readComputer,
+              child: const Text('Retry'),
             ),
           ],
           AsleepOverlay() => [

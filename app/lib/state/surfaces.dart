@@ -1,7 +1,7 @@
 // What each surface shows for the server's state, as docs/state-table.md
 // maps it: the sidebar badge, the chat banner, the live-view overlay and
-// the notification. Each function is pure, so the table's rows test
-// through the widgets and these functions alike.
+// the notification. Each is a pure function of the state, so every widget
+// that shows a surface shows the same thing.
 library;
 
 import 'package:clock/clock.dart';
@@ -63,16 +63,6 @@ final class ChatBanner {
 
   /// Whether the banner reports a failure rather than a passing state.
   final bool error;
-
-  @override
-  bool operator ==(Object other) =>
-      other is ChatBanner &&
-      other.text == text &&
-      other.action == action &&
-      other.error == error;
-
-  @override
-  int get hashCode => Object.hash(text, action, error);
 }
 
 /// The words of row 17 for each step a computer can fail in.
@@ -185,6 +175,13 @@ final class AsleepOverlay extends LiveOverlay {
   const AsleepOverlay();
 }
 
+/// The computer's status cannot be read, for the reason the server gave.
+final class UnreachableOverlay extends LiveOverlay {
+  const UnreachableOverlay(this.problem);
+
+  final String problem;
+}
+
 final class WaitingForScreenOverlay extends LiveOverlay {
   const WaitingForScreenOverlay({required this.retry});
 
@@ -211,19 +208,25 @@ enum ScreenPhase {
 }
 
 /// liveOverlay is what covers the live view, or null when the screen shows.
-LiveOverlay? liveOverlay(ComputerStatus? computer, ScreenPhase phase) =>
-    switch (computer?.state) {
-      ComputerState.provisioning ||
-      ComputerState.booting => const WakingOverlay(),
-      ComputerState.failed => FailedOverlay(computer!.failure!.fix),
-      ComputerState.ready => switch (phase) {
-        ScreenPhase.waiting => const WaitingForScreenOverlay(retry: false),
-        ScreenPhase.unavailable => const WaitingForScreenOverlay(retry: true),
-        ScreenPhase.idle || ScreenPhase.showing || ScreenPhase.closed => null,
-      },
-      null => null,
-      _ => const AsleepOverlay(),
-    };
+/// A computer whose status cannot be read covers it with the reason.
+LiveOverlay? liveOverlay(
+  ComputerStatus? computer,
+  ScreenPhase phase, {
+  String? problem,
+}) => problem != null
+    ? UnreachableOverlay(problem)
+    : switch (computer?.state) {
+        ComputerState.provisioning ||
+        ComputerState.booting => const WakingOverlay(),
+        ComputerState.failed => FailedOverlay(computer!.failure!.fix),
+        ComputerState.ready => switch (phase) {
+          ScreenPhase.waiting => const WaitingForScreenOverlay(retry: false),
+          ScreenPhase.unavailable => const WaitingForScreenOverlay(retry: true),
+          ScreenPhase.idle || ScreenPhase.showing || ScreenPhase.closed => null,
+        },
+        null => null,
+        _ => const AsleepOverlay(),
+      };
 
 /// What one event does to the device's notifications, while the bot's
 /// chat is not in front.
@@ -246,6 +249,7 @@ final class DismissNotice extends NoticeChange {
 String cardNoticeId(String approvalId) => 'card:$approvalId';
 String formNoticeId(String formId) => 'form:$formId';
 String unreadNoticeId(String botId) => 'unread:$botId';
+String taskNoticeId(String taskId) => 'task:$taskId';
 const computerNoticeId = 'computer';
 
 /// noticeFor is what payload, from bot, does to the notifications.
@@ -261,7 +265,7 @@ NoticeChange? noticeFor(Bot bot, EventPayload payload) => switch (payload) {
   TaskStateChanged(:final taskId, to: TaskState.failed, :final problem) =>
     ShowNotice(
       Notice(
-        'task:$taskId',
+        taskNoticeId(taskId),
         problem == TaskProblem.budget
             ? '${bot.name} stopped: the monthly budget is used up'
             : '${bot.name} could not finish',

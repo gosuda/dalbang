@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../api/api.dart';
-import 'read_marks.dart';
+import 'device_marks.dart';
 
 /// One item of a bot's chat.
 sealed class FeedEntry {
@@ -35,9 +35,10 @@ final class CardEntry extends FeedEntry {
   /// The card's first decision, from any device.
   ApprovalDecided? decided;
 
-  /// The decision this device sent, kept while the server has not refused
-  /// it, so a decision event can tell this device's from another's.
-  Decision? sent;
+  /// Whether this device sent the card's decision, kept while the server
+  /// has not refused it, so a decision event can tell this device's from
+  /// another's.
+  var decidedHere = false;
   Refusal? refusal;
 
   /// Whether the card still waits for a person: no decision, and no
@@ -58,8 +59,8 @@ final class FormEntry extends FeedEntry {
   bool get open => closed == null && !closedHere;
 }
 
-/// The event that a notice is about, with the bot it came from.
-typedef FeedEventHandler = void Function(BotFeed feed, EventPayload payload);
+/// Takes an event this device has not shown, with the bot it came from.
+typedef FeedEventHandler = void Function(BotFeed feed, BotEvent event);
 
 /// BotFeed holds one bot's chat as its event stream builds it, and the
 /// seq of the last event this device showed.
@@ -75,7 +76,8 @@ final class BotFeed extends ChangeNotifier {
   Bot bot;
   final ChatApi _chat;
   final VaultApi _vault;
-  final ReadMarks _marks;
+  final DeviceMarks _marks;
+  var _decidedHere = <String>{};
   final FeedEventHandler _onUnseen;
   StreamSubscription<BotEvent>? _events;
   final _cards = <String, CardEntry>{};
@@ -94,9 +96,10 @@ final class BotFeed extends ChangeNotifier {
   var _inFront = false;
   var _disposed = false;
 
-  /// start reads the device's mark, then follows the bot's events.
+  /// start reads the device's marks, then follows the bot's events.
   Future<void> start() async {
     _shownSeq = await _marks.shown(bot.id);
+    _decidedHere = await _marks.decided(bot.id);
     if (_disposed) {
       return;
     }
@@ -143,7 +146,8 @@ final class BotFeed extends ChangeNotifier {
       case TaskStateChanged():
         task = payload;
       case ApprovalRequested():
-        final card = CardEntry(payload);
+        final card = CardEntry(payload)
+          ..decidedHere = _decidedHere.contains(payload.approvalId);
         _cards[payload.approvalId] = card;
         entries.add(card);
       case ApprovalDecided():
@@ -153,7 +157,8 @@ final class BotFeed extends ChangeNotifier {
           card.decided = payload;
         }
       case SecureFormRequested():
-        final form = FormEntry(payload);
+        final form = FormEntry(payload)
+          ..closedHere = _decidedHere.contains(payload.formId);
         _forms[payload.formId] = form;
         entries.add(form);
       case SecureFormClosed():
@@ -166,7 +171,7 @@ final class BotFeed extends ChangeNotifier {
     if (_inFront) {
       _markShown();
     } else if (event.seq > _shownSeq) {
-      _onUnseen(this, payload);
+      _onUnseen(this, event);
     }
     notifyListeners();
   }
@@ -181,12 +186,14 @@ final class BotFeed extends ChangeNotifier {
   /// decide sends this device's decision on card. A refusal that ends the
   /// card is kept on it; any other failure leaves the card open and throws.
   Future<void> decide(CardEntry card, Decision decision) async {
-    card.sent = decision;
+    final id = card.request.approvalId;
+    card.decidedHere = true;
     notifyListeners();
     try {
-      await _chat.decide(card.request.approvalId, decision);
+      await _chat.decide(id, decision);
+      await _keepDecided(id);
     } on ApiException catch (e) {
-      card.sent = null;
+      card.decidedHere = false;
       card.refusal = switch (e.code) {
         ErrorCode.conflict => Refusal.decidedElsewhere,
         ErrorCode.expired => Refusal.expired,
@@ -196,7 +203,7 @@ final class BotFeed extends ChangeNotifier {
         rethrow;
       }
     } on Object {
-      card.sent = null;
+      card.decidedHere = false;
       rethrow;
     } finally {
       _notifyUnlessDisposed();
@@ -216,12 +223,18 @@ final class BotFeed extends ChangeNotifier {
     notifyListeners();
     try {
       await send();
+      await _keepDecided(form.request.formId);
     } on Object {
       form.closedHere = false;
       rethrow;
     } finally {
       _notifyUnlessDisposed();
     }
+  }
+
+  Future<void> _keepDecided(String id) {
+    _decidedHere.add(id);
+    return _marks.addDecided(bot.id, id);
   }
 
   Future<String> post(String text) => _chat.postMessage(bot.id, text);
