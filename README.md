@@ -80,12 +80,13 @@ What works now:
 | The credentials vault: values sealed with a key per account, filled into the browser or given to one command by reference after a card, masked in everything a model reads; Secure Forms ask the owner for a missing value | `internal/app`, `internal/out/cdp` |
 | Model adapters: xAI and OpenAI over the Responses API, Anthropic over the Messages API, with provider web and X search | `internal/out/responses`, `internal/out/anthropic` |
 | A monthly token budget per account | `internal/app` |
-| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, usage and the live view; only the web build is checked | [`app/`](app) |
+| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules and the live view; only the web build is checked | [`app/`](app) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
 
 - Egress control for the computers.
+- The server side of the client's Files, Usage and server status screens: their routes answer 404 until a server serves them.
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Memory, routines, skills, MCP and Pages.
 - Voice.
@@ -184,6 +185,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /readyz` | none | none | 200 when the server can reach its storage |
 | `GET /` and any other path outside `/v1/` | none | none | The web client; see [The web client](#the-web-client) |
 | `/v1/models`, `/v1/bots`, `/v1/tasks`, `/v1/approvals`, `/v1/images` | bearer | | Bots, their chats and tasks, approval cards and images; [`docs/api.md`](docs/api.md) describes each route |
+| `/v1/rules` | bearer | | The built-in rules and the account's own Allow and Ask-first rules, which the account lists, creates, updates and deletes; see [`docs/api.md`](docs/api.md) |
 | `/v1/vault/items`, `/v1/secure-forms` | bearer | | The vault, whose values go in and never come out, and the Secure Forms bots ask with; see [`docs/api.md`](docs/api.md) |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
 
