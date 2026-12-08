@@ -54,6 +54,10 @@ func TestMessage_jsonKeepsEveryPart(t *testing.T) {
 		{Role: port.MessageAssistant, Parts: []port.Part{
 			port.Continuation{Producer: opus, Data: []byte(rand.Text())},
 			port.TextPart{Text: "Opening it.", Native: native},
+			port.TextPart{Text: "Grok 5 shipped today.", Citations: []port.Citation{
+				{URL: "https://x.ai/news?a=1&b=<2>", Title: "News"},
+				{URL: "https://x.com/xai/status/1"},
+			}},
 			port.ToolCallPart{Call: port.ToolCall{ID: "call-1", Name: "browser", Args: args}, Native: native},
 		}},
 		{Role: port.MessageTool, Parts: []port.Part{
@@ -101,6 +105,11 @@ func TestMessage_jsonRefusesMalformed(t *testing.T) {
 		}}}},
 		{"arguments not JSON", port.Message{Role: port.MessageAssistant, Parts: []port.Part{port.ToolCallPart{Call: port.ToolCall{ID: "c", Name: "browser", Args: json.RawMessage("{")}}}}},
 		{"empty continuation", port.Message{Role: port.MessageAssistant, Parts: []port.Part{port.Continuation{Producer: opus}}}},
+		{"citation from the user", port.Message{Role: port.MessageUser, Parts: []port.Part{port.TextPart{Text: "hi", Citations: []port.Citation{{URL: "https://x.ai"}}}}}},
+		{"citation in a tool result", port.Message{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{
+			CallID: "c", Parts: []port.Part{port.TextPart{Text: "hi", Citations: []port.Citation{{URL: "https://x.ai"}}}},
+		}}}},
+		{"citation without a URL", port.Message{Role: port.MessageAssistant, Parts: []port.Part{port.TextPart{Text: "hi", Citations: []port.Citation{{Title: "News"}}}}}},
 	}
 
 	for _, tc := range inMemory {
@@ -120,6 +129,8 @@ func TestMessage_jsonRefusesMalformed(t *testing.T) {
 		{"arguments not JSON", `{"role":"assistant","parts":[{"tool_call":{"id":"c","name":"browser","args":"{"}}]}`},
 		{"result holding a result", `{"role":"tool","parts":[{"tool_result":{"call_id":"c","parts":[{"tool_result":{"call_id":"d","parts":[]}}]}}]}`},
 		{"empty continuation", `{"role":"assistant","parts":[{"continuation":{"producer":{"provider":"anthropic","id":"claude-opus-5-5"},"data":""}}]}`},
+		{"citation from the user", `{"role":"user","parts":[{"text":{"text":"hi","citations":[{"url":"https://x.ai"}]}}]}`},
+		{"citation without a URL", `{"role":"assistant","parts":[{"text":{"text":"hi","citations":[{"title":"News"}]}}]}`},
 	}
 
 	for _, tc := range stored {

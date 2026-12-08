@@ -106,6 +106,8 @@ func TestCheckTaskTransition_statusMatchesState(t *testing.T) {
 		{"blocked without a problem", taskThinking, port.TaskStatus{State: taskBlocked}, false},
 		{"blocked by the step limit", taskThinking, port.TaskStatus{State: taskBlocked, Problem: port.ProblemStepLimit}, false},
 		{"failed at the step limit", taskThinking, port.TaskStatus{State: taskFailed, Problem: port.ProblemStepLimit}, true},
+		{"failed at the budget", taskThinking, port.TaskStatus{State: taskFailed, Problem: port.ProblemBudget}, true},
+		{"blocked by the budget", taskThinking, port.TaskStatus{State: taskBlocked, Problem: port.ProblemBudget}, false},
 		{"failed without a problem", taskThinking, port.TaskStatus{State: taskFailed}, false},
 		{"failed with an unknown problem", taskThinking, port.TaskStatus{State: taskFailed, Problem: "disk"}, false},
 		{"working with a problem", taskThinking, port.TaskStatus{State: taskWorking, Problem: port.ProblemModel}, false},
@@ -123,6 +125,27 @@ func TestCheckTaskTransition_statusMatchesState(t *testing.T) {
 			t.Errorf("%s: %v, want it allowed", tc.name, err)
 		case !tc.ok && code != port.CodeInternal:
 			t.Errorf("%s: %v (code %q), want an internal error", tc.name, err, code)
+		}
+	}
+}
+
+// TestTaskState_endedIsExactlyDoneAndFailed: storage allows one task that
+// has not ended per bot, so a state wrongly counted as ended lets a bot run
+// two tasks, and one wrongly counted as live blocks its next task for good.
+// The oracle is the set of states with no move out of them.
+func TestTaskState_endedIsExactlyDoneAndFailed(t *testing.T) {
+	states := []port.TaskState{taskIdle, taskThinking, taskWorking, taskWaiting, taskBlocked, taskDone, taskFailed}
+
+	for _, s := range states {
+		leaves := false
+		for _, to := range states {
+			if port.CheckTaskTransition(s, taskStatusIn(to)) == nil {
+				leaves = true
+			}
+		}
+
+		if s.Ended() == leaves {
+			t.Errorf("%s: Ended = %t, but a move out of it allowed = %t", s, s.Ended(), leaves)
 		}
 	}
 }

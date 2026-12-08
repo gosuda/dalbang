@@ -23,8 +23,9 @@ var errTxDone = errors.New("memrepo: transaction used after it ended")
 // Repo keeps one in-memory copy of everything a port.Repo stores. Only the
 // transaction holding turn reads or replaces data.
 type Repo struct {
-	turn *semaphore.Weighted
-	data data
+	turn  *semaphore.Weighted
+	data  data
+	blobs blobs
 }
 
 var _ port.Repo = (*Repo)(nil)
@@ -41,7 +42,12 @@ func New() *Repo {
 		codes:     map[port.TokenHash]port.InviteID{},
 		computers: map[port.AccountID]port.ComputerRecord{},
 		eventIDs:  map[port.EventID]bool{},
-	}}
+		bots:      map[port.BotID]port.Bot{},
+		tasks:     map[port.TaskID]port.TaskRecord{},
+		messages:  map[port.BotID][][]byte{},
+		calls:     map[callKey]storedCall{},
+		approvals: map[port.ApprovalID]port.ApprovalRecord{},
+	}, blobs: blobs{stored: map[port.BlobRef][]byte{}}}
 }
 
 // Tx runs fn on a copy of the data and keeps the copy only when fn returns
@@ -88,10 +94,21 @@ type data struct {
 	computers    map[port.AccountID]port.ComputerRecord
 	events       []port.Event
 	eventIDs     map[port.EventID]bool
+	bots         map[port.BotID]port.Bot
+	tasks        map[port.TaskID]port.TaskRecord
+	// messages holds each bot's transcript as MarshalJSON stored it, so a
+	// message is checked as dal checks it and no caller shares its parts.
+	messages  map[port.BotID][][]byte
+	calls     map[callKey]storedCall
+	callsMade int
+	approvals map[port.ApprovalID]port.ApprovalRecord
+	usage     []usedTokens
 }
 
-// clone copies every map and the event list. Stored event payloads and
-// computer failures are never written to, so the copies share them.
+// clone copies every map and list. Stored event payloads, computer
+// failures, messages and decisions are never written to, so the copies share
+// them; an append to a copied list goes through slices.Clip, so it never
+// writes into an array the original shares.
 func (d data) clone() data {
 	d.accounts = maps.Clone(d.accounts)
 	d.emails = maps.Clone(d.emails)
@@ -103,6 +120,12 @@ func (d data) clone() data {
 	d.computers = maps.Clone(d.computers)
 	d.events = slices.Clone(d.events)
 	d.eventIDs = maps.Clone(d.eventIDs)
+	d.bots = maps.Clone(d.bots)
+	d.tasks = maps.Clone(d.tasks)
+	d.messages = maps.Clone(d.messages)
+	d.calls = maps.Clone(d.calls)
+	d.approvals = maps.Clone(d.approvals)
+	d.usage = slices.Clip(d.usage)
 
 	return d
 }

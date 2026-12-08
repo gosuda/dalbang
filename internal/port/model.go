@@ -61,6 +61,10 @@ func (m ModelRef) Validate() error {
 // internal/out/anthropic. It hides each provider's wire format, its
 // continuations and its built-in computer tool.
 type Model interface {
+	// Offered returns the models the deployment offers, in the order its
+	// configuration lists them.
+	Offered() []ModelRef
+
 	// Capabilities returns what model can do. A model the deployment does
 	// not offer fails with ErrNotFound.
 	Capabilities(model ModelRef) (ModelCapabilities, error)
@@ -116,6 +120,30 @@ type ModelRequest struct {
 	Computer bool
 	// MaxOutputTokens caps the answer, reasoning included.
 	MaxOutputTokens int64
+	// Search lets the model run its provider's own searches while it
+	// answers, and needs sources the model's ModelCapabilities.Search
+	// covers; the adapter fails a request asking for more with an internal
+	// error. The provider runs them, so no ToolCallPart comes out for them:
+	// what the model cites comes back as the Citations of its TextPart, and
+	// what replay needs as Continuation. What a search reads is outside
+	// content (Invariant 5), so the agent loop taints every turn whose
+	// request set Search, whether or not a search ran.
+	Search SearchSources
+}
+
+// SearchSources are the searches a provider runs itself, by provider-native
+// tools such as xAI's web and X searches.
+type SearchSources struct {
+	// Web searches the web and reads the pages it finds.
+	Web bool
+	// X searches posts on X; only xAI offers it.
+	X bool
+}
+
+// Within reports whether every source s asks for is one of c's, as a
+// request's Search must be within its model's capabilities.
+func (s SearchSources) Within(c SearchSources) bool {
+	return (!s.Web || c.Web) && (!s.X || c.X)
 }
 
 // ModelEvent is one event of a model's answer: a TextDelta; a finished part
@@ -158,6 +186,20 @@ type ModelCapabilities struct {
 	// Screenshot bounds the images the model reads; a larger screenshot is
 	// scaled down to fit before it is stored.
 	Screenshot ScreenshotLimit
+	// Search is the provider-native searches the model can run.
+	Search SearchSources
+}
+
+// ModelOffer is a model the deployment offers, as a client is shown it to
+// choose a bot's model: what it can do, without the limits only the agent
+// loop plans around.
+type ModelOffer struct {
+	Model      ModelRef
+	ImageInput bool
+	// Computer is whether the model can use the computer, which takes
+	// ImageInput as well.
+	Computer bool
+	Search   SearchSources
 }
 
 // ComputerUse is how a model is offered the computer tool.

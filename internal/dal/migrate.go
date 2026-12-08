@@ -98,6 +98,89 @@ var schema = []step{
 			checkpoint TEXT NOT NULL,
 			CHECK ((failure_cause IS NULL) = (failure_fix IS NULL))
 		) STRICT`},
+	{name: "create-blobs", sql: `
+		CREATE TABLE blobs (
+			ref TEXT PRIMARY KEY,
+			data BLOB NOT NULL
+		) STRICT`},
+	{name: "create-bots", sql: `
+		CREATE TABLE bots (
+			id TEXT PRIMARY KEY,
+			owner TEXT NOT NULL REFERENCES accounts (id),
+			name TEXT NOT NULL,
+			avatar TEXT NOT NULL,
+			model_provider TEXT NOT NULL,
+			model_id TEXT NOT NULL,
+			instructions TEXT NOT NULL,
+			status TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		) STRICT;
+		CREATE INDEX bots_by_owner ON bots (owner)`},
+	// The partial index lets a bot hold any number of ended tasks and at most
+	// one that has not ended, the states port.TaskState.Ended names.
+	{name: "create-tasks", sql: `
+		CREATE TABLE tasks (
+			id TEXT PRIMARY KEY,
+			bot TEXT NOT NULL REFERENCES bots (id),
+			state TEXT NOT NULL,
+			problem TEXT NOT NULL,
+			stopped INTEGER NOT NULL CHECK (stopped IN (0, 1)),
+			created_at TEXT NOT NULL
+		) STRICT;
+		CREATE UNIQUE INDEX tasks_one_open_per_bot ON tasks (bot) WHERE state NOT IN ('done', 'failed')`},
+	// No row is deleted, so rowids rise in the order messages were appended.
+	{name: "create-transcripts", sql: `
+		CREATE TABLE transcript_messages (
+			bot TEXT NOT NULL REFERENCES bots (id),
+			message TEXT NOT NULL CHECK (json_valid(message))
+		) STRICT;
+		CREATE INDEX transcript_messages_by_bot ON transcript_messages (bot)`},
+	{name: "create-tool-calls", sql: `
+		CREATE TABLE tool_calls (
+			task TEXT NOT NULL REFERENCES tasks (id),
+			id TEXT NOT NULL,
+			tool TEXT NOT NULL,
+			effect TEXT NOT NULL,
+			digest BLOB NOT NULL,
+			status TEXT NOT NULL,
+			approval TEXT NOT NULL,
+			result_bytes INTEGER NOT NULL,
+			PRIMARY KEY (task, id)
+		) STRICT`},
+	// A decision is its three columns, all NULL while the card waits. Only a
+	// person allows: a lapse or a stop denies.
+	{name: "create-approvals", sql: `
+		CREATE TABLE approvals (
+			id TEXT PRIMARY KEY,
+			task TEXT NOT NULL,
+			call_id TEXT NOT NULL,
+			tool TEXT NOT NULL,
+			digest BLOB NOT NULL,
+			action TEXT NOT NULL,
+			target TEXT NOT NULL,
+			expires_at TEXT NOT NULL,
+			verdict TEXT CHECK (verdict IN ('allow_once', 'deny')),
+			source TEXT CHECK (source IN ('person', 'expiry', 'stop')),
+			decided_at TEXT,
+			FOREIGN KEY (task, call_id) REFERENCES tool_calls (task, id),
+			CHECK ((verdict IS NULL) = (source IS NULL) AND (verdict IS NULL) = (decided_at IS NULL)),
+			CHECK (verdict IS NOT 'allow_once' OR source = 'person')
+		) STRICT`},
+	// at is Unix nanoseconds rather than text, so a budget's range compares
+	// as numbers.
+	{name: "create-usage", sql: `
+		CREATE TABLE usage (
+			account TEXT NOT NULL REFERENCES accounts (id),
+			bot TEXT NOT NULL REFERENCES bots (id),
+			task TEXT NOT NULL REFERENCES tasks (id),
+			model_provider TEXT NOT NULL,
+			model_id TEXT NOT NULL,
+			input INTEGER NOT NULL,
+			cached_input INTEGER NOT NULL,
+			output INTEGER NOT NULL,
+			at INTEGER NOT NULL
+		) STRICT;
+		CREATE INDEX usage_by_account ON usage (account, at)`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

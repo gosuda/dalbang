@@ -34,6 +34,7 @@ func writesToEveryTable(t *testing.T, repo port.Repo) (writes txFunc, leftNoTrac
 	addedSession := newSession("ses-new", account.ID)
 	addedInvite := newInvite("inv-new", account.ID, "")
 	rotation := newHashes()
+	agentWrites, agentLeftNoTrace := writesToAgentTables(t, repo, session.AccountID, account.ID)
 	writes = func(ctx context.Context, tx port.RepoTx) error {
 		return errors.Join(
 			tx.PutSetupToken(ctx, newHash()),
@@ -46,6 +47,7 @@ func writesToEveryTable(t *testing.T, repo port.Repo) (writes txFunc, leftNoTrac
 			tx.AcceptInvite(ctx, invite.ID),
 			tx.PutComputer(ctx, failedComputer(computer.Owner)),
 			tx.PutComputer(ctx, readyComputer(account.ID)),
+			agentWrites(ctx, tx),
 		)
 	}
 
@@ -66,6 +68,7 @@ func writesToEveryTable(t *testing.T, repo port.Repo) (writes txFunc, leftNoTrac
 		failsWith(t, repo, port.ErrNotFound, onlyErr(inviteByCode(addedInvite.CodeHash)))
 		equalComputer(t, "computer the failed transaction replaced", read(t, repo, computerOf(computer.Owner)), computer)
 		failsWith(t, repo, port.ErrNotFound, onlyErr(computerOf(account.ID)))
+		agentLeftNoTrace()
 
 		// Every key the failed transaction took is free again.
 		commit(t, repo, writes)

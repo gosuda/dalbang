@@ -3,6 +3,7 @@ package port
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"time"
 )
 
@@ -56,6 +57,8 @@ type ComputerRecord struct {
 // Repo is the persistence port, implemented by internal/dal. Raw tokens and
 // passwords never cross it; only their hashes do.
 type Repo interface {
+	BlobStore
+
 	// Tx runs fn exactly once, in one transaction with serializable
 	// isolation: concurrent transactions end as if they had run one at a
 	// time. The one-time setup claim and refresh-token reuse detection rely
@@ -90,6 +93,12 @@ type RepoTx interface {
 	InviteStore
 	ComputerStore
 	EventLog
+	BotStore
+	TaskStore
+	TranscriptStore
+	ToolCallStore
+	ApprovalStore
+	UsageStore
 }
 
 // SetupStore keeps the setup token hash until the instance is claimed.
@@ -203,4 +212,183 @@ type EventLog interface {
 	// Events returns up to limit events whose Seq is greater than after, in
 	// Seq order, and none when limit is not positive.
 	Events(ctx context.Context, after int64, limit int) ([]Event, error)
+}
+
+// BlobStore keeps bytes by their content: screenshots, avatars and
+// generated media. It works outside transactions, so an adapter reads and
+// writes blobs without holding one, and a blob put by a transaction that
+// rolled back stays; it names its own bytes, so it misleads no one. Blob
+// bytes belong to the store: neither a put's argument nor a read's result
+// is shared with it.
+type BlobStore interface {
+	// PutBlob stores data and returns BlobRefOf(data). Putting bytes that
+	// are stored already changes nothing and succeeds. It fails with
+	// ErrUnavailable as Tx does.
+	PutBlob(ctx context.Context, data []byte) (BlobRef, error)
+
+	// Blob returns the bytes ref names, and fails with ErrNotFound when the
+	// store lacks them.
+	Blob(ctx context.Context, ref BlobRef) ([]byte, error)
+}
+
+// BlobRefOf returns the ref of data: its SHA-256, so equal bytes share one
+// ref and a ref never names other bytes.
+func BlobRefOf(data []byte) BlobRef {
+	sum := sha256.Sum256(data)
+
+	return BlobRef("sha256-" + hex.EncodeToString(sum[:]))
+}
+
+// BotStore keeps bots. Each names a stored account as its owner, and
+// CreateBot refuses a bot of a missing one with a storage failure. Whether
+// the deployment offers the model and the blob store holds the avatar are
+// the app's to check.
+type BotStore interface {
+	// CreateBot stores b. It fails with ErrConflict when b.ID is taken.
+	CreateBot(ctx context.Context, b Bot) error
+
+	Bot(ctx context.Context, id BotID) (Bot, error)
+
+	// Bots returns owner's bots, archived ones too, oldest first: by
+	// CreatedAt, then by ID's byte order. An owner with none, stored or not,
+	// has an empty list.
+	Bots(ctx context.Context, owner AccountID) ([]Bot, error)
+
+	// UpdateBot replaces the settings and the status of the stored bot b.ID
+	// with b's. Owner and CreatedAt stay as created, whatever b holds, since
+	// a bot never changes hands.
+	UpdateBot(ctx context.Context, b Bot) error
+}
+
+// TaskRecord is a task as storage keeps it.
+type TaskRecord struct {
+	ID        TaskID
+	Bot       BotID
+	Status    TaskStatus
+	CreatedAt time.Time
+}
+
+// TaskStore keeps tasks. Each names a stored bot, and CreateTask refuses a
+// task of a missing one with a storage failure. A bot has at most one task
+// that has not ended (TaskState.Ended), which storage enforces, so two
+// messages posted at once cannot start two tasks. Storage keeps a status as
+// given: CheckTaskTransition is the app's to apply.
+type TaskStore interface {
+	// CreateTask stores rec. It fails with ErrConflict when rec.ID is taken,
+	// or when rec has not ended and its bot has a task that has not ended.
+	CreateTask(ctx context.Context, rec TaskRecord) error
+
+	Task(ctx context.Context, id TaskID) (TaskRecord, error)
+
+	// OpenTask returns bot's task that has not ended, and fails with
+	// ErrNotFound when it has none.
+	OpenTask(ctx context.Context, bot BotID) (TaskRecord, error)
+
+	// SetTaskStatus makes s the status of task id. It fails with ErrConflict
+	// when s has not ended and the task's bot has another task that has not
+	// ended.
+	SetTaskStatus(ctx context.Context, id TaskID, s TaskStatus) error
+
+	// OpenTasks returns every task that has not ended, in the byte order of
+	// ID, so a starting server can settle the tasks that ran when it stopped.
+	OpenTasks(ctx context.Context) ([]TaskRecord, error)
+}
+
+// TranscriptStore keeps each bot's transcript, the one conversation its
+// model requests carry across all its tasks. It is append-only, as Message
+// requires: no operation changes, reorders or removes a message.
+type TranscriptStore interface {
+	// AppendMessages appends msgs to the end of bot's transcript, in order.
+	// A message MarshalJSON refuses, or a missing bot, fails with a storage
+	// failure and appends none of msgs.
+	AppendMessages(ctx context.Context, bot BotID, msgs ...Message) error
+
+	// Transcript returns bot's messages in the order they were appended, the
+	// bytes of continuations and tool arguments unchanged. A bot with none
+	// has an empty transcript; a missing bot fails with ErrNotFound.
+	Transcript(ctx context.Context, bot BotID) ([]Message, error)
+}
+
+// ToolCallStore keeps the tool calls of tasks, known by their task and ID.
+// Each names a stored task, and CreateToolCall refuses a call of a missing
+// one with a storage failure. What identifies the frozen call, its tool,
+// effect, digest and card, is set once at creation; only its status and
+// result size change after.
+type ToolCallStore interface {
+	// CreateToolCall stores rec. It fails with ErrConflict when rec.Task
+	// holds a call with rec.ID.
+	CreateToolCall(ctx context.Context, rec ToolCallRecord) error
+
+	ToolCall(ctx context.Context, task TaskID, id ToolCallID) (ToolCallRecord, error)
+
+	// UpdateToolCall sets the status and result size of the stored call
+	// rec.Task and rec.ID name to rec's; its other fields stay as created,
+	// whatever rec holds.
+	UpdateToolCall(ctx context.Context, rec ToolCallRecord) error
+
+	// ToolCalls returns the calls of task in the order they were created. A
+	// task with none has an empty list; a missing task fails with
+	// ErrNotFound.
+	ToolCalls(ctx context.Context, task TaskID) ([]ToolCallRecord, error)
+}
+
+// CardDecision is the decision that settled an approval card.
+type CardDecision struct {
+	Verdict Verdict
+	Source  DecisionSource
+	At      time.Time
+}
+
+// Validate refuses an unknown verdict or source, and an allow by anything
+// but a person: a lapse and a stop deny (Invariant 3).
+func (d CardDecision) Validate() error {
+	switch {
+	case d.Verdict != VerdictAllowOnce && d.Verdict != VerdictDeny:
+		return &InvalidError{Field: "verdict", Reason: "must be allow_once or deny"}
+	case d.Source != DecidedByPerson && d.Source != DecidedOnExpiry && d.Source != DecidedByStop:
+		return &InvalidError{Field: "source", Reason: "must be person, expiry or stop"}
+	case d.Verdict == VerdictAllowOnce && d.Source != DecidedByPerson:
+		return &InvalidError{Field: "verdict", Reason: "only a person allows; a lapse or a stop denies"}
+	default:
+		return nil
+	}
+}
+
+// ApprovalRecord is an approval card as storage keeps it, with the decision
+// that settled it, nil while it waits.
+type ApprovalRecord struct {
+	Card     ApprovalCard
+	Decision *CardDecision
+}
+
+// ApprovalStore keeps approval cards and the first decision on each. Each
+// card names a stored tool call by Task and Call, and CreateApproval refuses
+// a card of a missing one with a storage failure. Whether a card has lapsed
+// is the app's to judge; storage only keeps the first decision, so two
+// devices deciding at once cannot both win.
+type ApprovalStore interface {
+	// CreateApproval stores card, undecided. It fails with ErrConflict when
+	// card.ID is taken.
+	CreateApproval(ctx context.Context, card ApprovalCard) error
+
+	Approval(ctx context.Context, id ApprovalID) (ApprovalRecord, error)
+
+	// DecideApproval records d as the decision on card id. It fails with
+	// ErrConflict when the card was decided before, keeping that decision,
+	// and with a storage failure when d fails its Validate.
+	DecideApproval(ctx context.Context, id ApprovalID, d CardDecision) error
+}
+
+// UsageStore keeps the tokens each model call used, for budgets. Each record
+// names a stored account, bot and task, and RecordUsage refuses one naming a
+// missing one with a storage failure.
+type UsageStore interface {
+	// RecordUsage stores rec as used at at.
+	RecordUsage(ctx context.Context, at time.Time, rec UsageRecord) error
+
+	// AccountTokens returns the sum of the tokens of account's records used
+	// at or after from and before to, so ranges such as those of UsageMonth
+	// that meet count each record once. An account with none, stored or
+	// not, used zero.
+	AccountTokens(ctx context.Context, account AccountID, from, to time.Time) (TokenUsage, error)
 }

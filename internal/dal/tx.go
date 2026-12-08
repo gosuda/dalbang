@@ -38,7 +38,7 @@ func (t *tx) SetupToken(ctx context.Context) (port.TokenHash, error) {
 	}
 
 	var h port.TokenHash
-	if err := hashColumn(&h).Scan(hash); err != nil {
+	if err := hashColumn(h[:]).Scan(hash); err != nil {
 		return port.TokenHash{}, fmt.Errorf("setup token: %w", err)
 	}
 
@@ -150,8 +150,8 @@ func (t *tx) SessionByRefresh(ctx context.Context, h port.TokenHash) (port.Sessi
 func scanSession(row *sql.Row) (port.SessionRecord, error) {
 	var s port.SessionRecord
 	err := row.Scan(&s.ID, &s.AccountID,
-		hashColumn(&s.Current.AccessHash), timeColumn(&s.Current.AccessExpiresAt),
-		hashColumn(&s.Current.RefreshHash), timeColumn(&s.Current.RefreshExpiresAt),
+		hashColumn(s.Current.AccessHash[:]), timeColumn(&s.Current.AccessExpiresAt),
+		hashColumn(s.Current.RefreshHash[:]), timeColumn(&s.Current.RefreshExpiresAt),
 		&s.Revoked)
 	if err != nil {
 		return port.SessionRecord{}, classify(err)
@@ -219,7 +219,7 @@ func (t *tx) InviteByCode(ctx context.Context, h port.TokenHash) (port.InviteRec
 	var inv port.InviteRecord
 	err := t.sql.QueryRowContext(ctx, `
 		SELECT id, code_hash, email, role, expires_at, created_by, accepted FROM invites WHERE code_hash = ?`, h[:]).
-		Scan(&inv.ID, hashColumn(&inv.CodeHash), &inv.Email, &inv.Role, timeColumn(&inv.ExpiresAt), &inv.CreatedBy,
+		Scan(&inv.ID, hashColumn(inv.CodeHash[:]), &inv.Email, &inv.Role, timeColumn(&inv.ExpiresAt), &inv.CreatedBy,
 			&inv.Accepted)
 	if err != nil {
 		return port.InviteRecord{}, fmt.Errorf("invite by code: %w", classify(err))
@@ -395,20 +395,21 @@ func (s *timeScanner) Scan(src any) error {
 	return nil
 }
 
-// hashColumn scans a token hash into *h and refuses a value of any other
-// length, which copying would pad or cut without a word.
-func hashColumn(h *port.TokenHash) sql.Scanner {
-	return (*hashScanner)(h)
+// hashColumn scans a SHA-256 sized hash, a token hash or a call digest,
+// into the array dst slices, and refuses a value of any other length, which
+// copying would pad or cut without a word.
+func hashColumn(dst []byte) sql.Scanner {
+	return hashScanner(dst)
 }
 
-type hashScanner port.TokenHash
+type hashScanner []byte
 
-func (s *hashScanner) Scan(src any) error {
+func (s hashScanner) Scan(src any) error {
 	b, ok := src.([]byte)
 	if !ok || len(b) != len(s) {
-		return fmt.Errorf("token hash column holds %T of %d bytes, want %d bytes", src, len(b), len(s))
+		return fmt.Errorf("hash column holds %T of %d bytes, want %d bytes", src, len(b), len(s))
 	}
-	copy(s[:], b)
+	copy(s, b)
 
 	return nil
 }

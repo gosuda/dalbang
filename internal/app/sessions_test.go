@@ -439,6 +439,14 @@ func (downRepo) Ready(context.Context) error {
 	return fmt.Errorf("ping: %w", port.ErrUnavailable)
 }
 
+func (downRepo) PutBlob(context.Context, []byte) (port.BlobRef, error) {
+	return "", fmt.Errorf("put blob: %w", port.ErrUnavailable)
+}
+
+func (downRepo) Blob(context.Context, port.BlobRef) ([]byte, error) {
+	return nil, fmt.Errorf("blob: %w", port.ErrUnavailable)
+}
+
 // TestApp_Ready: an App on storage that serves is ready.
 func TestApp_Ready(t *testing.T) {
 	t.Parallel()

@@ -1,5 +1,7 @@
 package port
 
+import "time"
+
 // TokenUsage counts the tokens of one model answer. As a ModelEvent it counts
 // the answer so far, so the last one a stream yields is the answer's total.
 type TokenUsage struct {
@@ -29,4 +31,36 @@ type UsageRecord struct {
 	Task    TaskID     `json:"task_id"`
 	Model   ModelRef   `json:"model"`
 	Tokens  TokenUsage `json:"tokens"`
+}
+
+// TokenBudget is the most tokens one account's bots may use in a calendar
+// month, as the deployment sets it; 0 means no budget. It counts Input and
+// Output of every UsageRecord, cached input included, since every token
+// counts against the provider's bill and its rate limits alike.
+type TokenBudget int64
+
+// Validate rejects a negative budget.
+func (b TokenBudget) Validate() error {
+	if b < 0 {
+		return &InvalidError{Field: "monthly_token_budget", Reason: "must be 0 for none, or positive"}
+	}
+
+	return nil
+}
+
+// Reached reports whether used, an account's tokens of the month so far,
+// has reached b, after which none of the account's tasks may call a model
+// that month. No budget is never reached.
+func (b TokenBudget) Reached(used TokenUsage) bool {
+	return b > 0 && used.Input+used.Output >= int64(b)
+}
+
+// UsageMonth returns the calendar month that holds t, as the half-open range
+// [start, end) a budget sums over. Months are UTC, so every account's month
+// turns at one instant and a server's time zone changes nothing.
+func UsageMonth(t time.Time) (start, end time.Time) {
+	y, m, _ := t.UTC().Date()
+	start = time.Date(y, m, 1, 0, 0, 0, 0, time.UTC)
+
+	return start, start.AddDate(0, 1, 0)
 }
