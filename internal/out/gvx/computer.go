@@ -39,6 +39,10 @@ const (
 	killWait = 5 * time.Second
 	// redial is the pause between attempts to reach a booting worker.
 	redial = 50 * time.Millisecond
+	// outputDrain bounds the wait for the worker's output once it has
+	// exited, since a descendant may hold the pipe open; the owner's next
+	// computer waits on that exit.
+	outputDrain = time.Second
 )
 
 // Computer is a running worker and its control connection.
@@ -156,6 +160,7 @@ func workerCmd(life context.Context, payload []byte, output *outputLog) *exec.Cm
 	// Its own process group keeps a terminal's Ctrl-C away from the worker,
 	// which stops on SIGINT, while the server checkpoints it on the way out.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: true}
+	cmd.WaitDelay = outputDrain
 
 	return cmd
 }
