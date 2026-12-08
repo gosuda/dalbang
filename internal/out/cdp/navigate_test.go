@@ -125,7 +125,15 @@ func TestBrowser_navigateReportsWhatChromeSays(t *testing.T) {
 // TestBrowser_navigateRefusesWhatLoadsNoPage: a relative URL names no page,
 // and Chrome runs a javascript: URL in the page in front.
 func TestBrowser_navigateRefusesWhatLoadsNoPage(t *testing.T) {
-	for _, address := range []string{"example.com/no-scheme", "javascript:document.title='ran'", "JavaScript:void(0)"} {
+	for _, address := range []string{
+		"example.com/no-scheme",
+		"javascript:document.title='ran'",
+		"JavaScript:void(0)",
+		" javascript:void(0)",
+		"\njavascript:void(0)",
+		"java\tscript:void(0)",
+		"java%73cript:void(0)",
+	} {
 		t.Run(address, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				fc := newFakeChrome(t, frontPage())
