@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
@@ -165,8 +166,8 @@ func (b *builder) blocks(msg port.Message) ([]sdk.ContentBlockParamUnion, error)
 }
 
 // block encodes one part. It reports keep=false for a part that goes to no
-// block: a continuation another model made, and empty text, which the API
-// refuses.
+// block: a continuation another model made, and text of whitespace alone,
+// which the API refuses.
 func (b *builder) block(role port.MessageRole, p port.Part) (sdk.ContentBlockParamUnion, bool, error) {
 	switch p := p.(type) {
 	case port.TextPart:
@@ -193,11 +194,21 @@ func (b *builder) block(role port.MessageRole, p port.Part) (sdk.ContentBlockPar
 // text sends the model's own text block back when it has one, as its
 // citations need, and the text alone otherwise.
 func (b *builder) text(role port.MessageRole, p port.TextPart) (sdk.ContentBlockParamUnion, bool, error) {
+	if blank(p.Text) {
+		return sdk.ContentBlockParamUnion{}, false, nil
+	}
+
 	if role == port.MessageAssistant && p.Native.ReplaysTo(b.model) {
 		return replay(p.Native.Data, "text")
 	}
 
-	return sdk.NewTextBlock(p.Text), p.Text != "", nil
+	return sdk.NewTextBlock(p.Text), true, nil
+}
+
+// blank reports whether text is whitespace alone, which the API refuses as a
+// text block.
+func blank(text string) bool {
+	return strings.TrimSpace(text) == ""
 }
 
 func (b *builder) userImage(role port.MessageRole, p port.ImagePart) (sdk.ContentBlockParamUnion, bool, error) {
@@ -294,7 +305,7 @@ func (b *builder) toolResult(p port.ToolResultPart) (*sdk.ToolResultBlockParam, 
 func (b *builder) resultContent(p port.Part) (sdk.ToolResultBlockParamContentUnion, bool, error) {
 	switch p := p.(type) {
 	case port.TextPart:
-		return sdk.ToolResultBlockParamContentUnion{OfText: &sdk.TextBlockParam{Text: p.Text}}, p.Text != "", nil
+		return sdk.ToolResultBlockParamContentUnion{OfText: &sdk.TextBlockParam{Text: p.Text}}, !blank(p.Text), nil
 	case port.ImagePart:
 		image, err := b.image(p.PNG)
 

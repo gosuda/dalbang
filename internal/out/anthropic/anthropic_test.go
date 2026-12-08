@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"gosuda.org/dalbang/internal/port"
@@ -240,6 +241,45 @@ func TestGenerate_dropsEmptiedMessage(t *testing.T) {
 
 	if got := sent.Messages[0].Content; len(got) != 2 || block(t, got[0]).Text != "one" || block(t, got[1]).Text != "two" {
 		t.Errorf("sent %s, want one user message with both texts", got)
+	}
+}
+
+// TestGenerate_dropsBlankText: the API refuses a text block of whitespace
+// alone, so such text goes to no block, whether the model wrote it before a
+// call or a tool returned it.
+func TestGenerate_dropsBlankText(t *testing.T) {
+	t.Parallel()
+
+	blank := port.Continuation{Producer: opus, Data: []byte(`{"type":"text","text":"\n\n"}`)}
+	call := port.ToolCallPart{Call: port.ToolCall{ID: "toolu_b", Name: "read_file", Args: json.RawMessage(`{}`)}}
+
+	sent, _ := send(t, request(opus,
+		userText("read it"),
+		port.Message{Role: port.MessageAssistant, Parts: []port.Part{port.TextPart{Text: "\n\n", Native: blank}, call}},
+		port.Message{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{CallID: "toolu_b", Parts: []port.Part{
+			port.TextPart{Text: " \n"}, port.TextPart{Text: "the file"},
+		}}}},
+	))
+
+	checkRoles(t, sent, "user", "assistant", "user")
+
+	var blocks []sentBlock
+	for _, m := range sent.Messages {
+		for _, raw := range m.Content {
+			b := block(t, raw)
+			blocks = append(blocks, b)
+			blocks = append(blocks, b.Content...)
+		}
+	}
+
+	for _, b := range blocks {
+		if b.Type == "text" && strings.TrimSpace(b.Text) == "" {
+			t.Errorf("sent the blank text block %+v", b)
+		}
+	}
+
+	if got := sent.Messages[2].Content; len(got) != 1 || len(block(t, got[0]).Content) != 1 || block(t, got[0]).Content[0].Text != "the file" {
+		t.Errorf("the result went as %s, want only its text that is not blank", got)
 	}
 }
 
