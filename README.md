@@ -2,9 +2,9 @@
 
 An open-source, self-hosted alternative to Grok Bot, written in Go. Unofficial; not affiliated with xAI.
 
-> **Pre-alpha: the agent does not exist yet.** This repository holds the foundation it will stand on. Nothing here is ready to deploy.
+> **Pre-alpha: nothing here is ready to deploy.** The agent loop runs, but this build has no computer backend, so a bot can fetch pages, search through its provider and make images and videos, and cannot yet use a desktop.
 
-dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today is the base under that: one gate command, a client for the desktop's screen protocol, the desktop image recipe, and first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME).
+dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), and Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view.
 
 - **Owned screen protocol client:** `internal/out/rfb` speaks RFB (RFC 6143, the VNC protocol) over any stream. It decodes Raw, CopyRect and ZRLE, follows DesktopSize, ExtendedDesktopSize and cursor updates, and authenticates with VNC Authentication. Its tests run against `internal/fake/rfbserver`, which is written from the RFC rather than from the client, except for VNC Authentication: the fake server checks the response with the client's own `vncauth` package, whose tests hold it to published DES vectors.
 - **Screenshots after the screen settles:** `Client.Settle` returns the frame once updates stop, within a time limit, so a screenshot shows the screen after an action and not during it.
@@ -71,14 +71,22 @@ What works now:
 | Serving on loopback until TLS is set up, then behind a reverse proxy or with ACME | `internal/in/http` |
 | Each account's computer: wake, hibernate, reset and recover, settled at start and hibernated at stop. It runs only against the in-process fake host, since no computer backend is part of the build | `internal/app`, `internal/fake/computer` |
 | The live screen: tiles over a WebSocket, with a screen lease the server holds | `internal/app`, `internal/in/http`, `internal/out/rfb` |
-| Browser driving over the Chrome DevTools Protocol, not yet wired to a computer | `internal/out/cdp` |
+| Browser driving over the Chrome DevTools Protocol, offered to bots whose computer runs | `internal/out/cdp` |
+| Bots: create, list, update and archive; chat, and each bot's events over a WebSocket | `internal/app`, `internal/in/http` ([API](docs/api.md)) |
+| The agent loop: one runner per task, at most 50 model calls, stop from any state, backoff while a provider is down, and open tasks resumed at start | `internal/app` |
+| Tools: computer, browser, shell and files (with a computer), fetch, and image and video generation | `internal/app`, `internal/out/fetch`, `internal/out/media` |
+| Approval cards: a gated call runs only with a person's allow_once on a card that matches it, and a card lapses after 30 minutes | `internal/app`, `internal/app/approval` |
+| Model adapters: xAI and OpenAI over the Responses API, Anthropic over the Messages API, with provider web and X search | `internal/out/responses`, `internal/out/anthropic` |
+| A monthly token budget per account | `internal/app` |
+| The Flutter client: sign-in, bots, chat, approval cards and the live view; only the web build is checked | [`app/`](app) |
 
 What does not exist yet:
 
 - The computer: the locked gvx worker that runs each user's desktop, hibernation, and egress control.
-- The agent loop and the model adapters for xAI, OpenAI and Anthropic.
-- Approvals and the credentials vault.
-- The client app, which will be Flutter.
+- A tool that asks first: no Wave 3 tool is gated, so no card is raised until the approval rules arrive in Wave 4.
+- A provider's built-in computer tool, OpenAI's or Anthropic's: a model gets the computer as a function, as xAI's do.
+- The credentials vault.
+- Client builds other than the web build, and serving that build or CORS: the web client works only from the server's own origin.
 - Memory, routines, skills, MCP and Pages.
 - Voice.
 - Channels: Slack, Teams, X and mail.
@@ -103,14 +111,14 @@ The hook checks the whole working tree, not only the staged change.
 
 ### First run
 
-Build the server, then start it with one model key in the environment:
+Build the server and start it:
 
 ```sh
 go build -o bin/dalbang ./cmd/dalbang
-DALBANG_PROVIDERS_XAI_API_KEY=your-xai-key bin/dalbang serve
+bin/dalbang serve
 ```
 
-`DALBANG_PROVIDERS_OPENAI_API_KEY` and `DALBANG_PROVIDERS_ANTHROPIC_API_KEY` work the same way, and one key is enough. The server keeps its data in `./data` and listens on `127.0.0.1:8080`. It logs JSON lines to stderr; a fatal error is the exception, a last plain-text line `dalbang serve: ...` followed by exit status 1. SIGINT or SIGTERM stops the binary cleanly, with exit status 0.
+It starts without a model provider, and then offers no model: creating a bot fails with an invalid `model` until a provider has an API key and its models are listed, as [Configuration](#configuration) shows. The server keeps its data in `./data` and listens on `127.0.0.1:8080`. It logs JSON lines to stderr; a fatal error is the exception, a last plain-text line `dalbang serve: ...` followed by exit status 1. SIGINT or SIGTERM stops the binary cleanly, with exit status 0.
 
 Sign-up is closed, so the first account comes from a setup token. On an unclaimed instance the server writes one to its log as it starts: find the log line with the `setup_token` field. Each start of an unclaimed instance writes a new token, and only the latest works. Send it as `token`, with the email, name and password of the first admin; the password needs at least 15 characters:
 
@@ -153,6 +161,8 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /v1/version` | none | none | 200, with `server` (the build version) and `api` (the API version) |
 | `GET /healthz` | none | none | 200 while the server runs |
 | `GET /readyz` | none | none | 200 when the server can reach its storage |
+| `/v1/models`, `/v1/bots`, `/v1/tasks`, `/v1/approvals`, `/v1/images` | bearer | | Bots, their chats and tasks, approval cards and images; [`docs/api.md`](docs/api.md) describes each route |
+| `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
 
 A client may send `Dalbang-Api: 1`; a `/v1/` request with any other value gets 400.
 
@@ -170,13 +180,21 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `listen.acme_hosts` | none | acme mode: the host names to get certificates for. The environment variable takes them separated by commas or spaces |
 | `listen.acme_cache_dir` | `<data_dir>/acme` | acme mode: the ACME account key and the certificates |
 | `listen.acme_http_addr` | `:80` | acme mode: HTTP-01 challenges, and redirects to HTTPS |
-| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The live screen refuses pages of any other origin, and with none it refuses every page; clients that are not browsers send no origin and pass |
-| `providers.xai.api_key` | none | The xAI key. `providers.openai` and `providers.anthropic` take the same keys |
+| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass |
+| `providers.xai.api_key` | none | The xAI key. `providers.openai` and `providers.anthropic` take the same keys. A provider without a key offers nothing |
 | `providers.xai.api_key_env` | none | In place of `api_key`: the name of the environment variable that holds the key |
+| `providers.xai.base_url` | the provider's API | The endpoint, for a gateway in front of the provider |
+| `providers.xai.models` | none | The models offered, each a `[[providers.xai.models]]` table with `id` and what the model can do: `image_input`, `computer` (`functions`, or empty for none), `screenshot_long_edge` and `screenshot_pixels` (the largest screenshot it reads, needed with `image_input`), `web_search` and `x_search` (xAI only). A provider with a key needs at least one. The environment cannot set them |
+| `default_model` | the first model listed | The model clients offer first, as `provider/id` |
+| `monthly_token_budget` | `0`, none | The most tokens each account's bots may use in a calendar month (UTC) |
+| `media.image`, `media.video` | none | The image and video models of the media tools, as `provider/model`: `xai` or `openai` for images, `xai` for videos. Their provider's key pays for them |
 
-The server listens only on loopback until TLS is configured. As an example, this `dalbang.toml` serves a public host name with ACME and reads the xAI key from `XAI_API_KEY`:
+The server listens only on loopback until TLS is configured. As an example, this `dalbang.toml` serves a public host name with ACME, reads the xAI key from `XAI_API_KEY`, offers one xAI model and makes images with xAI. The capabilities are the operator's to state; the values here are an example, not a provider's published limits:
 
 ```toml
+default_model = "xai/grok-5"
+monthly_token_budget = 50000000
+
 [listen]
 mode = "acme"
 acme_hosts = ["dalbang.example.com"]
@@ -184,6 +202,18 @@ public_origin = "https://dalbang.example.com"
 
 [providers.xai]
 api_key_env = "XAI_API_KEY"
+
+[[providers.xai.models]]
+id = "grok-5"
+image_input = true
+computer = "functions"
+screenshot_long_edge = 1280
+screenshot_pixels = 1024000
+web_search = true
+x_search = true
+
+[media]
+image = "xai/grok-imagine-image"
 ```
 
 ## Development
@@ -195,11 +225,19 @@ The layout follows a hexagonal service: business decisions in `internal/app`, co
 | `cmd/dalbang` | The `dalbang serve` command: config, wiring and the end-to-end tests |
 | `internal/port` | The contracts between the application and its adapters, the event log envelope and the error codes |
 | `internal/port/porttest` | The conformance suite every storage implementation passes |
-| `internal/app` | Enrollment, sessions, and each account's computer and its live screen |
+| `internal/app` | Enrollment, sessions, each account's computer and its live screen, bots and the agent loop |
+| `internal/app/approval` | The grant a gated call needs, made only from a person's decision |
 | `internal/dal` | SQLite storage and the event log |
 | `internal/in/http` | The HTTP API and TLS serving |
 | `internal/out/rfb` | The RFB client, and the screen dialer the app reaches a computer's screen with |
 | `internal/out/cdp` | The Chrome DevTools Protocol client that drives a computer's browser |
+| `internal/out/responses` | The model adapter for xAI and OpenAI over the Responses API |
+| `internal/out/anthropic` | The model adapter for Anthropic over the Messages API |
+| `internal/out/media` | Image and video generation with xAI and OpenAI |
+| `internal/out/fetch` | The fetch tool's reader of public pages |
+| `internal/fake/model` | A scripted model for tests |
+| `app` | The Flutter client; `scripts/client-gates.sh` is its gate |
+| `docs/api.md` | The HTTP and WebSocket API for clients |
 | `internal/fake/rfbserver` | An in-process RFB server for tests |
 | `internal/fake/memrepo` | In-memory storage for tests |
 | `internal/fake/computer` | An in-process computer host for tests, whose computers serve `internal/fake/rfbserver` |
