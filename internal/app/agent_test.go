@@ -3,9 +3,11 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -1117,6 +1119,73 @@ func TestFileTools_stayUnderTheVolumes(t *testing.T) {
 			t.Errorf("the guest ran %d commands, want none", execs.Load())
 		}
 	})
+}
+
+// videoMedia makes every video out of the bytes video, stored in blobs.
+type videoMedia struct {
+	blobs port.BlobStore
+	video []byte
+}
+
+func (videoMedia) Offers(kind port.MediaKind) bool { return kind == port.MediaVideo }
+
+func (m *videoMedia) Generate(ctx context.Context, _ port.MediaRequest) (port.GeneratedMedia, error) {
+	ref, err := m.blobs.PutBlob(ctx, m.video)
+
+	return port.GeneratedMedia{Blob: ref, MediaType: "video/mp4"}, err
+}
+
+// TestMediaTools_saveWhatTheyMakeOnTheComputer: a generated video lands in
+// the desktop user's Downloads folder, byte for byte, and the result names
+// its path, so the person and the agent can both reach it.
+func TestMediaTools_saveWhatTheyMakeOnTheComputer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		video := append([]byte("\x00\x00\x00\x18ftypmp42"), rand.Text()...)
+		media := &videoMedia{video: video}
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Media: media})
+		media.blobs = b.repo
+
+		b.model.Script(model.Calls(model.Call("call-1", "generate_video", map[string]string{"prompt": "a cat"})), model.Text("Made it."))
+		b.post("Make a video of a cat")
+		synctest.Wait()
+
+		res, ok := lastResult(b.transcript(), "call-1")
+		if !ok || res.Failed {
+			t.Fatalf("generate_video answered %+v, want a success", res)
+		}
+
+		f := onlyFile(t, b.host, b.p.Account.ID)
+		name := path.Join(f.Dir, f.Name)
+
+		if path.Dir(name) != "/home/ubuntu/Downloads" || path.Ext(name) != ".mp4" {
+			t.Errorf("the video was saved as %s, want an MP4 file in /home/ubuntu/Downloads", name)
+		}
+
+		if f.User != "" || !bytes.Equal(f.Data, video) {
+			t.Errorf("%s went to user %q with %d bytes, want the desktop user's with the video's %d", name, f.User, len(f.Data), len(video))
+		}
+
+		if !strings.Contains(resultText(res), name) {
+			t.Errorf("generate_video answered %q, want it to name %s", resultText(res), name)
+		}
+	})
+}
+
+// onlyFile returns the one file imported into owner's running computer.
+func onlyFile(t *testing.T, host *computer.Host, owner port.AccountID) computer.File {
+	t.Helper()
+
+	comp, ok := host.Running(owner)
+	if !ok {
+		t.Fatal("no computer runs")
+	}
+
+	files := comp.Files()
+	if len(files) != 1 {
+		t.Fatalf("the computer got %d files, want one", len(files))
+	}
+
+	return files[0]
 }
 
 // TestWatchBot_readsOnlyItsStream: a watch reads its bot's events alone, so

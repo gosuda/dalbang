@@ -75,7 +75,7 @@ What works now:
 | Browser driving over the Chrome DevTools Protocol, offered to bots whose computer runs | `internal/out/cdp` |
 | Bots: create, list, update and archive; chat, and each bot's events over a WebSocket | `internal/app`, `internal/in/http` ([API](docs/api.md)) |
 | The agent loop: one runner per task, at most 50 model calls, stop from any state, backoff while a provider is down, and open tasks resumed at start | `internal/app` |
-| Tools: computer (a function, Anthropic's computer toolset or OpenAI's computer tool), browser (opened on the desktop when the call needs it), shell and files (with a computer), fetch, and image and video generation | `internal/app`, `internal/out/fetch`, `internal/out/media` |
+| Tools: computer (a function, Anthropic's computer toolset or OpenAI's computer tool), browser (opened on the desktop when the call needs it), shell and files, and image and video generation saved in the computer's `~/Downloads` (all with a computer), and fetch | `internal/app`, `internal/out/fetch`, `internal/out/media` |
 | Approval cards: a gated call runs only with a person's allow_once on a card that matches it, and a card lapses after 30 minutes | `internal/app`, `internal/app/approval` |
 | Model adapters: xAI and OpenAI over the Responses API, Anthropic over the Messages API, with provider web and X search | `internal/out/responses`, `internal/out/anthropic` |
 | A monthly token budget per account | `internal/app` |

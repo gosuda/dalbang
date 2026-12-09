@@ -211,7 +211,7 @@ func (c *Computer) writeBootFiles(ctx context.Context, vncPassword string) error
 		return err
 	}
 
-	return c.Import(ctx, "/", archive)
+	return c.Import(ctx, port.ImportSpec{Dir: "/", User: rootUser}, archive)
 }
 
 // writeVNCPassword replaces the VNC password of a running desktop: Xtigervnc
@@ -222,7 +222,7 @@ func (c *Computer) writeVNCPassword(ctx context.Context, password string) error 
 		return err
 	}
 
-	return c.Import(ctx, "/", archive)
+	return c.Import(ctx, port.ImportSpec{Dir: "/", User: rootUser}, archive)
 }
 
 func vncPasswordFile(password string) bootEntry {

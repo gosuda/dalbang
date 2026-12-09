@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gosuda.org/dalbang/internal/out/gvx"
+	"gosuda.org/dalbang/internal/port"
 )
 
 const (
@@ -110,7 +111,7 @@ func (w *wave0) browser(ctx context.Context, comp *gvx.Computer) {
 func (w *wave0) serveSite(ctx context.Context, comp *gvx.Computer) {
 	w.t.Helper()
 
-	if err := comp.Import(ctx, "/workspace", w.siteArchive()); err != nil {
+	if err := comp.Import(ctx, port.ImportSpec{Dir: "/workspace"}, w.siteArchive()); err != nil {
 		w.t.Fatalf("Import site: %v", err)
 	}
 
