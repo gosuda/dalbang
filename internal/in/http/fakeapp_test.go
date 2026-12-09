@@ -21,6 +21,7 @@ type fakeApp struct {
 	principal   port.Principal
 	session     port.Session
 	invite      port.Invite
+	usage       port.UsageSummary
 
 	// err fails every use case but Authenticate; authErr fails Authenticate.
 	err     error
@@ -43,6 +44,8 @@ type refreshCall struct{ refreshToken string }
 type signOutCall struct{ p port.Principal }
 
 type readyCall struct{}
+
+type usageCall struct{ p port.Principal }
 
 // seoul is a zone other than UTC. The fakes make their times in it, so the
 // tests check that every time goes out in UTC.
@@ -80,6 +83,13 @@ func newFakeApp() *fakeApp {
 			Role:      port.RoleMember,
 			ExpiresAt: created.Add(7 * 24 * time.Hour),
 			CreatedBy: "account-ada",
+		},
+		usage: port.UsageSummary{
+			From:    time.Date(2026, 12, 1, 9, 0, 0, 0, seoul),
+			To:      time.Date(2027, 1, 1, 9, 0, 0, 0, seoul),
+			Tokens:  port.TokenUsage{Input: 120450, CachedInput: 110000, Output: 8120},
+			Budget:  5000000,
+			Reached: true,
 		},
 	}
 }
@@ -149,4 +159,10 @@ func (f *fakeApp) Ready(ctx context.Context) error {
 	}
 
 	return f.err
+}
+
+func (f *fakeApp) UsageSummary(_ context.Context, p port.Principal) (port.UsageSummary, error) {
+	f.calls = append(f.calls, usageCall{p: p})
+
+	return f.usage, f.err
 }

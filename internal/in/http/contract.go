@@ -106,6 +106,14 @@ type (
 		Status string `json:"status"`
 	}
 
+	usageBody struct {
+		From    time.Time        `json:"from"`
+		To      time.Time        `json:"to"`
+		Tokens  port.TokenUsage  `json:"tokens"`
+		Budget  port.TokenBudget `json:"budget"`
+		Reached bool             `json:"reached"`
+	}
+
 	computerStatusBody struct {
 		State   port.ComputerState    `json:"state"`
 		Since   time.Time             `json:"since,omitzero"`

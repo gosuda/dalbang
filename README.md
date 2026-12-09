@@ -79,14 +79,14 @@ What works now:
 | Approvals: every tool call runs only with a grant for its exact arguments. Built-in and account rules, Auto Review and the decision table in [the API](docs/api.md#approvals) decide which calls ask on a card; a gated call, such as a shell command that pushes, installs or deletes recursively, always asks. A card's allow_once or always_allow makes the grant, always_allow saves an Allow rule, and a card lapses after 30 minutes | `internal/app`, `internal/app/approval` |
 | The credentials vault: values sealed with a key per account, filled into the browser or given to one command by reference after a card, masked in everything a model reads; Secure Forms ask the owner for a missing value | `internal/app`, `internal/out/cdp` |
 | Model adapters: xAI and OpenAI over the Responses API, Anthropic over the Messages API, with provider web and X search | `internal/out/responses`, `internal/out/anthropic` |
-| A monthly token budget per account | `internal/app` |
+| A monthly token budget per account, and each account's usage this month against it | `internal/app` |
 | The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules and the live view; only the web build is checked | [`app/`](app) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
 
 - Egress control for the computers.
-- The server side of the client's Files, Usage and server status screens: their routes answer 404 until a server serves them.
+- The server side of the client's Files and server status screens: their routes answer 404 until a server serves them.
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Memory, routines, skills, MCP and Pages.
 - Voice.
@@ -188,6 +188,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `/v1/rules` | bearer | | The built-in rules and the account's own Allow and Ask-first rules, which the account lists, creates, updates and deletes; see [`docs/api.md`](docs/api.md) |
 | `/v1/vault/items`, `/v1/secure-forms` | bearer | | The vault, whose values go in and never come out, and the Secure Forms bots ask with; see [`docs/api.md`](docs/api.md) |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
+| `GET /v1/usage` | bearer | none | 200 and the caller's tokens this calendar month in UTC, with the monthly budget and whether it is reached |
 
 A client may send `Dalbang-Api: 1`; a `/v1/` request with any other value gets 400.
 

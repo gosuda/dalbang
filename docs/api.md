@@ -7,9 +7,8 @@ format is documented once, in the comment on `viewScreen` in
 [internal/in/http/screen.go](../internal/in/http/screen.go); this document
 covers the rest of that socket.
 
-The sections [Usage](#usage), [Files](#files) and [Server](#server) are the
-contract of routes the server does not serve yet: until it does, they answer
-404 `not_found`. A server started without its vault identity answers every
+The sections [Files](#files) and [Server](#server) are the contract of routes
+the server does not serve yet: until it does, they answer 404 `not_found`. A server started without its vault identity answers every
 [Vault](#vault) and [Secure Forms](#secure-forms) route with 503
 `unavailable`.
 

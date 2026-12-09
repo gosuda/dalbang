@@ -90,6 +90,7 @@ func (h *handler) appRoutes() []route {
 		{nethttp.MethodPost, "/v1/computer/reset", h.authenticated(h.computer(h.app.ResetComputer))},
 		{nethttp.MethodPost, "/v1/computer/recover", h.authenticated(h.computer(h.app.RecoverComputer))},
 		{nethttp.MethodGet, "/v1/computer/screen", h.viewScreen},
+		{nethttp.MethodGet, "/v1/usage", h.authenticated(h.usage)},
 	}
 }
 
@@ -345,4 +346,15 @@ func (h *handler) acceptInvite(w nethttp.ResponseWriter, r *nethttp.Request) {
 	}
 
 	writeJSON(w, nethttp.StatusCreated, sessionBody(s))
+}
+
+func (h *handler) usage(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
+	s, err := h.app.UsageSummary(r.Context(), p)
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	writeJSON(w, nethttp.StatusOK, usageBody(s))
 }
