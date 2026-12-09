@@ -382,6 +382,7 @@ page, a file, a screenshot or a command's output.
 | any | any | any | no verdict | Card |
 | any | any | any | `deny` | Denied, without a card |
 | any | `external` | yes | `allow` or `ask` | Card |
+| any | `write` of the bot's [memory](#memory) | yes | `allow` or `ask` | Card |
 | Allow | any | any | `allow` or `ask` | Runs |
 | none | any | any | `allow` | Runs |
 | none | any | any | `ask` | Card that offers `always_allow` |
@@ -391,8 +392,8 @@ So an Allow rule answers Auto Review's `ask` ahead of time, but never its
 the home and workspace files mean Auto Review can only deny those calls,
 unless an Ask-first rule or pattern asks first, or the call is `external`
 and tainted. A gated call runs only on a
-person's allow, and a tainted turn never runs an external or gated call
-without one. A call the table denies ends with `tool.finished` status
+person's allow, and a tainted turn never runs an external or gated call,
+or a change to the bot's memory, without one. A call the table denies ends with `tool.finished` status
 `denied`. The bot's stream carries `review.denied` with Auto Review's
 reason for the person, and the model learns only that Auto Review stopped
 the call, never the reason, which a tainted turn may have written.
@@ -786,8 +787,13 @@ uploads an image yet, so a client sends `""` as `avatar`.
 ## Memory
 
 Each bot has a memory: entries its owner's turns wrote through the bot's
-memory tools, which go into the context of every later turn of the bot. Only
-an `active` entry goes into a turn. The owner reads, edits, decides and
+memory tools, `remember`, `update_memory` and `forget`, which go into
+the context of every later turn of the bot, routine runs included. The chat
+shows each change as the tool's `tool.called` and `tool.finished`. A
+tainted turn's change waits for a card, and an entry it writes is
+`untrusted`. Only an `active` entry goes into a turn: every preference and
+rule and the newest `work_log`, then the newest other entries while their
+text stays within 16000 characters. The owner reads, edits, decides and
 deletes entries here; nothing else writes them.
 
 An entry that a person other than the bot's owner proposes, as a member of a

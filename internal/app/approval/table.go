@@ -25,6 +25,9 @@ type Call struct {
 	// Tainted reports whether the turn that planned the call read outside
 	// content (Invariant 5).
 	Tainted bool
+	// WritesMemory reports whether the call changes the bot's memory, which
+	// every later turn of the bot reads.
+	WritesMemory bool
 }
 
 // Reviewed reports whether Auto Review's verdict can change the ruling on
@@ -32,6 +35,13 @@ type Call struct {
 // to a card whatever Auto Review says, so such a call is not reviewed.
 func (c Call) Reviewed() bool {
 	return c.Match != port.RuleAskFirst && c.Effect != port.EffectGated
+}
+
+// carriesOut reports whether c can carry what its turn read beyond the
+// turn: to the network, as an external call can, or into the bot's memory,
+// which every later turn reads.
+func (c Call) carriesOut() bool {
+	return c.Effect == port.EffectExternal || c.WritesMemory
 }
 
 // Ruling is the decision table's answer for one call.
@@ -53,7 +63,9 @@ type Ruling struct {
 //   - A call without a valid verdict asks, so a review that fails never
 //     lets a call run.
 //   - Auto Review's deny denies, even a call an Allow rule covers.
-//   - A tainted turn never runs an external call without a card.
+//   - A tainted turn never runs an external call, or one that writes the
+//     bot's memory, without a card: outside content would otherwise steer
+//     every later turn.
 //   - Otherwise an Allow rule runs the call, and so does Auto Review's
 //     allow; with neither, it asks.
 func Rule(c Call, review *port.AutoReview) Ruling {
@@ -76,7 +88,7 @@ func rule(c Call, review *port.AutoReview) Outcome {
 		return Ask
 	case review.Verdict == port.ReviewDeny:
 		return Deny
-	case c.Tainted && c.Effect == port.EffectExternal:
+	case c.Tainted && c.carriesOut():
 		return Ask
 	case c.Match == port.RuleAllow || review.Verdict == port.ReviewAllow:
 		return Run

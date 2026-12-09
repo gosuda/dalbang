@@ -149,10 +149,16 @@ func wantNothingHolds(t *testing.T, b *bots, secrets ...string) {
 		if err := port.WriteJSON(&sent, req.Transcript); err != nil {
 			t.Fatalf("encode a request: %v", err)
 		}
+
+		sent.WriteString(req.Instructions)
 	}
 
 	if err := port.WriteJSON(&sent, b.transcript()); err != nil {
 		t.Fatalf("encode the transcript: %v", err)
+	}
+
+	if err := port.WriteJSON(&sent, b.memory()); err != nil {
+		t.Fatalf("encode the memory: %v", err)
 	}
 
 	for _, rec := range storedItems(t, b.repo, b.p.Account.ID) {
@@ -163,7 +169,7 @@ func wantNothingHolds(t *testing.T, b *bots, secrets ...string) {
 		sent.Write(rec.Values)
 	}
 
-	wantNoForms(t, "the model requests, the transcript and the vault", sent.String(), secrets...)
+	wantNoForms(t, "the model requests, the transcript, the memory and the vault", sent.String(), secrets...)
 	wantNoSecrets(t, storedEvents(t, b.repo), secrets)
 }
 

@@ -60,11 +60,12 @@ type prepared struct {
 	// path to, or the page the browser's tab in front shows. Until then the
 	// call's scope has a target with no value, which is not canonical, so a
 	// call that is never resolved asks first.
-	resolve   func(ctx context.Context, env *taskEnv) (prepared, error)
-	vaultItem port.VaultItemName
-	effect    port.EffectClass
-	scope     port.CallScope
-	digest    port.CallDigest
+	resolve      func(ctx context.Context, env *taskEnv) (prepared, error)
+	vaultItem    port.VaultItemName
+	effect       port.EffectClass
+	writesMemory bool
+	scope        port.CallScope
+	digest       port.CallDigest
 }
 
 // granted is what a frozen call runs with: the grant that let it run and the
@@ -124,6 +125,8 @@ type typedTool[A port.ToolArgs] struct {
 	effect     func(args A) port.EffectClass
 	vaultItem  func(args A) port.VaultItemName
 	resolve    func(ctx context.Context, env *taskEnv, args A) (A, bool, error)
+	// writesMemory marks a tool whose calls change the bot's memory.
+	writesMemory bool
 }
 
 func (t typedTool[A]) info() toolInfo {
@@ -155,9 +158,10 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 // prepared returns the call args make.
 func (t typedTool[A]) prepared(args A) prepared {
 	p := prepared{
-		run:    func(ctx context.Context, env *taskEnv, _ granted) (toolResult, error) { return t.run(ctx, env, args) },
-		action: fmt.Sprintf("Use the %s tool", t.Name),
-		effect: t.Effect,
+		run:          func(ctx context.Context, env *taskEnv, _ granted) (toolResult, error) { return t.run(ctx, env, args) },
+		action:       fmt.Sprintf("Use the %s tool", t.Name),
+		effect:       t.Effect,
+		writesMemory: t.writesMemory,
 	}
 	if t.runGranted != nil {
 		p.run = func(ctx context.Context, env *taskEnv, g granted) (toolResult, error) {
@@ -232,6 +236,10 @@ func (a *agent) toolsFor(caps port.ModelCapabilities) toolbox {
 
 	if a.web != nil {
 		tb.add(fetchTool)
+	}
+
+	for _, t := range memoryTools {
+		tb.add(t)
 	}
 
 	if a.keys.server != nil {
@@ -399,7 +407,7 @@ func (r *runner) admit(ctx context.Context, call port.ToolCall, rec port.ToolCal
 		return approval.Grant{}, err
 	}
 
-	c := approval.Call{Digest: p.digest, Effect: p.effect, Match: match.Kind, Tainted: r.tainted}
+	c := approval.Call{Digest: p.digest, Effect: p.effect, Match: match.Kind, Tainted: r.tainted, WritesMemory: p.writesMemory}
 
 	var review *port.AutoReview
 	if c.Reviewed() {

@@ -142,6 +142,10 @@ func allTools() map[port.ToolName]tool {
 		tools[m.tool.info().spec.Name] = m.tool
 	}
 
+	for _, t := range memoryTools {
+		tools[t.info().spec.Name] = t
+	}
+
 	return tools
 }
 
