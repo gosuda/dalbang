@@ -108,6 +108,9 @@ func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
 	return ran && err == nil
 }
 
+// ChangedWhere is how a late computer call tells the screen changed.
+var ChangedWhere = changedWhere
+
 // FileDiff is the diff a write's card shows.
 var FileDiff = fileDiff
 

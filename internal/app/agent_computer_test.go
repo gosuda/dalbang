@@ -6,6 +6,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"slices"
 	"strings"
@@ -13,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/model"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -101,6 +105,39 @@ func TestComputer_lateAllowActsOnlyOnThePlannedScreen(t *testing.T) {
 			t.Error("the click planned again on the screen as it is did not run")
 		}
 	})
+}
+
+// TestChangedWhere_tellsAClockFromADialog: on a screen of a real size, a
+// clock's tick far from the point does not stop a late call, but a sentence
+// that changed anywhere does, and so does a small change at the point.
+func TestChangedWhere_tellsAClockFromADialog(t *testing.T) {
+	planned := picture(1024, 640, 1)
+	point := []port.ScreenPoint{{X: 500, Y: 300}}
+	changed := func(r image.Rectangle) *image.RGBA {
+		now := picture(1024, 640, 1)
+		draw.Draw(now, r, image.NewUniform(color.Black), image.Point{}, draw.Src)
+
+		return now
+	}
+
+	for _, c := range []struct {
+		name string
+		r    image.Rectangle
+		want bool
+	}{
+		{"a clock's digits", image.Rect(980, 620, 1000, 634), false},
+		{"nothing", image.Rectangle{}, false},
+		{"a sentence away from the point", image.Rect(100, 100, 400, 116), true},
+		{"a label at the point", image.Rect(495, 295, 505, 305), true},
+	} {
+		if got := app.ChangedWhere(planned, changed(c.r), point); got != c.want {
+			t.Errorf("%s: changed %v, want %v", c.name, got, c.want)
+		}
+
+		if got := app.ChangedWhere(planned, changed(c.r), nil); c.name == "a sentence away from the point" && !got {
+			t.Errorf("%s: a call that only types ran", c.name)
+		}
+	}
 }
 
 // TestComputer_looksBeforeItActsAndYieldsToAPerson: the agent's first action

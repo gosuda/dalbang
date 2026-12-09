@@ -404,8 +404,8 @@ line, so `tool.called` reports the effect of each call, not of its tool.
 
 A `computer` call's card lists its actions, with each point in the pixels of
 the screenshot the call was planned on. Once allowed, the call runs only if
-the screen, where the call acts, still shows what that screenshot showed;
-otherwise it answers with a fresh screenshot and runs nothing, and the bot
+the screen still shows what that screenshot showed where the call acts, and
+anywhere else but for a change as small as a clock's tick; otherwise it answers with a fresh screenshot and runs nothing, and the bot
 plans again.
 
 A card raised by a chat request waits until it is decided or its task stops.

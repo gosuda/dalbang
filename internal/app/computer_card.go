@@ -142,51 +142,46 @@ const (
 	// screen must not have changed for a late call to act there: the size
 	// of a button.
 	pointReach = 24
-	// changedShare is the share of pixels that must differ for a region to
-	// count as changed, so a blinking caret or a ticking clock does not.
+	// changedShare is the share of pixels around a point that must differ
+	// for it to count as changed, so a blinking caret there does not.
 	changedShare = 0.02
+	// frameBudget is how many pixels may differ anywhere on the screen: a
+	// clock's digits or a caret, never a sentence or a dialog, whose text
+	// can change what a button under an unchanged point does.
+	frameBudget = 400
 	// pixelTolerance is how far a channel may move and the pixel still
 	// count as the same, as scaling noise moves it.
 	pixelTolerance = 24
 )
 
-// changedWhere reports whether now differs from planned around points, or,
-// for a call that names none and so acts where the keyboard focus is,
-// anywhere on the screen. A screen of another size has changed.
+// changedWhere reports whether now differs from planned by more than
+// frameBudget pixels anywhere, or by more than changedShare around any of
+// points. A screen of another size has changed.
 func changedWhere(planned, now *image.RGBA, points []port.ScreenPoint) bool {
-	if planned.Rect != now.Rect {
+	if planned.Rect != now.Rect || differing(planned, now, planned.Rect) > frameBudget {
 		return true
-	}
-
-	if len(points) == 0 {
-		return changedIn(planned, now, planned.Rect)
 	}
 
 	return slices.ContainsFunc(points, func(p port.ScreenPoint) bool {
 		at := image.Pt(int(p.X), int(p.Y))
-		around := image.Rectangle{Min: at.Sub(image.Pt(pointReach, pointReach)), Max: at.Add(image.Pt(pointReach+1, pointReach+1))}
+		around := image.Rectangle{Min: at.Sub(image.Pt(pointReach, pointReach)), Max: at.Add(image.Pt(pointReach+1, pointReach+1))}.Intersect(planned.Rect)
 
-		return changedIn(planned, now, around.Intersect(planned.Rect))
+		return float64(differing(planned, now, around)) > changedShare*float64(around.Dx()*around.Dy())
 	})
 }
 
-// changedIn reports whether more than changedShare of r's pixels differ
-// between a and b.
-func changedIn(a, b *image.RGBA, r image.Rectangle) bool {
-	if r.Empty() {
-		return false
-	}
-
-	differ := 0
+// differing counts the pixels of r that differ between a and b.
+func differing(a, b *image.RGBA, r image.Rectangle) int {
+	n := 0
 
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		for x := r.Min.X; x < r.Max.X; x++ {
 			pa, pb := a.Pix[a.PixOffset(x, y):][:4], b.Pix[b.PixOffset(x, y):][:4]
 			if slices.ContainsFunc([]int{0, 1, 2}, func(i int) bool { return max(pa[i], pb[i])-min(pa[i], pb[i]) > pixelTolerance }) {
-				differ++
+				n++
 			}
 		}
 	}
 
-	return float64(differ) > changedShare*float64(r.Dx()*r.Dy())
+	return n
 }
