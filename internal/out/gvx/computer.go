@@ -336,26 +336,18 @@ func (c *Computer) DialGuest(ctx context.Context, port uint16) (io.ReadWriteClos
 type guestConn struct {
 	stream *control.Stream
 	r      io.Reader
-	w      io.WriteCloser
-	once   sync.Once
+	w      io.Writer
 }
 
 func (g *guestConn) Read(p []byte) (int, error)  { return g.r.Read(p) }
 func (g *guestConn) Write(p []byte) (int, error) { return g.w.Write(p) }
 
-// Close half-closes the guest side, then cancels the stream, which wakes a
-// Read blocked on it and makes the worker drop the tunnel. A plain
-// Stream.Close would leave the tunnel open in the worker until the guest
-// peer hangs up, and gvx cannot checkpoint while one is open.
+// Close wakes a Read or Write blocked on the connection, and the worker
+// drops the tunnel: the stream is unfinished, so Close cancels it.
 func (g *guestConn) Close() error {
-	var err error
+	g.stream.Close()
 
-	g.once.Do(func() {
-		err = g.w.Close()
-		g.stream.Cancel(nil)
-	})
-
-	return err
+	return nil
 }
 
 // Exec runs spec in the guest and returns its exit status. When ctx ends
@@ -384,28 +376,32 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 }
 
 // awaitExec waits for the start of the command requested on stream, copies
-// its output and waits for its exit. When ctx ends, the kill must go out on a
-// live stream: gvx lets a command whose stream is gone run on, and reads the
-// kill once the command has started. The start is therefore awaited on
-// streamCtx, which outlives ctx, so that no wait on ctx can end the stream
-// first. gfire-sigs/gvx#430 makes WaitResponse leave the stream open when its
-// ctx ends; once a gvx release with it is pinned, await the start on ctx.
+// its output and waits for its exit. When ctx ends, the kill goes out on the
+// stream, which streamCtx keeps open: gvx lets a command whose stream is gone
+// run on, and reads a kill sent before the start once the command has
+// started.
 func awaitExec(ctx, streamCtx context.Context, stream *control.Stream, spec port.ExecSpec) (int, error) {
 	var tasks sync.WaitGroup
+	defer tasks.Wait()
 
 	tasks.Go(func() { copyChannel(streamCtx, stream, control.ChannelStdout, spec.Stdout) })
 	tasks.Go(func() { copyChannel(streamCtx, stream, control.ChannelStderr, spec.Stderr) })
 
+	startErr := stream.WaitResponse(ctx, nil)
+	if startErr != nil && ctx.Err() == nil {
+		return -1, startErr
+	}
+
 	exited := make(chan execExit, 1)
 
-	tasks.Go(func() { exited <- startThenExit(streamCtx, stream) })
+	tasks.Go(func() { exited <- recvExit(streamCtx, stream) })
 
-	defer tasks.Wait()
-
-	select {
-	case res := <-exited:
-		return res.status, res.err
-	case <-ctx.Done():
+	if startErr == nil {
+		select {
+		case res := <-exited:
+			return res.status, res.err
+		case <-ctx.Done():
+		}
 	}
 
 	_ = stream.SendEvent(streamCtx, "exec.signal", control.ExecSignalEvent{Signal: "SIGKILL"})
@@ -435,15 +431,6 @@ func copyChannel(ctx context.Context, stream *control.Stream, ch control.Channel
 type execExit struct {
 	status int
 	err    error
-}
-
-// startThenExit waits for the command's start, then for its exit.
-func startThenExit(ctx context.Context, stream *control.Stream) execExit {
-	if err := stream.WaitResponse(ctx, nil); err != nil {
-		return execExit{err: err}
-	}
-
-	return recvExit(ctx, stream)
 }
 
 func recvExit(ctx context.Context, stream *control.Stream) execExit {
@@ -493,9 +480,9 @@ func (c *Computer) Import(ctx context.Context, spec port.ImportSpec, r io.Reader
 
 	respErr := stream.WaitResponse(ctx, &resp)
 	if respErr != nil {
-		// The worker unpacks until told to stop, and only Cancel is certain to
-		// tell it; WaitResponse and Close may not. Cancel also frees a sender
-		// that a refused import left waiting for credit.
+		// Cancel tells the worker to stop unpacking, and frees a sender that
+		// a refused import left waiting for credit, which the deferred Close
+		// would only reach after sender.Wait.
 		stream.Cancel(nil)
 	}
 
@@ -536,8 +523,7 @@ func (c *Computer) streamCheckpoint(ctx context.Context, w io.Writer) error {
 
 	var resp control.CheckpointStreamResponse
 	if err := stream.WaitResponse(ctx, &resp); err != nil {
-		// The worker streams until told to stop, and only Cancel is certain to
-		// tell it; WaitResponse and Close may not.
+		// The worker streams until told to stop; Cancel tells it why.
 		stream.Cancel(err)
 		return err
 	}

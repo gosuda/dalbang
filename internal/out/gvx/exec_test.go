@@ -6,9 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
-	"path/filepath"
-	"sync"
 	"testing"
 
 	"z.gfire.dev/gvx/pkg/gvx/control"
@@ -63,34 +60,13 @@ func (execServer) HandleLegacyCheckpoint(context.Context, control.LegacyCheckpoi
 // stream, and Exec returns the cause of ctx once the command has exited.
 // A dropped stream would leave the command running in gvx.
 func TestExec_killsACommandThatHasNotStartedYet(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "control.sock")
-
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	srv := execServer{signals: make(chan string, 1)}
-	server := control.NewServer(ln, control.ServerConfig{Capabilities: []string{control.CapExec}, Handler: srv})
-
-	var serving sync.WaitGroup
-
-	serving.Go(func() { _ = server.Serve(context.WithoutCancel(t.Context())) })
-	t.Cleanup(func() {
-		_ = server.Close()
-		serving.Wait()
-	})
-
-	client, err := control.Dial(t.Context(), control.DialOptions{Endpoint: sock, ClientName: "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
+	client := serveControl(t, control.CapExec, srv)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err = (&Computer{client: client}).Exec(ctx, port.ExecSpec{Argv: []string{"sleep", "1000"}})
+	_, err := (&Computer{client: client}).Exec(ctx, port.ExecSpec{Argv: []string{"sleep", "1000"}})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Exec under an ended context = %v, want its cause", err)
 	}
