@@ -234,7 +234,8 @@ type leakClient struct {
 	guest *echoingGuest
 }
 
-func (c *leakClient) do(method, path string, body any, want int) {
+// do sends a request of the owner's and returns the answer's body.
+func (c *leakClient) do(method, path string, body any, want int) []byte {
 	c.t.Helper()
 
 	r := request{method: method, path: path, bearer: c.token, body: body}
@@ -254,6 +255,8 @@ func (c *leakClient) do(method, path string, body any, want int) {
 	for name, values := range resp.Header {
 		fmt.Fprintf(&c.answers, "%s: %s\n", name, strings.Join(values, ", "))
 	}
+
+	return answer
 }
 
 func (c *leakClient) received() []byte { return c.answers.Bytes() }

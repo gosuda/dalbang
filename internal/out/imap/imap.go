@@ -16,7 +16,6 @@ import (
 	"math"
 	"mime"
 	"net"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,27 +27,22 @@ import (
 	"github.com/emersion/go-message/charset"
 	"github.com/emersion/go-message/mail"
 
-	"gosuda.org/dalbang/internal/out/fetch"
+	"gosuda.org/dalbang/internal/out/egress"
 	"gosuda.org/dalbang/internal/port"
 )
 
 const (
 	// readTimeout bounds a whole read: sign-in, select and fetch.
 	readTimeout = time.Minute
-	dialTimeout = 10 * time.Second
 	// maxMessageBytes caps what is fetched of a message; a longer one is cut.
 	maxMessageBytes = 1 << 20
 	// maxTextBytes caps the text of a message a run gets.
 	maxTextBytes = 64 << 10
 )
 
-// Client reads mailboxes. It never uses a proxy: a proxy would make the
-// connection, so the address check would guard the wrong one.
+// Client reads mailboxes, connecting to public addresses only.
 type Client struct {
-	// resolve and dial are the network; dial is called only with an address
-	// that passed the check.
-	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
-	dial    func(ctx context.Context, addr netip.AddrPort) (net.Conn, error)
+	dialer egress.Dialer
 	// roots verify the server's certificate; nil uses the host's.
 	roots *x509.CertPool
 }
@@ -57,25 +51,11 @@ var _ port.Mail = (*Client)(nil)
 
 // New returns a Client on the host's resolver, network and roots.
 func New() *Client {
-	d := &net.Dialer{Timeout: dialTimeout}
-
-	return newClient(
-		func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		},
-		func(ctx context.Context, addr netip.AddrPort) (net.Conn, error) {
-			return d.DialContext(ctx, "tcp", addr.String())
-		},
-		nil,
-	)
+	return &Client{dialer: egress.System()}
 }
 
-func newClient(
-	resolve func(ctx context.Context, host string) ([]netip.Addr, error),
-	dial func(ctx context.Context, addr netip.AddrPort) (net.Conn, error),
-	roots *x509.CertPool,
-) *Client {
-	return &Client{resolve: resolve, dial: dial, roots: roots}
+func newClient(resolve egress.Resolve, dial egress.Dial, roots *x509.CertPool) *Client {
+	return &Client{dialer: egress.New(resolve, dial), roots: roots}
 }
 
 // ReadMail signs in to q's server, opens its folder read-only, and returns
@@ -259,52 +239,12 @@ func readText(body io.Reader) string {
 	return strings.ToValidUTF8(string(text), string(utf8.RuneError)) + note
 }
 
-// dialPublic resolves host and connects to it only when every address it
-// resolves to is public, as the fetch adapter does, so a name that also
-// points inside cannot be raced to the inside address.
+// dialPublic connects to host only when every address it resolves to is
+// public, as egress.Dialer checks.
 func (c *Client) dialPublic(ctx context.Context, host string, port int) (net.Conn, error) {
 	if port < 1 || port > math.MaxUint16 {
 		return nil, fmt.Errorf("port %d is not a TCP port", port)
 	}
 
-	addrs, err := c.addrsOf(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, a := range addrs {
-		if !fetch.Public(a) {
-			return nil, fmt.Errorf("%s resolves to %s, which is not a public address", host, a)
-		}
-	}
-
-	var errs []error
-
-	for _, a := range addrs {
-		conn, err := c.dial(ctx, netip.AddrPortFrom(a.Unmap(), uint16(port)))
-		if err == nil {
-			return conn, nil
-		}
-
-		errs = append(errs, err)
-	}
-
-	return nil, fmt.Errorf("dial %s: %w", net.JoinHostPort(host, strconv.Itoa(port)), errors.Join(errs...))
-}
-
-func (c *Client) addrsOf(ctx context.Context, host string) ([]netip.Addr, error) {
-	if a, err := netip.ParseAddr(host); err == nil {
-		return []netip.Addr{a}, nil
-	}
-
-	addrs, err := c.resolve(ctx, host)
-	if err != nil {
-		return nil, fmt.Errorf("resolve %s: %w", host, err)
-	}
-
-	if len(addrs) == 0 {
-		return nil, fmt.Errorf("resolve %s: no addresses", host)
-	}
-
-	return addrs, nil
+	return c.dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 }

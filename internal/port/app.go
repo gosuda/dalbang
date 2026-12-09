@@ -39,6 +39,9 @@ type App interface {
 	Skills
 	SkillPublishing
 	Pages
+	MCPServers
+	MCPConnections
+	MCPElicitations
 
 	// Ready returns nil when the application can serve, which takes storage
 	// that is reachable and migrated, and fails with ErrUnavailable otherwise.

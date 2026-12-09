@@ -167,3 +167,6 @@ func ScopeOf(name port.ToolName, args string) (port.CallScope, error) {
 
 	return p.scope, err
 }
+
+// MCPCallTimeout bounds one MCP tool call, the person's answers included.
+const MCPCallTimeout = mcpCallTimeout

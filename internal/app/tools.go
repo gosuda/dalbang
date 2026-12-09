@@ -42,6 +42,10 @@ type toolInfo struct {
 	spec      port.ToolSpec
 	effect    port.EffectClass
 	untrusted bool
+	// outside marks a tool whose spec itself is outside content, such as
+	// what an MCP server says of its tool: a turn that offers it reads it
+	// (Invariant 5).
+	outside bool
 	// targets is the kind of target the tool's calls act on, empty for a
 	// tool whose calls name none.
 	targets port.TargetKind
@@ -211,6 +215,17 @@ func (tb *toolbox) add(t tool) {
 	tb.order = append(tb.order, name)
 }
 
+// outside reports whether a tool of tb has a spec of outside content.
+func (tb toolbox) outside() bool {
+	for _, t := range tb.tools {
+		if t.info().outside {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (tb toolbox) specs() []port.ToolSpec {
 	specs := make([]port.ToolSpec, 0, len(tb.order))
 	for _, name := range tb.order {
@@ -224,10 +239,10 @@ func (tb toolbox) specs() []port.ToolSpec {
 	return specs
 }
 
-// toolsFor returns the tools a task on a model with caps gets: those whose
-// backend the server has, and the computer only for a model that can see
-// the screen.
-func (a *agent) toolsFor(caps port.ModelCapabilities) toolbox {
+// toolsFor returns the tools a task of owner's on a model with caps gets:
+// those whose backend the server has, the computer only for a model that
+// can see the screen, and those of owner's MCP servers.
+func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.ModelCapabilities) (toolbox, error) {
 	tb := toolbox{tools: map[port.ToolName]tool{}}
 
 	if a.computers.backend() == nil {
@@ -256,7 +271,7 @@ func (a *agent) toolsFor(caps port.ModelCapabilities) toolbox {
 	}
 	a.mu.Unlock()
 
-	return tb
+	return tb, a.addMCPTools(ctx, &tb, owner)
 }
 
 // addComputerTools adds the tools that use the computer. A media tool is

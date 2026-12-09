@@ -251,8 +251,8 @@ func (s RuleScope) Validate() error {
 	var errs []error
 
 	if s.Tool != "" && (len(s.Tool) > maxToolNameBytes ||
-		strings.ContainsFunc(string(s.Tool), func(r rune) bool { return !lowerAlnum(r) && r != '_' })) {
-		errs = append(errs, &InvalidError{Field: "tool", Reason: fmt.Sprintf("must be a tool name of at most %d lowercase letters, digits and underscores", maxToolNameBytes)})
+		strings.ContainsFunc(string(s.Tool), func(r rune) bool { return !isASCIIAlnum(r) && r != '_' && r != '-' })) {
+		errs = append(errs, &InvalidError{Field: "tool", Reason: fmt.Sprintf("must be a tool name of at most %d letters, digits, '_' and '-'", maxToolNameBytes)})
 	}
 
 	switch s.Effect {

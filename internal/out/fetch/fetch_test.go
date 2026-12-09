@@ -12,52 +12,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"gosuda.org/dalbang/internal/out/egress"
 	"gosuda.org/dalbang/internal/port"
 )
 
 // publicAddr stands for a public host in the tests; the test dialer sends
 // its connections to a local server.
 var publicAddr = netip.MustParseAddr("93.184.216.34")
-
-// TestPublic: the guard refuses loopback, private, link-local, carrier-grade
-// NAT, multicast, unspecified and reserved addresses, in IPv4, IPv6 and
-// IPv4-mapped IPv6 forms, and accepts public unicast ones.
-func TestPublic(t *testing.T) {
-	for addr, want := range map[string]bool{
-		"93.184.216.34":        true,
-		"1.1.1.1":              true,
-		"2606:4700:4700::1111": true,
-		"127.0.0.1":            false,
-		"127.8.9.10":           false,
-		"10.0.0.1":             false,
-		"172.16.5.4":           false,
-		"192.168.1.1":          false,
-		"169.254.169.254":      false,
-		"100.64.0.1":           false,
-		"100.127.255.254":      false,
-		"0.0.0.0":              false,
-		"0.1.2.3":              false,
-		"224.0.0.1":            false,
-		"255.255.255.255":      false,
-		"240.0.0.1":            false,
-		"198.18.0.1":           false,
-		"::1":                  false,
-		"::":                   false,
-		"fe80::1":              false,
-		"fc00::1":              false,
-		"fd12:3456::1":         false,
-		"ff02::1":              false,
-		"::ffff:127.0.0.1":     false,
-		"::ffff:10.0.0.1":      false,
-		"::ffff:93.184.216.34": true,
-		"64:ff9b::a00:1":       false,
-		"2002:7f00:1::1":       false,
-	} {
-		if got := Public(netip.MustParseAddr(addr)); got != want {
-			t.Errorf("Public(%s) = %v, want %v", addr, got, want)
-		}
-	}
-}
 
 // guarded returns a Client whose resolver answers from names and whose
 // dialer sends connections to publicAddr to server, failing the test on a
@@ -88,7 +49,7 @@ func guarded(t *testing.T, names map[string]netip.Addr, server *httptest.Server)
 		return d.DialContext(ctx, "tcp", server.Listener.Addr().String())
 	}
 
-	return newClient(resolve, dial), &dials
+	return newClient(egress.New(resolve, dial)), &dials
 }
 
 func wantRefused(t *testing.T, err error) {

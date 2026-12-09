@@ -36,6 +36,9 @@ type Agent struct {
 	Browsers port.BrowserDialer
 	// Budget bounds each account's tokens a month; 0 means none.
 	Budget port.TokenBudget
+	// MCP reaches the MCP servers accounts connect; the zero MCP reaches
+	// none.
+	MCP MCP
 	// VaultIdentity is the server's identity, from its configuration, which
 	// wraps every account's vault key. Nil leaves out the vault, whose use
 	// cases then fail with ErrUnavailable, and sealed checkpoints, so a
@@ -64,6 +67,7 @@ type agent struct {
 	mail        port.Mail
 	browsers    port.BrowserDialer
 	budget      port.TokenBudget
+	mcp         mcpLink
 	keys        keyring
 	// digestKey keys the CallDigest of every frozen call. A digest binds a
 	// card only for the life of the process that raised it, so a key of its
@@ -111,6 +115,7 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		mail:        ag.Mail,
 		browsers:    ag.Browsers,
 		budget:      ag.Budget,
+		mcp:         mcpLink{MCP: ag.MCP},
 		keys:        keyring{server: ag.VaultIdentity},
 		digestKey:   []byte(rand.Text()),
 		bell:        newBell(),

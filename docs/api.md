@@ -442,7 +442,8 @@ A **rule scope** names the calls a rule covers:
 {"tool": "browser", "effect": "external", "target": {"kind": "domain", "value": "example.com"}}
 ```
 
-- `tool` is a tool name, such as `browser`. Absent means any tool.
+- `tool` is a tool name, such as `browser`, of at most 64 letters,
+  digits, `_` and `-`. Absent means any tool.
 - `effect` is `read`, `write`, `external` or `gated`. Absent means any
   effect.
 - `target` is absent for any target, or one of these:
@@ -1150,7 +1151,19 @@ how: a call to a server reached over HTTP sends its arguments off the
 server, so it is `external` whatever the tool says of itself; on the
 account's computer, a tool that says it only reads is `read`, one that says
 its world is closed is `write`, and any other is `external`. What a server
-answers is outside content: a turn that reads it is tainted.
+answers is outside content: a turn that reads it is tainted. So is what a
+server says of its tools, which the bot reads with them: every turn of a
+task offered an MCP server's tools is tainted, so each of its calls that
+can reach the network asks a person first.
+
+Each call is a connection of its own, so a server keeps nothing between
+calls. A stdio server's command starts in the account's computer for each
+one, as the desktop user in its home, and is stopped five seconds after
+its input ends. The server reaches MCP servers and their authorization
+servers only at public addresses; a server on a private network can run
+through stdio on the computer instead. A result's text reaches the bot as
+it came, structured content as JSON, and an image, audio or binary
+resource as a line that names its kind and size.
 
 A **server** answer:
 
@@ -1180,7 +1193,8 @@ A **server** answer:
   bots.
 - `tools` are what the last connection listed. A bot calls one as
   `mcp_<server name>_<tool name>`; a tool whose name does not fit 64 bytes
-  of letters, digits, `_` and `-` that way is not offered.
+  of letters, digits, `_` and `-` that way is not offered, nor is one
+  whose input schema is not a JSON object schema.
 
 **Server input** is the request body of create and update:
 `{"name":"github","transport":{...},"auth":{...},"enabled":true}`.
@@ -1200,10 +1214,14 @@ Every input error is `invalid`, and its `field` is `name`,
 
 A **connection** answer is `{"server": <server>, "sign_in_url": "..."}`.
 `sign_in_url` is present when the server needs a person to sign in: open
-it in a browser. OAuth uses PKCE, and the server registers itself as a
-client by dynamic client registration when it has no client yet. Tokens and
-the client secret are sealed to the account's vault key and never leave the
-server.
+it in a browser. OAuth uses PKCE with S256 and resource indicators, and the server
+registers itself as a client by dynamic client registration when it has no
+client yet at the server's authorization server. Tokens and the client
+secret are sealed to the account's vault key and never leave the server,
+but for the token endpoint and the MCP server they sign in to. An access
+token the server refuses is refreshed once; a refresh token the
+authorization server refuses drops the sign-in, and the server comes back
+`needs_sign_in`.
 
 A server started without its vault identity answers every MCP server route
 with `unavailable`.
@@ -1218,7 +1236,8 @@ This adds a server and connects it.
 
 - Request: server input.
 - 201: the connection answer. A connection that fails is no error: the
-  server comes back `failed`.
+  server comes back `failed`, and so does a stdio server whose computer
+  is not `ready`.
 - Errors: `conflict` (the name is taken), `invalid`.
 
 ### `PUT /v1/mcp-servers/{id}` (auth)
@@ -1227,7 +1246,7 @@ This replaces the settings and connects the server again. A change of
 transport or auth drops its OAuth tokens.
 
 - Request: server input.
-- 200: the connection answer.
+- 200: the connection answer, as for create.
 - Errors: `not_found`, `conflict` (the name is taken), `invalid`.
 
 ### `DELETE /v1/mcp-servers/{id}` (auth)
@@ -1258,6 +1277,41 @@ session: `state` names the sign-in, at most once, for 10 minutes.
 - Every answer carries `Content-Security-Policy: default-src 'none'`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
   `Cache-Control: no-store`.
+
+### MCP questions
+
+During a tool call, an MCP server may ask the bot's owner a question, and
+the call waits for the answer, with the task `waiting`. The model sees
+neither the question nor the answer; the answer goes to the server alone.
+
+1. The bot's stream carries `mcp.elicitation_requested`:
+   `{"elicitation_id","task_id","server","mode","message","fields"?,"url"?,"expires_at"}`.
+   `message` is the server's, outside content to show as such.
+   - `mode` `form`: `fields` is the JSON schema of the answer, an object
+     of fields of the types `string` (plain, or of format `email`, `uri`,
+     `date` or `date-time`, or one of an `enum`), `number`, `integer`,
+     `boolean` and `array`. A form is for what is not secret; the client
+     shows it, and the person submits or declines it.
+   - `mode` `url`: `url` is an `https` page of the server's, for what
+     is secret. The client opens it in the person's browser, never inside
+     the app, and the person says when they are done or declines. A
+     question whose page is not `https` is declined without being asked.
+2. The client answers with `POST /v1/mcp-elicitations/{id}/answer`.
+3. The stream carries `mcp.elicitation_closed`:
+   `{"elicitation_id","task_id","outcome"}`, `outcome` `accepted`,
+   `declined`, `cancelled`, `expired` (unanswered when its call's five
+   minutes ran out, at `expires_at`) or `stopped` (the task stopped). It
+   never carries the answer. A question whose server stopped first, as at a
+   restart, closes with the next `tool.finished` of its task instead.
+
+### `POST /v1/mcp-elicitations/{id}/answer` (auth)
+
+- Request: `{"action":"accept","content":{...}}`. `action` is
+  `accept`, `decline` or `cancel`; `content`, an object of the form's
+  fields with every required one, comes only with a form's `accept`.
+- 204, with no body. The first answer counts.
+- Errors: `not_found` (unknown, not the caller's, answered or closed),
+  `invalid` with field `action` or `content`.
 
 ## Pages
 
@@ -1402,6 +1456,8 @@ client must not rely on any one kind arriving.
 | `routine.pause_changed` | `{"routine_id","paused_by"?}`: `paused_by` is `owner`, `run_limit` or `budget`, and absent when the routine runs again. |
 | `memory.proposed` | `{"entry_id","kind","proposed_by"}`: an entry waits for the owner's decision. It carries no text; read the entry from [Memory](#memory). |
 | `memory.decided` | `{"entry_id","state"}`: `state` is `active` (approved) or `rejected`. |
+| `mcp.elicitation_requested` | See [MCP questions](#mcp-questions). |
+| `mcp.elicitation_closed` | See [MCP questions](#mcp-questions). |
 
 #### `task.state_changed`
 
