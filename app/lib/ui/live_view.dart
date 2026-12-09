@@ -373,11 +373,33 @@ class _ScreenArea extends StatefulWidget {
 
 class _ScreenAreaState extends State<_ScreenArea> {
   final _focus = FocusNode(debugLabel: 'Computer screen');
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onStateChange: _onLifecycle);
+  }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  /// A key let go after the screen lost focus, to the text field or with the
+  /// window, never reaches the screen, so leaving lets go of every key held.
+  void _onFocusChange(bool focused) {
+    if (!focused) {
+      _screen.releaseKeys();
+    }
+  }
+
+  void _onLifecycle(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _screen.releaseKeys();
+    }
   }
 
   ScreenSession get _screen => widget.workspace.screen;
@@ -464,6 +486,7 @@ class _ScreenAreaState extends State<_ScreenArea> {
       child: Focus(
         focusNode: _focus,
         onKeyEvent: _onKey,
+        onFocusChange: _onFocusChange,
         child: FittedBox(
           child: SizedBox(
             width: image.width.toDouble(),

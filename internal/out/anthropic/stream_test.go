@@ -357,3 +357,22 @@ func TestNew_rejectsTable(t *testing.T) {
 		t.Error("New took no API key")
 	}
 }
+
+// TestNew_acceptsNoComputer: a row with no computer use, as a config that
+// leaves computer empty or out gives, is a model offered without the
+// computer, not a table to refuse.
+func TestNew_acceptsNoComputer(t *testing.T) {
+	t.Parallel()
+
+	haiku := port.ModelRef{Provider: port.ProviderAnthropic, ID: "claude-haiku-5-5"}
+	row := anthropic.ModelConfig{ID: haiku.ID, Capabilities: port.ModelCapabilities{Search: port.SearchSources{Web: true}}}
+
+	m, err := anthropic.New(anthropic.Config{APIKey: rand.Text(), Models: append(table(), row)}, blobStore{})
+	if err != nil {
+		t.Fatalf("New refused a model without the computer: %v", err)
+	}
+
+	if caps, err := m.Capabilities(haiku); err != nil || caps != row.Capabilities {
+		t.Errorf("Capabilities(%v) = %+v, %v; want %+v", haiku, caps, err, row.Capabilities)
+	}
+}

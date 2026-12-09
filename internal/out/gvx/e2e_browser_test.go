@@ -306,6 +306,10 @@ func (w *wave0) passwordFrame(ctx context.Context, page *cdpClient, rec *cdpRece
 
 	rec.ReadBackLength = w.frameValueLength(ctx, page, from, frameID)
 	rec.PasswordOK = rec.ReadBackLength == rec.InsertedLength && rec.PasswordOrigin == frameOrigin
+
+	if rec.ReadBackLength != rec.InsertedLength {
+		w.t.Errorf("the password input holds %d characters after inserting %d", rec.ReadBackLength, rec.InsertedLength)
+	}
 }
 
 // frameOrigins maps each frame of the page to its security origin.

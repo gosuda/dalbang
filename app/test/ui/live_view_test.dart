@@ -196,6 +196,54 @@ void main() {
     },
   );
 
+  testWidgets('a key held when focus moves to the text field is let go', (
+    tester,
+  ) async {
+    final link = await openFull(tester);
+    await takeControl(tester, link);
+    await tester.tap(screen());
+    link.sent.clear();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.tap(
+      find.widgetWithText(TextField, 'Type text into the computer'),
+    );
+    await tester.pump();
+    // Control_L in keysymdef.h.
+    expect(link.sent, [
+      {'type': 'key', 'keysym': 0xffe3, 'down': true},
+      {'type': 'key', 'keysym': 0xffe3, 'down': false},
+    ]);
+
+    // The physical release reaches the text field, and nothing more is sent.
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect(link.sent, hasLength(2));
+    await h.close();
+  });
+
+  testWidgets('a key held when the window loses focus is let go', (
+    tester,
+  ) async {
+    final link = await openFull(tester);
+    await takeControl(tester, link);
+    await tester.tap(screen());
+    link.sent.clear();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    // Shift_L in keysymdef.h.
+    expect(link.sent, [
+      {'type': 'key', 'keysym': 0xffe1, 'down': true},
+      {'type': 'key', 'keysym': 0xffe1, 'down': false},
+    ]);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect(link.sent, hasLength(2));
+    await h.close();
+  });
+
   testWidgets('without the lease, input sends nothing', (tester) async {
     final link = await openFull(tester);
     await tester.tap(screen());

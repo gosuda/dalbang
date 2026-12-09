@@ -36,8 +36,8 @@ var computerTool = typedTool[port.ComputerArgs]{
 	Description: "See and use the computer's screen: click, move the pointer, drag, press keys, type text, scroll " +
 		"and wait, as a list of actions run in order. Every call answers with a screenshot taken after its last " +
 		"action; a call stops at the first action that fails and says which. Points are in the pixels of the last " +
-		"screenshot. Look before you act: a call after a person used the screen returns a fresh screenshot instead " +
-		"of acting.",
+		"screenshot. Look before you act: a call after a person used the screen, or after the computer restarted, " +
+		"returns a fresh screenshot instead of acting.",
 	Effect:    port.EffectWrite,
 	Untrusted: true,
 	runGranted: func(ctx context.Context, env *taskEnv, a port.ComputerArgs, g granted) (toolResult, error) {
@@ -47,13 +47,15 @@ var computerTool = typedTool[port.ComputerArgs]{
 	cardTarget: computerTarget,
 }
 
-// view is what the agent last saw of the screen: the screenshot itself, the
-// scale from desktop pixels to the screenshot's, the count of people's
-// leases that had ended by then, and where the agent left the pointer, in
-// desktop pixels.
+// view is what the agent last saw of the screen: the Ready computer it
+// looked at, nil when it must look again, the screenshot itself, the scale
+// from desktop pixels to the screenshot's, the count of people's leases that
+// had ended by then, and where the agent left the pointer, in desktop pixels.
+// A reset, a recovery or a wake makes a new Ready computer, whose screen the
+// agent has not seen.
 type view struct {
 	frame   *image.RGBA
-	looked  bool
+	run     *running
 	scaleX  float64
 	scaleY  float64
 	seen    uint64
@@ -77,9 +79,10 @@ type screenStep struct {
 
 // useComputer runs a's actions in order and answers with a screenshot taken
 // once the screen settles after the last. Actions on a screen the agent has
-// not seen since a person used it are not run: a fresh screenshot answers
-// instead. Nothing runs before every action has resolved, so a call fails
-// whole on an action the desktop cannot perform.
+// not seen since a person used it, or on a computer it has not looked at, are
+// not run: a fresh screenshot answers instead. Nothing runs before every
+// action has resolved, so a call fails whole on an action the desktop cannot
+// perform.
 //
 // A call a person allowed on a card waited while the screen went on
 // changing, so it runs only if the screen still shows, where the call acts,
@@ -109,7 +112,7 @@ func (env *taskEnv) tryComputer(ctx context.Context, a port.ComputerArgs) (toolR
 		return toolResult{}, false, err
 	}
 
-	if acts(a) && !env.seesScreen(m) {
+	if acts(a) && !env.seesScreen(m, r) {
 		res, err := env.lookAgain(ctx, m, r)
 
 		return res, false, err
@@ -140,10 +143,10 @@ func (env *taskEnv) tryComputer(ctx context.Context, a port.ComputerArgs) (toolR
 	return res, false, err
 }
 
-// seesScreen reports whether the agent has seen the screen since a person
-// last used it.
-func (env *taskEnv) seesScreen(m *machine) bool {
-	return env.view.looked && m.humanChanges.Load() == env.view.seen
+// seesScreen reports whether the agent has seen the screen of r, m's Ready
+// computer, since a person last used it.
+func (env *taskEnv) seesScreen(m *machine, r *running) bool {
+	return env.view.run == r && m.humanChanges.Load() == env.view.seen
 }
 
 // interrupted reports whether cause stopped a call from outside it, so the
@@ -165,7 +168,7 @@ func (env *taskEnv) yieldScreen(ctx context.Context, cause error) error {
 		return nil
 	}
 
-	env.view.looked = false
+	env.view.run = nil
 
 	return env.waitScreen(ctx, held.freed)
 }
@@ -373,7 +376,8 @@ func (env *taskEnv) lookAgain(ctx context.Context, m *machine, r *running) (tool
 		return toolResult{}, err
 	}
 
-	note := "Nothing was done: you have not seen the screen since a person used it, or at all. Here it is now; act on it."
+	note := "Nothing was done: you have not seen the screen since a person used it or the computer restarted, or at all. " +
+		"Here it is now; act on it."
 
 	return toolResult{parts: append([]port.Part{port.TextPart{Text: note}}, shot.parts...), bytes: shot.bytes + int64(len(note))}, nil
 }
@@ -666,11 +670,11 @@ func (env *taskEnv) screenshot(ctx context.Context, m *machine, r *running) (too
 
 	src, dst := img.Rect.Size(), scaled.Rect.Size()
 	// A person who used the screen since the agent last looked may have
-	// moved the pointer.
-	pointed := env.view.pointed && env.view.seen == seen
+	// moved the pointer, and another computer has a pointer of its own.
+	pointed := env.view.pointed && env.view.seen == seen && env.view.run == r
 	env.view = view{
 		frame:   scaled,
-		looked:  true,
+		run:     r,
 		scaleX:  float64(src.X) / float64(dst.X),
 		scaleY:  float64(src.Y) / float64(dst.Y),
 		seen:    seen,

@@ -217,6 +217,10 @@ final class ScreenSession extends ChangeNotifier {
     return true;
   }
 
+  /// releaseKeys lets go of every key held on the desktop, for when their
+  /// key-ups can no longer reach the screen.
+  void releaseKeys() => _keys.releaseAll().forEach(_sendInput);
+
   /// type sends committed text, in chunks the socket takes.
   void type(String text) => textChunks(text).forEach(_sendInput);
 

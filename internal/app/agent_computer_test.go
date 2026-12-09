@@ -243,6 +243,73 @@ func TestComputer_looksAfterAPersonUsedTheScreen(t *testing.T) {
 	})
 }
 
+// TestComputer_looksAgainOnAReplacedComputer: a reset or a hibernation
+// between the agent's click and its next action replaces the computer, whose
+// screen the agent has not seen and whose pointer it has not placed, so that
+// action only looks, a click without a point after it runs nothing, and the
+// click after that lands where the new screenshot showed.
+func TestComputer_looksAgainOnAReplacedComputer(t *testing.T) {
+	replacements := map[string]func(b *bots){
+		"reset": func(b *bots) {
+			if _, err := b.app.ResetComputer(b.t.Context(), b.p); err != nil {
+				b.t.Fatalf("ResetComputer: %v", err)
+			}
+		},
+		"hibernation": func(b *bots) { b.hibernate(b.p) },
+	}
+
+	for name, replace := range replacements {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBots(t, nil, 0)
+				b.wake(b.p)
+
+				b.model.Script(
+					model.Calls(computerCall("call-1", look)),
+					model.Calls(click("call-2", 8, 6)),
+					// The card of the gated call holds the task while the
+					// computer is replaced.
+					model.Calls(model.Call("call-3", "send", map[string]string{"to": "bob"})),
+					model.Calls(click("call-4", 16, 12)),
+					model.Calls(computerCall("call-5", map[string]any{"type": "click"})),
+					model.Calls(click("call-6", 16, 12)),
+					model.Text("Clicked."),
+				)
+
+				task := b.post("Click the middle")
+				time.Sleep(10 * time.Second)
+
+				replace(b)
+
+				if err := b.app.DecideApproval(t.Context(), b.p, b.cards()[0].ID, port.ApprovalDecision{Verdict: port.VerdictDeny}); err != nil {
+					t.Fatalf("DecideApproval: %v", err)
+				}
+
+				time.Sleep(time.Minute)
+
+				if got := b.status(task).State; got != port.TaskDone {
+					t.Fatalf("the task is %s, want done", got)
+				}
+
+				msgs := b.transcript()
+
+				res, _ := lastResult(msgs, "call-4")
+				if !strings.Contains(resultText(res), "Nothing was done") {
+					t.Errorf("call-4 answered %q, want only a fresh look", resultText(res))
+				}
+
+				res, _ = lastResult(msgs, "call-5")
+				wantFailedCall(t, res, "the pointer has not been placed")
+
+				want := []pointerEvent{{0, 32, 24}, {1, 32, 24}, {0, 32, 24}}
+				if got := pointerEvents(b.running(b.p).Inputs()); !slices.Equal(got, want) {
+					t.Errorf("the new computer got pointer events %v, want only call-6's click %v", got, want)
+				}
+			})
+		})
+	}
+}
+
 // wantScreenshot checks that res holds a PNG screenshot of the 64x48
 // desktop scaled to the model's 32 pixels a side.
 func wantScreenshot(t *testing.T, b *bots, res port.ToolResultPart) {
