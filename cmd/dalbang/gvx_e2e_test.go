@@ -10,6 +10,7 @@ import (
 	nethttp "net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,9 +23,11 @@ import (
 // built as serve builds it. Each tool's effect is checked through another
 // tool or through the page: the files tool writes a page, the shell serves
 // it and reads the file back, the browser opens the page (starting
-// Chromium, which nothing else has opened) and reads its text, and one
-// computer call of several actions clicks into the page's field, which
-// fills the window, and types, which the page shows in its title. The
+// Chromium, which nothing else has opened) and reads its text, and, after a
+// fresh screenshot, since a call a person allows runs only on the screen it
+// was planned on, one computer call of several actions clicks into the
+// page's field, which fills the window, and types, which the page shows in
+// its title. The
 // Files routes upload, list and download on the guest and refuse the link
 // to /etc the shell planted. Then the
 // computer hibernates to a checkpoint sealed with the owner's key and wakes
@@ -64,6 +67,8 @@ func TestAgent_onGVX(t *testing.T) {
 		model.Calls(model.Call("open", "browser", map[string]string{"action": "navigate", "url": "http://127.0.0.1:8000/"})),
 		model.Calls(model.Call("read", "browser", map[string]string{"action": "read_page"})),
 		allowReview,
+		model.Calls(computerCall("see", map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
+		allowReview,
 		model.Calls(computerCall("type", map[string]any{"actions": []map[string]any{
 			{"type": "click", "at": map[string]int{"x": 24, "y": 15}},
 			{"type": "type", "text": "dal"},
@@ -81,11 +86,23 @@ func TestAgent_onGVX(t *testing.T) {
 	task := s.post(t, ada, bot, "check every tool on the computer")
 
 	// A page addressed by IP has no canonical target, so opening it asks
-	// first, without Auto Review; ada allows it on its card.
-	seen := events.until(t, func(e eventFrame) bool { return e.Kind == port.KindApprovalRequested })
-	card := decodePayload[port.ApprovalCard](t, seen[len(seen)-1])
-	s.expect(t, post("/v1/approvals/"+string(card.ID)+"/decision", map[string]string{"verdict": "allow_once"}).as(ada.AccessToken), nethttp.StatusNoContent)
-	seen = append(seen, events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })...)
+	// first, without Auto Review. The first screenshot is outside content,
+	// so the shell command and the typing, which can reach the network, ask
+	// too. Ada allows each card.
+	var asked []port.ToolCallID
+
+	seen := events.until(t, func(e eventFrame) bool {
+		if e.Kind == port.KindApprovalRequested {
+			card := decodePayload[port.ApprovalCard](t, e)
+			asked = append(asked, card.Call)
+			s.expect(t, post("/v1/approvals/"+string(card.ID)+"/decision", map[string]string{"verdict": "allow_once"}).as(ada.AccessToken), nethttp.StatusNoContent)
+		}
+
+		return isTaskEnd(t, e, task)
+	})
+	if !slices.Equal(asked, []port.ToolCallID{"serve", "open", "type"}) {
+		t.Errorf("the task asked for %v, want serve, open and type", asked)
+	}
 
 	wantToolsWorked(t, seen, m.Requests(), token)
 
@@ -121,7 +138,7 @@ func wantToolsWorked(t *testing.T, seen []eventFrame, reqs []port.ModelRequest, 
 
 	results, images := toolResults(reqs[len(reqs)-1])
 
-	for _, call := range []port.ToolCallID{"look", "write", "serve", "open", "read", "type", "title", "list"} {
+	for _, call := range []port.ToolCallID{"look", "write", "serve", "open", "read", "see", "type", "title", "list"} {
 		if got := callStatus(t, seen, call); got != port.CallSucceeded {
 			t.Errorf("call %s ended %q, want succeeded: %q", call, got, results[call])
 		}
