@@ -40,15 +40,19 @@ var computerTool = typedTool[port.ComputerArgs]{
 		"of acting.",
 	Effect:    port.EffectWrite,
 	Untrusted: true,
-	run: func(ctx context.Context, env *taskEnv, a port.ComputerArgs) (toolResult, error) {
-		return env.useComputer(ctx, a)
+	runGranted: func(ctx context.Context, env *taskEnv, a port.ComputerArgs, g granted) (toolResult, error) {
+		return env.useComputer(ctx, a, g.grant.ByPerson())
 	},
+	describe:   func(port.ComputerArgs) (string, string) { return "Use the computer", "" },
+	cardTarget: computerTarget,
 }
 
-// view is what the agent last saw of the screen: the scale from desktop
-// pixels to the screenshot's, the count of people's leases that had ended
-// by then, and where the agent left the pointer, in desktop pixels.
+// view is what the agent last saw of the screen: the screenshot itself, the
+// scale from desktop pixels to the screenshot's, the count of people's
+// leases that had ended by then, and where the agent left the pointer, in
+// desktop pixels.
 type view struct {
+	frame   *image.RGBA
 	looked  bool
 	scaleX  float64
 	scaleY  float64
@@ -76,7 +80,18 @@ type screenStep struct {
 // not seen since a person used it are not run: a fresh screenshot answers
 // instead. Nothing runs before every action has resolved, so a call fails
 // whole on an action the desktop cannot perform.
-func (env *taskEnv) useComputer(ctx context.Context, a port.ComputerArgs) (toolResult, error) {
+//
+// A call a person allowed on a card waited while the screen went on
+// changing, so it runs only if the screen still shows, where the call acts,
+// what the screenshot it was planned on showed; otherwise a fresh
+// screenshot answers, for the model to plan again (Invariant 3).
+func (env *taskEnv) useComputer(ctx context.Context, a port.ComputerArgs, allowedLate bool) (toolResult, error) {
+	if allowedLate && acts(a) {
+		if res, changed, err := env.screenMoved(ctx, a); changed || err != nil {
+			return res, err
+		}
+	}
+
 	for {
 		res, again, err := env.tryComputer(ctx, a)
 		if !again {
@@ -654,6 +669,7 @@ func (env *taskEnv) screenshot(ctx context.Context, m *machine, r *running) (too
 	// moved the pointer.
 	pointed := env.view.pointed && env.view.seen == seen
 	env.view = view{
+		frame:   scaled,
 		looked:  true,
 		scaleX:  float64(src.X) / float64(dst.X),
 		scaleY:  float64(src.Y) / float64(dst.Y),

@@ -101,8 +101,9 @@ func textResult(text string) toolResult {
 	return toolResult{parts: []port.Part{port.TextPart{Text: text}}, bytes: int64(len(text))}
 }
 
-// typedTool runs a port.Tool[A] with run, or with useVault when its calls
-// use vault values, which runs with the call's grant. describe says what a
+// typedTool runs a port.Tool[A] with run, or with runGranted when its calls
+// need the grant they run with: to open vault values, or to check the
+// screen a person's allow was given for. describe says what a
 // call does and where, for its card; a tool without one is described by its
 // name. target returns the raw text of what a call acts on, a path or a URL
 // as targets says, for rules; a tool without one acts on nothing a rule
@@ -114,7 +115,7 @@ func textResult(text string) toolResult {
 type typedTool[A port.ToolArgs] struct {
 	port.Tool[A]
 	run        func(ctx context.Context, env *taskEnv, args A) (toolResult, error)
-	useVault   func(ctx context.Context, env *taskEnv, args A, g granted) (toolResult, error)
+	runGranted func(ctx context.Context, env *taskEnv, args A, g granted) (toolResult, error)
 	describe   func(args A) (action, target string)
 	cardTarget func(ctx context.Context, env *taskEnv, args A) (string, error)
 	targets    port.TargetKind
@@ -138,9 +139,9 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 		action: fmt.Sprintf("Use the %s tool", t.Name),
 		effect: t.Effect,
 	}
-	if t.useVault != nil {
+	if t.runGranted != nil {
 		p.run = func(ctx context.Context, env *taskEnv, g granted) (toolResult, error) {
-			return t.useVault(ctx, env, args, g)
+			return t.runGranted(ctx, env, args, g)
 		}
 	}
 	if t.gated != nil && t.gated(args) {

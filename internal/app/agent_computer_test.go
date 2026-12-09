@@ -48,6 +48,61 @@ func pointerEvents(msgs [][]byte) []pointerEvent {
 	return out
 }
 
+// TestComputer_lateAllowActsOnlyOnThePlannedScreen: a computer call that
+// asks first says on its card what it does and where; once allowed, it runs
+// only if the screen still shows where it acts what the call was planned
+// on. A screen that changed while the card waited gets a fresh screenshot
+// and no input, and the call planned again on it runs.
+func TestComputer_lateAllowActsOnlyOnThePlannedScreen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		if _, err := b.app.CreateRule(t.Context(), b.p, port.RuleInput{Kind: port.RuleAskFirst, Scope: port.RuleScope{Tool: port.ComputerToolName}}); err != nil {
+			t.Fatal(err)
+		}
+
+		b.model.Script(
+			model.Calls(computerCall("call-1", look)),
+			model.Calls(click("call-2", 10, 10)),
+			model.Calls(click("call-3", 10, 10)),
+			model.Text("Done."),
+		)
+
+		b.post("Press the button")
+		time.Sleep(time.Minute)
+		b.allow(b.cards()[0])
+		time.Sleep(time.Minute)
+
+		cards := b.cards()
+		if len(cards) != 2 || cards[1].Target != "left click at (10, 10), 1 times" {
+			t.Fatalf("cards %+v, want the click's card to say where it clicks", cards)
+		}
+
+		if err := b.running(b.p).SetDesktop(picture(64, 48, 99)); err != nil {
+			t.Fatal(err)
+		}
+
+		b.allow(cards[1])
+		time.Sleep(time.Minute)
+
+		if got := pointerEvents(b.running(b.p).Inputs()); len(got) != 0 {
+			t.Fatalf("the click allowed on a screen that changed since sent %v", got)
+		}
+
+		if res, _ := lastResult(b.transcript(), "call-2"); !strings.Contains(resultText(res), "the screen changed") {
+			t.Errorf("call-2 answered %q, want it to say the screen changed", resultText(res))
+		}
+
+		b.allow(b.cards()[2])
+		time.Sleep(time.Minute)
+
+		if got := pointerEvents(b.running(b.p).Inputs()); len(got) == 0 {
+			t.Error("the click planned again on the screen as it is did not run")
+		}
+	})
+}
+
 // TestComputer_looksBeforeItActsAndYieldsToAPerson: the agent's first action
 // on a screen it has not seen only takes a screenshot, scaled to the model's
 // limit; while a person holds the screen the task waits; once the person

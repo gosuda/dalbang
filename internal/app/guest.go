@@ -195,7 +195,7 @@ var shellTool = typedTool[shellArgs]{
 	Untrusted: true,
 	gated:     func(a shellArgs) bool { return approval.ShellAsksFirst(a.Command) },
 	describe:  func(a shellArgs) (string, string) { return "Run a command", a.Command },
-	useVault: func(ctx context.Context, env *taskEnv, a shellArgs, g granted) (toolResult, error) {
+	runGranted: func(ctx context.Context, env *taskEnv, a shellArgs, g granted) (toolResult, error) {
 		timeout := defaultShellTimeout
 		if a.TimeoutSeconds > 0 {
 			timeout = time.Duration(a.TimeoutSeconds) * time.Second

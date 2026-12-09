@@ -140,7 +140,7 @@ var fillFormTool = typedTool[fillFormArgs]{
 	Description: "Fill a vault item into the form of the page in front and submit it. The values go straight into the page, " +
 		"only when the frame that holds each field is at an origin the item allows; you never see them.",
 	Effect: port.EffectGated,
-	useVault: func(ctx context.Context, env *taskEnv, a fillFormArgs, g granted) (toolResult, error) {
+	runGranted: func(ctx context.Context, env *taskEnv, a fillFormArgs, g granted) (toolResult, error) {
 		req, err := env.fillRequest(ctx, a, g)
 		if err != nil {
 			return toolResult{}, err

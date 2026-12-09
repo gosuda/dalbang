@@ -28,6 +28,7 @@ var (
 type Grant struct {
 	digest port.CallDigest
 	valid  bool
+	person bool
 }
 
 // FromDecision returns the grant that rec, a card as storage keeps it with
@@ -44,9 +45,15 @@ func FromDecision(rec port.ApprovalRecord, digest port.CallDigest) (Grant, error
 	case subtle.ConstantTimeCompare(rec.Card.Digest[:], digest[:]) != 1:
 		return Grant{}, ErrDigestMismatch
 	default:
-		return Grant{digest: digest, valid: true}, nil
+		return Grant{digest: digest, valid: true, person: true}, nil
 	}
 }
+
+// ByPerson reports whether g is a person's allow on a card, which came
+// after the call waited, rather than the decision table's Run. A call that
+// acts on the screen checks the screen is still the one it was planned on
+// before it runs on such a grant (Invariant 3).
+func (g Grant) ByPerson() bool { return g.person }
 
 // Covers reports whether g lets the call frozen as digest run.
 func (g Grant) Covers(digest port.CallDigest) bool {

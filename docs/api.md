@@ -402,6 +402,12 @@ A `shell` command is `gated`, and asks under the built-in rule
 `wget` and runs a shell or interpreter. The match reads the words of the
 line, so `tool.called` reports the effect of each call, not of its tool.
 
+A `computer` call's card lists its actions, with each point in the pixels of
+the screenshot the call was planned on. Once allowed, the call runs only if
+the screen, where the call acts, still shows what that screenshot showed;
+otherwise it answers with a fresh screenshot and runs nothing, and the bot
+plans again.
+
 A card raised by a chat request waits until it is decided or its task stops.
 A card raised by background work, such as a routine or an incoming message,
 carries `expires_at`, 30 minutes after it was raised; when it lapses, it
