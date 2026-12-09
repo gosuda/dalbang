@@ -247,6 +247,44 @@ func (t *tx) Transcript(ctx context.Context, bot port.BotID) ([]port.Message, er
 	return msgs, nil
 }
 
+func (t *tx) HoldMessage(ctx context.Context, bot port.BotID, msg port.Message) error {
+	encoded, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("hold a message for bot %s: %w", bot, err)
+	}
+
+	if _, err := t.exec(ctx, `INSERT INTO held_messages (bot, message) VALUES (?, ?)`, string(bot), string(encoded)); err != nil {
+		return fmt.Errorf("hold a message for bot %s: %w", bot, err)
+	}
+
+	return nil
+}
+
+// AppendHeld moves the held rows in one INSERT ... SELECT, whose ORDER BY
+// gives them new transcript seqs in the order they were held.
+func (t *tx) AppendHeld(ctx context.Context, bot port.BotID) (int, error) {
+	err := t.botExists(ctx, bot)
+	if errors.Is(err, port.ErrNotFound) {
+		return 0, fmt.Errorf("append the held messages of bot %s, which is not stored", bot)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("append the held messages of bot %s: %w", bot, err)
+	}
+
+	_, err = t.exec(ctx, `INSERT INTO transcript_messages (bot, message)
+		SELECT bot, message FROM held_messages WHERE bot = ? ORDER BY seq`, string(bot))
+	if err != nil {
+		return 0, fmt.Errorf("append the held messages of bot %s: %w", bot, err)
+	}
+
+	n, err := t.exec(ctx, `DELETE FROM held_messages WHERE bot = ?`, string(bot))
+	if err != nil {
+		return 0, fmt.Errorf("append the held messages of bot %s: %w", bot, err)
+	}
+
+	return int(n), nil
+}
+
 func scanMessage(row scanner) (port.Message, error) {
 	var stored string
 	var m port.Message

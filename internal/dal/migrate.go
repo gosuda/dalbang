@@ -195,6 +195,15 @@ var schema = []step{
 			ref TEXT NOT NULL,
 			PRIMARY KEY (account, ref)
 		) STRICT, WITHOUT ROWID`},
+	// seq keeps the order messages were held, for the reason transcripts
+	// have theirs.
+	{name: "create-held-messages", sql: `
+		CREATE TABLE held_messages (
+			seq INTEGER PRIMARY KEY,
+			bot TEXT NOT NULL REFERENCES bots (id),
+			message TEXT NOT NULL CHECK (json_valid(message))
+		) STRICT;
+		CREATE INDEX held_messages_by_bot ON held_messages (bot)`},
 }
 
 // migrate applies the steps the database lacks, in order, in one
