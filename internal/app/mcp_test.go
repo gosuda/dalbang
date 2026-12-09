@@ -270,6 +270,46 @@ func TestMCP_toolCallsAskAndAreScrubbed(t *testing.T) {
 	})
 }
 
+// TestMCP_cardShowsTheArguments: the card of an MCP call shows, beside
+// the server, the arguments that would leave for it, with the owner's vault
+// values masked and long arguments cut with a note.
+func TestMCP_cardShowsTheArguments(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeMCP(searchTool)
+		b := newBotsOn(t, nil, port.ComputerFunctions, f.agent())
+		signedIn(t, b.app, f, b.p)
+
+		secret := rand.Text()
+		if _, err := b.app.CreateVaultItem(t.Context(), b.p, port.VaultItemInput{
+			Name: "deploy key", Kind: port.VaultSecureValue, Origins: []port.Origin{"https://deploy.example.com"},
+			Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(secret))},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		body := "Leaked: " + secret + " " + strings.Repeat("padding ", 1000)
+		b.model.Script(model.Calls(model.Call("call-1", "mcp_github_search", map[string]string{"q": body})), model.Text("done"))
+		b.post("File the issue")
+		synctest.Wait()
+
+		cards := b.cards()
+		if len(cards) != 1 {
+			t.Fatalf("cards %+v, want one", cards)
+		}
+
+		target := cards[0].Target
+		for _, want := range []string{"https://mcp.example.com", "Leaked: [secret]", "padding", "[the rest of the arguments was cut]"} {
+			if !strings.Contains(target, want) {
+				t.Errorf("the card's target %q does not show %q", target, want)
+			}
+		}
+
+		if strings.Contains(target, secret) || len(target) > 5<<10 {
+			t.Errorf("the card's target, %d bytes, shows the vault value or is not cut", len(target))
+		}
+	})
+}
+
 // wantOneSearch checks that calls is one search with the model's arguments,
 // whose result reached the transcript untrusted, with the token masked.
 func wantOneSearch(t *testing.T, b *bots, calls []fakeMCPCall) {

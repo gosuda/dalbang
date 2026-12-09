@@ -75,9 +75,34 @@ func (t mcpTool) prepare(raw json.RawMessage) (prepared, error) {
 		},
 		action: fmt.Sprintf("Call %s on the MCP server %s", t.tool.Name, t.server.Name),
 		target: reachOf(t.server.Transport),
+		cardTarget: func(ctx context.Context, env *taskEnv) (string, error) {
+			return argumentsTarget(ctx, env, t.server.Transport, args.raw)
+		},
 		effect: t.tool.Effect,
 		scope:  port.CallScope{Tool: t.name, Effect: t.tool.Effect},
 	}, nil
+}
+
+// maxCardArguments caps the bytes of a call's arguments a card shows.
+const maxCardArguments = 4 << 10
+
+// argumentsTarget says on a card where a call of a server reached by t goes
+// and with what: its arguments, which are what leaves for the server, with
+// every vault value of the owner's masked and a note where they are cut.
+func argumentsTarget(ctx context.Context, env *taskEnv, t port.MCPTransport, args json.RawMessage) (string, error) {
+	s, err := env.scrubber(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	shown, n := s.scrub(args, maxCardArguments)
+
+	target := reachOf(t) + "\nArguments: " + string(shown)
+	if n < len(args) {
+		target += "\n[the rest of the arguments was cut]"
+	}
+
+	return target, nil
 }
 
 // reachOf says where calls of a server reached by t go, for a card.
