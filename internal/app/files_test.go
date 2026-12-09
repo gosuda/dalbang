@@ -196,10 +196,16 @@ func TestFiles_neverFollowsALink(t *testing.T) {
 			if data, _, _ := readAll(t, r, ada, path); bytes.Contains(data, []byte(g.marker)) {
 				t.Errorf("OpenFile(%s) read /etc/passwd", path)
 			}
+		}
 
-			for _, target := range []port.GuestPath{path, path + "/new"} {
-				_, _ = r.app.UploadFile(t.Context(), ada, target, strings.NewReader("overwritten"))
-			}
+		// An upload onto a link replaces the link, so those go last, the
+		// deepest path first, while the links above it still stand.
+		for _, path := range paths {
+			_, _ = r.app.UploadFile(t.Context(), ada, path+"/new", strings.NewReader("overwritten"))
+		}
+
+		for _, path := range slices.Backward(paths) {
+			_, _ = r.app.UploadFile(t.Context(), ada, path, strings.NewReader("overwritten"))
 		}
 
 		if after := g.contents(t, "etc"); !maps.Equal(after, outside) {

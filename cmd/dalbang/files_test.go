@@ -114,6 +114,7 @@ func wantFilesRoutes(t *testing.T, a api, token, secret string) {
 	for method, paths := range map[string][]string{
 		nethttp.MethodGet: {"/workspace/etc-link"},
 		"download":        {"/workspace/etc-link/passwd", "/workspace/etc-link"},
+		nethttp.MethodPut: {"/workspace/etc-link/new"},
 	} {
 		for _, path := range paths {
 			status, answer, _ := c.call(t, method, path, nil)
