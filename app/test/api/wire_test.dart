@@ -123,6 +123,27 @@ void main() {
     expect(decided.verdict, Verdict.alwaysAllow);
   });
 
+  test('review.denied decodes as documented', () {
+    final denied =
+        decode('review.denied', 1, {
+              'task_id': 't',
+              'call_id': 'c',
+              'tool': 'shell',
+              'digest': 'd' * 64,
+              'action': 'Run a command',
+              'target': 'rm -rf ~',
+              'reason': 'It deletes the home folder.',
+            })!
+            as ReviewDenied;
+    expect(denied.tool, 'shell');
+    expect(denied.target, 'rm -rf ~');
+    expect(denied.reason, 'It deletes the home folder.');
+    expect(
+      () => decode('review.denied', 1, {'task_id': 't', 'tool': 'shell'}),
+      breaksTheContract,
+    );
+  });
+
   test('Secure Form events decode as documented', () {
     final asked =
         decode('secure_form.requested', 1, {

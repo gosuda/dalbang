@@ -94,6 +94,32 @@ void main() {
     await h.close();
   });
 
+  testWidgets(
+    'shows a call Auto Review denied, with its reason, and offers no decision',
+    (tester) async {
+      await openScout(tester);
+      await h.emit(
+        const ReviewDenied(
+          taskId: 'task-1',
+          tool: 'shell',
+          action: 'Run a command',
+          target: 'rm -rf ~',
+          reason: 'It deletes the home folder.',
+        ),
+      );
+
+      expect(find.text('Auto Review stopped: shell'), findsOneWidget);
+      expect(find.text('Target: rm -rf ~'), findsOneWidget);
+      expect(
+        find.text('Auto Review: It deletes the home folder.'),
+        findsOneWidget,
+      );
+      expect(find.text('The action did not run'), findsOneWidget);
+      expect(find.text('Allow once'), findsNothing);
+      await h.close();
+    },
+  );
+
   testWidgets('sends a message and clears the field', (tester) async {
     await openScout(tester);
     await tester.enterText(

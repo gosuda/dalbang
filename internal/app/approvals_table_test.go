@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -292,6 +293,8 @@ func (tr *tableRun) check() {
 		tr.t.Fatalf("%s: %d Auto Reviews, want reviewed %v", tr.what, got, reviewed)
 	}
 
+	tr.wantDenialRecorded(ruling == "deny")
+
 	if ruling == "ask" {
 		tr.wantCard(in.verdict != "none", offer, raised)
 		tr.wantRunAfterCard(offer)
@@ -305,6 +308,25 @@ func (tr *tableRun) check() {
 
 	if tr.c.tainted && (tr.c.effect == port.EffectExternal || tr.c.effect == port.EffectGated) && tr.ran.Load() != 0 {
 		tr.t.Fatalf("%s: a tainted %s call ran without a card", tr.what, tr.c.effect)
+	}
+}
+
+// wantDenialRecorded checks that the log records Auto Review's deny, with
+// its reason, exactly when the table denied the call, and that the model's
+// result then names Auto Review without the reason.
+func (tr *tableRun) wantDenialRecorded(denied bool) {
+	tr.t.Helper()
+
+	reason := "This sends a key away."
+
+	got := payloads[port.ReviewDenied](tr.b.rig, port.KindReviewDenied)
+	if len(got) != map[bool]int{true: 1, false: 0}[denied] || denied && (got[0].Call != "call-probe" || got[0].Reason != reason) {
+		tr.t.Fatalf("%s: review.denied %+v, want one with the review's reason %v", tr.what, got, denied)
+	}
+
+	res, _ := lastResult(tr.b.transcript(), "call-probe")
+	if text := resultText(res); denied && (!strings.Contains(text, "Auto Review") || strings.Contains(text, reason)) {
+		tr.t.Fatalf("%s: the model read %q, want a result that names Auto Review and not its reason", tr.what, text)
 	}
 }
 

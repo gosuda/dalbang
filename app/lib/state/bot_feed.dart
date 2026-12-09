@@ -46,6 +46,13 @@ final class CardEntry extends FeedEntry {
   bool get open => decided == null && refusal == null && !decidedHere;
 }
 
+/// A call Auto Review denied, which ran nothing and raised no card.
+final class DeniedEntry extends FeedEntry {
+  const DeniedEntry(this.denied);
+
+  final ReviewDenied denied;
+}
+
 /// A Secure Form request and how it closed.
 final class FormEntry extends FeedEntry {
   FormEntry(this.request);
@@ -161,6 +168,8 @@ final class BotFeed extends ChangeNotifier {
         if (card != null && card.decided == null) {
           card.decided = payload;
         }
+      case ReviewDenied():
+        entries.add(DeniedEntry(payload));
       case SecureFormRequested():
         final form = FormEntry(payload)
           ..closedHere = _decidedHere.contains(payload.formId);

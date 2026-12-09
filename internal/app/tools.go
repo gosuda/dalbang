@@ -297,7 +297,7 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 	if err != nil {
 		rec.Status = port.CallFailed
 
-		return failedResult(call.ID, err.Error(), false), r.storeCall(ctx, rec, true)
+		return failedResult(call.ID, err.Error(), false), r.storeCall(ctx, rec, finished(r.bot, rec))
 	}
 
 	p.digest, rec.Effect = rec.Digest, p.effect
@@ -350,10 +350,14 @@ func (r *runner) admit(ctx context.Context, call port.ToolCall, rec port.ToolCal
 	case approval.Run:
 		rec.Status = port.CallRunning
 
-		return ruling.Grant, r.storeCall(ctx, rec, false)
+		return ruling.Grant, r.storeCall(ctx, rec)
 	case approval.Deny:
 		rec.Status = port.CallDenied
-		if err := r.storeCall(ctx, rec, true); err != nil {
+		denied := port.ReviewDenied{
+			Task: r.task, Call: rec.ID, Tool: rec.Tool, Digest: rec.Digest, Action: p.action, Target: p.target, Reason: review.Reason,
+		}
+
+		if err := r.storeCall(ctx, rec, fact{botStream(r.bot), denied}, finished(r.bot, rec)); err != nil {
 			return approval.Grant{}, err
 		}
 
@@ -393,20 +397,15 @@ func failedResult(id port.ToolCallID, text string, untrusted bool) port.ToolResu
 	return port.ToolResultPart{CallID: id, Parts: []port.Part{port.TextPart{Text: text}}, Untrusted: untrusted, Failed: true}
 }
 
-// storeCall stores a new call and logs tool.called, and tool.finished too
-// when it ended before it ran.
-func (r *runner) storeCall(ctx context.Context, rec port.ToolCallRecord, ended bool) error {
+// storeCall stores a new call and logs tool.called, then after, such as
+// the call's tool.finished when it ended before it ran.
+func (r *runner) storeCall(ctx context.Context, rec port.ToolCallRecord, after ...fact) error {
 	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		if err := tx.CreateToolCall(ctx, rec); err != nil {
 			return err
 		}
 
-		facts := []fact{called(r.bot, rec)}
-		if ended {
-			facts = append(facts, finished(r.bot, rec))
-		}
-
-		return appendEvents(ctx, tx, botStream(r.bot), facts...)
+		return appendEvents(ctx, tx, botStream(r.bot), append([]fact{called(r.bot, rec)}, after...)...)
 	})
 }
 

@@ -185,6 +185,7 @@ class _ChatViewState extends State<ChatView> {
       card: card,
       decide: (decision) => widget.feed.decide(card, decision),
     ),
+    final DeniedEntry entry => _deniedView(entry.denied),
     final FormEntry form => SecureFormPrompt(
       key: ValueKey(form.request.formId),
       botName: widget.feed.bot.name,
@@ -193,6 +194,33 @@ class _ChatViewState extends State<ChatView> {
       decline: () => widget.feed.decline(form),
     ),
   };
+
+  /// _deniedView says a call did not run because Auto Review denied it,
+  /// with the review model's reason, so the person sees why the bot was
+  /// stopped.
+  Widget _deniedView(ReviewDenied denied) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Auto Review stopped: ${denied.tool}',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            Text('Action: ${denied.action}'),
+            Text('Target: ${denied.target}'),
+            Text('Auto Review: ${denied.reason}'),
+            const SizedBox(height: 8),
+            Text('The action did not run', style: theme.textTheme.labelLarge),
+          ],
+        ),
+      ),
+    );
+  }
 
   static String _endText(Object e) => switch (e) {
     ApiException(code: ErrorCode.notFound) => 'This bot is gone.',

@@ -393,7 +393,9 @@ the home and workspace files mean Auto Review can only deny those calls,
 unless an Ask-first rule or pattern asks first. A gated call runs only on a
 person's allow, and a tainted turn never runs an external or gated call
 without one. A call the table denies ends with `tool.finished` status
-`denied`, and the model learns only that Auto Review stopped it.
+`denied`. The bot's stream carries `review.denied` with Auto Review's
+reason for the person, and the model learns only that Auto Review stopped
+the call, never the reason, which a tainted turn may have written.
 
 A `shell` command is `gated`, and asks under the built-in rule
 `builtin-ask-gated`, when one of its commands installs packages (such as
@@ -799,6 +801,7 @@ client must not rely on any one kind arriving.
 | `tool.finished` | `{"task_id","call_id","status","result_bytes"}`. See the table below. |
 | `approval.requested` | `{"approval_id","task_id","call_id","tool","digest","action","target","vault_item"?,"review"?,"taint"?,"scope"?,"expires_at"?}`. See the table below. |
 | `approval.decided` | `{"approval_id","digest","verdict","source","rule_id"?}`. See the table below. Only the first decision of a card counts. |
+| `review.denied` | `{"task_id","call_id","tool","digest","action","target","reason"}`. See the table below. |
 | `secure_form.requested` | See [Secure Forms](#secure-forms). |
 | `secure_form.closed` | See [Secure Forms](#secure-forms). |
 | `usage.recorded` | `{"bot_id","account_id","task_id","model":{"provider","id"},"tokens":{"input","cached_input","output"}}`. `input` includes `cached_input`. |
@@ -838,6 +841,16 @@ A task in `done` or `failed` has ended.
 
 Show these fields in the card, with the time left when `expires_at` is present. Decide it with
 [`POST /v1/approvals/{id}/decision`](#post-v1approvalsiddecision-auth).
+
+#### `review.denied`
+
+Auto Review denied a call: it did not run, raised no card, and ends with
+`tool.finished` status `denied`. Show it in the chat.
+
+| Field | Values |
+|---|---|
+| `action`, `target` | What the call does and where, as a card would say it. A file write's target is its path, without a diff. |
+| `reason` | Auto Review's reason, the review model's words. |
 
 #### `approval.decided`
 
