@@ -3,6 +3,7 @@ package computer_test
 import (
 	"errors"
 	"image"
+	"io"
 	"testing"
 
 	"gosuda.org/dalbang/internal/fake/computer"
@@ -23,10 +24,10 @@ func boot(t *testing.T, h *computer.Host, s port.ComputerSpec) port.Computer {
 	return c
 }
 
-// TestComputer_checkpointNeedsClosedConnections: the save fails while a
-// guest connection is open, as gvx's does, so an app that checkpoints
-// before closing its screen fails the app's tests too.
-func TestComputer_checkpointNeedsClosedConnections(t *testing.T) {
+// TestComputer_checkpointEndsOpenConnections: the save succeeds with a
+// guest connection open and ends it, as gvx's does, so an app that reads
+// the screen across a hibernation sees the connection end.
+func TestComputer_checkpointEndsOpenConnections(t *testing.T) {
 	h := computer.NewHost(image.NewRGBA(image.Rect(0, 0, 8, 8)), nil)
 	c := boot(t, h, spec)
 
@@ -34,15 +35,14 @@ func TestComputer_checkpointNeedsClosedConnections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DialGuest: %v", err)
 	}
-	if _, err := c.Checkpoint(t.Context()); err == nil {
-		t.Error("Checkpoint with a guest connection open succeeded")
+	t.Cleanup(func() { _ = conn.Close() })
+
+	if _, err := c.Checkpoint(t.Context()); err != nil {
+		t.Fatalf("Checkpoint with a guest connection open: %v", err)
 	}
 
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Checkpoint(t.Context()); err != nil {
-		t.Errorf("Checkpoint once the connection closed: %v", err)
+	if _, err := io.ReadAll(conn); err != nil {
+		t.Errorf("reading the connection after the save = %v, want its end", err)
 	}
 }
 

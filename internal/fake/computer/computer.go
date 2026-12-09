@@ -252,8 +252,6 @@ type Computer struct {
 	// +checklocks:mu
 	screens []*rfbserver.Server
 	// +checklocks:mu
-	open int
-	// +checklocks:mu
 	execs int
 	// +checklocks:mu
 	files []File
@@ -331,28 +329,8 @@ func (c *Computer) DialGuest(_ context.Context, guestPort uint16) (io.ReadWriteC
 	c.serving.Go(func() { _ = server.Serve(c.life, guestEnd) })
 
 	c.screens = append(c.screens, server)
-	c.open++
 
-	return &guestConn{Conn: hostEnd, closed: c.closed}, nil
-}
-
-func (c *Computer) closed() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.open--
-}
-
-type guestConn struct {
-	net.Conn
-	once   sync.Once
-	closed func()
-}
-
-func (g *guestConn) Close() error {
-	g.once.Do(g.closed)
-
-	return g.Conn.Close()
+	return hostEnd, nil
 }
 
 // Exec runs the host's script, counted as running until it returns.
@@ -427,16 +405,16 @@ func (c *Computer) Files() []File {
 	return slices.Clone(c.files)
 }
 
-// Checkpoint refuses while a guest connection is open or a command runs,
-// as the real host's save fails then.
+// Checkpoint refuses while a command runs, as the real host's save fails
+// then. A save ends every guest connection, as the real host's does.
 func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	if err := c.host.step(ctx, OpCheckpoint); err != nil {
 		return "", err
 	}
 
 	c.mu.Lock()
-	open, execs, ended := c.open, c.execs, c.ended
-	saving := !ended && open == 0 && execs == 0
+	execs, ended := c.execs, c.ended
+	saving := !ended && execs == 0
 	c.ended = c.ended || saving
 	c.mu.Unlock()
 
@@ -444,7 +422,7 @@ func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	case ended:
 		return "", errors.New("fake checkpoint: the computer has ended")
 	case !saving:
-		return "", fmt.Errorf("fake checkpoint: %d guest connections open and %d commands running", open, execs)
+		return "", fmt.Errorf("fake checkpoint: %d commands running", execs)
 	}
 
 	ref := c.host.save(c.spec.Owner)

@@ -12,15 +12,16 @@ import (
 	"time"
 
 	"gosuda.org/dalbang/internal/out/gvx"
+	"gosuda.org/dalbang/internal/out/rfb"
 	"gosuda.org/dalbang/internal/port"
 )
 
 // TestHost_hibernateAndWake drives the host as the app does: a cold boot
 // that serves its screen with the start's password and refuses a second
-// computer for the owner, a checkpoint, and a restore with a new password
-// that uses the ref up. Each end the test asks for leaves Err nil. Guest UDP
-// reaches gvx's resolver and nothing past it, on the cold boot and after the
-// restore.
+// computer for the owner, a checkpoint with that screen connection still
+// open, which ends it, and a restore with a new password that uses the ref
+// up. Each end the test asks for leaves Err nil. Guest UDP reaches gvx's
+// resolver and nothing past it, on the cold boot and after the restore.
 func TestHost_hibernateAndWake(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the host against a real guest")
@@ -49,10 +50,7 @@ func TestHost_hibernateAndWake(t *testing.T) {
 
 	udpStaysInside(ctx, t, comp, "on the cold boot")
 
-	ref, err := comp.Checkpoint(ctx)
-	if err != nil {
-		t.Fatalf("Checkpoint: %v", err)
-	}
+	ref := checkpointWithScreenOpen(ctx, t, comp, first.ScreenPassword)
 
 	endsCleanly(ctx, t, comp)
 
@@ -75,6 +73,31 @@ func TestHost_hibernateAndWake(t *testing.T) {
 	if _, err := h.Restore(ctx, wake, ref); err == nil {
 		t.Error("a second Restore of the same ref succeeded")
 	}
+}
+
+// checkpointWithScreenOpen saves comp while an RFB client is connected to its
+// screen, and checks that the save ended that connection.
+func checkpointWithScreenOpen(ctx context.Context, t *testing.T, comp port.Computer, password string) port.CheckpointRef {
+	t.Helper()
+
+	screen, err := dialScreen(ctx, comp.(*gvx.Computer), rfb.Config{Password: password}, nil)
+	if err != nil {
+		t.Fatalf("open the screen: %v", err)
+	}
+	t.Cleanup(func() { _ = screen.Close() })
+
+	ref, err := comp.Checkpoint(ctx)
+	if err != nil {
+		t.Fatalf("Checkpoint with the screen open: %v", err)
+	}
+
+	select {
+	case <-screen.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("the screen connection still runs 5 s after the checkpoint")
+	}
+
+	return ref
 }
 
 // udpProbe sends one DNS query for example.com over UDP to $1 from the guest

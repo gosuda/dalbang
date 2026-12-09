@@ -133,8 +133,7 @@ func (w *wave0) coldBoot(ctx context.Context, marker string, rec *hibernateRecei
 }
 
 // checkpoint saves the bundle into the checkpoint dir, stops the worker and
-// unpacks the bundle into a restore directory, which it returns. The steps
-// before it closed every tunnel: gvx cannot checkpoint with one open.
+// unpacks the bundle into a restore directory, which it returns.
 func (w *wave0) checkpoint(ctx context.Context, comp *gvx.Computer, rec *hibernateReceipt) string {
 	w.t.Helper()
 

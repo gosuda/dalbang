@@ -87,10 +87,9 @@ type Computer interface {
 	GuestAccess
 
 	// Checkpoint saves the computer's whole state and, when the save
-	// succeeds, ends the computer. It needs every connection from DialGuest
-	// closed and no Exec running: the save fails otherwise, and an open
-	// connection can take the computer down with it. Call Stop afterwards
-	// either way, to release the computer or to end it.
+	// succeeds, ends the computer. The save ends every connection from
+	// DialGuest, and fails while an Exec runs. Call Stop afterwards either
+	// way, to release the computer or to end it.
 	Checkpoint(ctx context.Context) (CheckpointRef, error)
 
 	// Stop ends the computer without saving it: the guest gets a grace

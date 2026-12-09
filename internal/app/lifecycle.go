@@ -104,9 +104,8 @@ func (m *machine) start(ctx context.Context, spec port.ComputerSpec, resume resu
 }
 
 // hibernate saves rec's Ready computer and stops it. Its lease and screen
-// connection end first, since the save needs every guest connection closed
-// and must not keep a key held. A save that fails still stops the computer,
-// and its next wake boots cold.
+// connection end first, so the save keeps no key held. A save that fails
+// still stops the computer, and its next wake boots cold.
 func (m *machine) hibernate(ctx context.Context, rec port.ComputerRecord, cause port.StateChangeCause, actor string) (port.ComputerStatus, error) {
 	if rec.Status.State == port.StateHibernated {
 		return rec.Status, nil
