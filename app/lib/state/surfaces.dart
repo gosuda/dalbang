@@ -182,6 +182,12 @@ final class UnreachableOverlay extends LiveOverlay {
   final String problem;
 }
 
+/// The screen socket ended for a reason other than an unavailable screen,
+/// so the last picture is stale until the person reconnects.
+final class ScreenLostOverlay extends LiveOverlay {
+  const ScreenLostOverlay();
+}
+
 final class WaitingForScreenOverlay extends LiveOverlay {
   const WaitingForScreenOverlay({required this.retry});
 
@@ -222,7 +228,8 @@ LiveOverlay? liveOverlay(
         ComputerState.ready => switch (phase) {
           ScreenPhase.waiting => const WaitingForScreenOverlay(retry: false),
           ScreenPhase.unavailable => const WaitingForScreenOverlay(retry: true),
-          ScreenPhase.idle || ScreenPhase.showing || ScreenPhase.closed => null,
+          ScreenPhase.closed => const ScreenLostOverlay(),
+          ScreenPhase.idle || ScreenPhase.showing => null,
         },
         null => null,
         _ => const AsleepOverlay(),

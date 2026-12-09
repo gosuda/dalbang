@@ -45,6 +45,7 @@ English wording; the meaning, not the words, is what a test checks.
 | 18 | Disk nearly full | `GET /v1/server/status` answers `"disk": "nearly_full"` | Computer chip warning mark | "The server's disk is nearly full, so hibernating or waking a computer may fail. Fix: tell the operator." | - | - |
 | 19 | Voice unavailable | `GET /v1/server/status` answers `"voice": "unavailable"` | - | - ; the microphone button is disabled and says "Voice is not set up on this server" | - | - |
 | 20 | Unread | `message.posted` with `"from": "assistant"` whose `seq` is past the last one this device showed | Bot "Unread" | - | - | "<bot>: <first line of the message>" |
+| 21 | Screen lost | Computer `ready`, and the screen socket closed without an error frame with code `unavailable` | - | - | "Screen disconnected", what ended the socket and Reconnect, in place of the last picture | - |
 
 The cause words of row 17 are those of `failure.cause`: `provisioning`
 reads "being set up", `booting` "starting", `resetting` "resetting" and

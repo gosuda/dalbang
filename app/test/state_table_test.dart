@@ -707,4 +707,52 @@ void main() {
     expect(h.badge('Scout'), isNull);
     await h.close();
   });
+
+  testWidgets('21 screen lost: the live view says so and offers Reconnect, '
+      'in place of the last picture', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.openPanel();
+    api.links.single.server.add(const ScreenResize(4, 3));
+    await tester.pump();
+    final picture = find.descendant(
+      of: find.byType(FittedBox),
+      matching: find.byType(CustomPaint),
+    );
+    expect(picture, findsOneWidget);
+    unawaited(api.links.single.server.close());
+    await tester.pump();
+
+    expect(h.badge('Scout'), isNull);
+    expect(find.byType(Chip), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(LiveViewChip),
+        matching: find.text('Screen disconnected'),
+      ),
+      findsOneWidget,
+    );
+    Future<void> lost(Type size) async {
+      Finder within(Finder f) =>
+          find.descendant(of: find.byType(size), matching: f);
+      expect(within(find.text('Screen disconnected')), findsOneWidget);
+      expect(within(find.text('Disconnected.')), findsOneWidget);
+      expect(within(find.text('Watching')), findsNothing);
+      expect(within(picture), findsNothing);
+      await tester.tap(within(find.text('Reconnect')));
+      await tester.pump();
+    }
+
+    await lost(LiveViewPanel);
+    expect(api.links, hasLength(2));
+
+    await tester.tap(find.byTooltip('Full screen'));
+    await h.settleRoute();
+    unawaited(api.links.last.server.close());
+    await tester.pump();
+    await lost(LiveViewScreen);
+    expect(api.links, hasLength(3));
+    expect(notifier.shown, isEmpty);
+    await h.close();
+  });
 }
