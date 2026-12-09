@@ -14,13 +14,15 @@ import "context"
 // storage cannot serve, ctx ended while the call waited for an argon2id slot
 // to hash or check a password, the server is shutting down, or a computer's
 // screen does not answer. On a server without a computer backend, every use
-// case of ComputerLifecycle and LiveView fails with ErrNoComputerBackend.
+// case of ComputerLifecycle, LiveView and Files fails with
+// ErrNoComputerBackend.
 // Anything else is internal.
 type App interface {
 	Enrollment
 	Sessions
 	ComputerLifecycle
 	LiveView
+	Files
 	Bots
 	Chat
 	Approvals

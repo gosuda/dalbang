@@ -24,7 +24,9 @@ import (
 // it and reads the file back, the browser opens the page (starting
 // Chromium, which nothing else has opened) and reads its text, and one
 // computer call of several actions clicks into the page's field, which
-// fills the window, and types, which the page shows in its title. Then the
+// fills the window, and types, which the page shows in its title. The
+// Files routes upload, list and download on the guest and refuse the link
+// to /etc the shell planted. Then the
 // computer hibernates to a checkpoint sealed with the owner's key and wakes
 // from it with the page still open. The scripted model reads screenshots 48
 // pixels wide, so (24, 15) is the middle of the 1280x800 desktop.
@@ -56,7 +58,7 @@ func TestAgent_onGVX(t *testing.T) {
 		model.Calls(model.Call("write", "write_file", map[string]string{"path": "/workspace/site/index.html", "content": page})),
 		allowReview,
 		model.Calls(model.Call("serve", "shell", map[string]string{
-			"command": "setsid -f python3 -m http.server 8000 --bind 127.0.0.1 --directory /workspace/site </dev/null >/dev/null 2>&1; sleep 2; cat /workspace/site/index.html",
+			"command": "ln -s /etc /workspace/etc-link; setsid -f python3 -m http.server 8000 --bind 127.0.0.1 --directory /workspace/site </dev/null >/dev/null 2>&1; sleep 2; cat /workspace/site/index.html",
 		})),
 		allowReview,
 		model.Calls(model.Call("open", "browser", map[string]string{"action": "navigate", "url": "http://127.0.0.1:8000/"})),
@@ -86,6 +88,10 @@ func TestAgent_onGVX(t *testing.T) {
 	seen = append(seen, events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })...)
 
 	wantToolsWorked(t, seen, m.Requests(), token)
+
+	// The shell planted /workspace/etc-link, a link to the guest's /etc,
+	// whose password file names root.
+	wantFilesRoutes(t, s.api, ada.AccessToken, "root:x:0:0:")
 
 	// Hibernation seals the checkpoint, guest memory and all, with ada's key
 	// before it reaches the disk, and a wake restores it: the page and what
