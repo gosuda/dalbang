@@ -69,6 +69,40 @@ func TestAutoReview_asksTheServersReviewModel(t *testing.T) {
 	})
 }
 
+// TestAutoReview_stopsAtTheBudget: an Auto Review is a paid model call, so
+// once the owner's tokens this month reach the budget the next review is
+// never asked and the task fails on the budget, as a turn does. With a
+// 200-token budget and 110 tokens an answer, the turn and the first review
+// reach it; the second call of the same answer gets no review and never runs.
+func TestAutoReview_stopsAtTheBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, echoExec, 200)
+		b.model.Script(model.Calls(
+			model.Call("call-1", "shell", map[string]string{"command": "echo one"}),
+			model.Call("call-2", "shell", map[string]string{"command": "echo two"}),
+		))
+
+		task := b.post("Say two things")
+		synctest.Wait()
+
+		if got, want := b.status(task), (port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemBudget}); got != want {
+			t.Fatalf("the task is %+v, want %+v", got, want)
+		}
+
+		if turns, reviews := len(b.model.Requests()), len(b.reviewer.Reviews()); turns != 1 || reviews != 1 {
+			t.Fatalf("the model got %d turns and %d Auto Reviews, want 1 and 1: none past the budget", turns, reviews)
+		}
+
+		if calls := b.calls(task); len(calls) != 1 || calls[0].ID != "call-1" {
+			t.Errorf("calls %+v, want only call-1 recorded", calls)
+		}
+
+		if res, ok := lastResult(b.transcript(), "call-2"); !ok || !res.Failed {
+			t.Errorf("call-2's result is %+v, want it answered as not run", res)
+		}
+	})
+}
+
 // TestNew_refusesAnUnofferedReviewModel: Auto Review's model must be one the
 // deployment offers, or every review would fail closed.
 func TestNew_refusesAnUnofferedReviewModel(t *testing.T) {

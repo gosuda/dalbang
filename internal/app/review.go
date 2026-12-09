@@ -56,8 +56,14 @@ type reviewSubject struct {
 // none, under reviewInstructions, for Auto Review's verdict on the frozen
 // call, and logs it. A review that fails or answers
 // out of shape returns nil, which the decision table reads as no verdict,
-// so the call asks. It fails only when ctx ends or storage fails.
+// so the call asks. It fails only when ctx ends, storage fails, or the
+// owner's tokens this month reached the budget, which fails the task as a
+// turn would.
 func (r *runner) review(ctx context.Context, call port.ToolCall, p prepared) (*port.AutoReview, error) {
+	if err := r.checkBudget(ctx, r.env.owner); err != nil {
+		return nil, err
+	}
+
 	subject := reviewSubject{Tool: call.Name, Effect: p.effect, Action: p.action, Target: p.target, Arguments: call.Args}
 	if r.tainted {
 		subject.Taint = taintReason
