@@ -115,6 +115,29 @@ func TestMCP_elicitationURL(t *testing.T) {
 	})
 }
 
+// TestMCP_elicitationFormTheClientCannotShow: a form whose choices are not
+// all strings, or whose field is of a type no form shows, is declined
+// without asking anyone, so no client reads a question the contract does
+// not describe.
+func TestMCP_elicitationFormTheClientCannotShow(t *testing.T) {
+	for _, fields := range []string{
+		`{"type":"object","properties":{"size":{"type":"string","enum":[1,2]}}}`,
+		`{"type":"object","properties":{"tags":{"type":"array","items":{"enum":["a",{"b":1}]}}}}`,
+		`{"type":"object","properties":{"where":{"type":"object"}}}`,
+		`{"type":"object","properties":{"repo":{"type":"string","title":7}}}`,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFakeMCP(searchTool)
+			_, questions := asked(t, f, port.MCPElicitation{Mode: port.ElicitForm, Message: "Pick.", Fields: json.RawMessage(fields)})
+			synctest.Wait()
+
+			if told := f.answers(); len(questions) != 0 || len(told) != 1 || told[0].Action != port.ElicitDecline {
+				t.Errorf("%s: questions %+v, the server told %+v; want none asked and a decline", fields, questions, told)
+			}
+		})
+	}
+}
+
 // TestMCP_elicitationStoppedTask: stopping the task closes its question as
 // stopped.
 func TestMCP_elicitationStoppedTask(t *testing.T) {

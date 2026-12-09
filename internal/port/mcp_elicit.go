@@ -39,6 +39,51 @@ type MCPElicitation struct {
 	URL string
 }
 
+// Askable refuses a question a client cannot put to a person as docs/api.md
+// promises it: a URL question whose page is not https, or a form whose
+// schema is not an object of fields of the types a form shows, each list of
+// choices all strings. A client reads the question as the contract says,
+// and the server declines one that breaks it without asking anyone.
+func (e MCPElicitation) Askable() error {
+	if e.Mode == ElicitURL {
+		return CheckHTTPSURL("url", e.URL)
+	}
+
+	type choices struct {
+		Enum []any `json:"enum"`
+	}
+
+	// Text fields that are not strings fail to decode.
+	var schema struct {
+		Properties map[string]struct {
+			Type        string   `json:"type"`
+			Title       string   `json:"title"`
+			Description string   `json:"description"`
+			Enum        []any    `json:"enum"`
+			Items       *choices `json:"items"`
+		} `json:"properties"`
+		Required []string `json:"required"`
+	}
+
+	if err := json.Unmarshal(e.Fields, &schema); err != nil {
+		return &InvalidError{Field: "fields", Reason: "must be the JSON schema of an object"}
+	}
+
+	for name, f := range schema.Properties {
+		listed := f.Enum
+		if f.Items != nil {
+			listed = append(listed, f.Items.Enum...)
+		}
+
+		if !slices.Contains([]string{"string", "number", "integer", "boolean", "array"}, f.Type) ||
+			slices.ContainsFunc(listed, func(c any) bool { _, ok := c.(string); return !ok }) {
+			return &InvalidError{Field: "fields", Reason: fmt.Sprintf("the field %q is not of a type a form shows", name)}
+		}
+	}
+
+	return nil
+}
+
 // MCPElicitAction is how a person answers.
 type MCPElicitAction string
 

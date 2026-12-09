@@ -210,6 +210,29 @@ void main() {
       breaksTheContract,
     );
 
+    final titled =
+        decode('mcp.elicitation_requested', 1, {
+              ...page,
+              'mode': 'form',
+              'fields': {
+                'type': 'object',
+                'properties': {
+                  'size': {
+                    'type': 'string',
+                    'oneOf': [
+                      {'const': 's', 'title': 'Small'},
+                    ],
+                  },
+                },
+              },
+            })!
+            as McpElicitationRequested;
+    expect(
+      titled.fields.single.choices,
+      isEmpty,
+      reason: 'titled choices read as text',
+    );
+
     final closed =
         decode('mcp.elicitation_closed', 1, {
               'elicitation_id': 'e1',

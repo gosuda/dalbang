@@ -158,11 +158,11 @@ func askRunner(ctx context.Context, questions chan<- question, ask port.MCPElici
 
 // elicit puts ask, from server, to the task's owner, with the task Waiting,
 // until deadline, and returns the answer: the person's, or cancel for a
-// question that lapsed or whose task stopped. A URL question whose page is
-// not https is declined unasked: the client opens the page for the person,
-// and only an https one is fit to open.
+// question that lapsed or whose task stopped. A question that is not
+// Askable, as a URL question whose page is not https, is declined unasked:
+// the client shows only what the contract promises it.
 func (env *taskEnv) elicit(ctx context.Context, server port.MCPServerName, deadline time.Time, ask port.MCPElicitation) port.MCPElicitAnswer {
-	if ask.Mode == port.ElicitURL && port.CheckHTTPSURL("url", ask.URL) != nil {
+	if ask.Askable() != nil {
 		return port.MCPElicitAnswer{Action: port.ElicitDecline}
 	}
 
