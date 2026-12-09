@@ -262,6 +262,12 @@ type flakyRepo struct {
 	failWrite error
 	// +checklocks:mu
 	failTranscript error
+	// cursorFailures is how many of the next trigger cursor writes fail
+	// with failCursor.
+	// +checklocks:mu
+	cursorFailures int
+	// +checklocks:mu
+	failCursor error
 	// txs counts the transactions the app began.
 	txs atomic.Int64
 }
@@ -302,6 +308,26 @@ func (f *flakyRepo) failNextWrite(err error) {
 	defer f.mu.Unlock()
 
 	f.failWrite = err
+}
+
+func (f *flakyRepo) failCursorWrites(n int, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.cursorFailures, f.failCursor = n, err
+}
+
+func (f *flakyRepo) takeCursorFailure() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.cursorFailures == 0 {
+		return nil
+	}
+
+	f.cursorFailures--
+
+	return f.failCursor
 }
 
 func (f *flakyRepo) Tx(ctx context.Context, fn func(context.Context, port.RepoTx) error) error {
@@ -358,6 +384,14 @@ func (t flakyTx) Transcript(ctx context.Context, bot port.BotID) ([]port.Message
 	}
 
 	return t.RepoTx.Transcript(ctx, bot)
+}
+
+func (t flakyTx) SetTriggerCursor(ctx context.Context, routine port.RoutineID, id port.TriggerID, c port.TriggerCursor) error {
+	if err := t.f.takeCursorFailure(); err != nil {
+		return err
+	}
+
+	return t.RepoTx.SetTriggerCursor(ctx, routine, id, c)
 }
 
 func (t flakyTx) PutComputer(ctx context.Context, rec port.ComputerRecord) error {

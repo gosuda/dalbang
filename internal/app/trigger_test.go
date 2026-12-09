@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -190,6 +191,82 @@ func TestPageWatch_restartKeepsTheInterval(t *testing.T) {
 
 		if len(times) < 5 {
 			t.Errorf("the page was checked %d times in 83 minutes, want at least 5", len(times))
+		}
+	})
+}
+
+// TestTrigger_failedCheckWaitsLonger: a page watch whose checks cannot store
+// what they found, as on a full disk, fetches the page again a minute after
+// the first failure and then after waits that double up to an hour, never at
+// once; the trigger is still due, since its cursor never moved.
+func TestTrigger_failedCheckWaitsLonger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		page := &watchedPage{}
+		page.set("# Prices", nil)
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Web: page, Scheduler: newScheduler(t)})
+		b.createRoutine(pageWatch(port.ChangeText, ""))
+		b.store.failCursorWrites(1000, errInjected)
+
+		start := time.Now()
+		b.startRoutines()
+		synctest.Wait()
+		time.Sleep(3 * time.Hour)
+		synctest.Wait()
+
+		var got []time.Duration
+		for _, at := range page.times() {
+			got = append(got, at.Sub(start))
+		}
+
+		want := []time.Duration{0}
+		for wait := time.Minute; want[len(want)-1] < 3*time.Hour; wait = min(2*wait, time.Hour) {
+			want = append(want, want[len(want)-1]+wait)
+		}
+
+		want = want[:len(want)-1]
+		if !slices.Equal(got, want) {
+			t.Errorf("the page was fetched at %v after the start, want %v", got, want)
+		}
+	})
+}
+
+// TestEmailTrigger_lockedVaultFailsOnce: a server whose vault identity no
+// longer opens the owner's key, as after the operator replaced vault.key,
+// fails one run of an email trigger on its source and stays quiet after it,
+// instead of trying the mailbox again and again.
+func TestEmailTrigger_lockedVaultFailsOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mail := newFakeMail()
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Mail: mail, Scheduler: newScheduler(t)})
+
+		item, err := b.app.CreateVaultItem(t.Context(), b.p, mailLogin("mailbox password 1"))
+		if err != nil {
+			t.Fatalf("CreateVaultItem: %v", err)
+		}
+
+		r, _ := b.createRoutine(mailRoutine(item.ID, "", ""))
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		again := appWith(t, b.store, app.Computers{}, app.Agent{Mail: mail, Model: b.model, Scheduler: newScheduler(t), VaultIdentity: newVaultIdentity(t)})
+		t.Cleanup(func() { _ = again.Shutdown(context.Background()) })
+
+		if err := again.StartRoutines(t.Context()); err != nil {
+			t.Fatalf("StartRoutines: %v", err)
+		}
+
+		time.Sleep(time.Hour)
+		synctest.Wait()
+
+		runs := b.history(r.ID)
+		if len(runs) != 1 || runs[0].Outcome != port.RunFailed || runs[0].Failure.Cause != port.RunFailedSource || runs[0].Task != "" {
+			t.Errorf("the trigger made runs %+v, want one failed on its source with no task", runs)
+		}
+
+		if n := b.store.txs.Load(); n > 1000 {
+			t.Errorf("the server ran %d transactions in an hour", n)
 		}
 	})
 }

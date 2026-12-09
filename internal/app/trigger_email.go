@@ -150,6 +150,9 @@ func (a *agent) readMailbox(ctx context.Context, r port.Routine, s port.EmailTri
 	case errors.Is(err, errNotMailbox), errors.Is(err, errNoVault):
 		return port.MailBatch{}, failedOn(port.RunFailedCredentials, fmt.Sprintf(
 			"Choose a login vault item of yours whose origins list https://%s and that holds the mailbox's username and password.", s.Host))
+	case errors.Is(err, errKeyLocked):
+		return port.MailBatch{}, failedOn(port.RunFailedSource,
+			"The server cannot open your vault: ask its operator to restore the vault.key your data was made with.")
 	case err != nil:
 		return port.MailBatch{}, err
 	case a.mail == nil:

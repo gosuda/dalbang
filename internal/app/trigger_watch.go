@@ -227,29 +227,45 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 // job is one planned job: trigger of routine, due at due, as gocron's
-// job id.
+// job id, after failures runs in a row that failed.
 type job struct {
-	routine port.RoutineID
-	trigger port.TriggerID
-	due     time.Time
-	id      uuid.UUID
+	routine  port.RoutineID
+	trigger  port.TriggerID
+	due      time.Time
+	id       uuid.UUID
+	failures int
 }
 
-// retryAfter is how long a job that could not read its routine waits
-// before it tries again.
-const retryAfter = time.Minute
+const (
+	// retryAfter is how long a job waits after its first failure in a row;
+	// each further one doubles the wait, up to maxRetryAfter.
+	retryAfter    = time.Minute
+	maxRetryAfter = time.Hour
+)
+
+// retryAt is when j, which failed for the failures-th time in a row, tries
+// again: a trigger whose act fails is still due, and would otherwise run at
+// once, again and again.
+func (j job) retryAt(now time.Time) time.Time {
+	wait := retryAfter
+	for range j.failures - 1 {
+		wait = min(2*wait, maxRetryAfter)
+	}
+
+	return now.Add(wait)
+}
 
 // run acts on j's trigger and plans its next job unless the trigger was
 // planned again meanwhile. A routine that is gone, or whose bot is
-// archived, plans nothing more; one storage cannot read now is tried again
-// after retryAfter.
+// archived, plans nothing more. One whose act fails, or that storage
+// cannot read now, is tried again at retryAt.
 func (w *triggerScheduler) run(ctx context.Context, j job) {
 	r, t, err := w.load(ctx, j)
 	if err == nil {
-		if err := w.a.act(ctx, r, t, j.due); err != nil {
-			slog.WarnContext(ctx, "a routine's trigger failed", "routine", j.routine, "trigger", j.trigger, "err", err)
-		}
+		err = w.a.act(ctx, r, t, j.due)
+	}
 
+	if err == nil {
 		r, t, err = w.load(ctx, j)
 	}
 
@@ -261,8 +277,9 @@ func (w *triggerScheduler) run(ctx context.Context, j job) {
 	case errors.Is(err, errNotPlanned):
 		delete(w.jobs, j.trigger)
 	case err != nil:
-		slog.WarnContext(ctx, "a routine could not be read", "routine", j.routine, "err", err)
-		w.planJobLocked(ctx, j, time.Now().Add(retryAfter))
+		j.failures++
+		slog.WarnContext(ctx, "a routine's trigger failed and is tried again", "routine", j.routine, "trigger", j.trigger, "failures", j.failures, "err", err)
+		w.planJobLocked(ctx, j, j.retryAt(time.Now()))
 	default:
 		delete(w.jobs, j.trigger)
 		w.planLocked(ctx, r, t)
