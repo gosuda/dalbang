@@ -13,7 +13,7 @@ Include the commit, a test or the steps that show the problem, and what an attac
 
 ## Trust boundaries
 
-The design rests on the boundaries below. [REVIEW.md](REVIEW.md) makes four of them review rules: vault fills, approvals, the screen lease and untrusted content. Only the first two rows are in the code so far. The rest describe parts that do not exist yet; the vault and approval boundaries will each land with a property test.
+The design rests on the boundaries below. [REVIEW.md](REVIEW.md) makes four of them review rules: vault fills, approvals, the screen lease and untrusted content. The first two rows and the last are in the code so far. The rest describe parts that do not exist yet; the vault and approval boundaries will each land with a property test.
 
 | Boundary | Rule | Status |
 |---|---|---|
@@ -23,7 +23,7 @@ The design rests on the boundaries below. [REVIEW.md](REVIEW.md) makes four of t
 | Command variables | Variables injected into commands are for use, not for viewing. Every command that references one asks first, and its output is scrubbed. A value shorter than 8 bytes is refused, since a mask on it would tell it. | Design |
 | Approvals | No gated call runs without a grant whose hash matches the frozen call. Voice may deny or stop, never allow. | Design |
 | Computer | Each user has at most one computer worker. The server holds the screen lease, and only the lease holder's input reaches the desktop over RFB. | Design |
-| Untrusted content | Text from pages, email and files never counts as a user instruction. Reading it taints the turn. | Design |
+| Untrusted content | Text from pages, email and files never counts as a user instruction. Reading it taints the turn, and a tainted turn runs no call that can reach the network, such as a shell command, a page load or input on the screen, without a person's allow. | In the code |
 
 ## Publishing the desktop image
 

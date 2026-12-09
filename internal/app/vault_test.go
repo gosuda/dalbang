@@ -459,6 +459,16 @@ func TestShellVariable_asksFirstAndScrubs(t *testing.T) {
 		b.allow(cards[0])
 		synctest.Wait()
 
+		// The first command's output is outside content, so the command
+		// after it, which can reach the network, asks too.
+		cards = b.cards()
+		if len(cards) != 2 || cards[1].Call != readBack.ID || cards[1].VaultItem != "" {
+			t.Fatalf("cards %+v, want a second one for %s without a vault item", cards, readBack.ID)
+		}
+
+		b.allow(cards[1])
+		synctest.Wait()
+
 		mu.Lock()
 		got := slices.Clone(runs)
 		mu.Unlock()

@@ -149,6 +149,7 @@ func TestComputer_looksBeforeItActsAndYieldsToAPerson(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
 		b.wake(b.p)
+		b.allowComputerCards()
 
 		lease, err := b.app.AcquireScreen(t.Context(), b.p)
 		if err != nil {
@@ -263,6 +264,7 @@ func TestComputer_looksAgainOnAReplacedComputer(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				b := newBots(t, nil, 0)
 				b.wake(b.p)
+				b.allowComputerCards()
 
 				b.model.Script(
 					model.Calls(computerCall("call-1", look)),
@@ -281,7 +283,10 @@ func TestComputer_looksAgainOnAReplacedComputer(t *testing.T) {
 
 				replace(b)
 
-				if err := b.app.DecideApproval(t.Context(), b.p, b.cards()[0].ID, port.ApprovalDecision{Verdict: port.VerdictDeny}); err != nil {
+				cards := b.cards()
+				send := cards[slices.IndexFunc(cards, func(c port.ApprovalCard) bool { return c.Tool == "send" })]
+
+				if err := b.app.DecideApproval(t.Context(), b.p, send.ID, port.ApprovalDecision{Verdict: port.VerdictDeny}); err != nil {
 					t.Fatalf("DecideApproval: %v", err)
 				}
 
@@ -420,6 +425,7 @@ func TestComputer_runsActionsInOrderAndStopsAtTheFirstFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
 		b.wake(b.p)
+		b.allowComputerCards()
 
 		b.model.Script(
 			model.Calls(computerCall("call-1", look)),
@@ -471,6 +477,7 @@ func TestComputer_aPersonBetweenTwoActionsStopsTheSecond(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
 		b.wake(b.p)
+		b.allowComputerCards()
 
 		b.model.Script(
 			model.Calls(computerCall("call-1", look)),
@@ -548,6 +555,7 @@ func TestComputer_nextActionWaitsForTheScreen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
 		b.wake(b.p)
+		b.allowComputerCards()
 
 		b.model.Script(
 			model.Calls(computerCall("call-1", look)),
@@ -589,6 +597,7 @@ func TestComputer_aKeyTheDesktopLacksRunsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
 		b.wake(b.p)
+		b.allowComputerCards()
 
 		b.model.Script(
 			model.Calls(computerCall("call-1", look)),
@@ -822,6 +831,7 @@ func TestComputer_actionsBecomeTheirInputs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
 		b.wake(b.p)
+		b.allowComputerCards()
 
 		pt := func(x, y int) map[string]int { return map[string]int{"x": x, "y": y} }
 

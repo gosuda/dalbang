@@ -105,10 +105,10 @@ func textResult(text string) toolResult {
 // name. target returns the raw text of what a call acts on, a path or a URL
 // as targets says, for rules; a tool without one acts on nothing a rule
 // names. cardTarget, when set, writes a card's target from the computer, as
-// the diff of a file a call writes. gated and vaultItem make a call gated
-// whatever the tool's Effect, so
-// a call can only be made stricter than its tool: gated for the calls it
-// holds, vaultItem for a call that names the vault item it uses. resolve,
+// the diff of a file a call writes. effect, when set, classes one call by
+// its arguments in place of the tool's Effect, as what the call can reach
+// decides. vaultItem makes a call that names the vault item it uses gated
+// whatever its effect. resolve,
 // for a tool whose target is a path, returns args acting on the path the
 // guest resolves theirs to, false when the guest cannot resolve it, or an
 // *InvalidError for a path the tool refuses once resolved.
@@ -120,7 +120,7 @@ type typedTool[A port.ToolArgs] struct {
 	cardTarget func(ctx context.Context, env *taskEnv, args A) (string, error)
 	targets    port.TargetKind
 	target     func(args A) string
-	gated      func(args A) bool
+	effect     func(args A) port.EffectClass
 	vaultItem  func(args A) port.VaultItemName
 	resolve    func(ctx context.Context, env *taskEnv, args A) (A, bool, error)
 }
@@ -163,8 +163,8 @@ func (t typedTool[A]) prepared(args A) prepared {
 			return t.runGranted(ctx, env, args, g)
 		}
 	}
-	if t.gated != nil && t.gated(args) {
-		p.effect = port.EffectGated
+	if t.effect != nil {
+		p.effect = t.effect(args)
 	}
 	if t.vaultItem != nil {
 		if p.vaultItem = t.vaultItem(args); p.vaultItem != "" {

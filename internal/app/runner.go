@@ -308,10 +308,6 @@ func (r *runner) capabilities(ctx context.Context, model port.ModelRef) (port.Mo
 // turn makes one model call with the transcript as it stands, the messages
 // posted since the last call included, and stores the answer.
 func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, error) {
-	if err := r.checkLimits(ctx); err != nil {
-		return answer{}, err
-	}
-
 	transcript, err := r.readTranscript(ctx)
 	if err != nil {
 		return answer{}, err
@@ -319,7 +315,7 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 
 	r.tainted = r.tainted || readsOutside(transcript)
 
-	ans, err := r.ask(ctx, port.ModelRequest{
+	return r.ask(ctx, port.ModelRequest{
 		Model:           b.Model,
 		Instructions:    b.Instructions,
 		Transcript:      transcript,
@@ -328,11 +324,6 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 		MaxOutputTokens: maxOutputTokens,
 		Search:          r.env.caps.Search,
 	})
-	if err != nil {
-		return answer{}, err
-	}
-
-	return ans, r.keepAnswer(ctx, ans)
 }
 
 // act runs the tool calls of ans and returns how many answers in a row the
@@ -494,18 +485,40 @@ func (r *runner) readTranscript(ctx context.Context) ([]port.Message, error) {
 	return transcript, nil
 }
 
-// checkLimits runs before each model call of the task, turn or Auto
-// Review: it fails the task once the task made maxSteps model calls, or its
-// owner's tokens this month reached the budget.
-func (r *runner) checkLimits(ctx context.Context) error {
+// reserve runs before each model call of the task, turn or Auto Review.
+// It fails the task once the task made maxSteps model calls; then it takes
+// the owner's spending slot, and fails the task once the owner's tokens this
+// month reached the budget. release gives the slot back. The call holds the
+// slot from this check until its usage is stored, so the calls of one
+// account's tasks never overlap and each starts with every earlier call
+// counted: the month ends under the budget plus the tokens of the one call
+// that crossed it. Without a budget it takes no slot.
+func (r *runner) reserve(ctx context.Context) (release func(), err error) {
 	if r.steps >= maxSteps {
-		return failed(port.ProblemStepLimit)
+		return nil, failed(port.ProblemStepLimit)
 	}
 
 	if r.a.budget == 0 {
-		return nil
+		return func() {}, nil
 	}
 
+	slot := r.a.spendingSlot(r.env.owner)
+	if err := slot.Acquire(ctx, 1); err != nil {
+		return nil, context.Cause(ctx)
+	}
+
+	if err := r.checkBudget(ctx); err != nil {
+		slot.Release(1)
+
+		return nil, err
+	}
+
+	return func() { slot.Release(1) }, nil
+}
+
+// checkBudget fails the task once its owner's tokens this month reached the
+// budget.
+func (r *runner) checkBudget(ctx context.Context) error {
 	var month port.UsageSummary
 
 	err := r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {

@@ -17,11 +17,13 @@ import (
 
 // Answer is what one request gets: Events yielded in order, then Err when it
 // is set. Hold makes the request wait until its ctx ends, as a model that
-// takes long to answer, and yield the cause of ctx.
+// takes long to answer, and yield the cause of ctx. Wait, when set, holds
+// the answer until it is closed, so a test decides when the answer comes.
 type Answer struct {
 	Events []port.ModelEvent
 	Err    error
 	Hold   bool
+	Wait   <-chan struct{}
 }
 
 // Model answers from a script. Its models are the ones New was given, all
@@ -97,6 +99,16 @@ func (m *Model) Generate(ctx context.Context, req port.ModelRequest) iter.Seq2[p
 			yield(nil, context.Cause(ctx))
 
 			return
+		}
+
+		if a.Wait != nil {
+			select {
+			case <-a.Wait:
+			case <-ctx.Done():
+				yield(nil, context.Cause(ctx))
+
+				return
+			}
 		}
 
 		for _, e := range a.Events {

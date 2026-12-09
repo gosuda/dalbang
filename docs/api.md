@@ -372,7 +372,7 @@ shape counts as no verdict.
 
 The **decision table**: the first row that holds decides the call. A
 _tainted_ call is one planned after the bot read outside content, such as a
-page, a file or a command's output.
+page, a file, a screenshot or a command's output.
 
 | Rule match | Effect | Tainted | Auto Review | Outcome |
 |---|---|---|---|---|
@@ -388,19 +388,27 @@ page, a file or a command's output.
 So an Allow rule answers Auto Review's `ask` ahead of time, but never its
 `deny`; the built-in Allow rules for `shell`, `computer`, `browser` and
 the home and workspace files mean Auto Review can only deny those calls,
-unless an Ask-first rule or pattern asks first. A gated call runs only on a
+unless an Ask-first rule or pattern asks first, or the call is `external`
+and tainted. A gated call runs only on a
 person's allow, and a tainted turn never runs an external or gated call
 without one. A call the table denies ends with `tool.finished` status
 `denied`. The bot's stream carries `review.denied` with Auto Review's
 reason for the person, and the model learns only that Auto Review stopped
 the call, never the reason, which a tainted turn may have written.
 
-A `shell` command is `gated`, and asks under the built-in rule
-`builtin-ask-gated`, when one of its commands installs packages (such as
-`apt install`, `pip install`, `npm i`), deletes recursively by force
-(`rm -rf`), pushes with git, or when the line downloads with `curl` or
-`wget` and runs a shell or interpreter. The match reads the words of the
-line, so `tool.called` reports the effect of each call, not of its tool.
+A call is `external` when it can reach the network, and so carry data
+out. A `shell` command is `external`. It is `gated`, and asks under the
+built-in rule `builtin-ask-gated`, when one of its commands installs
+packages (such as `apt install`, `pip install`, `npm i`), deletes
+recursively by force (`rm -rf`), pushes with git, or when the line
+downloads with `curl` or `wget` and runs a shell or interpreter; the match
+reads the words of the line. A `computer` call is `external` when it holds
+any input action, and `read` when it only takes screenshots and waits. A
+`browser` call that navigates is `external`, and one that shows the active
+tab or reads the page is `write`. So `tool.called` reports the effect of
+each call, not of its tool. The results of `shell`, `computer` and
+`browser` are outside content, so once a bot has read one, each of its
+`external` calls asks on a card.
 
 A `computer` call's card lists its actions, with each point in the pixels of
 the screenshot the call was planned on. Once allowed, the call runs only if
@@ -669,6 +677,10 @@ The values never enter the chat, the model's context or any event.
   - `budget` is the monthly token budget, `0` for none.
   - `reached` is true once `input` plus `output` reaches `budget`. Until
     the month turns, the caller's tasks then fail with problem `budget`.
+    The model calls of one account's tasks, Auto Review's included, run
+    one at a time, each checked against the budget first, so a month can
+    pass the budget by the tokens of the one call that crossed it, and by
+    no more.
 
 ## Files
 

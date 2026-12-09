@@ -266,11 +266,18 @@ func (a shellArgs) Validate() error {
 var shellTool = typedTool[shellArgs]{
 	Name:        "shell",
 	Description: "Run a bash command on the computer and get its exit status and output.",
-	Effect:      port.EffectWrite,
+	// A command can open a connection, and carry out what it reads.
+	Effect: port.EffectExternal,
 	// Its output can carry the text of files and pages.
 	Untrusted: true,
-	gated:     func(a shellArgs) bool { return approval.ShellAsksFirst(a.Command) },
-	describe:  func(a shellArgs) (string, string) { return "Run a command", a.Command },
+	effect: func(a shellArgs) port.EffectClass {
+		if approval.ShellAsksFirst(a.Command) {
+			return port.EffectGated
+		}
+
+		return port.EffectExternal
+	},
+	describe: func(a shellArgs) (string, string) { return "Run a command", a.Command },
 	runGranted: func(ctx context.Context, env *taskEnv, a shellArgs, g granted) (toolResult, error) {
 		timeout := defaultShellTimeout
 		if a.TimeoutSeconds > 0 {

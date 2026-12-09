@@ -19,27 +19,46 @@ const (
 	retryMax   = 2 * time.Minute
 )
 
-// ask sends req from Thinking and returns the model's answer. While the
-// provider cannot be reached, the task is Blocked on the model and tries
-// again after a backoff with jitter, until the provider answers or the task
-// is stopped.
+// ask sends req from Thinking and returns the model's answer, stored with
+// its usage. While the provider cannot be reached, the task is Blocked on
+// the model and tries again after a backoff with jitter, until the provider
+// answers or the task is stopped.
 func (r *runner) ask(ctx context.Context, req port.ModelRequest) (answer, error) {
 	r.tainted = r.tainted || req.Search.Web || req.Search.X
 
 	for attempt := 0; ; attempt++ {
-		if err := r.toThinking(ctx); err != nil {
-			return answer{}, err
-		}
-
-		ans, err := r.generate(ctx, req)
-		if err == nil || ctx.Err() != nil || !errors.Is(err, port.ErrUnavailable) {
-			return ans, errors.Join(err, context.Cause(ctx))
+		ans, unavailable, err := r.spend(ctx, req)
+		if !unavailable {
+			return ans, err
 		}
 
 		if err := r.blockOnModel(ctx, attempt); err != nil {
 			return answer{}, err
 		}
 	}
+}
+
+// spend makes one model call within the task's limits, as reserve bounds
+// it, and stores the answer with its usage before it gives the owner's slot
+// back. It reports whether the provider could not be reached, so the call
+// can be tried again; the slot is free while the task waits.
+func (r *runner) spend(ctx context.Context, req port.ModelRequest) (answer, bool, error) {
+	release, err := r.reserve(ctx)
+	if err != nil {
+		return answer{}, false, err
+	}
+	defer release()
+
+	if err := r.toThinking(ctx); err != nil {
+		return answer{}, false, err
+	}
+
+	ans, err := r.generate(ctx, req)
+	if err != nil {
+		return answer{}, ctx.Err() == nil && errors.Is(err, port.ErrUnavailable), errors.Join(err, context.Cause(ctx))
+	}
+
+	return ans, false, r.keepAnswer(ctx, ans)
 }
 
 // blockOnModel moves the task to Blocked on the model and waits out the

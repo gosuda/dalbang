@@ -52,9 +52,10 @@ const (
 	// EffectWrite: it changes the account's computer: the screen, files or
 	// programs.
 	EffectWrite EffectClass = "write"
-	// EffectExternal: it acts from the server on the world outside the
-	// computer, as fetching a page or generating an image does, and can
-	// spend money or leave traces there.
+	// EffectExternal: it can reach the world outside the computer, and
+	// spend money, leave traces or carry data out there: from the server, as
+	// fetching a page or generating an image does, or from the computer, as
+	// a command, a page load or input to its programs can.
 	EffectExternal EffectClass = "external"
 	// EffectGated: it can do what cannot be undone or speaks for the
 	// person, such as sending, posting or paying. Every call asks first.

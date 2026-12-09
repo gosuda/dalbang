@@ -38,12 +38,25 @@ var computerTool = typedTool[port.ComputerArgs]{
 		"action; a call stops at the first action that fails and says which. Points are in the pixels of the last " +
 		"screenshot. Look before you act: a call after a person used the screen, or after the computer restarted, " +
 		"returns a fresh screenshot instead of acting.",
-	Effect:    port.EffectWrite,
+	Effect:    port.EffectExternal,
 	Untrusted: true,
 	runGranted: func(ctx context.Context, env *taskEnv, a port.ComputerArgs, g granted) (toolResult, error) {
 		return env.useComputer(ctx, a, g.grant.ByPerson())
 	},
 	describe: func(a port.ComputerArgs) (string, string) { return "Use the computer", computerActions(a) },
+	// Input can drive the browser or a terminal to open a connection, and
+	// type out what the screen showed; a call that only looks cannot.
+	effect: func(a port.ComputerArgs) port.EffectClass {
+		for _, act := range a.Actions {
+			switch act.(type) {
+			case port.ScreenshotAction, port.WaitAction:
+			default:
+				return port.EffectExternal
+			}
+		}
+
+		return port.EffectRead
+	},
 }
 
 // view is what the agent last saw of the screen: the Ready computer it

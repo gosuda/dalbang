@@ -60,10 +60,6 @@ type reviewSubject struct {
 // task reached the step limit or its owner the budget, which fails the task
 // as a turn would.
 func (r *runner) review(ctx context.Context, call port.ToolCall, p prepared) (*port.AutoReview, error) {
-	if err := r.checkLimits(ctx); err != nil {
-		return nil, err
-	}
-
 	subject := reviewSubject{Tool: call.Name, Effect: p.effect, Action: p.action, Target: p.target, Arguments: call.Args}
 	if r.tainted {
 		subject.Taint = taintReason
@@ -79,30 +75,45 @@ func (r *runner) review(ctx context.Context, call port.ToolCall, p prepared) (*p
 		model = r.a.reviewModel
 	}
 
-	reviewCtx, cancel := context.WithTimeout(ctx, reviewTimeout)
-	defer cancel()
-
-	ans, err := r.generate(reviewCtx, port.ModelRequest{
+	ans, ok, err := r.spendOnReview(ctx, call, port.ModelRequest{
 		Model:           model,
 		Instructions:    reviewInstructions,
 		Transcript:      []port.Message{userMessage(string(text))},
 		MaxOutputTokens: maxReviewTokens,
 	})
-
-	switch {
-	case ctx.Err() != nil:
-		return nil, context.Cause(ctx)
-	case err != nil:
-		slog.WarnContext(ctx, "Auto Review gave no verdict, so the call asks", "bot", r.bot, "task", r.task, "call", call.ID, "tool", call.Name, "err", err)
-
-		return nil, nil
-	}
-
-	if err := r.keepUsage(ctx, model, ans.usage); err != nil {
+	if err != nil || !ok {
 		return nil, err
 	}
 
 	return r.verdict(ctx, call, ans.text())
+}
+
+// spendOnReview makes Auto Review's model call req on call within the
+// task's limits, as reserve bounds it, and stores its usage before it gives
+// the owner's slot back. A review the provider fails or does not answer
+// within reviewTimeout reports false, so the call asks.
+func (r *runner) spendOnReview(ctx context.Context, call port.ToolCall, req port.ModelRequest) (answer, bool, error) {
+	release, err := r.reserve(ctx)
+	if err != nil {
+		return answer{}, false, err
+	}
+	defer release()
+
+	reviewCtx, cancel := context.WithTimeout(ctx, reviewTimeout)
+	defer cancel()
+
+	ans, err := r.generate(reviewCtx, req)
+
+	switch {
+	case ctx.Err() != nil:
+		return answer{}, false, context.Cause(ctx)
+	case err != nil:
+		slog.WarnContext(ctx, "Auto Review gave no verdict, so the call asks", "bot", r.bot, "task", r.task, "call", call.ID, "tool", call.Name, "err", err)
+
+		return answer{}, false, nil
+	}
+
+	return ans, true, r.keepUsage(ctx, req.Model, ans.usage)
 }
 
 // verdict reads Auto Review's answer text on call, with every vault value
