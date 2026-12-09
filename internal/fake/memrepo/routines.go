@@ -311,7 +311,7 @@ func (t *tx) RunLedger(_ context.Context, routine port.RoutineID, now time.Time)
 			l.LastStart = latest(l.LastStart, s.run.StartedAt)
 		}
 
-		if s.account == owner && !s.run.StartedAt.Before(from) && !s.run.StartedAt.After(now) {
+		if s.account == owner && !s.run.StartedAt.Before(from) {
 			l.RunsInHour++
 		}
 	}

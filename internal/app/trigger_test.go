@@ -230,6 +230,42 @@ func TestTrigger_failedCheckWaitsLonger(t *testing.T) {
 	})
 }
 
+// TestTrigger_cursorFromAClockAheadIsDistrusted: a schedule and a page
+// watch whose cursors were stamped a year ahead, by a clock since set right,
+// fire and check again within the hour rather than a year later.
+func TestTrigger_cursorFromAClockAheadIsDistrusted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		page := &watchedPage{}
+		page.set("# Prices", nil)
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Web: page, Scheduler: newScheduler(t)})
+		watch, _ := b.createRoutine(pageWatch(port.ChangeText, ""))
+		sched, _ := b.createRoutine(port.RoutineInput{Name: "Tick", Instructions: "Say hi.", Triggers: []port.TriggerInput{
+			{Spec: port.ScheduleTrigger{Syntax: port.ScheduleCron, Rule: "*/10 * * * *", TimeZone: "UTC"}},
+		}})
+
+		ahead := port.TriggerCursor{CheckedAt: time.Now().AddDate(1, 0, 0)}
+		for _, r := range []port.Routine{watch, sched} {
+			if err := b.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+				return tx.SetTriggerCursor(ctx, r.ID, r.Triggers[0].ID, ahead)
+			}); err != nil {
+				t.Fatalf("SetTriggerCursor: %v", err)
+			}
+		}
+
+		b.startRoutines()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+
+		if n := len(page.times()); n < 4 {
+			t.Errorf("the page was checked %d times in an hour, want at least 4", n)
+		}
+
+		if n := len(b.history(sched.ID)); n < 5 {
+			t.Errorf("the schedule fired %d times in an hour, want at least 5", n)
+		}
+	})
+}
+
 // TestEmailTrigger_lockedVaultFailsOnce: a server whose vault identity no
 // longer opens the owner's key, as after the operator replaced vault.key,
 // fails one run of an email trigger on its source and stays quiet after it,

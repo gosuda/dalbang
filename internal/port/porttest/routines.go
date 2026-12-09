@@ -399,8 +399,8 @@ func ledgerOf(routine port.RoutineID, now time.Time) func(ctx context.Context, t
 
 // checkRunLedgerCountsWindow: the ledger's last start is the routine's
 // latest run that started a task; its count is the runs that started a task
-// in [now-RunWindow, now] of every routine of the owner's, a deleted one's
-// too, and of no other account's.
+// at or after now-RunWindow, later than now included, of every routine of
+// the owner's, a deleted one's too, and of no other account's.
 func checkRunLedgerCountsWindow(t *testing.T, repo port.Repo) {
 	r := addRoutine(t, repo)
 	sibling := newRoutine("rtn-2", r.Bot, created)
@@ -422,8 +422,9 @@ func checkRunLedgerCountsWindow(t *testing.T, repo port.Repo) {
 		{r, now.Add(-time.Minute), true},                      // counted, and the last start
 		{r, now.Add(-time.Second), false},                     // skipped: neither
 		{sibling, now.Add(-30 * time.Minute), true},           // the owner's other routine: counted
+		{sibling, now.Add(time.Hour), true},                   // after now, by a clock set back since: counted
 		{foreign, now.Add(-30 * time.Minute), true},           // another account's: not counted
-		{r, now, true}, // at now: not counted, but the last start
+		{r, now, true}, // at now: counted, and the last start
 	}
 
 	for i, run := range runs {
@@ -439,11 +440,11 @@ func checkRunLedgerCountsWindow(t *testing.T, repo port.Repo) {
 	}
 
 	before := read(t, repo, ledgerOf(r.ID, now))
-	deepEqual(t, "ledger", before, port.RunLedger{LastStart: now, RunsInHour: 4})
+	deepEqual(t, "ledger", before, port.RunLedger{LastStart: now, RunsInHour: 5})
 
 	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.DeleteRoutine(ctx, sibling.ID) })
-	equal(t, "runs after the sibling routine was deleted", read(t, repo, ledgerOf(r.ID, now)).RunsInHour, 4)
-	equal(t, "runs of a routine with none", read(t, repo, ledgerOf(foreign.ID, created)).RunsInHour, 0)
+	equal(t, "runs after the sibling routine was deleted", read(t, repo, ledgerOf(r.ID, now)).RunsInHour, 5)
+	equal(t, "runs of the other account's routine", read(t, repo, ledgerOf(foreign.ID, now)).RunsInHour, 1)
 	failsWith(t, repo, port.ErrNotFound, onlyErr(ledgerOf("rtn-missing", now)))
 }
 

@@ -727,9 +727,11 @@ type RoutineRunStore interface {
 
 	// RunLedger returns the RunLedger of routine at now: its last run that
 	// started a task, and the runs that started a task of every routine of
-	// its bot's owner, deleted routines' included, in the RunWindow up to
-	// now, both ends included, so a run that starts at now counts for the
-	// next one at the same instant. Read in the transaction that creates
+	// its bot's owner, deleted routines' included, from the RunWindow
+	// before now on, its start included, so a run that starts at now counts
+	// for the next one at the same instant, and a run stamped after now, as
+	// by a clock since set back, counts until the window passes it. Read in
+	// the transaction that creates
 	// the next run, it keeps two runs from both passing AdmitRun on one
 	// ledger.
 	RunLedger(ctx context.Context, routine RoutineID, now time.Time) (RunLedger, error)

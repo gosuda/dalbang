@@ -940,6 +940,9 @@ When triggers fire:
   a run that a limit, a pause or a busy bot skipped are not given again.
 - A page watch or email trigger whose source cannot be read fails one run,
   with `source` or `credentials`, and stays quiet until a check succeeds.
+- A last firing or check stamped more than a minute after the server's
+  clock, as by a clock that ran ahead and was set right since, counts as
+  long ago, so the trigger is due at once.
 - Nothing fires for an archived bot.
 
 Page text, mail and a webhook's body are outside content: the run gets them

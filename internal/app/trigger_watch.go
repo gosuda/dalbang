@@ -208,14 +208,30 @@ func dueAt(r port.Routine, t port.Trigger, now time.Time) (time.Time, error) {
 			return time.Time{}, err
 		}
 
-		return next(maxTime(now, t.Cursor.CheckedAt))
+		return next(maxTime(now, checkedAt(t, now)))
 	case port.PageWatchTrigger:
-		return maxTime(now, t.Cursor.CheckedAt.Add(s.Every)), nil
+		return maxTime(now, checkedAt(t, now).Add(s.Every)), nil
 	case port.EmailTrigger:
-		return maxTime(now, t.Cursor.CheckedAt.Add(mailEvery)), nil
+		return maxTime(now, checkedAt(t, now).Add(mailEvery)), nil
 	default:
 		return time.Time{}, nil
 	}
+}
+
+// clockSkew is how far past now a trigger's cursor may lie and still be
+// believed.
+const clockSkew = time.Minute
+
+// checkedAt is when t last fired or checked, as its cursor says, or the zero
+// time for a cursor later than now by more than clockSkew: one written while
+// the clock ran ahead, which would otherwise keep the trigger quiet until
+// real time caught up with it.
+func checkedAt(t port.Trigger, now time.Time) time.Time {
+	if t.Cursor.CheckedAt.After(now.Add(clockSkew)) {
+		return time.Time{}
+	}
+
+	return t.Cursor.CheckedAt
 }
 
 func maxTime(a, b time.Time) time.Time {
@@ -294,15 +310,15 @@ func (a *agent) act(ctx context.Context, r port.Routine, t port.Trigger, due tim
 
 	switch s := t.Spec.(type) {
 	case port.ScheduleTrigger:
-		if t.Cursor.CheckedAt.Before(due) {
+		if checkedAt(t, now).Before(due) {
 			return a.advance(ctx, check{routine: r, trigger: t, next: port.TriggerCursor{CheckedAt: due}, fire: &firing{trigger: t.ID, actor: routineStream(r.ID)}})
 		}
 	case port.PageWatchTrigger:
-		if !t.Cursor.CheckedAt.Add(s.Every).After(now) {
+		if !checkedAt(t, now).Add(s.Every).After(now) {
 			return a.checkPage(ctx, r, t, s)
 		}
 	case port.EmailTrigger:
-		if !t.Cursor.CheckedAt.Add(mailEvery).After(now) {
+		if !checkedAt(t, now).Add(mailEvery).After(now) {
 			return a.checkMail(ctx, r, t, s)
 		}
 	}
