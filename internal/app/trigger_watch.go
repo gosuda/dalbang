@@ -208,7 +208,7 @@ func dueAt(r port.Routine, t port.Trigger, now time.Time) (time.Time, error) {
 			return time.Time{}, err
 		}
 
-		return next(maxTime(now, t.Cursor.CheckedAt)), nil
+		return next(maxTime(now, t.Cursor.CheckedAt))
 	case port.PageWatchTrigger:
 		return maxTime(now, t.Cursor.CheckedAt.Add(s.Every)), nil
 	case port.EmailTrigger:

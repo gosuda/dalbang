@@ -922,8 +922,14 @@ When triggers fire:
 
 - A schedule fires at the times its rule names while the server runs. A
   time the server was down for does not fire later, and a restart never
-  fires one time twice. An RRULE without its own `DTSTART` counts from the
-  minute the routine was made; a rule may name at most one time a minute.
+  fires one time twice. An RRULE counts from the minute the routine was
+  made, so it has no `DTSTART`, and it ends with `UNTIL`, not `COUNT`. A
+  rule may name at most one time a minute. `BYSETPOS` needs `FREQ`
+  `WEEKLY`, `MONTHLY` or `YEARLY`; the `INTERVAL` of an `HOURLY` or
+  `MINUTELY` rule divides a day and reaches a time its `BYHOUR` and
+  `BYMINUTE` name; a `DAILY` rule with an `INTERVAL` above 1 names no
+  days with `BYMONTH`, `BYWEEKNO`, `BYYEARDAY`, `BYMONTHDAY` or `BYDAY`;
+  `BYEASTER` is refused.
 - A page watch checks its page `every_minutes` after its last check, a
   restart included. Its first check only marks how the page reads. A change
   of link or image addresses, or of spacing, is not a change of its text.
