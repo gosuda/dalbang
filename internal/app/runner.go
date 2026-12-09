@@ -686,6 +686,10 @@ func (r *runner) finish(status port.TaskStatus, actor string) {
 			return err
 		}
 
+		if err := r.endRun(ctx, tx, status); err != nil {
+			return err
+		}
+
 		return r.store(ctx, tx, statusChange{from: rec.Status.State, to: status, actor: actor})
 	})
 	if err != nil {

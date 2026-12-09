@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"filippo.io/age"
+	"github.com/go-co-op/gocron/v2"
 	"golang.org/x/sync/semaphore"
 
 	"gosuda.org/dalbang/internal/port"
@@ -24,8 +25,13 @@ type Agent struct {
 	ReviewModel port.ModelRef
 	// Media backs the media tools; nil offers none.
 	Media port.Media
-	// Web backs the fetch tool; nil offers none.
+	// Web backs the fetch tool and the page watches; nil offers neither.
 	Web port.Web
+	// Mail backs the email triggers; nil offers none.
+	Mail port.Mail
+	// Scheduler runs the routines' triggers from StartRoutines until
+	// Shutdown, which shuts it down; nil runs none, and webhooks still fire.
+	Scheduler gocron.Scheduler
 	// Browsers backs the browser tool; nil offers none.
 	Browsers port.BrowserDialer
 	// Budget bounds each account's tokens a month; 0 means none.
@@ -55,6 +61,7 @@ type agent struct {
 	reviewModel port.ModelRef
 	media       port.Media
 	web         port.Web
+	mail        port.Mail
 	browsers    port.BrowserDialer
 	budget      port.TokenBudget
 	keys        keyring
@@ -64,6 +71,8 @@ type agent struct {
 	digestKey []byte
 	// bell rings after each commit of a bot's events, for WatchBot.
 	bell *bell
+	// watch runs the routines' triggers.
+	watch *triggerScheduler
 
 	// work tracks every runner, so a shutdown can wait for the last. A
 	// runner starts only under mu while closing is false.
@@ -92,13 +101,14 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		return nil, fmt.Errorf("agent: Auto Review's model %s/%s is not offered", ag.ReviewModel.Provider, ag.ReviewModel.ID)
 	}
 
-	return &agent{
+	a := &agent{
 		repo:        repo,
 		computers:   c,
 		model:       ag.Model,
 		reviewModel: ag.ReviewModel,
 		media:       ag.Media,
 		web:         ag.Web,
+		mail:        ag.Mail,
 		browsers:    ag.Browsers,
 		budget:      ag.Budget,
 		keys:        keyring{server: ag.VaultIdentity},
@@ -106,7 +116,10 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		bell:        newBell(),
 		runners:     map[port.BotID]*runner{},
 		spending:    map[port.AccountID]*semaphore.Weighted{},
-	}, nil
+	}
+	a.watch = newTriggerScheduler(a, ag.Scheduler)
+
+	return a, nil
 }
 
 // spendingSlot returns account's spending slot, which one model call of the
@@ -227,10 +240,11 @@ func (a *App) ResumeTasks(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown stops the bots' runners, then hibernates every Ready computer
-// as computers.Shutdown does.
+// Shutdown stops the routines' scheduler, so no trigger fires after it,
+// then the bots' runners, then hibernates every Ready computer as
+// computers.Shutdown does.
 func (a *App) Shutdown(ctx context.Context) error {
-	return errors.Join(a.agent.shutdown(ctx), a.computers.Shutdown(ctx))
+	return errors.Join(a.watch.stop(ctx), a.agent.shutdown(ctx), a.computers.Shutdown(ctx))
 }
 
 // bell wakes every waiter at once each time it rings.

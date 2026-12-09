@@ -911,8 +911,28 @@ owner's allow of that use; the password reaches no model and no answer. A
 server started without its vault identity refuses a routine with an email
 trigger with `unavailable`.
 
-Page text, mail and a webhook's body are outside content: a run that reads
-them is tainted, so it asks before every call that can reach the network.
+When triggers fire:
+
+- A schedule fires at the times its rule names while the server runs. A
+  time the server was down for does not fire later, and a restart never
+  fires one time twice. An RRULE without its own `DTSTART` counts from the
+  minute the routine was made; a rule may name at most one time a minute.
+- A page watch checks its page `every_minutes` after its last check, a
+  restart included. Its first check only marks how the page reads. A change
+  of link or image addresses, or of spacing, is not a change of its text.
+- An email trigger reads its folder every 5 minutes, at most 20 new
+  messages a time, and fires one run with those that pass its filter. Its
+  first read only marks where the folder stands, so mail already there
+  starts nothing; so does a folder whose UIDVALIDITY changed. Messages of
+  a run that a limit, a pause or a busy bot skipped are not given again.
+- A page watch or email trigger whose source cannot be read fails one run,
+  with `source` or `credentials`, and stays quiet until a check succeeds.
+- Nothing fires for an archived bot.
+
+Page text, mail and a webhook's body are outside content: the run gets them
+as the result of a `routine_input` call that the server writes into the
+bot's transcript, never as a message. A run that reads them is tainted, so
+it asks before every call that can reach the network.
 
 **Routine input** is the request body of create and update:
 
@@ -1030,8 +1050,9 @@ of any content type; the run gets it as outside content.
 - 202: `{"run_id":"...","outcome":"running"}`, or `"outcome":"skipped"`
   with `"skip"` when a limit, a pause or a busy bot kept it from starting
   a task.
-- Errors: `unauthenticated` (an unknown trigger or a wrong key answer the
-  same), `invalid` (field `body`, over 64 KiB).
+- Errors: `unauthenticated` (no key, an unknown trigger or a wrong key
+  answer the same), `invalid` (field `body`, over 64 KiB), `conflict`
+  (the routine's bot is archived).
 
 ## Skills
 
