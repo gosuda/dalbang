@@ -440,7 +440,10 @@ A **rule scope** names the calls a rule covers:
     `.` or trailing slash. A call's path is compared as the computer
     resolves it, through every symbolic link on the way, so a link cannot
     lead a call past a rule that guards where it lands. A `write_file`
-    never follows a link that is the file itself: such a call fails. A
+    never follows a link that is the file itself: such a call fails. Nor
+    can a hard link: a `files` read of a file with more than one name
+    fails, and a `write_file` puts a new file at its path rather than
+    write into a file that another name shares. A
     path the computer cannot resolve, such as one in a loop of links, asks
     first, and one that leads out of `/home/ubuntu` and `/workspace`
     fails.
