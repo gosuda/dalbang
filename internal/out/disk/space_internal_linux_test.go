@@ -12,7 +12,7 @@ import (
 // blocks root may still use, and both counts are in the block-count unit,
 // not the preferred write size. A unit that is not positive is refused
 // rather than read as a huge or empty disk.
-func TestSpaceOf(t *testing.T) {
+func TestSpaceOf_availableBlocksInTheirUnit(t *testing.T) {
 	st := unix.Statfs_t{Blocks: 100, Bfree: 50, Bavail: 40, Bsize: 4096, Frsize: 1024}
 
 	if got, err := spaceOf(&st); err != nil || got != (port.DiskSpace{Free: 40 * 1024, Total: 100 * 1024}) {

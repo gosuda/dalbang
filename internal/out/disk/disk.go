@@ -1,5 +1,5 @@
 // Package disk measures the disk that holds a directory with the operating
-// system's file system statistics, statfs on Linux and macOS and
+// system's file system statistics: statfs or statvfs on Unix systems, and
 // GetDiskFreeSpaceEx on Windows.
 package disk
 

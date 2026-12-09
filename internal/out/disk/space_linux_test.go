@@ -11,8 +11,9 @@ import (
 )
 
 // TestDir_spaceMatchesDf: Space measures the disk of the directory it
-// names, as df does: the same size, and the same bytes free to the user
-// within the slack a busy disk needs.
+// names, as df does: the same size and bytes free to the user, within the
+// slack a busy disk needs, since a ZFS dataset's size moves with its free
+// space.
 func TestDir_spaceMatchesDf(t *testing.T) {
 	dir := t.TempDir()
 
@@ -36,7 +37,7 @@ func TestDir_spaceMatchesDf(t *testing.T) {
 	}
 
 	const slack = 64 << 20
-	if got.Total != size || max(got.Free, avail)-min(got.Free, avail) > slack {
+	if max(got.Total, size)-min(got.Total, size) > slack || max(got.Free, avail)-min(got.Free, avail) > slack {
 		t.Errorf("Space = %+v, want the %d bytes and %d free df reports", got, size, avail)
 	}
 }
