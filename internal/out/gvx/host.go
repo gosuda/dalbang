@@ -177,10 +177,9 @@ func (h *Host) Restore(ctx context.Context, spec port.ComputerSpec, ref port.Che
 }
 
 // unpack moves ref's bundle out of checkpoints, opens it with sealer, and
-// unpacks it into a fresh restore directory, which it returns.
-//
-// shortcut: the restore directory holds the unpacked bundle in plaintext
-// while the restored computer runs, since gvx restores only from files.
+// unpacks it into a fresh restore directory, which it returns. gvx restores
+// only from files, so the directory holds the bundle in plaintext until the
+// worker has read it; start removes it then.
 func (h *Host) unpack(checkpoints string, ref port.CheckpointRef, sealer port.CheckpointSealer) (string, error) {
 	name, err := bundleName(ref)
 	if err != nil {
@@ -266,6 +265,17 @@ func (h *Host) start(ctx context.Context, spec port.ComputerSpec, restoreDir str
 	c, err := h.launch(ctx, cfg)
 	if err != nil {
 		return nil, err
+	}
+
+	// Start returns a restored computer only once its worker answered a
+	// control call, which it serves after gvx's Restore has read the whole
+	// bundle and closed its files (pkg/gvx/restore.go at the pinned gvx).
+	// So the unpacked checkpoint, the guest's memory in plaintext, goes now
+	// rather than when the computer stops.
+	if restoreDir != "" {
+		if err := os.RemoveAll(restoreDir); err != nil {
+			return nil, errors.Join(fmt.Errorf("gvx: remove the restored checkpoint: %w", err), c.Stop(ctx))
+		}
 	}
 
 	return c, nil

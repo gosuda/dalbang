@@ -143,6 +143,30 @@ func TestHost_restoreUsesUpTheCheckpoint(t *testing.T) {
 	}
 }
 
+// TestHost_restoredComputerKeepsNoPlaintextCheckpoint: once a restored
+// computer has started, its unpacked checkpoint, the guest's memory in
+// plaintext, is gone from the disk while the computer runs.
+func TestHost_restoredComputerKeepsNoPlaintextCheckpoint(t *testing.T) {
+	h, _ := newHost(t, nil)
+	ref := saveBundle(t, h)
+
+	var worker gvx.Config
+
+	h.SetLaunch(func(_ context.Context, cfg gvx.Config) (*gvx.Computer, error) {
+		worker = cfg
+
+		return nil, nil
+	})
+
+	if _, err := h.Restore(t.Context(), spec(t, "ada"), ref); err != nil {
+		t.Fatalf("Restore() = %v", err)
+	}
+
+	if _, err := os.Stat(worker.RestoreDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("while the restored computer runs, its restore dir: %v, want it gone", err)
+	}
+}
+
 // TestHost_discardCheckpoint deletes the bundle, and discarding it again
 // succeeds.
 func TestHost_discardCheckpoint(t *testing.T) {
