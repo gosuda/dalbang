@@ -81,6 +81,8 @@ def list_dir(names: list[str]) -> None:
                 st = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
                 continue
+            except OSError as err:
+                exit_for(err)
             fields = (os.fsencode(entry.name), kind(st.st_mode), b"%d" % st.st_size, b"%d" % st.st_mtime_ns)
             out.write(b"".join(field + b"\0" for field in fields))
 
