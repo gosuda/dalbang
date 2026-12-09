@@ -31,7 +31,7 @@ const (
 )
 
 // The folders the file tools reach: the volumes that outlive a reset.
-var fileRoots = []string{"/home/ubuntu", "/workspace"}
+var fileRoots = []string{port.HomeDir, port.WorkspaceDir}
 
 // taskEnv is what the tools of one task share: the task's runner, whose
 // status a tool moves while it waits for the computer or the screen, and

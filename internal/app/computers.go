@@ -565,6 +565,7 @@ func (m *machine) leaveReady(ctx context.Context, when leaving) (port.Computer, 
 	// that hangs nor a redial to let go of what the lease holds can keep
 	// the computer Ready: letting go uses a live connection or none.
 	r.leave()
+	r.files.Wait()
 
 	// A writer that holds the input frees it once its write ends, within
 	// the screen's write timeout; without a cancel, the wait cannot fail.
