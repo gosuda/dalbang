@@ -105,7 +105,13 @@ func (c *Client) CallMCPTool(ctx context.Context, e port.MCPEndpoint, tool strin
 	var res port.MCPResult
 
 	err := c.session(ctx, e, func(cs *sdk.ClientSession) error {
-		out, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: tool, Arguments: args})
+		params := &sdk.CallToolParams{Name: tool, Arguments: args}
+
+		out, err := cs.CallTool(ctx, params)
+		if pages, ok := urlsRequired(err); ok && e.Elicit != nil && openedAll(ctx, e, pages) {
+			out, err = cs.CallTool(ctx, params)
+		}
+
 		if err != nil {
 			return fmt.Errorf("call %s: %w", tool, err)
 		}
@@ -143,6 +149,27 @@ func (c *Client) session(ctx context.Context, e port.MCPEndpoint, use func(cs *s
 	}
 
 	return err
+}
+
+// urlsRequired returns the URL questions of a call that err refused
+// until the person answers them.
+func urlsRequired(err error) ([]*sdk.ElicitParams, bool) {
+	pages, ok, parseErr := sdk.ParseURLElicitationRequiredError(err)
+
+	return pages, ok && parseErr == nil
+}
+
+// openedAll puts each of pages to e's Elicit, and reports whether the
+// person accepted every one, so the call is worth making again.
+func openedAll(ctx context.Context, e port.MCPEndpoint, pages []*sdk.ElicitParams) bool {
+	for _, p := range pages {
+		answer, err := e.Elicit(ctx, port.MCPElicitation{Mode: port.ElicitURL, Message: port.UntrustedText(p.Message), URL: p.URL})
+		if err != nil || answer.Action != port.ElicitAccept {
+			return false
+		}
+	}
+
+	return true
 }
 
 // clientOptions advertises no capability but elicitation, in form and URL

@@ -62,8 +62,12 @@ func (a *agent) AnswerMCPElicitation(ctx context.Context, p port.Principal, id p
 // mcpCallTimeout, and answers what the server asks on the way. The call
 // runs on a goroutine of its own and hands each question to this one, the
 // runner's, which alone moves the task while the person answers.
+//
+// The call's own context ends at its deadline; the person's wait runs on
+// the runner's, ctx, so a question that lapses with its call is logged
+// expired and leaves the task Working, and only the runner's end stops it.
 func (env *taskEnv) callAsking(ctx context.Context, rec port.MCPServerRecord, t mcpTool, args json.RawMessage) (port.MCPResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, mcpCallTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, mcpCallTimeout)
 	defer cancel()
 
 	var (
@@ -77,11 +81,11 @@ func (env *taskEnv) callAsking(ctx context.Context, rec port.MCPServerRecord, t 
 	call.Go(func() {
 		defer close(done)
 
-		res, err = env.r.a.callTool(ctx, rec, t, mcpCall{args: args, questions: questions})
+		res, err = env.r.a.callTool(callCtx, rec, t, mcpCall{args: args, questions: questions})
 	})
 	defer call.Wait()
 
-	deadline, _ := ctx.Deadline()
+	deadline, _ := callCtx.Deadline()
 
 	for {
 		select {
@@ -89,7 +93,7 @@ func (env *taskEnv) callAsking(ctx context.Context, rec port.MCPServerRecord, t 
 			return res, err
 		case q := <-questions:
 			env.answer(ctx, q, t.server.Name, deadline)
-		case <-ctx.Done():
+		case <-callCtx.Done():
 			call.Wait()
 
 			return res, err

@@ -84,8 +84,8 @@ func wantToldOnly(t *testing.T, b *bots, f *fakeMCP, answer port.MCPElicitAnswer
 }
 
 // TestMCP_elicitationURL: a URL question shows its https page, and lapses
-// with its call, unanswered, when the server is told cancel; one whose page
-// is not https is declined without asking anyone.
+// with its call, unanswered, logged expired, and the task goes on to its
+// end; one whose page is not https is declined without asking anyone.
 func TestMCP_elicitationURL(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFakeMCP(searchTool)
@@ -98,8 +98,9 @@ func TestMCP_elicitationURL(t *testing.T) {
 		time.Sleep(app.MCPCallTimeout)
 		synctest.Wait()
 
-		if closed := payloads[port.MCPElicitationClosed](b.rig, port.KindMCPElicitationClosed); len(closed) != 1 || closed[0].Outcome != port.ElicitationExpired {
-			t.Errorf("the question closed %+v, want expired", closed)
+		closed := payloads[port.MCPElicitationClosed](b.rig, port.KindMCPElicitationClosed)
+		if len(closed) != 1 || closed[0].Outcome != port.ElicitationExpired || b.status(questions[0].Task).State != port.TaskDone {
+			t.Errorf("the question closed %+v and the task is %+v; want expired, and the task done", closed, b.status(questions[0].Task))
 		}
 	})
 
