@@ -1327,8 +1327,8 @@ A page's `access` says who reads it:
   130 bits, so the address cannot be guessed.
 
 Publishing or changing a page is an `external` effect at every access: a
-page loads images and media from the web when it is opened, and their
-addresses can carry what the bot wrote. So a bot asks before it publishes
+page loads images from the web when it is opened, and their addresses
+can carry what the bot wrote. So a bot asks before it publishes
 any page when its turn read outside content.
 
 A **page** answer:

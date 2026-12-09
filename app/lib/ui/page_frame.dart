@@ -14,9 +14,9 @@ import 'page_frame_native.dart'
 /// storage or tokens, call the API as the viewer, or move the app's tab.
 const pageSandbox = '';
 
-/// The Content-Security-Policy of /p/{id} in docs/api.md, but for sandbox
-/// and frame-ancestors, which a document cannot set for itself: the frame's
-/// sandbox attribute stands for the first.
+/// The Content-Security-Policy of /p/{id} in docs/api.md, but for sandbox,
+/// which a document cannot set for itself: the frame's sandbox attribute
+/// stands for it.
 const pagePolicy =
     "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'";
 

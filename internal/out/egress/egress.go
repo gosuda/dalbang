@@ -1,6 +1,7 @@
 // Package egress dials only public addresses, for the adapters that reach a
-// host someone other than the operator named: a page the agent fetches, an
-// MCP server or authorization server an account set up. It hides the
+// host someone other than the operator named: a page the agent fetches, a
+// mailbox a routine reads, an MCP server or authorization server an account
+// set up. It hides the
 // resolver, the address ranges that count as inside, and the check that
 // keeps a name with an inside address from being raced to it.
 package egress

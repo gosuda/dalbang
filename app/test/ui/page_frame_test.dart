@@ -35,12 +35,10 @@ void main() {
 
   test('a framed page runs under the policy docs/api.md gives /p/{id}, set '
       'before any of its own markup', () {
-    // The oracle is the policy as docs/api.md writes it, less the two
-    // directives a document cannot set itself: the frame's sandbox
-    // attribute stands for sandbox, and frame-ancestors binds only headers.
-    final documented = documentedPolicy()
-      ..remove('sandbox')
-      ..remove('frame-ancestors');
+    // The oracle is the policy as docs/api.md writes it, less sandbox,
+    // which a document cannot set itself: the frame's sandbox attribute
+    // stands for it.
+    final documented = documentedPolicy()..remove('sandbox');
 
     const page = '<p>Hello</p><script>fetch("/v1/me")</script>';
     final framed = framedDocument(page);

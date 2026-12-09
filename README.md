@@ -2,9 +2,9 @@
 
 An open-source, self-hosted alternative to Grok Bot, written in Go. Unofficial; not affiliated with xAI.
 
-> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, but egress control, channels and the rest of the plan are still to come.
+> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, memory, routines, skills, MCP servers and published pages, but egress control, voice, channels and the rest of the plan are still to come.
 
-dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view; and Wave 4: approval rules with Auto Review, the credentials vault with Secure Forms, sealed checkpoints, and the client screens for them.
+dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view; Wave 4: approval rules with Auto Review, the credentials vault with Secure Forms, sealed checkpoints, and the client screens for them; and Wave 5: each bot's memory, routines that run on schedules, webhooks, page watches and email, a skill library, MCP servers, published pages, and the client screens for them.
 
 - **Owned screen protocol client:** `internal/out/rfb` speaks RFB (RFC 6143, the VNC protocol) over any stream. It decodes Raw, CopyRect and ZRLE, follows DesktopSize, ExtendedDesktopSize and cursor updates, and authenticates with VNC Authentication. Its tests run against `internal/fake/rfbserver`, which is written from the RFC rather than from the client, except for VNC Authentication: the fake server checks the response with the client's own `vncauth` package, whose tests hold it to published DES vectors.
 - **Screenshots after the screen settles:** `Client.Settle` returns the frame once updates stop, within a time limit, so a screenshot shows the screen after an action and not during it.
@@ -83,14 +83,19 @@ What works now:
 | Model adapters: xAI and OpenAI over the Responses API, Anthropic over the Messages API, with provider web and X search | `internal/out/responses`, `internal/out/anthropic` |
 | A monthly token budget per account, and each account's usage this month against it | `internal/app` |
 | The server's status for clients: whether the instance is claimed, and a warning when the disk under `data_dir` is nearly full | `internal/app`, `internal/out/disk` |
-| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files and the live view; only the web build is checked | [`app/`](app) |
+| Memory: entries a bot writes with its memory tools go into every later turn of the bot; a tainted turn's write asks first and is marked untrusted, and the owner lists, edits and deletes entries | `internal/app` ([API](docs/api.md#memory)) |
+| Routines: a bot's work on schedules (cron or RRULE), webhooks with a key, page watches and new email, each run a background task, at most one run per routine every 5 minutes and 300 per account an hour. A schedule fires once per time across restarts; page text, mail and webhook bodies reach a run as outside content | `internal/app`, `internal/out/imap` ([API](docs/api.md#routines)) |
+| Skills: an account's library of instructions with files, which bots list and load through tools | `internal/app` ([API](docs/api.md#skills)) |
+| MCP servers over Streamable HTTP, SSE or stdio on the account's computer, with a vault bearer token or OAuth; their tools go through approvals, and their questions go to the person | `internal/app`, `internal/out/mcp` ([API](docs/api.md#mcp-servers)) |
+| Pages: Markdown or HTML a bot publishes, private, to the server's accounts or by link, served at `/p/<id>` in a sandbox that runs no script | `internal/app`, `internal/in/http` ([API](docs/api.md#pages)) |
+| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers and pages; only the web build is checked | [`app/`](app) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
 
 - Egress control for the computers.
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
-- Memory, routines, skills, MCP and Pages.
+- Answering an MCP server's questions in the client; the API takes the answers.
 - Voice.
 - Channels: Slack, Teams, X and mail.
 - Teams and enterprise features.
@@ -156,7 +161,7 @@ go build -tags release -o bin/dalbang ./cmd/dalbang
 
 `scripts/build-web.sh` runs `flutter build web` in `app/` and copies `app/build/web` to `internal/in/web/dist/web`. The `release` tag makes the build fail when that directory lacks a web build. A plain `go build` still succeeds without one, and its binary answers `/` with a page that says the client is missing and names the command that builds it.
 
-- **Routes.** The API keeps every route and the whole `/v1/` tree, where an unknown path answers `not_found`. Every other `GET` or `HEAD` path gets a file of the client. A path without a file extension that names no file is a route of the client and gets `index.html`. A missing path with an extension gets 404.
+- **Routes.** The API keeps every route, `/p/` and the whole `/v1/` tree, where an unknown path answers `not_found`. Every other `GET` or `HEAD` path gets a file of the client. A path without a file extension that names no file is a route of the client and gets `index.html`. A missing path with an extension gets 404.
 - **Caching.** The build puts content hashes in the names of its entrypoint and assets. `precache_manifest.json` lists these files, and they are served with `Cache-Control: public, max-age=31536000, immutable`. Every other file is served with `no-cache` and an `ETag`, including `index.html`, `flutter_bootstrap.js`, `flutter_service_worker.js` and CanvasKit. A browser therefore picks up a new build on its next load.
 - **Headers.** Every file comes with `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a Content-Security-Policy. The policy allows only the server's own origin, plus three exceptions that the client needs:
   - `'wasm-unsafe-eval'`, for the CanvasKit renderer.
@@ -190,6 +195,13 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `/v1/models`, `/v1/bots`, `/v1/tasks`, `/v1/approvals`, `/v1/images` | bearer | | Bots, their chats and tasks, approval cards and images; [`docs/api.md`](docs/api.md) describes each route |
 | `/v1/rules` | bearer | | The built-in rules and the account's own Allow and Ask-first rules, which the account lists, creates, updates and deletes; see [`docs/api.md`](docs/api.md) |
 | `/v1/vault/items`, `/v1/secure-forms` | bearer | | The vault, whose values go in and never come out, and the Secure Forms bots ask with; see [`docs/api.md`](docs/api.md) |
+| `/v1/bots/{id}/memory`, `/v1/memory` | bearer | | A bot's memory, which its owner lists, edits, decides and deletes; see [`docs/api.md`](docs/api.md#memory) |
+| `/v1/bots/{id}/routines`, `/v1/routines` | bearer | | Routines with their triggers, Test and run history; see [`docs/api.md`](docs/api.md#routines) |
+| `POST /v1/hooks/{trigger_id}` | the trigger's key as bearer | any bytes, at most 64 KiB | 202 and the run it started or skipped |
+| `/v1/skills` | bearer | | The account's skill library; see [`docs/api.md`](docs/api.md#skills) |
+| `/v1/mcp-servers`, `/v1/mcp-elicitations`, `GET /v1/mcp/oauth/callback` | bearer, but none for the callback | | MCP servers, their sign-in, and answers to their questions; see [`docs/api.md`](docs/api.md#mcp-servers) |
+| `/v1/pages` | bearer | | The pages of the caller's bots; see [`docs/api.md`](docs/api.md#pages) |
+| `GET /p/{id}` | none, or bearer | none | A published page, for whoever its access lets read it |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
 | `GET /v1/usage` | bearer | none | 200 and the caller's tokens this calendar month in UTC, with the monthly budget and whether it is reached |
 | `GET /v1/server` | none | none | 200 and `setup_claimed`, so a client shows the first-run screen on an unclaimed instance |
@@ -211,7 +223,7 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `listen.acme_hosts` | none | acme mode: the host names to get certificates for. The environment variable takes them separated by commas or spaces |
 | `listen.acme_cache_dir` | `<data_dir>/acme` | acme mode: the ACME account key and the certificates |
 | `listen.acme_http_addr` | `:80` | acme mode: HTTP-01 challenges, and redirects to HTTPS |
-| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass |
+| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass. It also makes the MCP OAuth callback address, so outside loopback mode an OAuth MCP server needs it |
 | `providers.xai.api_key` | none | The xAI key. `providers.openai` and `providers.anthropic` take the same keys. A provider without a key offers nothing |
 | `providers.xai.api_key_env` | none | In place of `api_key`: the name of the environment variable that holds the key |
 | `providers.xai.base_url` | the provider's API | The endpoint, for a gateway in front of the provider |
@@ -222,7 +234,7 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `media.image`, `media.video` | none | The image and video models of the media tools, as `provider/model`: `xai` or `openai` for images, `xai` for videos. Their provider's key pays for them |
 | `computers.image` | none | The desktop OCI archive. Without it the server runs no computers. Computers run on Linux only |
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
-| `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers need it; without it the vault routes answer 503. The config never holds the identity itself |
+| `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers, MCP servers and email triggers need it; without it the vault and MCP server routes answer 503, and a routine with an email trigger is refused. The config never holds the identity itself |
 | `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |
 
 The server listens only on loopback until TLS is configured. As an example, this `dalbang.toml` serves a public host name with ACME, reads the xAI key from `XAI_API_KEY`, offers one xAI model and makes images with xAI. The capabilities are the operator's to state; the values here are an example, not a provider's published limits:
@@ -261,7 +273,7 @@ The layout follows a hexagonal service: business decisions in `internal/app`, co
 | `cmd/dalbang` | The `dalbang serve` command: config, wiring and the end-to-end tests; and `dalbang computer`, the worker that serve starts for each computer |
 | `internal/port` | The contracts between the application and its adapters, the event log envelope and the error codes |
 | `internal/port/porttest` | The conformance suite every storage implementation passes |
-| `internal/app` | Enrollment, sessions, each account's computer and its live screen, bots and the agent loop |
+| `internal/app` | Enrollment, sessions, each account's computer and its live screen, bots and the agent loop, memory, routines, skills, MCP servers and pages |
 | `internal/app/approval` | The grant a gated call needs, made only from a person's decision |
 | `internal/dal` | SQLite storage and the event log |
 | `internal/in/http` | The HTTP API and TLS serving |
@@ -271,6 +283,9 @@ The layout follows a hexagonal service: business decisions in `internal/app`, co
 | `internal/out/anthropic` | The model adapter for Anthropic over the Messages API |
 | `internal/out/media` | Image and video generation with xAI and OpenAI |
 | `internal/out/fetch` | The fetch tool's reader of public pages |
+| `internal/out/egress` | The dialer that reaches public addresses only, for fetch, IMAP and MCP |
+| `internal/out/imap` | The IMAP reader of email triggers |
+| `internal/out/mcp` | The MCP client: its transports, tools and OAuth |
 | `internal/out/disk` | The free and total space of the disk under the data directory |
 | `internal/fake/model` | A scripted model for tests |
 | `internal/fake/disk` | A disk meter for tests that reports the space it is given |
