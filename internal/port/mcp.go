@@ -71,8 +71,10 @@ const (
 	maxCommandArgBytes = 4096
 	maxMCPScopes       = 32
 	maxMCPScopeBytes   = 256
-	maxMCPTools        = 128
 )
+
+// MaxMCPTools is the most tools an MCP server may list.
+const MaxMCPTools = 128
 
 // Validate accepts an https URL for the HTTP transports and a command of 1
 // to 64 arguments for stdio, never both.
@@ -234,8 +236,8 @@ func (s MCPServer) Check() error {
 		return fmt.Errorf("unknown MCP server state %q", s.State)
 	case (s.State == MCPFailed) != (s.Problem != ""):
 		return errors.New("an MCP server carries a problem exactly when it failed")
-	case len(s.Tools) > maxMCPTools:
-		return fmt.Errorf("an MCP server lists at most %d tools", maxMCPTools)
+	case len(s.Tools) > MaxMCPTools:
+		return fmt.Errorf("an MCP server lists at most %d tools", MaxMCPTools)
 	case slices.ContainsFunc(s.Tools, func(t MCPTool) bool { return t.Effect != MCPToolEffect(s.Transport, t.Hints) }):
 		return errors.New("an MCP tool's effect differs from MCPToolEffect")
 	}

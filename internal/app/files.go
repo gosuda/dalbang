@@ -59,7 +59,7 @@ func (c *computers) ListFiles(ctx context.Context, p port.Principal, dir port.Gu
 	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 
-	ctx, use, err := c.useFiles(ctx, p, nil)
+	ctx, use, err := c.useGuest(ctx, p.Account.ID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", dir, err)
 	}
@@ -88,7 +88,7 @@ func (c *computers) OpenFile(ctx context.Context, p port.Principal, file port.Gu
 		return port.FileEntry{}, nil, err
 	}
 
-	ctx, use, err := c.useFiles(ctx, p, nil)
+	ctx, use, err := c.useGuest(ctx, p.Account.ID, nil)
 	if err != nil {
 		return port.FileEntry{}, nil, fmt.Errorf("open %s: %w", file, err)
 	}
@@ -134,7 +134,7 @@ func (c *computers) UploadFile(ctx context.Context, p port.Principal, file port.
 
 	// A client that goes away ends r, which ends the frames short, and
 	// guestFiles then removes what it wrote, which a kill would leave.
-	ctx, use, err := c.useFiles(context.WithoutCancel(ctx), p, in)
+	ctx, use, err := c.useGuest(context.WithoutCancel(ctx), p.Account.ID, in)
 	if err != nil {
 		return port.FileEntry{}, fmt.Errorf("upload %s: %w", file, err)
 	}
@@ -168,33 +168,34 @@ func filesArgv(op string, path port.GuestPath) []string {
 	return append([]string{guestPython, "-I", "-c", guestFiles, op}, strings.Split(string(path)[1:], "/")...)
 }
 
-// filesUse is one use of a Ready computer by Files: it keeps the computer
-// from idling out, and leaving Ready waits for it.
-type filesUse struct {
+// guestUse is one use of a Ready computer by a guest command outside a
+// task's tools, as Files and MCP servers make: it keeps the computer from
+// idling out, and leaving Ready waits for it.
+type guestUse struct {
 	m         *machine
 	r         *running
 	cancel    context.CancelCauseFunc
 	stopLeave func() bool
 }
 
-// useFiles starts a use of p's computer, which must be Ready, and returns
+// useGuest starts a use of owner's computer, which must be Ready, and returns
 // the context of the use: ctx, which ends with errNotReady once the
 // computer leaves Ready. For an upload, whose command a kill would stop
 // with part of the file left in the user's folder, leaving Ready first ends
 // upload short with errNotReady, which has guestFiles remove what it
 // wrote, and ends ctx only if the command has not ended cutShortWait later.
-func (c *computers) useFiles(ctx context.Context, p port.Principal, upload *frames) (context.Context, *filesUse, error) {
+func (c *computers) useGuest(ctx context.Context, owner port.AccountID, upload *frames) (context.Context, *guestUse, error) {
 	if err := c.backend(); err != nil {
 		return nil, nil, err
 	}
 
-	m := c.machine(p.Account.ID)
+	m := c.machine(owner)
 
 	m.mu.Lock()
 	r := m.run
 	if r != nil {
-		r.files.Add(1)
-		m.transfers++
+		r.uses.Add(1)
+		m.guestUses++
 		m.touch()
 	}
 	m.mu.Unlock()
@@ -215,20 +216,20 @@ func (c *computers) useFiles(ctx context.Context, p port.Principal, upload *fram
 		}
 	}
 
-	return ctx, &filesUse{m: m, r: r, cancel: cancel, stopLeave: r.onLeave(leave)}, nil
+	return ctx, &guestUse{m: m, r: r, cancel: cancel, stopLeave: r.onLeave(leave)}, nil
 }
 
 // end ends the use once its command has returned.
-func (u *filesUse) end() {
+func (u *guestUse) end() {
 	u.stopLeave()
 	u.cancel(nil)
 
 	u.m.mu.Lock()
-	u.m.transfers--
+	u.m.guestUses--
 	u.m.touch()
 	u.m.mu.Unlock()
 
-	u.r.files.Done()
+	u.r.uses.Done()
 }
 
 // run runs spec, a guestFiles command, as the desktop user in the guest's
@@ -237,7 +238,7 @@ func (u *filesUse) end() {
 // with ErrConflict when one is of the wrong kind or a link; and with
 // ErrForbidden when the desktop user may not read or write there. cut, when
 // the command reads frames, explains a status of filesCutShort.
-func (u *filesUse) run(ctx context.Context, spec port.ExecSpec, missing error, cut *frames) error {
+func (u *guestUse) run(ctx context.Context, spec port.ExecSpec, missing error, cut *frames) error {
 	stderr := &limitedBuffer{limit: stderrBytes}
 	spec.WorkDir, spec.Stderr = "/", stderr
 

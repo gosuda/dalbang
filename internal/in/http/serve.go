@@ -111,14 +111,15 @@ func (c Config) Validate() error {
 		return err
 	}
 
-	_, err = c.browserOrigin()
+	_, err = c.Origin()
 
 	return err
 }
 
-// browserOrigin is the origin whose pages the live view admits, as a
-// browser writes it in an Origin header, and empty when it admits none.
-func (c Config) browserOrigin() (string, error) {
+// Origin is where browsers reach the API: the origin whose pages the live
+// view admits, as a browser writes it in an Origin header, and the origin
+// an OAuth sign-in returns to. It is empty when browsers reach no page.
+func (c Config) Origin() (string, error) {
 	public := c.PublicOrigin
 
 	switch {

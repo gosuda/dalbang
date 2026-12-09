@@ -271,7 +271,11 @@ func (r *runner) drive(ctx context.Context) error {
 	}
 
 	r.env = &taskEnv{r: r, owner: b.Owner, model: b.Model, caps: caps}
-	tools := r.a.toolsFor(caps)
+
+	tools, err := r.a.toolsFor(ctx, b.Owner, caps)
+	if err != nil {
+		return err
+	}
 	r.env.screenAnswers = tools.builtinComputer && caps.Computer == port.ComputerActions
 	r.steps = taken
 
@@ -313,7 +317,7 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 		return answer{}, err
 	}
 
-	r.tainted = r.tainted || readsOutside(transcript)
+	r.tainted = r.tainted || readsOutside(transcript) || tools.outside()
 
 	return r.ask(ctx, port.ModelRequest{
 		Model:           b.Model,

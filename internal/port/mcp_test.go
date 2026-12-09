@@ -142,3 +142,21 @@ func TestMCPServer_Check(t *testing.T) {
 		}
 	}
 }
+
+// TestMCPToolName_aRuleCanNameIt: every name MCPToolName gives a tool can
+// be the tool of a rule scope, so Always allow can cover an MCP tool, and a
+// name with any other character still cannot.
+func TestMCPToolName_aRuleCanNameIt(t *testing.T) {
+	for _, tool := range []string{"search_issues", "getIssue", "list-repos", "A_b-9"} {
+		name, ok := port.MCPToolName("github", tool)
+		if err := (port.RuleScope{Tool: name}).Validate(); !ok || err != nil {
+			t.Errorf("tool %q: MCPToolName %q (%v), and a rule naming it fails with %v", tool, name, ok, err)
+		}
+	}
+
+	for _, name := range []port.ToolName{"mcp_github_a.b", "mcp_github_a b", "mcp_github_é"} {
+		if (port.RuleScope{Tool: name}).Validate() == nil {
+			t.Errorf("a rule names the tool %q", name)
+		}
+	}
+}

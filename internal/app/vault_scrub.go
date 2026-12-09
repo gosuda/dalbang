@@ -383,51 +383,90 @@ func percentEscape(s []byte) ([]byte, int) {
 	return s[:1], 1
 }
 
-// scrubber returns the scrubber of the values of every vault item of the
-// task's owner, and of every value that left the owner's vault, since a
-// guest file or process may still hold a copy. An account without either,
-// or a server without a vault, has nothing to scrub.
+// scrubber returns the scrubber of the task owner's secrets, as
+// agent.scrubberOf does.
 func (env *taskEnv) scrubber(ctx context.Context) (scrubber, error) {
-	keys := env.r.a.keys
-	if keys.server == nil {
+	return env.r.a.scrubberOf(ctx, env.owner)
+}
+
+// scrubberOf returns the scrubber of owner's secrets, as secretsOf finds
+// them. A server without a vault has nothing to scrub.
+func (a *agent) scrubberOf(ctx context.Context, owner port.AccountID) (scrubber, error) {
+	if a.keys.server == nil {
 		return scrubber{}, nil
 	}
 
 	var values []port.Secret
 
-	err := env.r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		recs, err := tx.VaultItems(ctx, env.owner)
-		if err != nil {
-			return err
-		}
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
 
-		sealed, err := tx.RetiredVaultValues(ctx, env.owner)
-		if err != nil || len(recs)+len(sealed) == 0 {
-			return err
-		}
+		values, err = a.secretsOf(ctx, tx, owner)
 
-		for _, rec := range recs {
-			sealed = append(sealed, rec.Values)
-		}
-
-		key, err := keys.account(ctx, tx, env.owner)
-		if err != nil {
-			return err
-		}
-
-		for _, s := range sealed {
-			opened, err := openValues(s, key)
-			if err != nil {
-				return err
-			}
-
-			values = slices.AppendSeq(values, maps.Values(opened))
-		}
-
-		return nil
+		return err
 	})
 
 	return newScrubber(values), err
+}
+
+// secretsOf returns owner's secrets: the values of every vault item of
+// owner's and of every value that left owner's vault, since a guest file or
+// process may still hold a copy, and the tokens and client secret of each
+// OAuth sign-in to an MCP server of owner's.
+func (a *agent) secretsOf(ctx context.Context, tx port.RepoTx, owner port.AccountID) ([]port.Secret, error) {
+	sealed, servers, err := ownerSealed(ctx, tx, owner)
+	if err != nil || len(sealed)+len(servers) == 0 {
+		return nil, err
+	}
+
+	key, err := a.keys.account(ctx, tx, owner)
+	if err != nil {
+		return nil, err
+	}
+
+	var values []port.Secret
+
+	for _, s := range sealed {
+		opened, err := openValues(s, key)
+		if err != nil {
+			return nil, err
+		}
+
+		values = slices.AppendSeq(values, maps.Values(opened))
+	}
+
+	for _, rec := range servers {
+		secrets, err := grantSecrets(rec.OAuth, key)
+		if err != nil {
+			return nil, err
+		}
+
+		values = append(values, secrets...)
+	}
+
+	return values, nil
+}
+
+// ownerSealed returns the sealed values of owner's vault items and of
+// those that left it, and owner's MCP servers.
+func ownerSealed(ctx context.Context, tx port.RepoTx, owner port.AccountID) ([]port.Sealed, []port.MCPServerRecord, error) {
+	recs, err := tx.VaultItems(ctx, owner)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	sealed, err := tx.RetiredVaultValues(ctx, owner)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for _, rec := range recs {
+		sealed = append(sealed, rec.Values)
+	}
+
+	servers, err := tx.MCPServers(ctx, owner)
+
+	return sealed, servers, err
 }
 
 // scrubResult returns what a call that ran returns to the model, res or,

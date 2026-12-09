@@ -60,11 +60,11 @@ func New(app port.App, cfg Config, b Build, logger *slog.Logger) (nethttp.Handle
 		return nil, err
 	}
 
-	return h.serve(slices.Concat(h.appRoutes(), h.agentRoutes(), h.vaultRoutes(), h.fileRoutes())), nil
+	return h.serve(slices.Concat(h.appRoutes(), h.agentRoutes(), h.vaultRoutes(), h.fileRoutes(), h.mcpRoutes())), nil
 }
 
 func newHandler(app port.App, cfg Config, b Build, logger *slog.Logger) (*handler, error) {
-	origin, err := cfg.browserOrigin()
+	origin, err := cfg.Origin()
 	if err != nil {
 		return nil, err
 	}
