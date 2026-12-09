@@ -291,6 +291,10 @@ var schema = []step{
 			sealed BLOB NOT NULL CHECK (substr(sealed, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A')
 		) STRICT;
 		CREATE INDEX vault_retired_owner ON vault_retired (owner, seq)`},
+	// Every task stored before origins were kept started from a chat
+	// message, the only way a task started then.
+	{name: "add-task-origin", sql: `
+		ALTER TABLE tasks ADD COLUMN origin TEXT NOT NULL DEFAULT 'chat' CHECK (origin IN ('chat', 'background'))`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

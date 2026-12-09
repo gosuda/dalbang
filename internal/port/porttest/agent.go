@@ -75,7 +75,7 @@ func newTask(id port.TaskID, bot port.BotID, s port.TaskState) port.TaskRecord {
 		status.Problem = port.ProblemBudget
 	}
 
-	return port.TaskRecord{ID: id, Bot: bot, Status: status, CreatedAt: created}
+	return port.TaskRecord{ID: id, Bot: bot, Status: status, Origin: port.OriginChat, CreatedAt: created}
 }
 
 func createTask(rec port.TaskRecord) txFunc {
@@ -346,7 +346,8 @@ func checkBotUpdateKeepsOwner(t *testing.T, repo port.Repo) {
 }
 
 // checkTaskRoundTrip: a task and each status it is set to come back whole,
-// problem and stop mark included.
+// problem, stop mark and origin included, and a task of no known origin is
+// refused.
 func checkTaskRoundTrip(t *testing.T, repo port.Repo) {
 	rec := addTask(t, repo)
 	equalTask(t, "stored task", read(t, repo, taskOf(rec.ID)), rec)
@@ -364,6 +365,17 @@ func checkTaskRoundTrip(t *testing.T, repo port.Repo) {
 	failsWith(t, repo, port.ErrNotFound, setTaskStatus("task-missing", port.TaskStatus{State: port.TaskThinking}))
 	failsWith(t, repo, port.ErrConflict, createTask(newTask(rec.ID, rec.Bot, port.TaskDone)))
 	refused(t, repo, "CreateTask for a missing bot", createTask(newTask("task-2", "bot-missing", port.TaskIdle)))
+
+	background := newTask("task-background", rec.Bot, port.TaskDone)
+	background.Origin = port.OriginBackground
+	commit(t, repo, createTask(background))
+	equalTask(t, "background task", read(t, repo, taskOf(background.ID)), background)
+
+	for _, origin := range []port.TaskOrigin{"", "routine"} {
+		unknown := newTask(port.TaskID("task-origin-"+origin), rec.Bot, port.TaskDone)
+		unknown.Origin = origin
+		refused(t, repo, "CreateTask of origin "+string(origin), createTask(unknown))
+	}
 }
 
 // checkOneOpenTaskPerBot: a bot holds any number of ended tasks but one that

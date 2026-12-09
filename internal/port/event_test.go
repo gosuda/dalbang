@@ -50,6 +50,10 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 		}, "approval.requested"},
 		{port.ApprovalDecided{Approval: "apr-1", Digest: digest, Verdict: port.VerdictDeny, Source: port.DecidedOnExpiry}, "approval.decided"},
 		{port.ApprovalDecided{Approval: "apr-2", Digest: digest, Verdict: port.VerdictAlwaysAllow, Source: port.DecidedByPerson, Rule: "rule-1"}, "approval.decided"},
+		{port.ReviewDenied{
+			Task: "task-1", Call: "call-3", Tool: "shell", Digest: digest, Action: "Run a command", Target: "rm -rf ~",
+			Reason: "It deletes the home folder.",
+		}, "review.denied"},
 		{port.SecureFormRequest{
 			ID: "form-1", Task: "task-1", Kind: port.VaultLogin, Name: "Shop", Origins: []port.Origin{"https://shop.example.com"},
 			Reason: "The shop asks for a sign-in.",

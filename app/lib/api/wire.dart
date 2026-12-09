@@ -344,6 +344,25 @@ final class ApprovalDecided extends EventPayload {
   final DecisionSource source;
 }
 
+/// A call Auto Review denied: it did not run and raised no card.
+final class ReviewDenied extends EventPayload {
+  const ReviewDenied({
+    required this.taskId,
+    required this.tool,
+    required this.action,
+    required this.target,
+    required this.reason,
+  });
+
+  final String taskId;
+  final String tool;
+  final String action;
+  final String target;
+
+  /// The review model's words on why the call must not run.
+  final String reason;
+}
+
 final class SecureFormRequested extends EventPayload {
   const SecureFormRequested({
     required this.formId,
@@ -413,6 +432,13 @@ EventPayload? decodeEventPayload(String kind, int version, JsonObject p) {
       approvalId: p.string('approval_id'),
       verdict: p.oneOf('verdict', Verdict.values, (v) => v.wire),
       source: p.oneOf('source', DecisionSource.values, (s) => s.name),
+    ),
+    ('review.denied', 1) => ReviewDenied(
+      taskId: p.string('task_id'),
+      tool: p.string('tool'),
+      action: p.string('action'),
+      target: p.string('target'),
+      reason: p.string('reason'),
     ),
     ('secure_form.requested', 1) => SecureFormRequested(
       formId: p.string('form_id'),

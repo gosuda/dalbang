@@ -19,25 +19,31 @@ func (a *agent) PostMessage(ctx context.Context, p port.Principal, bot port.BotI
 		return "", fmt.Errorf("post message: %w", err)
 	}
 
-	po := post{bot: bot, text: msg.Text, actor: sessionStream(p.SessionID)}
+	task, err := a.send(ctx, p, post{bot: bot, text: msg.Text, actor: sessionStream(p.SessionID), origin: port.OriginChat})
+	if err != nil {
+		return "", fmt.Errorf("post message: %w", err)
+	}
 
+	return task, nil
+}
+
+// send delivers po to p's bot and returns the task it joined or started.
+func (a *agent) send(ctx context.Context, p port.Principal, po post) (port.TaskID, error) {
 	for {
 		task, delivered, err := a.deliver(ctx, p, po)
-		if err != nil {
-			return "", fmt.Errorf("post message: %w", err)
-		}
-
-		if delivered {
-			return task, nil
+		if err != nil || delivered {
+			return task, err
 		}
 	}
 }
 
-// post is a message a person posts to a bot.
+// post is a message to a bot. origin is what started it, and so what a
+// task it starts is.
 type post struct {
-	bot   port.BotID
-	text  string
-	actor string
+	bot    port.BotID
+	text   string
+	actor  string
+	origin port.TaskOrigin
 }
 
 // deliver makes one try at po: it starts a task with it, or hands it to the
@@ -98,7 +104,7 @@ func (a *agent) openOrCreate(ctx context.Context, p port.Principal, po post) (po
 }
 
 func (a *agent) createTask(ctx context.Context, tx port.RepoTx, task port.TaskID, po post) error {
-	rec := port.TaskRecord{ID: task, Bot: po.bot, Status: port.TaskStatus{State: port.TaskIdle}, CreatedAt: time.Now()}
+	rec := port.TaskRecord{ID: task, Bot: po.bot, Status: port.TaskStatus{State: port.TaskIdle}, Origin: po.origin, CreatedAt: time.Now()}
 
 	err := tx.CreateTask(ctx, rec)
 

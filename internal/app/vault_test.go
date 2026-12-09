@@ -644,8 +644,20 @@ func TestSecureForm_valuesServeOnlyTheTask(t *testing.T) {
 		item, err := b.app.AnswerSecureForm(t.Context(), b.p, forms[0].ID, port.SecureFormAnswer{
 			Username: "ada@example.com", Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte(password))},
 		})
-		if err != nil || item.Task != task {
-			t.Fatalf("AnswerSecureForm = %+v, %v; want an item of the task", item, err)
+		if err != nil {
+			t.Fatalf("AnswerSecureForm: %v", err)
+		}
+
+		var stored port.VaultRecord
+
+		b.read(func(ctx context.Context, tx port.RepoTx) error {
+			stored, err = tx.VaultItem(ctx, item.ID)
+
+			return err
+		})
+
+		if stored.Task != task {
+			t.Fatalf("AnswerSecureForm stored %+v; want an item of the task", stored)
 		}
 
 		_, err = b.app.AnswerSecureForm(t.Context(), b.p, forms[0].ID, port.SecureFormAnswer{Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte("x"))}})
@@ -696,8 +708,9 @@ func wantClosedAs(t *testing.T, b *bots, want port.SecureFormClosure) {
 }
 
 // TestSecureForm_closes: a request the owner declines fails the call, one
-// whose task stops closes as stopped, and one that lapses closes as
-// expired and refuses a late answer.
+// whose task stops closes as stopped, and one of background work that
+// lapses closes as expired and refuses a late answer; a chat request's has
+// no expiry.
 func TestSecureForm_closes(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -725,10 +738,20 @@ func TestSecureForm_closes(t *testing.T) {
 				b := newVaultBots(t, nil, &fillingBrowser{})
 				b.model.Script(model.Calls(secureForm), model.Text("I could not sign in."))
 
-				task := b.post("Sign in to the shop")
+				post := b.post
+				if tc.want == port.FormExpired {
+					post = b.postBackground
+				}
+
+				task := post("Sign in to the shop")
 				synctest.Wait()
 
-				tc.close(b, payloads[port.SecureFormRequest](b.rig, port.KindSecureFormRequested)[0], task)
+				form := payloads[port.SecureFormRequest](b.rig, port.KindSecureFormRequested)[0]
+				if form.ExpiresAt.IsZero() != (tc.want != port.FormExpired) {
+					t.Fatalf("the request lapses at %v; want an expiry only for background work", form.ExpiresAt)
+				}
+
+				tc.close(b, form, task)
 				synctest.Wait()
 
 				closed := payloads[port.SecureFormClosure](b.rig, port.KindSecureFormClosed)

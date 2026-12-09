@@ -95,12 +95,6 @@ func (env *taskEnv) wake(ctx context.Context) error {
 	return env.r.move(ctx, port.TaskStatus{State: port.TaskWorking}, botStream(env.r.bot))
 }
 
-// exec runs argv in the guest as the desktop user and returns its exit
-// status and its output, cut at maxGuestOutput.
-func (env *taskEnv) exec(ctx context.Context, argv ...string) (int, string, error) {
-	return env.run(ctx, port.ExecSpec{Argv: argv})
-}
-
 // run runs spec in /home/ubuntu with its output captured, and returns its
 // exit status and its output with every vault value masked, cut at
 // maxGuestOutput.
@@ -248,9 +242,8 @@ func secretShell(command string, secret port.SecretVar) port.ExecSpec {
 }
 
 // checkFilePath accepts an absolute path inside one of fileRoots, after
-// cleaning.
-// shortcut: a symlink under a root can lead out of it; the tools run as the
-// desktop user, which reaches nothing it could not reach from the shell.
+// cleaning. The file tools check it again once the guest resolved the path,
+// so a symbolic link under a root cannot lead them out of it.
 func checkFilePath(p string) error {
 	clean := path.Clean(p)
 	for _, root := range fileRoots {
@@ -260,6 +253,79 @@ func checkFilePath(p string) error {
 	}
 
 	return &port.InvalidError{Field: "path", Reason: "must be an absolute path under /home/ubuntu or /workspace"}
+}
+
+// fileShell is the spec of a file tool's script, run with args by the
+// system's sh. Its programs, realpath among them, come from systemPath only,
+// never from a folder the desktop user can write, so nothing a call could
+// plant answers for where a path leads.
+func fileShell(script string, args ...string) port.ExecSpec {
+	return port.ExecSpec{
+		Argv: append([]string{"/bin/sh", "-c", script, "sh"}, args...),
+		Env:  []string{"PATH=" + systemPath, "BASH_ENV=", "ENV="},
+	}
+}
+
+// resolveScript prints the path its first argument names with every
+// symbolic link on the way resolved, missing components kept as named.
+// With "keep-last" as its second argument it resolves all but the last
+// component, as a write that replaces the file a path names needs, and
+// exits 3 when that component is a link, which a write never follows.
+const resolveScript = `if [ "$2" != keep-last ]; then exec realpath -m -- "$1"; fi
+[ -L "$1" ] && exit 3
+d=$(realpath -m -- "$(dirname -- "$1")") && printf '%s/%s\n' "${d%/}" "$(basename -- "$1")"`
+
+// pathChanged is the exit status of a file tool's command whose path is no
+// longer the one the guest resolved it to: a symbolic link appeared on its
+// way after rules judged it.
+const pathChanged = 9
+
+// stillResolved exits with pathChanged unless no symbolic link lies on the
+// way to the path in $1, the last component included.
+var stillResolved = fmt.Sprintf(`[ "$(realpath -m -- "$1")" = "$1" ] || exit %d; `, pathChanged)
+
+// canonicalPath returns p as the guest resolves it, with no symbolic link
+// left on its way, or with its last component kept as named for keepLast.
+// It reports false when the guest cannot resolve p, as for a loop of links,
+// and fails with an *InvalidError when p resolves outside fileRoots or, for
+// keepLast, names a link. Any other error ends the task.
+func (env *taskEnv) canonicalPath(ctx context.Context, p string, keepLast bool) (string, bool, error) {
+	mode := "follow-last"
+	if keepLast {
+		mode = "keep-last"
+	}
+
+	resolveCtx, cancel := context.WithTimeout(ctx, fileTimeout)
+	defer cancel()
+
+	status, out, err := env.run(resolveCtx, fileShell(resolveScript, p, mode))
+
+	switch {
+	case endsTask(ctx, err):
+		return "", false, err
+	case err != nil:
+		return "", false, nil
+	case status == 3:
+		return "", false, &port.InvalidError{Field: "path", Reason: "names a symbolic link, which a write never follows; write to the file it names"}
+	case status != 0:
+		return "", false, nil
+	}
+
+	return resolvedPath(strings.TrimSuffix(out, "\n"))
+}
+
+// resolvedPath checks the path the guest resolved one to: false when it is
+// not absolute and clean, as when the guest answered something else, and an
+// *InvalidError when it lies outside fileRoots.
+func resolvedPath(p string) (string, bool, error) {
+	switch {
+	case !path.IsAbs(p) || path.Clean(p) != p:
+		return "", false, nil
+	case checkFilePath(p) != nil:
+		return "", false, &port.InvalidError{Field: "path", Reason: "leads through a symbolic link outside /home/ubuntu and /workspace"}
+	default:
+		return p, true, nil
+	}
 }
 
 type fileAction string
@@ -293,20 +359,37 @@ var readFilesTool = typedTool[readFilesArgs]{
 	Untrusted:   true,
 	targets:     port.TargetPath,
 	target:      func(a readFilesArgs) string { return a.Path },
+	describe: func(a readFilesArgs) (string, string) {
+		if a.Action == fileList {
+			return "List a folder", a.Path
+		}
+
+		return "Read a file", a.Path
+	},
+	resolve: func(ctx context.Context, env *taskEnv, a readFilesArgs) (readFilesArgs, bool, error) {
+		resolved, ok, err := env.canonicalPath(ctx, a.Path, false)
+		if ok {
+			a.Path = resolved
+		}
+
+		return a, ok, err
+	},
 	run: func(ctx context.Context, env *taskEnv, a readFilesArgs) (toolResult, error) {
-		argv := []string{"ls", "-la", "--", a.Path}
+		script := stillResolved + `ls -la -- "$1"`
 		if a.Action == fileRead {
-			argv = []string{"cat", "--", a.Path}
+			script = stillResolved + `cat -- "$1"`
 		}
 
 		ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 		defer cancel()
 
-		status, out, err := env.exec(ctx, argv...)
+		status, out, err := env.run(ctx, fileShell(script, a.Path))
 
 		switch {
 		case err != nil:
 			return toolResult{}, err
+		case status == pathChanged:
+			return toolResult{}, errPathChanged
 		case status != 0:
 			return toolResult{}, fmt.Errorf("%s %s failed with exit status %d: %s", a.Action, a.Path, status, out)
 		default:
@@ -333,8 +416,14 @@ func (a writeFileArgs) Validate() error {
 }
 
 // writeScript writes its second argument to the file its first names,
-// making the folders on the way.
-const writeScript = `mkdir -p -- "$(dirname -- "$1")" && printf '%s' "$2" > "$1"`
+// making the folders on the way. It exits with pathChanged when a symbolic
+// link now lies on the way to that file, or is the file.
+var writeScript = fmt.Sprintf(`d=$(dirname -- "$1"); { [ "$(realpath -m -- "$d")" = "$d" ] && [ ! -L "$1" ]; } || exit %d; `, pathChanged) +
+	`mkdir -p -- "$d" && printf '%s' "$2" > "$1"`
+
+// errPathChanged fails a file call whose path a symbolic link redirected
+// after rules judged it.
+var errPathChanged = errors.New("a symbolic link now leads the path elsewhere than when the call was checked; call it again")
 
 var writeFileTool = typedTool[writeFileArgs]{
 	Name:        "write_file",
@@ -344,11 +433,13 @@ var writeFileTool = typedTool[writeFileArgs]{
 		ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 		defer cancel()
 
-		status, out, err := env.exec(ctx, "sh", "-c", writeScript, "sh", a.Path, a.Content)
+		status, out, err := env.run(ctx, fileShell(writeScript, a.Path, a.Content))
 
 		switch {
 		case err != nil:
 			return toolResult{}, err
+		case status == pathChanged:
+			return toolResult{}, errPathChanged
 		case status != 0:
 			return toolResult{}, fmt.Errorf("writing %s failed with exit status %d: %s", a.Path, status, out)
 		default:
@@ -359,6 +450,14 @@ var writeFileTool = typedTool[writeFileArgs]{
 	cardTarget: writeTarget,
 	targets:    port.TargetPath,
 	target:     func(a writeFileArgs) string { return a.Path },
+	resolve: func(ctx context.Context, env *taskEnv, a writeFileArgs) (writeFileArgs, bool, error) {
+		resolved, ok, err := env.canonicalPath(ctx, a.Path, true)
+		if ok {
+			a.Path = resolved
+		}
+
+		return a, ok, err
+	},
 }
 
 // readScript prints the text of the file its argument names, and exits 3
@@ -374,7 +473,7 @@ func writeTarget(ctx context.Context, env *taskEnv, a writeFileArgs) (string, er
 	readCtx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 
-	status, current, err := env.exec(readCtx, "sh", "-c", readScript, "sh", a.Path)
+	status, current, err := env.run(readCtx, fileShell(readScript, a.Path))
 	if ctx.Err() != nil {
 		return "", context.Cause(ctx)
 	}

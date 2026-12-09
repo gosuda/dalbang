@@ -391,7 +391,9 @@ the home and workspace files mean Auto Review can only deny those calls,
 unless an Ask-first rule or pattern asks first. A gated call runs only on a
 person's allow, and a tainted turn never runs an external or gated call
 without one. A call the table denies ends with `tool.finished` status
-`denied`, and the model learns only that Auto Review stopped it.
+`denied`. The bot's stream carries `review.denied` with Auto Review's
+reason for the person, and the model learns only that Auto Review stopped
+the call, never the reason, which a tainted turn may have written.
 
 A `shell` command is `gated`, and asks under the built-in rule
 `builtin-ask-gated`, when one of its commands installs packages (such as
@@ -406,11 +408,12 @@ the screen still shows what that screenshot showed where the call acts, and
 anywhere else but for a change as small as a clock's tick; otherwise it answers with a fresh screenshot and runs nothing, and the bot
 plans again.
 
-A card raised by a chat request waits until it is decided or its task stops.
-A card raised by background work, such as a routine or an incoming message,
-carries `expires_at`, 30 minutes after it was raised; when it lapses, it
-denies the call. The server does not yet tell a chat request from background
-work, so today every card carries `expires_at`. A client handles both.
+A card raised by a task that a chat message started waits until it is
+decided or its task stops, and carries no `expires_at`. A card raised by a
+task that background work started, such as a routine or an incoming
+message, carries `expires_at`, 30 minutes after it was raised; when it
+lapses, it denies the call. A message posted to a task that has not ended
+joins it and does not change what started it.
 
 Rules compare a call's target in canonical form, below. A call whose target
 has no canonical form, such as a page addressed by IP, always asks.
@@ -434,7 +437,13 @@ A **rule scope** names the calls a rule covers:
     The value is lowercase.
   - `{"kind":"path","value":"/workspace/reports"}` covers that path and
     everything beneath it. The value is absolute and clean, with no `..`,
-    `.` or trailing slash.
+    `.` or trailing slash. A call's path is compared as the computer
+    resolves it, through every symbolic link on the way, so a link cannot
+    lead a call past a rule that guards where it lands. A `write_file`
+    never follows a link that is the file itself: such a call fails. A
+    path the computer cannot resolve, such as one in a loop of links, asks
+    first, and one that leads out of `/home/ubuntu` and `/workspace`
+    fails.
 - A scope names at least one of the three. Every scope error is `invalid`,
   with field `tool`, `effect`, `target` or `scope`.
 
@@ -806,6 +815,7 @@ client must not rely on any one kind arriving.
 | `tool.finished` | `{"task_id","call_id","status","result_bytes"}`. See the table below. |
 | `approval.requested` | `{"approval_id","task_id","call_id","tool","digest","action","target","vault_item"?,"review"?,"taint"?,"scope"?,"expires_at"?}`. See the table below. |
 | `approval.decided` | `{"approval_id","digest","verdict","source","rule_id"?}`. See the table below. Only the first decision of a card counts. |
+| `review.denied` | `{"task_id","call_id","tool","digest","action","target","reason"}`. See the table below. |
 | `secure_form.requested` | See [Secure Forms](#secure-forms). |
 | `secure_form.closed` | See [Secure Forms](#secure-forms). |
 | `usage.recorded` | `{"bot_id","account_id","task_id","model":{"provider","id"},"tokens":{"input","cached_input","output"}}`. `input` includes `cached_input`. |
@@ -845,6 +855,16 @@ A task in `done` or `failed` has ended.
 
 Show these fields in the card, with the time left when `expires_at` is present. Decide it with
 [`POST /v1/approvals/{id}/decision`](#post-v1approvalsiddecision-auth).
+
+#### `review.denied`
+
+Auto Review denied a call: it did not run, raised no card, and ends with
+`tool.finished` status `denied`. Show it in the chat.
+
+| Field | Values |
+|---|---|
+| `action`, `target` | What the call does and where, as a card would say it. A file write's target is its path, without a diff. |
+| `reason` | Auto Review's reason, the review model's words. |
 
 #### `approval.decided`
 

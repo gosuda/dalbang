@@ -61,6 +61,8 @@ type runner struct {
 
 	// Only the runner's goroutine uses these.
 	status port.TaskStatus
+	// origin is what started the task, which sets when its cards lapse.
+	origin port.TaskOrigin
 	// tainted is whether the next call follows a turn that read outside
 	// content (Invariant 5).
 	tainted bool
@@ -422,7 +424,7 @@ func (r *runner) resume(ctx context.Context) (port.Bot, int, error) {
 			return errTaskEnded
 		}
 
-		r.status = rec.Status
+		r.status, r.origin = rec.Status, rec.Origin
 
 		b, err = tx.Bot(ctx, r.bot)
 		if err != nil {

@@ -24,7 +24,7 @@ func (a *agent) AnswerSecureForm(ctx context.Context, p port.Principal, id port.
 	var item port.VaultItem
 
 	err := a.closeForm(ctx, p, id, func(ctx context.Context, tx port.RepoTx, req port.SecureFormRequest) (port.SecureFormClosure, error) {
-		whose := port.VaultItem{Owner: p.Account.ID, Task: req.Task}
+		whose := port.VaultRecord{Owner: p.Account.ID, Task: req.Task}
 		if ans.Save {
 			whose.Task = ""
 		}
@@ -174,7 +174,7 @@ var secureFormTool = typedTool[secureFormArgs]{
 		c, err := env.r.askSecureForm(ctx, port.SecureFormRequest{
 			ID: port.SecureFormID(rand.Text()), Task: env.r.task, Kind: a.Kind, Name: a.Name,
 			Origins: a.Origins, EnvName: a.EnvName, Reason: a.Reason,
-			ExpiresAt: time.Now().Add(approvalLifetime),
+			ExpiresAt: env.r.origin.CardExpiry(time.Now()),
 		})
 		if err != nil {
 			return toolResult{}, err
@@ -205,7 +205,7 @@ func (env *taskEnv) formNameFree(ctx context.Context, name port.VaultItemName) e
 			return fmt.Errorf("the vault holds an item named %q already; use it", name)
 		}
 
-		err = nameFree(ctx, tx, port.VaultItem{Owner: env.owner, Name: name})
+		err = nameFree(ctx, tx, port.VaultRecord{Owner: env.owner, Item: port.VaultItem{Name: name}})
 		if errors.As(err, new(*port.InvalidError)) {
 			return fmt.Errorf("another task holds a value named %q; ask under another name", name)
 		}
@@ -333,7 +333,7 @@ func (r *runner) endVaultUse(ctx context.Context, tx port.RepoTx) error {
 	}
 
 	for _, rec := range items {
-		if rec.Item.Task != r.task {
+		if rec.Task != r.task {
 			continue
 		}
 

@@ -88,6 +88,12 @@ func AddProbeTool(a *App, effect port.EffectClass) *atomic.Int32 {
 	return &ran
 }
 
+// PostBackground posts text to p's bot as background work, such as a
+// routine, will: a task it starts is a background task.
+func PostBackground(a *App, p port.Principal, bot port.BotID, text string) (port.TaskID, error) {
+	return a.agent.send(context.Background(), p, post{bot: bot, text: text, actor: sessionStream(p.SessionID), origin: port.OriginBackground})
+}
+
 // GatedCallRuns reports whether a gated call frozen as digest runs once its
 // card, as storage keeps it, reads rec.
 func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {

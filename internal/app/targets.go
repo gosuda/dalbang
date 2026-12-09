@@ -14,10 +14,9 @@ import (
 // ASCII. Empty raw text names no target. Raw text that has no canonical form,
 // such as a relative path or an address by IP, stays as given and fails
 // port.CallTarget.Validate, so port.MatchRules makes the call ask first.
-//
-// shortcut: a path is compared as text, so a symbolic link under an allowed
-// directory can lead into one an Ask-first rule guards; Auto Review still
-// judges such a call.
+// A path comes here only as the guest resolved it, with no symbolic link
+// left on its way, so a link cannot lead a call past the rule that guards
+// where it lands.
 func callTarget(kind port.TargetKind, raw string) port.CallTarget {
 	switch {
 	case raw == "":

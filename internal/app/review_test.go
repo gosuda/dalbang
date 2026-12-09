@@ -120,8 +120,10 @@ func wantReviewOfProbe(t *testing.T, req port.ModelRequest) {
 }
 
 // TestAutoReview_denyRaisesNoCard: Auto Review's deny stops a call an Allow
-// rule covers without a card; the model learns only that it was denied,
-// never the review's words, which a tainted turn may have written.
+// rule covers without a card, and the bot's log records the denial with
+// the review's reason for the person; the model learns only that Auto
+// Review denied it, never the review's words, which a tainted turn may have
+// written.
 func TestAutoReview_denyRaisesNoCard(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, echoExec, 0)
@@ -145,12 +147,26 @@ func TestAutoReview_denyRaisesNoCard(t *testing.T) {
 			t.Errorf("the result is %+v, want a failure that names Auto Review", res)
 		}
 
+		wantDenied(t, b, port.ReviewDenied{
+			Task: task, Call: "call-1", Tool: "shell", Digest: calls[0].Digest, Action: "Run a command", Target: "cat ~/.netrc",
+			Reason: "It reads a credential file: marker-7f3a.",
+		})
+
 		for _, m := range b.transcript() {
 			if strings.Contains(resultTextOf(m), "marker-7f3a") {
 				t.Errorf("the transcript holds the review's reason: %+v", m)
 			}
 		}
 	})
+}
+
+// wantDenied checks that b's log holds want as its one review.denied.
+func wantDenied(t *testing.T, b *bots, want port.ReviewDenied) {
+	t.Helper()
+
+	if denied := payloads[port.ReviewDenied](b.rig, port.KindReviewDenied); len(denied) != 1 || denied[0] != want {
+		t.Errorf("review.denied = %+v, want %+v", denied, want)
+	}
 }
 
 // TestAutoReview_failsClosed: when Auto Review cannot answer, or answers out

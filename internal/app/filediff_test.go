@@ -1,7 +1,6 @@
 package app_test
 
 import (
-	"context"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -11,7 +10,6 @@ import (
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/model"
-	"gosuda.org/dalbang/internal/port"
 )
 
 // applyHunk is the oracle for a write's diff: it applies the one unified
@@ -100,13 +98,8 @@ func TestFileDiff_rebuildsTheNewText(t *testing.T) {
 func TestWriteFile_cardShowsTheChange(t *testing.T) {
 	const bashrc = "alias ll='ls -l'\nexport EDITOR=vi\n"
 
-	guest := func(_ context.Context, spec port.ExecSpec) (int, error) {
-		if slices.Contains(spec.Argv, "/home/ubuntu/.bashrc") && len(spec.Argv) == 5 {
-			_, _ = fmt.Fprint(spec.Stdout, bashrc)
-		}
-
-		return 0, nil
-	}
+	root, guest := rootedGuest(t)
+	plant(t, root, map[string]string{"/home/ubuntu/.bashrc": bashrc})
 
 	synctest.Test(t, func(t *testing.T) {
 		b := newVaultBots(t, guest, &fillingBrowser{})

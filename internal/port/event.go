@@ -38,6 +38,7 @@ const (
 	KindToolFinished         EventKind = "tool.finished"
 	KindApprovalRequested    EventKind = "approval.requested"
 	KindApprovalDecided      EventKind = "approval.decided"
+	KindReviewDenied         EventKind = "review.denied"
 	KindUsageRecorded        EventKind = "usage.recorded"
 	KindSecureFormRequested  EventKind = "secure_form.requested"
 	KindSecureFormClosed     EventKind = "secure_form.closed"
@@ -238,6 +239,21 @@ type ApprovalDecided struct {
 	Rule     RuleID         `json:"rule_id,omitempty"`
 }
 
+// ReviewDenied is the payload of review.denied: Auto Review denied a call,
+// which did not run and raised no card. Action and Target are what a card
+// would have said of the call, and Reason is the review model's words, for
+// the person only: the model that planned the call learns only that Auto
+// Review stopped it, since a tainted turn may have written the reason.
+type ReviewDenied struct {
+	Task   TaskID     `json:"task_id"`
+	Call   ToolCallID `json:"call_id"`
+	Tool   ToolName   `json:"tool"`
+	Digest CallDigest `json:"digest"`
+	Action string     `json:"action"`
+	Target string     `json:"target"`
+	Reason string     `json:"reason"`
+}
+
 func (SetupClaimed) kindVersion() (EventKind, int)         { return KindSetupClaimed, 1 }
 func (AccountCreated) kindVersion() (EventKind, int)       { return KindAccountCreated, 1 }
 func (SessionStarted) kindVersion() (EventKind, int)       { return KindSessionStarted, 1 }
@@ -254,6 +270,7 @@ func (ToolCalled) kindVersion() (EventKind, int)           { return KindToolCall
 func (ToolFinished) kindVersion() (EventKind, int)         { return KindToolFinished, 1 }
 func (ApprovalCard) kindVersion() (EventKind, int)         { return KindApprovalRequested, 2 }
 func (ApprovalDecided) kindVersion() (EventKind, int)      { return KindApprovalDecided, 2 }
+func (ReviewDenied) kindVersion() (EventKind, int)         { return KindReviewDenied, 1 }
 func (UsageRecord) kindVersion() (EventKind, int)          { return KindUsageRecorded, 1 }
 func (SecureFormRequest) kindVersion() (EventKind, int)    { return KindSecureFormRequested, 1 }
 func (SecureFormClosure) kindVersion() (EventKind, int)    { return KindSecureFormClosed, 1 }

@@ -18,18 +18,27 @@ var (
 )
 
 // TestRepo_Migrate_keepsApprovals: the rebuild of approvals keeps every card
-// and decision an older dalbang stored, with none of the new fields set.
+// and decision an older dalbang stored, with none of the new fields set, and
+// a task stored before tasks kept their origin reads as a chat task, the
+// only kind there was.
 func TestRepo_Migrate_keepsApprovals(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dalbang.db")
 	writeOldApproval(t, path)
 
 	repo := openRepo(t, path)
 
-	var rec port.ApprovalRecord
+	var (
+		rec  port.ApprovalRecord
+		task port.TaskRecord
+	)
 	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
-		rec, err = tx.Approval(ctx, "card-1")
+		if rec, err = tx.Approval(ctx, "card-1"); err != nil {
+			return err
+		}
+
+		task, err = tx.Task(ctx, "task-1")
 
 		return err
 	}); err != nil {
@@ -44,6 +53,10 @@ func TestRepo_Migrate_keepsApprovals(t *testing.T) {
 
 	if rec.Card != want || rec.Decision == nil || *rec.Decision != wantDecision {
 		t.Errorf("after the migration: card %+v, decision %+v; want %+v and %+v", rec.Card, rec.Decision, want, wantDecision)
+	}
+
+	if task.Origin != port.OriginChat {
+		t.Errorf("after the migration the task's origin is %q, want chat", task.Origin)
 	}
 }
 

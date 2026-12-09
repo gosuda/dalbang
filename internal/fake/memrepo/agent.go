@@ -132,6 +132,8 @@ func (t *tx) CreateTask(_ context.Context, rec port.TaskRecord) error {
 		return port.ErrConflict
 	case !hasKey(d.bots, rec.Bot):
 		return fmt.Errorf("memrepo: task %s names bot %s, which is not stored", rec.ID, rec.Bot)
+	case rec.Origin.Validate() != nil:
+		return fmt.Errorf("memrepo: task %s: %w", rec.ID, rec.Origin.Validate())
 	default:
 		d.tasks[rec.ID] = rec
 

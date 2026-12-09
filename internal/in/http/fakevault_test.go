@@ -49,7 +49,7 @@ func newFakeVault() *fakeVault {
 	created := time.Date(2026, 12, 3, 9, 0, 0, 0, seoul)
 
 	return &fakeVault{item: port.VaultItem{
-		ID: "item-1", Owner: "account-ada", Name: "Shop login", Kind: port.VaultLogin,
+		ID: "item-1", Name: "Shop login", Kind: port.VaultLogin,
 		Origins: []port.Origin{"https://shop.example.com"}, Username: "ada@example.com",
 		CreatedAt: created, UpdatedAt: created.Add(time.Hour),
 	}}
