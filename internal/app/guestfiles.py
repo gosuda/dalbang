@@ -30,7 +30,11 @@ WRONG_KIND = 4
 CUT_SHORT = 5
 DENIED = 6
 
-DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+# A directory the walk passes is opened with O_PATH, which needs only the
+# search permission the kernel's own walk needs; only a directory listed is
+# opened to read. O_PATH is Linux's, as the guest is.
+PASS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+LIST = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 CHUNK = 1 << 16
 MAX_LENGTH_DIGITS = 20
 
@@ -48,15 +52,20 @@ def exit_for(err: OSError) -> NoReturn:
 
 def walk(names: list[str]) -> int:
     """Return a descriptor of directory names, opened one name at a time."""
-    fd = os.open(".", DIRECTORY)
+    fd = os.open(".", PASS)
     for name in names:
-        try:
-            inner = os.open(name, DIRECTORY, dir_fd=fd)
-        except OSError as err:
-            exit_for(err)
-        os.close(fd)
-        fd = inner
+        fd = step(fd, name, PASS)
     return fd
+
+
+def step(fd: int, name: str, flags: int) -> int:
+    """Return a descriptor of name in directory fd, which it closes."""
+    try:
+        inner = os.open(name, flags, dir_fd=fd)
+    except OSError as err:
+        exit_for(err)
+    os.close(fd)
+    return inner
 
 
 def kind(mode: int) -> bytes:
@@ -75,7 +84,7 @@ def entry_line(st: os.stat_result) -> bytes:
 
 def list_dir(names: list[str]) -> None:
     out = sys.stdout.buffer
-    with os.scandir(walk(names)) as entries:
+    with os.scandir(step(walk(names[:-1]), names[-1], LIST)) as entries:
         for entry in entries:
             try:
                 st = entry.stat(follow_symlinks=False)

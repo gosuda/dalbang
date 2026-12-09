@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"gosuda.org/dalbang/internal/app"
@@ -36,6 +37,10 @@ type (
 // program walks a real tree: /workspace holds a link to /etc, whose
 // password file the routes must never show.
 func TestFiles_endToEnd(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the guest's file program walks with O_PATH, which only Linux has")
+	}
+
 	root := t.TempDir()
 	secret := rand.Text()
 

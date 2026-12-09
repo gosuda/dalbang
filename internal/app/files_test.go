@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,10 @@ type guestTree struct {
 
 func newGuestTree(t *testing.T) guestTree {
 	t.Helper()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the guest's file program walks with O_PATH, which only Linux has")
+	}
 
 	g := guestTree{root: t.TempDir(), marker: strings.ToLower(rand.Text())}
 	for _, dir := range []string{"home/ubuntu", "workspace", "etc"} {
@@ -544,6 +549,52 @@ func TestListFiles_refusesADirectoryTheUserMayNotSearch(t *testing.T) {
 
 		_, err := r.app.ListFiles(t.Context(), ada, "/workspace/names")
 		wantCode(t, "a listing of a directory the desktop user may not search", err, port.CodeForbidden)
+	})
+}
+
+// TestFiles_passesADirectoryTheUserMaySearchOnly: a directory on the way
+// that the desktop user may search but not list stands in the way of
+// neither a read nor an upload, as it stands in the way of no command the
+// user runs; only its listing answers forbidden.
+func TestFiles_passesADirectoryTheUserMaySearchOnly(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads and writes every directory")
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		g := newGuestTree(t)
+		g.mkdir(t, "workspace/drop")
+		g.write(t, "workspace/drop/a.txt", "inside")
+
+		if err := os.Chmod(g.host("workspace/drop"), 0o311); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(g.host("workspace/drop"), 0o755) })
+
+		r, ada := filesRig(t, g)
+
+		_, f, err := r.app.OpenFile(t.Context(), ada, "/workspace/drop/a.txt")
+		if err != nil {
+			t.Fatalf("a read through a search-only directory: %v", err)
+		}
+
+		got, err := io.ReadAll(f)
+		_ = f.Close()
+
+		if err != nil || string(got) != "inside" {
+			t.Errorf("the read gave %q, %v; want the file's text", got, err)
+		}
+
+		if _, err := r.app.UploadFile(t.Context(), ada, "/workspace/drop/b.txt", strings.NewReader("new")); err != nil {
+			t.Errorf("an upload into a search-only directory: %v", err)
+		}
+
+		if got, err := os.ReadFile(g.host("workspace/drop/b.txt")); err != nil || string(got) != "new" {
+			t.Errorf("the upload left %q, %v; want the bytes sent", got, err)
+		}
+
+		_, err = r.app.ListFiles(t.Context(), ada, "/workspace/drop")
+		wantCode(t, "a listing the desktop user may not read", err, port.CodeForbidden)
 	})
 }
 
