@@ -13,7 +13,9 @@ instead of leading out of it, even when the link appears during the walk.
                         line with its length and then that many bytes, the
                         last of length 0; then a line with its size, mtime
                         and number of names
-    write-mkdir NAME... as write, making each missing directory on the way
+    rewrite NAME...     as write, making each missing directory on the way
+                        and giving the file the mode of the regular file it
+                        replaces, as a write into that file would keep it
 
 Exit status 3: a name is missing. 4: a name is of the wrong kind, or a link.
 5: stdin ended before the last frame, so nothing was written. 6: the user
@@ -141,12 +143,16 @@ def copy_frames(src: BinaryIO, dst: BinaryIO) -> bool:
         dst.write(data)
 
 
-def write_file(names: list[str], make: bool = False) -> None:
-    parent = walk(names[:-1], make)
+def write_file(names: list[str], rewrite: bool = False) -> None:
+    parent = walk(names[:-1], rewrite)
     name = names[-1]
+    mode = None
     try:
-        if stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+        old = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if stat.S_ISDIR(old.st_mode):
             sys.exit(WRONG_KIND)
+        if rewrite and stat.S_ISREG(old.st_mode):
+            mode = stat.S_IMODE(old.st_mode)
     except FileNotFoundError:
         pass
     except OSError as err:
@@ -158,6 +164,8 @@ def write_file(names: list[str], make: bool = False) -> None:
         exit_for(err)
     try:
         with os.fdopen(fd, "wb") as dst:
+            if mode is not None:
+                os.fchmod(dst.fileno(), mode)
             if not copy_frames(sys.stdin.buffer, dst):
                 sys.exit(CUT_SHORT)
             dst.flush()
@@ -175,7 +183,7 @@ OPS = {
     "list": list_dir,
     "read": read_file,
     "write": write_file,
-    "write-mkdir": lambda names: write_file(names, make=True),
+    "rewrite": lambda names: write_file(names, rewrite=True),
 }
 
 OPS[sys.argv[1]](sys.argv[2:])

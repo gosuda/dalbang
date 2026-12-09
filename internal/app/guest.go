@@ -562,11 +562,12 @@ var writeFileTool = typedTool[writeFileArgs]{
 	Name:        "write_file",
 	Description: "Write a text file on the computer, under /home/ubuntu or /workspace, replacing what it held.",
 	Effect:      port.EffectWrite,
-	// guestFiles writes a new file and renames it over the name, so the
-	// write replaces what the name named and never writes into a file that
-	// another name, a hard link that no rule judged, also names.
+	// guestFiles writes a new file, with the mode of the one it replaces,
+	// and renames it over the name, so the write replaces what the name
+	// named and never writes into a file that another name, a hard link
+	// that no rule judged, also names.
 	run: func(ctx context.Context, env *taskEnv, a writeFileArgs) (toolResult, error) {
-		if err := env.fileWalk(ctx, "write-mkdir", a.Path, port.ExecSpec{Stdin: contentFrames(a.Content)}); err != nil {
+		if err := env.fileWalk(ctx, "rewrite", a.Path, port.ExecSpec{Stdin: contentFrames(a.Content)}); err != nil {
 			return toolResult{}, fmt.Errorf("writing %s failed: %w", a.Path, err)
 		}
 
