@@ -129,7 +129,7 @@ func (env *taskEnv) exec(ctx context.Context, spec port.ExecSpec) (int, *cappedB
 		return 0, nil, err
 	}
 
-	out := &cappedBuffer{}
+	out := &cappedBuffer{limit: maxGuestOutput}
 	spec.WorkDir, spec.Stdout, spec.Stderr = "/home/ubuntu", out, out
 
 	status, err := r.comp.Exec(ctx, spec)
@@ -137,12 +137,13 @@ func (env *taskEnv) exec(ctx context.Context, spec port.ExecSpec) (int, *cappedB
 	return status, out, err
 }
 
-// cappedBuffer keeps the first maxGuestOutput bytes written to it, and
-// scrubMargin more so a vault value that starts before the cap is whole when
-// text masks it, and counts the rest. A command's stdout and stderr may
-// write at once.
+// cappedBuffer keeps the first limit bytes written to it, and scrubMargin
+// more so a vault value that starts before the cap is whole when text masks
+// it, and counts the rest. A command's stdout and stderr may write at once.
 type cappedBuffer struct {
 	mu sync.Mutex
+	// +checklocks:mu
+	limit int
 	// +checklocks:mu
 	buf bytes.Buffer
 	// +checklocks:mu
@@ -153,7 +154,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	keep := min(len(p), maxGuestOutput+scrubMargin-b.buf.Len())
+	keep := min(len(p), b.limit+scrubMargin-b.buf.Len())
 	b.buf.Write(p[:keep])
 	b.dropped += len(p) - keep
 
@@ -168,13 +169,13 @@ func (b *cappedBuffer) raw() string {
 	return b.buf.String()
 }
 
-// text returns the output with s's values masked, cut at maxGuestOutput.
+// text returns the output with s's values masked, cut at limit.
 func (b *cappedBuffer) text(s scrubber) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	raw := b.buf.Bytes()
-	out, shown := s.scrub(raw, maxGuestOutput)
+	out, shown := s.scrub(raw, b.limit)
 
 	if cut := len(raw) - shown + b.dropped; cut > 0 {
 		return fmt.Sprintf("%s\n[%d more bytes of output were cut]", out, cut)
@@ -367,7 +368,7 @@ func (env *taskEnv) fileWalk(ctx context.Context, op, p string, stdio port.ExecS
 		return err
 	}
 
-	stderr := &limitedBuffer{limit: stderrBytes}
+	stderr := &cappedBuffer{limit: stderrBytes}
 	stdio.Argv, stdio.WorkDir, stdio.Stderr = filesArgv(op, file), "/", stderr
 
 	status, err := r.comp.Exec(ctx, stdio)
@@ -384,7 +385,15 @@ func (env *taskEnv) fileWalk(ctx context.Context, op, p string, stdio port.ExecS
 	case status == filesDenied:
 		return errors.New("the desktop user may not reach the path")
 	default:
-		return fmt.Errorf("the guest's file command exited with status %d: %q", status, stderr.String())
+		// What the error quotes of stderr is masked before it is cut, so the
+		// cut shows no part of a value, such as one in a path the guest
+		// resolved.
+		s, err := env.scrubber(context.WithoutCancel(ctx))
+		if err != nil {
+			return err
+		}
+
+		return fmt.Errorf("the guest's file command exited with status %d: %q", status, stderr.text(s))
 	}
 }
 
@@ -578,7 +587,7 @@ var readFilesTool = typedTool[readFilesArgs]{
 		return a, ok, err
 	},
 	run: func(ctx context.Context, env *taskEnv, a readFilesArgs) (toolResult, error) {
-		out := &cappedBuffer{}
+		out := &cappedBuffer{limit: maxGuestOutput}
 
 		var err error
 		if a.Action == fileList {

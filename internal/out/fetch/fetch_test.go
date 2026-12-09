@@ -2,6 +2,7 @@ package fetch
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"net"
 	"net/http"
@@ -203,6 +204,39 @@ func TestFetch_readsArticle(t *testing.T) {
 
 	if !strings.Contains(string(page.Markdown), "**basalt**") || strings.Contains(string(page.Markdown), "<p>") {
 		t.Errorf("the Markdown is %q, want the article's text with basalt in bold", page.Markdown)
+	}
+}
+
+// TestFetch_cutSplitsNoText: a page longer than the cap is cut, only past
+// the first MiB of its Markdown, which the app cuts itself, and the cut
+// splits no text, so a word that stands across it, which could be a secret
+// the app masks only whole, is left out rather than shown in part.
+func TestFetch_cutSplitsNoText(t *testing.T) {
+	word := rand.Text()
+	head := "<!doctype html><html><head><title>Moon rocks</title></head><body><article><h1>Moon rocks</h1>\n"
+	para := "<p>The maria are made of basalt, which flowed from the Moon's mantle and cooled into dark plains.</p>\n"
+	paras := strings.Repeat(para, (maxBodyBytes-len(head)-len(word))/len(para))
+	pad := strings.Repeat(" ", maxBodyBytes-len(word)/2-len(head)-len(paras)-len("<p>"))
+	body := head + paras + pad + "<p>" + word + " was found there.</p>" + strings.Repeat(para, 10) + "</article></body></html>"
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/long", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(body))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
+	c, _ := guarded(t, map[string]netip.Addr{"public.example": publicAddr}, server)
+
+	page, err := c.Fetch(t.Context(), "http://public.example:"+port+"/long")
+	if err != nil || !page.Truncated || len(page.Markdown) <= 1<<20 {
+		t.Fatalf("Fetch = truncated %v, %d bytes of Markdown, %v; want the article cut only past its first MiB", page.Truncated, len(page.Markdown), err)
+	}
+
+	if md := string(page.Markdown); strings.Contains(md, word[:4]) {
+		t.Errorf("the Markdown ends %q, which shows part of the word the cut fell in", md[max(len(md)-80, 0):])
 	}
 }
 

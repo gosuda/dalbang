@@ -273,7 +273,7 @@ func TestCappedBuffer_cutNeverSplitsAValue(t *testing.T) {
 	s := newScrubber([]port.Secret{port.NewSecret(secret)})
 
 	for at := maxGuestOutput - len(secret) - 2; at <= maxGuestOutput+2; at++ {
-		b := &cappedBuffer{}
+		b := &cappedBuffer{limit: maxGuestOutput}
 		_, _ = b.Write(bytes.Repeat([]byte("."), at))
 		_, _ = b.Write(secret)
 		_, _ = b.Write(bytes.Repeat([]byte("."), 4096))
@@ -307,7 +307,7 @@ func TestCappedBuffer_keepsTheLongestFormWhole(t *testing.T) {
 	}
 
 	for _, before := range []int{1, 2, 3, 24, printed.Len() / 2} {
-		b := &cappedBuffer{}
+		b := &cappedBuffer{limit: maxGuestOutput}
 		_, _ = b.Write(bytes.Repeat([]byte("."), maxGuestOutput-before))
 		_, _ = b.Write([]byte(printed.String()))
 		_, _ = b.Write(bytes.Repeat([]byte("."), 4096))

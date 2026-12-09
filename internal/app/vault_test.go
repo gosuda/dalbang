@@ -670,6 +670,135 @@ func TestScrub_masksValuesThatLeaveDuringACommand(t *testing.T) {
 	}
 }
 
+// cutPages is a computer's browser and the server's web, whose pages each
+// read, by either, is the next of pages.
+type cutPages struct {
+	frontTab
+
+	mu sync.Mutex
+	// +checklocks:mu
+	pages []string
+}
+
+func (p *cutPages) DialBrowser(context.Context, port.GuestDialer) (port.Browser, error) {
+	return p, nil
+}
+
+func (p *cutPages) next() port.UntrustedText {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	page := p.pages[0]
+	p.pages = p.pages[1:]
+
+	return port.UntrustedText(page)
+}
+
+func (p *cutPages) ReadPage(context.Context) (port.UntrustedText, error) { return p.next(), nil }
+
+func (p *cutPages) Fetch(_ context.Context, url string) (port.WebPage, error) {
+	return port.WebPage{URL: url, Markdown: p.next()}, nil
+}
+
+// TestToolCuts_showNoPartOfAValue: where the browser or the fetch tool cuts
+// a page, or a file tool cuts the stderr its error quotes, a vault value
+// that the cut falls inside is masked whole, so the model sees no part of
+// it.
+func TestToolCuts_showNoPartOfAValue(t *testing.T) {
+	secret := rand.Text()
+	around := func(limit, before int) string {
+		return strings.Repeat(".", limit-before) + secret + strings.Repeat(".", 4096)
+	}
+
+	guest := func(_ context.Context, spec port.ExecSpec) (int, error) {
+		if spec.Argv[0] == "/bin/sh" {
+			_, _ = fmt.Fprintln(spec.Stdout, spec.Argv[4])
+
+			return 0, nil
+		}
+
+		_, _ = fmt.Fprint(spec.Stderr, around(app.FileStderrBytes, len(secret)/2))
+
+		return 9, nil
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		pages := &cutPages{}
+		b := newBotsOn(t, guest, port.ComputerFunctions, app.Agent{Browsers: pages, Web: pages})
+		b.addItem(port.VaultItemInput{
+			Name: "OpenAI key", Kind: port.VaultCommandVariable, EnvName: "API_KEY",
+			Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(secret))},
+		})
+
+		for _, tool := range []port.ToolName{"browser", "fetch", "files"} {
+			createRule(t, b, b.p, port.RuleInput{Kind: port.RuleAllow, Scope: port.RuleScope{Tool: tool}})
+		}
+
+		calls := []port.ToolCall{model.Call("call-file", "files", map[string]string{"action": "read", "path": "/home/ubuntu/notes.txt"})}
+
+		for _, before := range []int{1, len(secret) / 2, len(secret) - 1} {
+			pages.pages = append(pages.pages, around(app.MaxPageText, before), around(app.MaxPageText, before))
+			calls = append(calls,
+				model.Call(port.ToolCallID(fmt.Sprint("call-read-", before)), "browser", map[string]string{"action": "read_page"}),
+				model.Call(port.ToolCallID(fmt.Sprint("call-fetch-", before)), "fetch", map[string]string{"url": "https://example.com/"}))
+		}
+
+		for _, c := range calls {
+			b.model.Script(model.Calls(c))
+		}
+
+		b.model.Script(model.Text("Done."))
+		b.post("Read the pages")
+		b.allowAsAsked()
+
+		for _, c := range calls {
+			wantCutWithout(t, b, c.ID, secret)
+		}
+
+		wantNothingHolds(t, b, secret)
+	})
+}
+
+// allowAsAsked allows each card the task raises until it raises no more:
+// a task that read a page asks before what an allow rule covers.
+func (b *bots) allowAsAsked() {
+	for allowed := 0; ; {
+		synctest.Wait()
+
+		cards := b.cards()
+		if len(cards) == allowed {
+			return
+		}
+
+		for _, card := range cards[allowed:] {
+			b.allow(card)
+		}
+
+		allowed = len(cards)
+	}
+}
+
+// wantCutWithout fails the test unless call id answered a text that was
+// cut and shows no part of secret.
+func wantCutWithout(t *testing.T, b *bots, id port.ToolCallID, secret string) {
+	t.Helper()
+
+	res, _ := lastResult(b.transcript(), id)
+	text := resultText(res)
+
+	if !strings.Contains(text, "cut]") {
+		t.Errorf("call %s answered %q, want it cut", id, text[max(len(text)-80, 0):])
+	}
+
+	for n := 4; n <= len(secret); n++ {
+		if strings.Contains(text, secret[:n]) {
+			t.Errorf("call %s shows %d bytes of the value", id, n)
+
+			return
+		}
+	}
+}
+
 // givenKeys says what each command got: each variable's name, with =key
 // when its value is key.
 func givenKeys(runs [][]port.SecretVar, key string) []string {

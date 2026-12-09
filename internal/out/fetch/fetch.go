@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"strconv"
 	"time"
-	"unicode/utf8"
 
 	readability "codeberg.org/readeck/go-readability/v2"
 	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
@@ -34,9 +33,7 @@ const (
 	dialTimeout  = 10 * time.Second
 	// maxBodyBytes caps what is read of a page; the rest is cut.
 	maxBodyBytes = 4 << 20
-	// maxMarkdownBytes caps what the model gets back, a long article's worth.
-	maxMarkdownBytes = 128 << 10
-	maxRedirects     = 5
+	maxRedirects = 5
 )
 
 // Client fetches pages. It never uses a proxy: a proxy would make the
@@ -265,15 +262,14 @@ func (c *Client) read(resp *http.Response, err error, where string) (port.WebPag
 		body = body[:maxBodyBytes]
 	}
 
-	page, err := markdown(resp, body)
-	page.Truncated = page.Truncated || truncated
-
-	return page, err
+	return markdown(resp, body, truncated)
 }
 
 // markdown turns a page's body into Markdown by its media type: HTML
-// through the reader, plain text as it is.
-func markdown(resp *http.Response, body []byte) (port.WebPage, error) {
+// through the reader, plain text as it is. Of a body truncated at the cap,
+// an HTML page keeps what stands before its last tag, so the cut splits no
+// text, a value the app masks included.
+func markdown(resp *http.Response, body []byte, truncated bool) (port.WebPage, error) {
 	contentType := resp.Header.Get("Content-Type")
 	mediaType, _, _ := mime.ParseMediaType(contentType)
 
@@ -288,12 +284,16 @@ func markdown(resp *http.Response, body []byte) (port.WebPage, error) {
 		return port.WebPage{}, fmt.Errorf("decode the page: %w", err)
 	}
 
-	page := port.WebPage{URL: resp.Request.URL.String()}
+	page := port.WebPage{URL: resp.Request.URL.String(), Truncated: truncated}
 
 	var text []byte
 
 	switch mediaType {
 	case "text/html", "application/xhtml+xml", "":
+		if truncated {
+			utf8Body = utf8Body[:max(bytes.LastIndexByte(utf8Body, '<'), 0)]
+		}
+
 		article, err := readability.FromReader(bytes.NewReader(utf8Body), resp.Request.URL)
 		if err != nil || article.Node == nil {
 			return port.WebPage{}, &port.InvalidError{Field: "url", Reason: "the page has no readable text"}
@@ -312,21 +312,7 @@ func markdown(resp *http.Response, body []byte) (port.WebPage, error) {
 		return port.WebPage{}, &port.InvalidError{Field: "url", Reason: fmt.Sprintf("the page is %s, which is not HTML or text", mediaType)}
 	}
 
-	if len(text) > maxMarkdownBytes {
-		text, page.Truncated = cutUTF8(text, maxMarkdownBytes), true
-	}
-
 	page.Markdown = port.UntrustedText(text)
 
 	return page, nil
-}
-
-// cutUTF8 cuts b, which is longer than n bytes, to at most n bytes
-// without splitting a character.
-func cutUTF8(b []byte, n int) []byte {
-	for n > 0 && !utf8.RuneStart(b[n]) {
-		n--
-	}
-
-	return b[:n]
 }

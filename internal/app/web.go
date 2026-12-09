@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/port"
 )
 
-// maxPageText caps the text of a page the browser tool returns.
+// maxPageText caps the text of a page the browser and fetch tools return.
 const maxPageText = 128 << 10
 
 const (
@@ -113,7 +111,12 @@ var browserTool = typedTool[browserArgs]{
 				return toolResult{}, err
 			}
 
-			return textResult(cutText(string(text), maxPageText)), nil
+			shown, err := env.pageText(ctx, text, false)
+			if err != nil {
+				return toolResult{}, err
+			}
+
+			return textResult(shown), nil
 		}
 	},
 	describe: func(a browserArgs) (string, string) { return "Use the browser", a.URL },
@@ -173,18 +176,24 @@ func tabResult(tab port.BrowserTab) toolResult {
 	return textResult(fmt.Sprintf("URL: %s\nTitle: %s", tab.URL, tab.Title))
 }
 
-// cutText cuts s to at most n bytes without splitting a character, and says
-// so.
-func cutText(s string, n int) string {
-	if len(s) <= n {
-		return s
+// pageText returns text, a page's, with every vault value masked, cut at
+// maxPageText bytes, with a note of the cut when it cut, or when more says
+// the browser or fetch already left part of the page out. Their cut splits
+// no text within the page's first MiB (port.Browser.ReadPage,
+// port.WebPage), which holds maxPageText and scrubMargin, so a value that
+// starts in what is shown is whole in text.
+func (env *taskEnv) pageText(ctx context.Context, text port.UntrustedText, more bool) (string, error) {
+	s, err := env.scrubber(ctx)
+	if err != nil {
+		return "", err
 	}
 
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
+	out, shown := s.scrub([]byte(text), maxPageText)
+	if more || shown < len(text) {
+		out = append(out, "\n[the rest of the page was cut]"...)
 	}
 
-	return s[:n] + "\n[the rest was cut]"
+	return string(out), nil
 }
 
 type fetchArgs struct {
@@ -213,14 +222,12 @@ var fetchTool = typedTool[fetchArgs]{
 			return toolResult{}, err
 		}
 
-		var b strings.Builder
-		fmt.Fprintf(&b, "URL: %s\nTitle: %s\n\n%s", page.URL, page.Title, page.Markdown)
-
-		if page.Truncated {
-			b.WriteString("\n[the rest of the page was cut]")
+		text, err := env.pageText(ctx, page.Markdown, page.Truncated)
+		if err != nil {
+			return toolResult{}, err
 		}
 
-		return textResult(b.String()), nil
+		return textResult(fmt.Sprintf("URL: %s\nTitle: %s\n\n%s", page.URL, page.Title, text)), nil
 	},
 	describe: func(a fetchArgs) (string, string) { return "Fetch a page", a.URL },
 	targets:  port.TargetDomain,

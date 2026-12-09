@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -95,21 +96,14 @@ func alignedBase64(enc *base64.Encoding, v []byte, lead int) []byte {
 }
 
 // scrub masks every value in raw and cuts the result at limit bytes of raw,
-// moving the cut back to the start of a value it would split. It returns
-// how many bytes of raw the result shows.
+// moving the cut back to the start of a character it would split, and then
+// to the start of a value it would split. It returns how many bytes of raw
+// the result shows. A cut of what a tool returns is this one, so no cut
+// ever shows part of a value; raw must hold scrubMargin bytes past limit,
+// or end there, for a value that starts before limit to be whole in it.
 func (s scrubber) scrub(raw []byte, limit int) ([]byte, int) {
 	spans := s.spans(raw)
-
-	end := len(raw)
-	if end > limit {
-		end = limit
-
-		for _, sp := range spans {
-			if sp[0] < end && end < sp[1] {
-				end = sp[0]
-			}
-		}
-	}
+	end := cutAt(raw, limit, spans)
 
 	var out []byte
 
@@ -124,6 +118,28 @@ func (s scrubber) scrub(raw []byte, limit int) ([]byte, int) {
 	}
 
 	return append(out, raw[at:end]...), end
+}
+
+// cutAt returns where scrub cuts raw at limit: at limit, back at the start
+// of a character it would split, then back at the start of a value it would
+// split, of those in spans.
+func cutAt(raw []byte, limit int, spans [][2]int) int {
+	if len(raw) <= limit {
+		return len(raw)
+	}
+
+	end := limit
+	for back := 0; back < utf8.UTFMax-1 && end > 0 && !utf8.RuneStart(raw[end]); back++ {
+		end--
+	}
+
+	for _, sp := range spans {
+		if sp[0] < end && end < sp[1] {
+			end = sp[0]
+		}
+	}
+
+	return end
 }
 
 // text returns t with every value masked.

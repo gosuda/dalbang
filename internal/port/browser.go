@@ -27,7 +27,7 @@ type Browser interface {
 	Navigate(ctx context.Context, url string) (BrowserTab, error)
 
 	// ReadPage returns the text of the active tab's page as a reader shows
-	// it.
+	// it. It may cut the text of a long page, but only past its first MiB.
 	ReadPage(ctx context.Context) (UntrustedText, error)
 
 	// Close ends the connection; the browser keeps running in the guest.

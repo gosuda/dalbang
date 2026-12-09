@@ -114,6 +114,13 @@ func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
 	return ran && err == nil
 }
 
+// MaxPageText is the most of a page's text the browser and fetch tools show.
+const MaxPageText = maxPageText
+
+// FileStderrBytes is the most of a file command's stderr that a file tool's
+// error quotes.
+const FileStderrBytes = stderrBytes
+
 // ChangedWhere is how a late computer call tells the screen changed.
 var ChangedWhere = changedWhere
 
