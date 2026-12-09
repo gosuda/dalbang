@@ -99,15 +99,10 @@ func (env *taskEnv) wake(ctx context.Context) error {
 // exit status and its output with every vault value masked, cut at
 // maxGuestOutput.
 func (env *taskEnv) run(ctx context.Context, spec port.ExecSpec) (int, string, error) {
-	_, r, err := env.computer(ctx)
-	if err != nil {
-		return 0, "", err
+	status, out, runErr := env.exec(ctx, spec)
+	if out == nil {
+		return 0, "", runErr
 	}
-
-	out := &cappedBuffer{}
-	spec.WorkDir, spec.Stdout, spec.Stderr = "/home/ubuntu", out, out
-
-	status, runErr := r.comp.Exec(ctx, spec)
 
 	// The command's context may have ended; the scrub still runs.
 	s, err := env.scrubber(context.WithoutCancel(ctx))
@@ -116,6 +111,23 @@ func (env *taskEnv) run(ctx context.Context, spec port.ExecSpec) (int, string, e
 	}
 
 	return status, out.text(s), runErr
+}
+
+// exec runs spec in /home/ubuntu and returns its exit status and its output
+// as it came, which only the server reads: run masks what reaches the model.
+// The output is nil when the computer could not be had.
+func (env *taskEnv) exec(ctx context.Context, spec port.ExecSpec) (int, *cappedBuffer, error) {
+	_, r, err := env.computer(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+
+	out := &cappedBuffer{}
+	spec.WorkDir, spec.Stdout, spec.Stderr = "/home/ubuntu", out, out
+
+	status, err := r.comp.Exec(ctx, spec)
+
+	return status, out, err
 }
 
 // cappedBuffer keeps the first maxGuestOutput bytes written to it, and
@@ -139,6 +151,14 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.dropped += len(p) - keep
 
 	return len(p), nil
+}
+
+// raw returns the output as it came, all that b kept of it.
+func (b *cappedBuffer) raw() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
 }
 
 // text returns the output with s's values masked, cut at maxGuestOutput.
@@ -301,7 +321,9 @@ func (env *taskEnv) canonicalPath(ctx context.Context, p string, keepLast bool) 
 	resolveCtx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 
-	status, out, err := env.run(resolveCtx, fileShell(resolveScript, p, mode))
+	// The path is read as the guest answered it: masked, a vault value in
+	// it would name another path, which rules would judge and the call reach.
+	status, out, err := env.exec(resolveCtx, fileShell(resolveScript, p, mode))
 
 	switch {
 	case endsTask(ctx, err):
@@ -314,7 +336,7 @@ func (env *taskEnv) canonicalPath(ctx context.Context, p string, keepLast bool) 
 		return "", false, nil
 	}
 
-	return resolvedPath(strings.TrimSuffix(out, "\n"))
+	return resolvedPath(strings.TrimSuffix(out.raw(), "\n"))
 }
 
 // resolvedPath checks the path the guest resolved one to: false when it is

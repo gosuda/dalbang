@@ -358,13 +358,28 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 
 // prepare decodes args for t into a call ready to run, acting on the path
 // the guest resolves the one it names to, for a tool whose calls name one.
+// The call's target, which its card, its review.denied and Auto Review
+// show, has every vault value masked: a path the guest resolved can hold
+// one that the model never wrote.
 func (r *runner) prepare(ctx context.Context, t tool, args json.RawMessage) (prepared, error) {
 	p, err := t.prepare(args)
-	if err != nil || p.resolve == nil {
+	if err == nil && p.resolve != nil {
+		p, err = p.resolve(ctx, r.env)
+	}
+
+	if err != nil {
 		return p, err
 	}
 
-	return p.resolve(ctx, r.env)
+	s, err := r.env.scrubber(ctx)
+	if err != nil {
+		return prepared{}, err
+	}
+
+	target, _ := s.scrub([]byte(p.target), len(p.target))
+	p.target = string(target)
+
+	return p, nil
 }
 
 // endsTask reports whether err, from a tool, ends the task rather than

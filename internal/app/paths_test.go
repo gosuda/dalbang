@@ -3,6 +3,7 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"os/exec"
@@ -217,6 +218,46 @@ func (c fileCase) wantAskedFirst(t *testing.T, b *bots, cards []port.ApprovalCar
 	if len(cards) != 1 || cards[0].Scope != nil || reviews != 0 || !strings.HasPrefix(cards[0].Target, c.cardAt) {
 		t.Errorf("cards %+v after %d reviews; want one an Ask-first rule raised, for %s", cards, reviews, c.cardAt)
 	}
+}
+
+// TestFilePaths_resolveAPathThatHoldsAVaultValue: where a path leads is
+// read from the guest as it answered, never with vault values masked, so
+// the rules judge, and the call reaches, a folder whose name holds one,
+// here one that the built-in rule for ~/.ssh guards; what the card and the
+// events show of the path keeps the value masked.
+func TestFilePaths_resolveAPathThatHoldsAVaultValue(t *testing.T) {
+	value := strings.ToLower(rand.Text())[:12]
+
+	root, guest := rootedGuest(t)
+	plant(t, root, map[string]string{
+		"/home/ubuntu/.ssh/" + value + "/id": "KEY TEXT",
+		"/workspace/keys":                    "->/home/ubuntu/.ssh/" + value,
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		b := newVaultBots(t, guest, &fillingBrowser{})
+		b.addItem(port.VaultItemInput{
+			Name: "Deploy token", Kind: port.VaultCommandVariable, EnvName: "DEPLOY_TOKEN",
+			Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(value))},
+		})
+
+		read := model.Call("call-read", "files", map[string]string{"action": "read", "path": "/workspace/keys/id"})
+		b.model.Script(model.Calls(read), model.Text("Done."))
+
+		b.post("Read the key")
+		synctest.Wait()
+
+		cards := b.cards()
+		if len(cards) != 1 || cards[0].Target != "/home/ubuntu/.ssh/[secret]/id" {
+			t.Fatalf("cards %+v, want one for the key, its folder masked", cards)
+		}
+
+		b.allow(cards[0])
+		synctest.Wait()
+
+		wantResult(t, b, read.ID, "KEY TEXT")
+		wantNothingHolds(t, b, value)
+	})
 }
 
 // TestFilePaths_linkPlantedWhileCardWaits: a write whose card waits runs
