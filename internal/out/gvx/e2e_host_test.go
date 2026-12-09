@@ -5,6 +5,9 @@ package gvx_test
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,36 +103,85 @@ func checkpointWithScreenOpen(ctx context.Context, t *testing.T, comp port.Compu
 	return ref
 }
 
-// udpProbe sends one DNS query for example.com over UDP to $1 from the guest
-// and prints how many bytes of a reply arrive within 3 s.
-const udpProbe = `exec 3<>"/dev/udp/$1/53" &&
-printf '\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01' >&3 &&
-timeout 3 head -c 12 <&3 | wc -c`
+// dnsQuery asks for the A record of example.com, recursion desired.
+var dnsQuery = []byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01")
 
-// udpStaysInside checks that a guest process gets an answer over UDP from
-// gvx's resolver, so lookups work, and none from a public resolver, whose
-// query must not leave the sandbox.
+// udpProbe sends the printf format $2 as one datagram to port 53 of $1 from
+// the guest and prints, in hex, the header of a reply that arrives within
+// 3 s.
+const udpProbe = `exec 3<>"/dev/udp/$1/53" && printf "$2" >&3 && timeout 3 head -c 12 <&3 | od -An -tx1`
+
+// udpStaysInside checks that a guest process gets an answer with records
+// over UDP from gvx's resolver, so lookups work, and none from a public
+// resolver that answers the host, so the query did not leave the sandbox.
 func udpStaysInside(ctx context.Context, t *testing.T, comp port.Computer, when string) {
 	t.Helper()
 
-	replyBytes := func(resolver string) string {
+	if _, err := hostDNSHeader(ctx, "1.1.1.1:53"); err != nil {
+		t.Fatalf("the host gets no answer from 1.1.1.1 over UDP, so the guest's silence would prove nothing: %v", err)
+	}
+
+	var format strings.Builder
+	for _, b := range dnsQuery {
+		fmt.Fprintf(&format, "\\x%02x", b)
+	}
+
+	reply := func(resolver string) []byte {
 		var out, errOut strings.Builder
 
-		status, err := comp.Exec(ctx, port.ExecSpec{Argv: []string{"bash", "-c", udpProbe, "bash", resolver}, Stdout: &out, Stderr: &errOut})
+		status, err := comp.Exec(ctx, port.ExecSpec{Argv: []string{"bash", "-c", udpProbe, "bash", resolver, format.String()}, Stdout: &out, Stderr: &errOut})
 		if err != nil || status != 0 {
 			t.Fatalf("UDP probe of %s %s = %d, %v; stderr %q", resolver, when, status, err, errOut.String())
 		}
 
-		return strings.TrimSpace(out.String())
+		header, err := hex.DecodeString(strings.Join(strings.Fields(out.String()), ""))
+		if err != nil {
+			t.Fatalf("UDP probe of %s %s printed %q: %v", resolver, when, out.String(), err)
+		}
+
+		return header
 	}
 
-	if got := replyBytes("10.0.2.3"); got != "12" {
-		t.Errorf("gvx's resolver answered %s bytes of a reply header %s, want 12", got, when)
+	if header := reply("10.0.2.3"); len(header) != 12 || header[3]&0x0f != 0 || header[6]|header[7] == 0 {
+		t.Errorf("gvx's resolver answered with header % x %s, want 12 bytes, no error and at least one record", header, when)
 	}
 
-	if got := replyBytes("1.1.1.1"); got != "0" {
-		t.Errorf("a query to 1.1.1.1 over UDP got %s bytes of a reply %s, want none", got, when)
+	if header := reply("1.1.1.1"); len(header) != 0 {
+		t.Errorf("a query to 1.1.1.1 over UDP got the reply header % x %s, want none", header, when)
 	}
+}
+
+// hostDNSHeader sends dnsQuery from the host to server over UDP and returns
+// the header of the reply.
+func hostDNSHeader(ctx context.Context, server string) ([]byte, error) {
+	var d net.Dialer
+
+	conn, err := d.DialContext(ctx, "udp", server)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return nil, err
+	}
+
+	if _, err := conn.Write(dnsQuery); err != nil {
+		return nil, err
+	}
+
+	reply := make([]byte, 512)
+
+	n, err := conn.Read(reply)
+	if err != nil {
+		return nil, err
+	}
+
+	if n < 12 {
+		return nil, fmt.Errorf("a reply of %d bytes", n)
+	}
+
+	return reply[:12], nil
 }
 
 // e2eHost is a host for the image in DALBANG_IMAGE whose layer cache is
