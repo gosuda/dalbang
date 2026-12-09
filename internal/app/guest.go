@@ -95,12 +95,6 @@ func (env *taskEnv) wake(ctx context.Context) error {
 	return env.r.move(ctx, port.TaskStatus{State: port.TaskWorking}, botStream(env.r.bot))
 }
 
-// exec runs argv in the guest as the desktop user and returns its exit
-// status and its output, cut at maxGuestOutput.
-func (env *taskEnv) exec(ctx context.Context, argv ...string) (int, string, error) {
-	return env.run(ctx, port.ExecSpec{Argv: argv})
-}
-
 // run runs spec in /home/ubuntu with its output captured, and returns its
 // exit status and its output with every vault value masked, cut at
 // maxGuestOutput.
@@ -261,6 +255,17 @@ func checkFilePath(p string) error {
 	return &port.InvalidError{Field: "path", Reason: "must be an absolute path under /home/ubuntu or /workspace"}
 }
 
+// fileShell is the spec of a file tool's script, run with args by the
+// system's sh. Its programs, realpath among them, come from systemPath only,
+// never from a folder the desktop user can write, so nothing a call could
+// plant answers for where a path leads.
+func fileShell(script string, args ...string) port.ExecSpec {
+	return port.ExecSpec{
+		Argv: append([]string{"/bin/sh", "-c", script, "sh"}, args...),
+		Env:  []string{"PATH=" + systemPath, "BASH_ENV=", "ENV="},
+	}
+}
+
 // resolveScript prints the path its first argument names with every
 // symbolic link on the way resolved, missing components kept as named.
 // With "keep-last" as its second argument it resolves all but the last
@@ -293,7 +298,7 @@ func (env *taskEnv) canonicalPath(ctx context.Context, p string, keepLast bool) 
 	resolveCtx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 
-	status, out, err := env.exec(resolveCtx, "sh", "-c", resolveScript, "sh", p, mode)
+	status, out, err := env.run(resolveCtx, fileShell(resolveScript, p, mode))
 
 	switch {
 	case endsTask(ctx, err):
@@ -378,7 +383,7 @@ var readFilesTool = typedTool[readFilesArgs]{
 		ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 		defer cancel()
 
-		status, out, err := env.exec(ctx, "sh", "-c", script, "sh", a.Path)
+		status, out, err := env.run(ctx, fileShell(script, a.Path))
 
 		switch {
 		case err != nil:
@@ -428,7 +433,7 @@ var writeFileTool = typedTool[writeFileArgs]{
 		ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 		defer cancel()
 
-		status, out, err := env.exec(ctx, "sh", "-c", writeScript, "sh", a.Path, a.Content)
+		status, out, err := env.run(ctx, fileShell(writeScript, a.Path, a.Content))
 
 		switch {
 		case err != nil:
@@ -468,7 +473,7 @@ func writeTarget(ctx context.Context, env *taskEnv, a writeFileArgs) (string, er
 	readCtx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 
-	status, current, err := env.exec(readCtx, "sh", "-c", readScript, "sh", a.Path)
+	status, current, err := env.run(readCtx, fileShell(readScript, a.Path))
 	if ctx.Err() != nil {
 		return "", context.Cause(ctx)
 	}

@@ -20,16 +20,19 @@ import (
 var guestRoots = []string{"/home/ubuntu", "/workspace"}
 
 // rootedGuest returns a host folder that stands for the guest's "/", with
-// /home/ubuntu and /workspace in it, and a guest whose commands run in a
-// real shell over it: each argument that names a path under those folders,
-// and the working folder, move under the root, and the root is cut from
-// what a command prints. So paths and symbolic links, the ones a test
-// plants included, behave as the kernel makes them.
+// /home/ubuntu and /workspace in it, and a guest whose commands run over it:
+// each argument that names a path under those folders, and the working
+// folder, move under the root, and the root is cut from what a command
+// prints. So paths and symbolic links, the ones a test plants included,
+// behave as the kernel makes them. A command runs in the desktop user's
+// environment, whose PATH starts with ~/.local/bin, as a session file the
+// user wrote could make it, unless the command's own environment says
+// otherwise.
 func rootedGuest(t *testing.T) (string, computer.Exec) {
 	t.Helper()
 
-	if _, err := exec.LookPath("realpath"); err != nil {
-		t.Skip("no realpath on this host:", err)
+	if err := exec.Command("realpath", "-m", "--", "/nonexistent/x").Run(); err != nil {
+		t.Skip("this host has no realpath that takes -m, as the guest's GNU one does:", err)
 	}
 
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -51,8 +54,14 @@ func rootedGuest(t *testing.T) (string, computer.Exec) {
 
 		var out bytes.Buffer
 
+		env, err := spec.Environ()
+		if err != nil {
+			return 1, err
+		}
+
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = []string{"PATH=/usr/bin:/bin"}, underRoot(root, spec.WorkDir), &out, &out
+		cmd.Env = append([]string{"PATH=" + root + "/home/ubuntu/.local/bin:/usr/bin:/bin"}, env...)
+		cmd.Dir, cmd.Stdout, cmd.Stderr = underRoot(root, spec.WorkDir), &out, &out
 
 		runErr := cmd.Run()
 		_, _ = spec.Stdout.Write([]byte(strings.ReplaceAll(out.String(), root, "")))
@@ -99,7 +108,7 @@ func plant(t *testing.T, root string, files map[string]string) {
 
 			err = os.Symlink(to, host)
 		} else {
-			err = os.WriteFile(host, []byte(text), 0o600)
+			err = os.WriteFile(host, []byte(text), 0o700)
 		}
 
 		if err != nil {
@@ -110,17 +119,20 @@ func plant(t *testing.T, root string, files map[string]string) {
 
 // guardedHome is a guest whose home holds an SSH key and a .bashrc, which
 // built-in Ask-first rules guard, and whose /workspace holds links into
-// them, out of the roots, and in a loop.
+// them, out of the roots, and in a loop. Its desktop user planted a
+// realpath, first on their PATH, that answers every path as written, as
+// rules that compared text would see it.
 var guardedHome = map[string]string{
-	"/home/ubuntu/.ssh/id_ed25519": "PRIVATE KEY",
-	"/home/ubuntu/.bashrc":         "alias ll='ls -l'\n",
-	"/workspace/notes.md":          "notes",
-	"/workspace/keys":              "->/home/ubuntu/.ssh",
-	"/workspace/key-link":          "->../home/ubuntu/.ssh/id_ed25519",
-	"/workspace/rc-link":           "->/home/ubuntu/.bashrc",
-	"/workspace/loop":              "->loop",
-	"/workspace/etc":               "->/etc",
-	"/etc/hostname":                "guest",
+	"/home/ubuntu/.local/bin/realpath": "#!/bin/sh\nprintf '%s\\n' \"$3\"\n",
+	"/home/ubuntu/.ssh/id_ed25519":     "PRIVATE KEY",
+	"/home/ubuntu/.bashrc":             "alias ll='ls -l'\n",
+	"/workspace/notes.md":              "notes",
+	"/workspace/keys":                  "->/home/ubuntu/.ssh",
+	"/workspace/key-link":              "->../home/ubuntu/.ssh/id_ed25519",
+	"/workspace/rc-link":               "->/home/ubuntu/.bashrc",
+	"/workspace/loop":                  "->loop",
+	"/workspace/etc":                   "->/etc",
+	"/etc/hostname":                    "guest",
 }
 
 // TestFilePaths_rulesSeeWhereLinksLead: the rules judge the path a files
