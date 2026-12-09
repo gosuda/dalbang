@@ -372,6 +372,54 @@ func TestComputer_runsActionsInOrderAndStopsAtTheFirstFailure(t *testing.T) {
 	})
 }
 
+// TestComputer_aPersonBetweenTwoActionsStopsTheSecond: a person who takes
+// the screen and lets go while the screen settles between two actions may
+// have changed it, so the second action does not land on what the agent saw.
+func TestComputer_aPersonBetweenTwoActionsStopsTheSecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		b.model.Script(
+			model.Calls(computerCall("call-1", look)),
+			model.Calls(computerCall("call-2", clickAt(16, 12), clickAt(1, 1))),
+			model.Text("Stopped."),
+		)
+
+		task := b.post("Click twice")
+
+		// The screen settles for 300 ms after the first click; the person
+		// comes and goes within a millisecond of it.
+		for start := time.Now(); len(pointerEvents(b.running(b.p).Inputs())) < 3 && time.Since(start) < 10*time.Second; {
+			time.Sleep(time.Millisecond)
+		}
+
+		lease, err := b.app.AcquireScreen(t.Context(), b.p)
+		if err != nil {
+			t.Fatalf("AcquireScreen: %v", err)
+		}
+
+		if err := b.app.ReleaseScreen(t.Context(), b.p, lease.ID); err != nil {
+			t.Fatalf("ReleaseScreen: %v", err)
+		}
+
+		time.Sleep(time.Minute)
+
+		if got := b.status(task).State; got != port.TaskDone {
+			t.Fatalf("the task is %s, want done", got)
+		}
+
+		want := []pointerEvent{{0, 32, 24}, {1, 32, 24}, {0, 32, 24}}
+		if got := pointerEvents(b.running(b.p).Inputs()); !slices.Equal(got, want) {
+			t.Errorf("the screen got pointer events %v, want only the first click %v", got, want)
+		}
+
+		res, _ := lastResult(b.transcript(), "call-2")
+		wantFailedCall(t, res, "Action 2 (click) failed: a person used the screen")
+		wantScreenshot(t, b, res)
+	})
+}
+
 // awaitPointerEvents waits, for 10 seconds at most, until the screen has
 // got n pointer events.
 func awaitPointerEvents(b *bots, n int) {
