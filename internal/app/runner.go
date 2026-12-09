@@ -313,11 +313,16 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 		return answer{}, err
 	}
 
-	r.tainted = r.tainted || readsOutside(transcript)
+	memory, err := r.recall(ctx)
+	if err != nil {
+		return answer{}, err
+	}
+
+	r.tainted = r.tainted || readsOutside(transcript) || memory.untrusted
 
 	return r.ask(ctx, port.ModelRequest{
 		Model:           b.Model,
-		Instructions:    b.Instructions,
+		Instructions:    b.Instructions + memory.text,
 		Transcript:      transcript,
 		Tools:           tools.specs(),
 		Computer:        tools.builtinComputer,
