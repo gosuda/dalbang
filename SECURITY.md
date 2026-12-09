@@ -13,7 +13,7 @@ Include the commit, a test or the steps that show the problem, and what an attac
 
 ## Trust boundaries
 
-The design rests on the boundaries below. [REVIEW.md](REVIEW.md) makes four of them review rules: vault fills, approvals, the screen lease and untrusted content. Every row is in the code. The vault boundary is held by the leak oracle, a property test that scans every way out of the server, and the approval boundary by the decision table's test against a reference table.
+The design rests on the boundaries below. [REVIEW.md](REVIEW.md) makes four of them review rules: vault fills, approvals, the screen lease and untrusted content. Every row is in the code except the voice rule of Approvals, since voice does not exist yet. The vault fills and command variables are held by the leak oracle, a property test that scans every way out of the server, the approval boundary by the decision table's test against a reference table, and the screen lease by the computer's end-to-end test, in which a second device's take-over locks the first out.
 
 | Boundary | Rule | Status |
 |---|---|---|
@@ -49,7 +49,7 @@ The two package rows close the path that the others leave open. A workflow file 
 
 ## Known residual risks
 
-The computer worker and its desktop guest are not in this repository yet. The Wave 0 spikes ran them on gvx v0.35.10002026113000 under the kvm and systrap platforms, and [`docs/spikes.md`](docs/spikes.md) records the results; the raw receipts stay on the machine that ran the spikes. Each risk below says where it comes from: a spike measurement, gvx's source, or this repository's code and design.
+The Wave 0 spikes ran the computer worker and its desktop guest on gvx v0.35.10002026113000 under the kvm and systrap platforms, and [`docs/spikes.md`](docs/spikes.md) records the results; the raw receipts stay on the machine that ran the spikes. Each risk below says where it comes from: a spike measurement, gvx's source, or this repository's code and design.
 
 - **Command variables can leak.** This follows from the design and no spike measured it. A command that can read an injected variable can also print it in an encoding that the output scrubber misses, for example `printenv | xxd`. Asking first narrows this risk; it does not close it. Such a command runs in a bash that reads no start-up file and finds its programs only in the image's root-owned folders, so code the bot planted in its home, such as `~/.bash_profile` or `~/.local/bin/curl`, does not run with the variable. The programs the command runs still read their own settings from the home the bot can write, such as `~/.curlrc`, which can make them write a header that carries the variable to a file. And the variable stays readable, through `/proc/<pid>/environ`, for as long as any process the command started keeps running.
 - **UDP egress bypasses the egress interceptor.** This comes from gvx's source at v0.35.10002026113000, not from a spike. gvx hands only TCP connections to its stream interceptor (`handleTCP` in `pkg/netbackend/nat_forwarder.go`), and it refuses a NAT policy combined with an interceptor (`pkg/gvx/config.go`). So guest UDP traffic is not checked against the interceptor's address and hostname rules. With LAN isolation on, gvx still refuses UDP to the host gateway and to private and link-local addresses (`resolveOutboundTarget`). The managed Chromium policy in [`internal/out/gvx/boot/chromium-policy.json`](internal/out/gvx/boot/chromium-policy.json) turns QUIC off, which keeps the browser on TCP, but any other guest process can still send UDP.
