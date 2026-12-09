@@ -24,13 +24,14 @@ enum BotBadge {
 }
 
 /// botBadge picks the badge of the most pressing of the bot's states: a
-/// card, form or memory entry that waits for the person, then a failed task
+/// card, form, MCP question or memory entry that waits for the person, then a failed task
 /// or routine run, then a stuck task, then a routine a limit paused, then
 /// an unread answer.
 BotBadge? botBadge(BotFeed feed) => switch (feed) {
   _
       when feed.openCards.isNotEmpty ||
           feed.openForms.isNotEmpty ||
+          feed.openQuestions.isNotEmpty ||
           feed.pendingMemory.isNotEmpty =>
     BotBadge.needsAttention,
   BotFeed(task: TaskStateChanged(to: TaskState.failed)) => BotBadge.failed,
@@ -369,6 +370,7 @@ String taskNoticeId(String taskId) => 'task:$taskId';
 String pauseNoticeId(String routineId) => 'routine:$routineId';
 String runNoticeId(String runId) => 'run:$runId';
 String memoryNoticeId(String entryId) => 'memory:$entryId';
+String questionNoticeId(String elicitationId) => 'question:$elicitationId';
 const computerNoticeId = 'computer';
 
 /// noticeFor is what payload, from feed's bot, does to the notifications.
@@ -432,6 +434,22 @@ NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
       ),
     ),
     MemoryDecided(:final entryId) => DismissNotice(memoryNoticeId(entryId)),
+    McpElicitationRequested(:final elicitationId, :final server) => ShowNotice(
+      Notice(
+        questionNoticeId(elicitationId),
+        bot.name,
+        '$server needs your answer',
+      ),
+    ),
+    McpElicitationClosed(:final elicitationId) => DismissNotice(
+      questionNoticeId(elicitationId),
+    ),
+    ToolFinished(:final callId) => switch (feed.endedQuestion(callId)) {
+      final question? => DismissNotice(
+        questionNoticeId(question.request.elicitationId),
+      ),
+      null => null,
+    },
     _ => null,
   };
 }

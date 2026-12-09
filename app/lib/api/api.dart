@@ -197,6 +197,14 @@ abstract interface class McpApi {
 
   /// Connects the server again, and starts a sign-in when it needs one.
   Future<McpConnection> connectMcpServer(String id);
+
+  /// Answers an MCP server's question; content, the form's fields, comes
+  /// only with a form's accept.
+  Future<void> answerMcpElicitation(
+    String id,
+    McpAnswerAction action, {
+    Map<String, Object?>? content,
+  });
 }
 
 abstract interface class PagesApi {

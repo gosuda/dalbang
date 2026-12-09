@@ -388,6 +388,16 @@ final class HttpApi implements Api {
       );
 
   @override
+  Future<void> answerMcpElicitation(
+    String id,
+    McpAnswerAction action, {
+    Map<String, Object?>? content,
+  }) => _call('POST', 'v1/mcp-elicitations/${_segment(id)}/answer', {
+    'action': action.name,
+    'content': ?content,
+  });
+
+  @override
   Future<List<PublishedPage>> pages() async => [
     for (final page in _object(await _call('GET', 'v1/pages')).objects('pages'))
       PublishedPage.decode(page),

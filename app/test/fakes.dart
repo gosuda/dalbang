@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
@@ -153,6 +154,9 @@ final class FakeApi implements Api {
   /// What the next create, update or connect of an MCP server answers as
   /// its sign-in.
   Uri? signInUrl;
+
+  /// Each answer to an MCP question: its id, action and content as JSON.
+  final mcpAnswers = <String>[];
 
   var pageList = <PublishedPage>[];
   final pageDocs = <String, String>{};
@@ -630,6 +634,17 @@ final class FakeApi implements Api {
     return McpConnection(
       mcpList.firstWhere((s) => s.id == id, orElse: () => throw notServed),
       signInUrl: signInUrl,
+    );
+  }
+
+  @override
+  Future<void> answerMcpElicitation(
+    String id,
+    McpAnswerAction action, {
+    Map<String, Object?>? content,
+  }) async {
+    mcpAnswers.add(
+      '$id ${action.name}${content == null ? '' : ' ${jsonEncode(content)}'}',
     );
   }
 

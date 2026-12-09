@@ -9,6 +9,7 @@ import '../state/surfaces.dart';
 import '../state/workspace.dart';
 import 'act.dart';
 import 'approval_card.dart';
+import 'mcp_question.dart';
 import 'secure_form.dart';
 
 /// ChatView shows a bot's chat under the banners of its state, renders
@@ -222,6 +223,13 @@ class _ChatViewState extends State<ChatView> {
       form: form,
       answer: (answer) => widget.feed.answer(form, answer),
       decline: () => widget.feed.decline(form),
+    ),
+    final QuestionEntry question => McpQuestionPrompt(
+      key: ValueKey(question.request.elicitationId),
+      question: question,
+      answer: (action, {content}) =>
+          widget.feed.answerQuestion(question, action, content: content),
+      browser: widget.workspace.browser,
     ),
   };
 

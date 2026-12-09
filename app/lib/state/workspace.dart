@@ -112,6 +112,7 @@ final class Workspace extends ChangeNotifier {
       vault: api,
       routinesApi: api,
       memoryApi: api,
+      mcpApi: api,
       marks: marks,
       notice: _notice,
     )..addListener(notifyListeners);

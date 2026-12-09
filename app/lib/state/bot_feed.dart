@@ -66,6 +66,24 @@ final class FormEntry extends FeedEntry {
   bool get open => closed == null && !closedHere;
 }
 
+/// A question an MCP server asked during a call of the bot's, and how it
+/// closed.
+final class QuestionEntry extends FeedEntry {
+  QuestionEntry(this.request);
+
+  final McpElicitationRequested request;
+  McpElicitationClosed? closed;
+
+  /// The call whose tool.finished, the task's next, came before any close:
+  /// the call ended, so its server stopped asking.
+  String? endedByCall;
+
+  /// Whether this device sent the answer.
+  var closedHere = false;
+
+  bool get open => closed == null && endedByCall == null && !closedHere;
+}
+
 /// Takes each event of a bot as it comes, with the bot it came from and
 /// whether this device has not shown it.
 typedef FeedEventHandler = void Function(
@@ -83,6 +101,7 @@ final class BotFeed extends ChangeNotifier {
     required this._vault,
     required this._routinesApi,
     required this._memoryApi,
+    required this._mcpApi,
     required this._marks,
     required this._notice,
   });
@@ -92,12 +111,14 @@ final class BotFeed extends ChangeNotifier {
   final VaultApi _vault;
   final RoutinesApi _routinesApi;
   final MemoryApi _memoryApi;
+  final McpApi _mcpApi;
   final DeviceMarks _marks;
   var _decidedHere = <String>{};
   final FeedEventHandler _notice;
   StreamSubscription<BotEvent>? _events;
   final _cards = <String, CardEntry>{};
   final _forms = <String, FormEntry>{};
+  final _questions = <String, QuestionEntry>{};
   final entries = <FeedEntry>[];
 
   /// The latest state of the bot's latest task.
@@ -164,6 +185,13 @@ final class BotFeed extends ChangeNotifier {
   Iterable<CardEntry> get openCards => _cards.values.where((c) => c.open);
 
   Iterable<FormEntry> get openForms => _forms.values.where((f) => f.open);
+
+  Iterable<QuestionEntry> get openQuestions =>
+      _questions.values.where((q) => q.open);
+
+  /// The question the end of call callId closed, if any.
+  QuestionEntry? endedQuestion(String callId) =>
+      _questions.values.where((q) => q.endedByCall == callId).firstOrNull;
 
   /// The name of routine id, or null for one the server does not list.
   String? routineName(String id) => _routines[id]?.name;
@@ -270,6 +298,26 @@ final class BotFeed extends ChangeNotifier {
         if (form != null && form.closed == null) {
           form.closed = payload;
         }
+      case McpElicitationRequested():
+        final question = QuestionEntry(payload)
+          ..closedHere = _decidedHere.contains(payload.elicitationId);
+        _questions[payload.elicitationId] = question;
+        entries.add(question);
+      case McpElicitationClosed():
+        final question = _questions[payload.elicitationId];
+        if (question != null &&
+            question.closed == null &&
+            question.endedByCall == null) {
+          question.closed = payload;
+        }
+      case ToolFinished(:final taskId, :final callId):
+        for (final q in _questions.values) {
+          if (q.request.taskId == taskId &&
+              q.closed == null &&
+              q.endedByCall == null) {
+            q.endedByCall = callId;
+          }
+        }
       case RoutinePauseChanged(:final routineId, :final pausedBy):
         _pauses[routineId] = pausedBy;
       case RoutineRunFinished(outcome: RunSkipped()):
@@ -372,6 +420,27 @@ final class BotFeed extends ChangeNotifier {
 
   Future<void> decline(FormEntry form) =>
       _closeForm(form, () => _vault.declineForm(form.request.formId));
+
+  /// answerQuestion sends this device's answer to question: content, the
+  /// form's fields, only with a form's accept.
+  Future<void> answerQuestion(
+    QuestionEntry question,
+    McpAnswerAction action, {
+    Map<String, Object?>? content,
+  }) async {
+    final id = question.request.elicitationId;
+    question.closedHere = true;
+    notifyListeners();
+    try {
+      await _mcpApi.answerMcpElicitation(id, action, content: content);
+      await _keepDecided(id);
+    } on Object {
+      question.closedHere = false;
+      rethrow;
+    } finally {
+      _notifyUnlessDisposed();
+    }
+  }
 
   Future<void> _closeForm(FormEntry form, Future<void> Function() send) async {
     form.closedHere = true;

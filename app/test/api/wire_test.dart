@@ -144,6 +144,91 @@ void main() {
     );
   });
 
+  test('MCP question events decode as documented', () {
+    final form =
+        decode('mcp.elicitation_requested', 1, {
+              'elicitation_id': 'e1',
+              'task_id': 't',
+              'server': 'github',
+              'mode': 'form',
+              'message': 'Which repository?',
+              'fields': {
+                'type': 'object',
+                'properties': {
+                  'repo': {'type': 'string', 'title': 'Repository'},
+                  'visibility': {
+                    'type': 'string',
+                    'enum': ['public', 'private'],
+                  },
+                  'labels': {
+                    'type': 'array',
+                    'items': {
+                      'type': 'string',
+                      'enum': ['bug', 'docs'],
+                    },
+                  },
+                  'count': {'type': 'integer'},
+                },
+                'required': ['repo'],
+              },
+              'expires_at': '2026-12-09T10:00:00Z',
+            })!
+            as McpElicitationRequested;
+    expect(
+      [for (final f in form.fields) f.name],
+      ['repo', 'visibility', 'labels', 'count'],
+    );
+    expect(
+      [for (final f in form.fields) f.required],
+      [true, false, false, false],
+    );
+    expect(form.fields[0].title, 'Repository');
+    expect(form.fields[1].choices, ['public', 'private']);
+    expect(form.fields[2].choices, ['bug', 'docs']);
+    expect(form.fields[3].type, McpFieldType.integer);
+    expect(form.url, isNull);
+
+    final page = {
+      'elicitation_id': 'e2',
+      'task_id': 't',
+      'server': 'stripe',
+      'mode': 'url',
+      'message': 'Sign in.',
+      'url': 'https://connect.stripe.example/a',
+      'expires_at': '2026-12-09T10:00:00Z',
+    };
+    expect(
+      (decode('mcp.elicitation_requested', 1, page)! as McpElicitationRequested)
+          .url,
+      Uri.parse('https://connect.stripe.example/a'),
+    );
+    expect(
+      () => decode('mcp.elicitation_requested', 1, {
+        ...page,
+        'url': 'http://connect.stripe.example/a',
+      }),
+      breaksTheContract,
+    );
+
+    final closed =
+        decode('mcp.elicitation_closed', 1, {
+              'elicitation_id': 'e1',
+              'task_id': 't',
+              'outcome': 'cancelled',
+            })!
+            as McpElicitationClosed;
+    expect(closed.outcome, McpQuestionOutcome.cancelled);
+    final finished =
+        decode('tool.finished', 1, {
+              'task_id': 't',
+              'call_id': 'c',
+              'status': 'succeeded',
+              'result_bytes': 2,
+            })!
+            as ToolFinished;
+    expect((finished.taskId, finished.callId), ('t', 'c'));
+  });
+
   test('Secure Form events decode as documented', () {
     final asked =
         decode('secure_form.requested', 1, {

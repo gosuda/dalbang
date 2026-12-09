@@ -1136,4 +1136,156 @@ void main() {
     await h.close();
     semantics.dispose();
   });
+
+  final formQuestion = McpElicitationRequested(
+    elicitationId: 'el-1',
+    taskId: 'task-1',
+    server: 'github',
+    mode: McpQuestionMode.form,
+    message: 'Which repository?',
+    fields: const [
+      McpField(
+        name: 'repo',
+        type: McpFieldType.string,
+        title: 'Repository',
+        required: true,
+      ),
+      McpField(name: 'draft', type: McpFieldType.boolean, title: 'Draft'),
+    ],
+    expiresAt: DateTime.utc(2026, 12, 9, 10),
+  );
+
+  testWidgets('27 MCP question, form: attention, the server\'s form with '
+      'Submit and Decline, a notice; Submit sends the fields', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.emit(formQuestion);
+
+    expect(h.badge('Scout'), 'Needs attention');
+    expect(notifier.texts, ['Scout: github needs your answer']);
+    await h.noOverlay();
+    await h.select('Scout');
+    expect(find.text('github asks: Which repository?'), findsOneWidget);
+    expect(
+      find.textContaining("MCP server github's, not your bot's"),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Submit'))
+          .onPressed,
+      isNull,
+      reason: 'a required field is empty',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Repository (required)'),
+      'gosuda/dalbang',
+    );
+    await tester.tap(find.text('Draft'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Submit'));
+    await tester.pump();
+
+    expect(api.mcpAnswers, [
+      'el-1 accept {"repo":"gosuda/dalbang","draft":true}',
+    ]);
+    expect(find.text('Sending…'), findsOneWidget);
+    expect(h.badge('Scout'), isNull);
+    await h.emit(
+      const McpElicitationClosed(
+        elicitationId: 'el-1',
+        taskId: 'task-1',
+        outcome: McpQuestionOutcome.accepted,
+      ),
+    );
+    expect(find.text('Answered'), findsOneWidget);
+    await h.close();
+  });
+
+  testWidgets('27 MCP question, url: the page\'s host, Open in the browser, '
+      'Done and Decline', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.emit(
+      McpElicitationRequested(
+        elicitationId: 'el-2',
+        taskId: 'task-1',
+        server: 'stripe',
+        mode: McpQuestionMode.url,
+        message: 'Sign in to connect your account.',
+        url: Uri.parse('https://connect.stripe.example/authorize?x=1'),
+        expiresAt: DateTime.utc(2026, 12, 9, 10),
+      ),
+    );
+
+    expect(h.badge('Scout'), 'Needs attention');
+    expect(notifier.texts, ['Scout: stripe needs your answer']);
+    await h.noOverlay();
+    await h.select('Scout');
+    expect(
+      find.text(
+        'stripe asks you to open connect.stripe.example: Sign in to connect your account.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Decline'), findsOneWidget);
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    expect(h.browser.shown, [
+      Uri.parse('https://connect.stripe.example/authorize?x=1'),
+    ]);
+    expect(api.mcpAnswers, isEmpty);
+    await tester.tap(find.text('Done'));
+    await tester.pump();
+    expect(api.mcpAnswers, ['el-2 accept']);
+    await h.close();
+  });
+
+  testWidgets('28 MCP question closed elsewhere: each outcome, and the call\'s '
+      'end; attention clears, the notice goes', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    final outcomes = {
+      McpQuestionOutcome.accepted: 'Answered on another device',
+      McpQuestionOutcome.declined: 'Declined',
+      McpQuestionOutcome.expired: 'Expired',
+      McpQuestionOutcome.stopped: 'Stopped',
+    };
+    McpElicitationRequested asked(String id, String task) =>
+        McpElicitationRequested(
+          elicitationId: id,
+          taskId: task,
+          server: 'github',
+          mode: McpQuestionMode.url,
+          message: 'Question $id',
+          url: Uri.parse('https://github.example/q'),
+          expiresAt: DateTime.utc(2026, 12, 9, 10),
+        );
+    for (final outcome in outcomes.keys) {
+      await h.emit(asked('el-${outcome.name}', 'task-1'));
+      await h.emit(
+        McpElicitationClosed(
+          elicitationId: 'el-${outcome.name}',
+          taskId: 'task-1',
+          outcome: outcome,
+        ),
+      );
+    }
+    await h.emit(asked('el-call', 'task-2'));
+    await h.emit(const ToolFinished(taskId: 'task-2', callId: 'call-9'));
+
+    expect(h.badge('Scout'), isNull);
+    expect(notifier.shown, isEmpty);
+    expect(notifier.dismissed, [
+      for (final o in outcomes.keys) 'question:el-${o.name}',
+      'question:el-call',
+    ]);
+    await h.select('Scout');
+    for (final text in outcomes.values) {
+      expect(find.text(text), findsWidgets, reason: text);
+    }
+    expect(find.text('Stopped'), findsNWidgets(2));
+    expect(find.text('Done'), findsNothing);
+    await h.close();
+  });
 }

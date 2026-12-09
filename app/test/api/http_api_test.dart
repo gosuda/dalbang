@@ -904,6 +904,30 @@ void main() {
     },
   );
 
+  test('an MCP question is answered with its action, and content only '
+      'with a form\'s accept', () async {
+    final api = await signedIn(server);
+    final sent = <Object?>[];
+    server.routes['POST /v1/mcp-elicitations/e1/answer'] = (r, body) {
+      sent.add(body);
+      return answer(r, 204, null);
+    };
+
+    await api.answerMcpElicitation(
+      'e1',
+      McpAnswerAction.accept,
+      content: {'repo': 'gosuda/dalbang'},
+    );
+    await api.answerMcpElicitation('e1', McpAnswerAction.decline);
+    expect(sent, [
+      {
+        'action': 'accept',
+        'content': {'repo': 'gosuda/dalbang'},
+      },
+      {'action': 'decline'},
+    ]);
+  });
+
   test('files list by path, and their content moves as bytes', () async {
     final api = await signedIn(server);
     final paths = <String?>[];
