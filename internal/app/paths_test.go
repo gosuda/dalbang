@@ -434,6 +434,52 @@ func TestFilePaths_readNeverFollowsALinkSwappedIn(t *testing.T) {
 	})
 }
 
+// TestFilePaths_reviewSeesAResolvedPathMasked: a write that Auto Review
+// judges, here through a link into a workspace folder whose name holds a
+// vault value, reaches that folder, and the review's request, like the
+// transcript and the events, holds the value only masked.
+func TestFilePaths_reviewSeesAResolvedPathMasked(t *testing.T) {
+	value := strings.ToLower(rand.Text())[:12]
+
+	root, guest := rootedGuest(t)
+	plant(t, root, map[string]string{"/workspace/" + value + "/old.txt": "old", "/workspace/out": "->/workspace/" + value})
+
+	synctest.Test(t, func(t *testing.T) {
+		b := newVaultBots(t, guest, &fillingBrowser{})
+		b.addItem(port.VaultItemInput{
+			Name: "Deploy token", Kind: port.VaultCommandVariable, EnvName: "DEPLOY_TOKEN",
+			Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(value))},
+		})
+
+		write := model.Call("call-write", "write_file", map[string]string{"path": "/workspace/out/new.txt", "content": "new"})
+		b.model.Script(model.Calls(write), model.Text("Done."))
+
+		b.post("Write the report")
+		synctest.Wait()
+
+		reviews := b.reviewer.Reviews()
+		if len(reviews) != 1 {
+			t.Fatalf("%d reviews, want the write's", len(reviews))
+		}
+
+		var sent bytes.Buffer
+		if err := port.WriteJSON(&sent, reviews[0].Transcript); err != nil {
+			t.Fatal(err)
+		}
+
+		if !strings.Contains(sent.String(), "/workspace/[secret]/new.txt") {
+			t.Errorf("the review saw %s, want the resolved path with the value masked", sent.String())
+		}
+
+		wantNoForms(t, "the review's request", sent.String(), value)
+		wantNothingHolds(t, b, value)
+	})
+
+	if got, err := os.ReadFile(root + "/workspace/" + value + "/new.txt"); err != nil || string(got) != "new" {
+		t.Errorf("the write left %q, %v; want the file in the folder the link leads to", got, err)
+	}
+}
+
 // TestFilePaths_linkPlantedWhileCardWaits: a write whose card waits runs
 // only on the path the rules judged, here one the person's own Ask-first
 // rule guards. A link planted on its way while the

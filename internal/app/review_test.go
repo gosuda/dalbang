@@ -195,6 +195,31 @@ func TestAutoReview_deniedComputerCallSaysItsActions(t *testing.T) {
 	})
 }
 
+// TestComputer_cardMasksTypedVaultValues: the card of a computer call that
+// asks first lists its actions with a typed vault value masked.
+func TestComputer_cardMasksTypedVaultValues(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		password := rand.Text()
+
+		b := newVaultBots(t, nil, &fillingBrowser{})
+		b.addItem(login("Shop", password))
+		b.wake(b.p)
+
+		if _, err := b.app.CreateRule(t.Context(), b.p, port.RuleInput{Kind: port.RuleAskFirst, Scope: port.RuleScope{Tool: port.ComputerToolName}}); err != nil {
+			t.Fatal(err)
+		}
+
+		b.model.Script(model.Calls(computerCall("call-1", map[string]any{"type": "type", "text": "pw " + password})), model.Text("Done."))
+
+		b.post("Sign in")
+		time.Sleep(time.Minute)
+
+		if cards := b.cards(); len(cards) != 1 || cards[0].Target != `type "pw [secret]"` {
+			t.Errorf("cards %+v, want one that shows the typed text masked", cards)
+		}
+	})
+}
+
 // wantDenied checks that b's log holds want as its one review.denied.
 func wantDenied(t *testing.T, b *bots, want port.ReviewDenied) {
 	t.Helper()
