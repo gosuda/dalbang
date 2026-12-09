@@ -270,10 +270,13 @@ func fileShell(script string, args ...string) port.ExecSpec {
 // symbolic link on the way resolved, missing components kept as named.
 // With "keep-last" as its second argument it resolves all but the last
 // component, as a write that replaces the file a path names needs, and
-// exits 3 when that component is a link, which a write never follows.
+// exits 3 when that component is a link, which a write never follows. The
+// link test reads the path as dirname and basename, as the printed path
+// does, since a trailing slash would have it follow the link.
 const resolveScript = `if [ "$2" != keep-last ]; then exec realpath -m -- "$1"; fi
-[ -L "$1" ] && exit 3
-d=$(realpath -m -- "$(dirname -- "$1")") && printf '%s/%s\n' "${d%/}" "$(basename -- "$1")"`
+d=$(dirname -- "$1") b=$(basename -- "$1")
+[ -L "$d/$b" ] && exit 3
+d=$(realpath -m -- "$d") && printf '%s/%s\n' "${d%/}" "$b"`
 
 // pathChanged is the exit status of a file tool's command whose path is no
 // longer the one the guest resolved it to: a symbolic link appeared on its

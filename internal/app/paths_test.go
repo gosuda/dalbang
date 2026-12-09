@@ -152,6 +152,7 @@ func TestFilePaths_rulesSeeWhereLinksLead(t *testing.T) {
 		{"a step back out of a link", "write_file", map[string]string{"path": "/workspace/keys/../.bashrc", "content": "x"}, "asks first", "/home/ubuntu/.bashrc", ""},
 		{"a loop of links", "files", map[string]string{"action": "read", "path": "/workspace/loop/x"}, "asks first", "/workspace/loop/x", ""},
 		{"a write to a link", "write_file", map[string]string{"path": "/workspace/rc-link", "content": "x"}, "fails", "", "symbolic link"},
+		{"a write to a link named with a slash", "write_file", map[string]string{"path": "/workspace/keys/", "content": "x"}, "fails", "", "which a write never follows"},
 		{"a link out of the roots", "files", map[string]string{"action": "read", "path": "/workspace/etc/hostname"}, "fails", "", "outside"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
