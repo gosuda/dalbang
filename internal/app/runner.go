@@ -47,8 +47,8 @@ func failed(problem port.TaskProblem) error {
 
 // runner drives one task of one bot through the states of port.TaskState,
 // as the only writer of its status, in a bounded loop of model calls and
-// tool calls (a ReAct loop). Messages posted while it runs wait in its inbox
-// for the next model call.
+// tool calls (a ReAct loop). Messages posted while it runs are held in
+// storage until the next model call appends them to the transcript.
 type runner struct {
 	a      *agent
 	bot    port.BotID
@@ -77,8 +77,6 @@ type runner struct {
 	ran []port.ToolResultPart
 
 	mu sync.Mutex
-	// +checklocks:mu
-	inbox []port.Message
 	// +checklocks:mu
 	closed bool
 	// +checklocks:mu
@@ -129,8 +127,9 @@ func (r *runner) stop(actor string) {
 	r.cancel(errStopped)
 }
 
-// join puts po in the inbox and logs it, unless the runner no longer takes
-// messages.
+// join holds po for the next model call and logs it in one transaction, so
+// a message the chat shows is never lost with the process, unless the runner
+// no longer takes messages.
 func (r *runner) join(ctx context.Context, po post) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -140,42 +139,50 @@ func (r *runner) join(ctx context.Context, po post) (bool, error) {
 	}
 
 	err := r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.HoldMessage(ctx, r.bot, userMessage(po.text)); err != nil {
+			return err
+		}
+
 		return appendEvents(ctx, tx, po.actor, posted(r.bot, r.task, port.MessageUser, po.text))
 	})
 	if err != nil {
 		return false, err
 	}
 
-	r.inbox = append(r.inbox, userMessage(po.text))
-
 	return true, nil
 }
 
-// closeIfIdle stops taking messages when none waits, so the task can end
-// without one; it reports whether it did.
-func (r *runner) closeIfIdle() bool {
+// closeIfIdle stops taking messages when none is held, so the task can end
+// without one; it reports whether it did. The messages held since the last
+// model call join the transcript for the next.
+func (r *runner) closeIfIdle(ctx context.Context) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if len(r.inbox) > 0 {
-		return false
+	var held int
+
+	err := r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		held, err = tx.AppendHeld(ctx, r.bot)
+
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("append the held messages: %w", err)
 	}
 
-	r.closed = true
+	r.closed = held == 0
 
-	return true
+	return r.closed, nil
 }
 
-// close stops taking messages and returns those that wait.
-func (r *runner) close() []port.Message {
+// close stops taking messages.
+func (r *runner) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.closed = true
-	inbox := r.inbox
-	r.inbox = nil
-
-	return inbox
 }
 
 func (r *runner) run() {
@@ -194,7 +201,7 @@ func (r *runner) run() {
 
 		r.finish(port.TaskStatus{State: port.TaskDone, Stopped: true}, actor)
 	case errors.Is(cause, errShuttingDown), errors.Is(err, errTaskEnded):
-		r.keepInbox()
+		r.keepRan()
 	case errors.As(err, &end):
 		r.finish(end.status, botStream(r.bot))
 	default:
@@ -203,16 +210,15 @@ func (r *runner) run() {
 	}
 }
 
-// keepInbox appends the messages still waiting to the transcript when the
-// runner exits without ending its task, so they reach the model when the
-// task goes on or the bot's next task starts. The calls cut short are
-// answered first, since a call's result must follow it, and so are the
-// calls that ran, whose results a restart would lose.
-func (r *runner) keepInbox() {
+// keepRan stores the results of the calls that ran when the runner exits
+// without ending its task, since a restart would lose them; the calls cut
+// short are answered with them, since a call's result must follow it. The
+// messages held stay held for the task's next model call, or the bot's
+// next task's first.
+func (r *runner) keepRan() {
 	ctx := context.WithoutCancel(r.ctx)
 
-	inbox := r.close()
-	if len(inbox) == 0 && len(r.ran) == 0 {
+	if len(r.ran) == 0 {
 		return
 	}
 
@@ -222,16 +228,15 @@ func (r *runner) keepInbox() {
 			return err
 		}
 
-		if calls := unanswered(transcript); len(calls) > 0 {
-			if err := r.appendResults(ctx, tx, r.answerRest(calls, unrunAnswer{why: serverStopped})); err != nil {
-				return err
-			}
+		calls := unanswered(transcript)
+		if len(calls) == 0 {
+			return nil
 		}
 
-		return tx.AppendMessages(ctx, r.bot, inbox...)
+		return r.appendResults(ctx, tx, r.answerRest(calls, unrunAnswer{why: serverStopped}))
 	})
 	if err != nil {
-		slog.ErrorContext(ctx, "the messages waiting for a task could not be stored", "bot", r.bot, "task", r.task, "err", err)
+		slog.ErrorContext(ctx, "the results of the calls that ran could not be stored", "bot", r.bot, "task", r.task, "err", err)
 	}
 }
 
@@ -353,11 +358,16 @@ func (r *runner) act(ctx context.Context, ans answer, tools toolbox, cut int) (i
 		return 0, r.runCalls(ctx, ans.calls, tools)
 	}
 
-	if ans.stop == port.StopEndTurn && r.closeIfIdle() {
-		return 0, &taskEnd{port.TaskStatus{State: port.TaskDone}}
+	if ans.stop != port.StopEndTurn {
+		return 0, nil
 	}
 
-	return 0, nil
+	idle, err := r.closeIfIdle(ctx)
+	if err != nil || !idle {
+		return 0, err
+	}
+
+	return 0, &taskEnd{port.TaskStatus{State: port.TaskDone}}
 }
 
 // runCalls runs calls in order from Working and stores their results as
@@ -465,19 +475,13 @@ func readsOutside(transcript []port.Message) bool {
 	return false
 }
 
-// readTranscript appends the messages posted since the last model call and
-// returns the transcript the next call carries. The inbox empties only once
-// they are stored, so a shutdown during the read loses none.
+// readTranscript appends the messages held since the last model call and
+// returns the transcript the next call carries.
 func (r *runner) readTranscript(ctx context.Context) ([]port.Message, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	inbox := r.inbox
-
 	var transcript []port.Message
 
 	err := r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if err := tx.AppendMessages(ctx, r.bot, inbox...); err != nil {
+		if _, err := tx.AppendHeld(ctx, r.bot); err != nil {
 			return err
 		}
 
@@ -490,8 +494,6 @@ func (r *runner) readTranscript(ctx context.Context) ([]port.Message, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the transcript: %w", err)
 	}
-
-	r.inbox = nil
 
 	return transcript, nil
 }
@@ -635,11 +637,11 @@ func (r *runner) toThinking(ctx context.Context) error {
 // finish ends the task with status, logged as actor's doing. It runs on
 // whatever ended the task, stop included, so it uses a context of its own:
 // the task's calls cut short are answered and recorded, a card it waits on
-// is denied, and the messages still waiting join the transcript for the
-// bot's next task.
+// is denied, and the messages held join the transcript for the bot's next
+// task.
 func (r *runner) finish(status port.TaskStatus, actor string) {
 	ctx := context.WithoutCancel(r.ctx)
-	inbox := r.close()
+	r.close()
 
 	why := "the task failed before the call finished"
 	if status.Stopped {
@@ -666,7 +668,7 @@ func (r *runner) finish(status port.TaskStatus, actor string) {
 			return err
 		}
 
-		if err := tx.AppendMessages(ctx, r.bot, inbox...); err != nil {
+		if _, err := tx.AppendHeld(ctx, r.bot); err != nil {
 			return err
 		}
 

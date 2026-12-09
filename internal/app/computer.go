@@ -27,8 +27,8 @@ const (
 	defaultWait = time.Second
 )
 
-// errPersonUsed stops a call whose next action would act on a screen a
-// person changed after the agent last looked.
+// errPersonUsed refuses input to a screen a person changed after the agent
+// last looked (see agentInput).
 var errPersonUsed = errors.New("a person used the screen")
 
 var computerTool = typedTool[port.ComputerArgs]{
@@ -185,7 +185,7 @@ func acts(a port.ComputerArgs) bool {
 }
 
 // perform runs steps in order and returns how many ran. It stops at the
-// first that fails, and before a step that sends input when a person used
+// first that fails, which a step that sends input does when a person used
 // the screen since the agent last looked; a look or a pause changes nothing
 // a person did, so it runs. After a step that sends input, the next waits
 // for the screen to settle, as a person waits to see a click land: the
@@ -193,17 +193,13 @@ func acts(a port.ComputerArgs) bool {
 // whatever had the focus before the click.
 func (env *taskEnv) perform(ctx context.Context, m *machine, r *running, steps []screenStep) (int, error) {
 	for i, s := range steps {
-		if len(s.inputs) > 0 && m.humanChanges.Load() != env.view.seen {
-			return i, errPersonUsed
-		}
-
 		if i > 0 && len(steps[i-1].inputs) > 0 {
 			if err := settleAfter(ctx, r); err != nil {
 				return i, err
 			}
 		}
 
-		if err := env.runStep(ctx, m, r, s); err != nil {
+		if err := env.runStep(ctx, m, s); err != nil {
 			return i, err
 		}
 	}
@@ -223,13 +219,13 @@ func settleAfter(ctx context.Context, r *running) error {
 	return err
 }
 
-func (env *taskEnv) runStep(ctx context.Context, m *machine, r *running, s screenStep) error {
+func (env *taskEnv) runStep(ctx context.Context, m *machine, s screenStep) error {
 	if s.pause > 0 {
 		return pause(ctx, s.pause)
 	}
 
 	if len(s.inputs) > 0 {
-		if err := m.agentInput(ctx, r, env.r.bot, s.inputs...); err != nil {
+		if err := m.agentInput(ctx, env.r.bot, env.view, s.inputs...); err != nil {
 			return err
 		}
 	}

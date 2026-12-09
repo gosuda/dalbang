@@ -115,7 +115,7 @@ func (a *agent) createTask(ctx context.Context, tx port.RepoTx, task port.TaskID
 		return err
 	}
 
-	if err := tx.AppendMessages(ctx, po.bot, userMessage(po.text)); err != nil {
+	if err := tx.HoldMessage(ctx, po.bot, userMessage(po.text)); err != nil {
 		return err
 	}
 

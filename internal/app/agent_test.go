@@ -3,9 +3,11 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -874,6 +876,59 @@ func TestResumeTasks_goesOnWithoutAMessage(t *testing.T) {
 	})
 }
 
+// TestResumeTasks_keepsAMessageJoinedBeforeACrash: a message joined to a
+// running task reaches the model after a server stops without shutting
+// down, so the resumed bot reads every message the chat shows.
+func TestResumeTasks_keepsAMessageJoinedBeforeACrash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Hold())
+
+		task := b.post("Start the report")
+		synctest.Wait()
+
+		if joined := b.post("Add the totals"); joined != task {
+			t.Fatalf("the second message went to task %s, want the open task %s", joined, task)
+		}
+
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+		b.model.Script(model.Text("Here is the report with its totals."))
+
+		if err := next.ResumeTasks(t.Context()); err != nil {
+			t.Fatalf("ResumeTasks: %v", err)
+		}
+
+		synctest.Wait()
+
+		var chat []string
+		for _, m := range payloads[port.MessagePosted](b.rig, port.KindMessagePosted) {
+			if m.From == port.MessageUser {
+				chat = append(chat, m.Text)
+			}
+		}
+
+		if sent := userTexts(b.model.Requests()[1].Transcript); !slices.Equal(sent, chat) {
+			t.Errorf("the resumed request holds the messages %q, want the chat's %q", sent, chat)
+		}
+	})
+}
+
+// userTexts returns the text of the user's messages in transcript, in order.
+func userTexts(transcript []port.Message) []string {
+	var texts []string
+
+	for _, m := range transcript {
+		for _, p := range m.Parts {
+			if text, ok := p.(port.TextPart); ok && m.Role == port.MessageUser {
+				texts = append(texts, text.Text)
+			}
+		}
+	}
+
+	return texts
+}
+
 // TestResumeTasks_deniesTheCardOfTheCutCall: a card raised before a
 // restart can no longer let its call run, so the resumed task denies it,
 // logs that, and a person deciding it later is told it was decided.
@@ -1098,6 +1153,82 @@ func TestFileTools_stayUnderTheVolumes(t *testing.T) {
 			t.Errorf("the guest ran %d commands, want none", execs.Load())
 		}
 	})
+}
+
+// videoMedia makes every video out of the bytes video, stored in blobs.
+type videoMedia struct {
+	blobs port.BlobStore
+	video []byte
+}
+
+func (videoMedia) Offers(kind port.MediaKind) bool { return kind == port.MediaVideo }
+
+func (m *videoMedia) Generate(ctx context.Context, _ port.MediaRequest) (port.GeneratedMedia, error) {
+	ref, err := m.blobs.PutBlob(ctx, m.video)
+
+	return port.GeneratedMedia{Blob: ref, MediaType: "video/mp4"}, err
+}
+
+// TestMediaTools_saveWhatTheyMakeOnTheComputer: a generated video lands in
+// the desktop user's Downloads folder, byte for byte, and the result names
+// its path, so the person and the agent can both reach it.
+func TestMediaTools_saveWhatTheyMakeOnTheComputer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		video := append([]byte("\x00\x00\x00\x18ftypmp42"), rand.Text()...)
+		media := &videoMedia{video: video}
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Media: media})
+		media.blobs = b.repo
+
+		b.model.Script(model.Calls(model.Call("call-1", "generate_video", map[string]string{"prompt": "a cat"})), model.Text("Made it."))
+		b.post("Make a video of a cat")
+		synctest.Wait()
+
+		// A video asks first; the person allows it.
+		cards := b.cards()
+		if len(cards) != 1 {
+			t.Fatalf("generate_video raised %d cards, want one", len(cards))
+		}
+
+		b.allow(cards[0])
+		synctest.Wait()
+
+		res, ok := lastResult(b.transcript(), "call-1")
+		if !ok || res.Failed {
+			t.Fatalf("generate_video answered %+v, want a success", res)
+		}
+
+		f := onlyFile(t, b.host, b.p.Account.ID)
+		name := path.Join(f.Dir, f.Name)
+
+		if path.Dir(name) != "/home/ubuntu/Downloads" || path.Ext(name) != ".mp4" {
+			t.Errorf("the video was saved as %s, want an MP4 file in /home/ubuntu/Downloads", name)
+		}
+
+		if f.User != "" || !bytes.Equal(f.Data, video) {
+			t.Errorf("%s went to user %q with %d bytes, want the desktop user's with the video's %d", name, f.User, len(f.Data), len(video))
+		}
+
+		if !strings.Contains(resultText(res), name) {
+			t.Errorf("generate_video answered %q, want it to name %s", resultText(res), name)
+		}
+	})
+}
+
+// onlyFile returns the one file imported into owner's running computer.
+func onlyFile(t *testing.T, host *computer.Host, owner port.AccountID) computer.File {
+	t.Helper()
+
+	comp, ok := host.Running(owner)
+	if !ok {
+		t.Fatal("no computer runs")
+	}
+
+	files := comp.Files()
+	if len(files) != 1 {
+		t.Fatalf("the computer got %d files, want one", len(files))
+	}
+
+	return files[0]
 }
 
 // TestWatchBot_readsOnlyItsStream: a watch reads its bot's events alone, so

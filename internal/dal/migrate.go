@@ -195,6 +195,15 @@ var schema = []step{
 			ref TEXT NOT NULL,
 			PRIMARY KEY (account, ref)
 		) STRICT, WITHOUT ROWID`},
+	// seq keeps the order messages were held, for the reason transcripts
+	// have theirs.
+	{name: "create-held-messages", sql: `
+		CREATE TABLE held_messages (
+			seq INTEGER PRIMARY KEY,
+			bot TEXT NOT NULL REFERENCES bots (id),
+			message TEXT NOT NULL CHECK (json_valid(message))
+		) STRICT;
+		CREATE INDEX held_messages_by_bot ON held_messages (bot)`},
 	// approvals is rebuilt because SQLite cannot change a CHECK in place: a
 	// card now carries its vault item, Auto Review verdict, taint and the
 	// rule scope an always_allow saves, a chat card has no expiry, and a

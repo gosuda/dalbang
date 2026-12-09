@@ -258,6 +258,43 @@ func (t *tx) Transcript(_ context.Context, bot port.BotID) ([]port.Message, erro
 	return msgs, nil
 }
 
+func (t *tx) HoldMessage(_ context.Context, bot port.BotID, msg port.Message) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	if !hasKey(d.bots, bot) {
+		return fmt.Errorf("memrepo: hold a message for bot %s, which is not stored", bot)
+	}
+
+	encoded, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("memrepo: hold a message for bot %s: %w", bot, err)
+	}
+
+	d.held[bot] = append(slices.Clip(d.held[bot]), encoded)
+
+	return nil
+}
+
+func (t *tx) AppendHeld(_ context.Context, bot port.BotID) (int, error) {
+	d, err := t.live()
+	if err != nil {
+		return 0, err
+	}
+
+	if !hasKey(d.bots, bot) {
+		return 0, fmt.Errorf("memrepo: append the held messages of bot %s, which is not stored", bot)
+	}
+
+	held := d.held[bot]
+	d.messages[bot] = append(slices.Clip(d.messages[bot]), held...)
+	delete(d.held, bot)
+
+	return len(held), nil
+}
+
 type callKey struct {
 	task port.TaskID
 	id   port.ToolCallID

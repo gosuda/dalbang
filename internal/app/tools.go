@@ -237,15 +237,6 @@ func (a *agent) toolsFor(caps port.ModelCapabilities) toolbox {
 		tb.add(vaultItemsTool)
 		tb.add(secureFormTool)
 	}
-
-	if a.media != nil {
-		for _, t := range mediaTools {
-			if a.media.Offers(t.kind) {
-				tb.add(t.tool)
-			}
-		}
-	}
-
 	a.mu.Lock()
 	for _, t := range a.extra {
 		tb.add(t)
@@ -255,7 +246,9 @@ func (a *agent) toolsFor(caps port.ModelCapabilities) toolbox {
 	return tb
 }
 
-// addComputerTools adds the tools that use the computer.
+// addComputerTools adds the tools that use the computer. A media tool is
+// one: what it makes is saved on the computer, the one place both the
+// person and the agent reach.
 func (a *agent) addComputerTools(tb *toolbox, caps port.ModelCapabilities) {
 	if caps.ImageInput && caps.Computer != "" {
 		tb.add(computerTool)
@@ -272,6 +265,14 @@ func (a *agent) addComputerTools(tb *toolbox, caps port.ModelCapabilities) {
 
 	if a.browsers != nil && a.keys.server != nil {
 		tb.add(fillFormTool)
+	}
+
+	if a.media != nil {
+		for _, t := range mediaTools {
+			if a.media.Offers(t.kind) {
+				tb.add(t.tool)
+			}
+		}
 	}
 }
 

@@ -252,8 +252,8 @@ type mediaTool struct {
 }
 
 var mediaTools = []mediaTool{
-	{port.MediaImage, newMediaTool("generate_image", "Make an image from a prompt.", port.MediaImage)},
-	{port.MediaVideo, newMediaTool("generate_video", "Make a short video from a prompt.", port.MediaVideo)},
+	{port.MediaImage, newMediaTool("generate_image", "Make an image from a prompt and save it in ~/Downloads on the computer.", port.MediaImage)},
+	{port.MediaVideo, newMediaTool("generate_video", "Make a short video from a prompt and save it in ~/Downloads on the computer.", port.MediaVideo)},
 }
 
 func newMediaTool(name port.ToolName, description string, kind port.MediaKind) tool {
@@ -265,7 +265,12 @@ func newMediaTool(name port.ToolName, description string, kind port.MediaKind) t
 				return toolResult{}, err
 			}
 
-			res := textResult(fmt.Sprintf("Made the %s %s (%s).", kind, made.Blob, made.MediaType))
+			saved, err := env.save(ctx, kind, made)
+			if err != nil {
+				return toolResult{}, err
+			}
+
+			res := textResult(fmt.Sprintf("Made the %s %s (%s) and saved it on the computer as %s.", kind, made.Blob, made.MediaType, saved))
 			if made.MediaType == "image/png" && env.caps.ImageInput {
 				res.parts = append(res.parts, port.ImagePart{PNG: made.Blob})
 			}

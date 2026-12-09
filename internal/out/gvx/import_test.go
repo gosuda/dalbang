@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"z.gfire.dev/gvx/pkg/gvx/control"
+
+	"gosuda.org/dalbang/internal/port"
 )
 
 // importServer is a worker's control server whose fs.import ends the caller's
@@ -70,7 +72,7 @@ func TestImport_cancelsTheWorkerWhenCtxEndsBeforeTheReply(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = client.Close() })
 
-	err = (&Computer{client: client}).Import(ctx, "/data", strings.NewReader("an archive"))
+	err = (&Computer{client: client}).Import(ctx, port.ImportSpec{Dir: "/data"}, strings.NewReader("an archive"))
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Import under an ended ctx = %v, want its cause", err)
 	}

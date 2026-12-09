@@ -17,6 +17,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -303,6 +304,8 @@ type Computer struct {
 	// +checklocks:mu
 	memory bytes.Buffer
 	// +checklocks:mu
+	files []File
+	// +checklocks:mu
 	ended bool
 	// +checklocks:mu
 	err error
@@ -433,22 +436,52 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 	return c.host.exec(ctx, spec)
 }
 
-// Import reads the archive to its end and keeps nothing of it.
-func (c *Computer) Import(_ context.Context, _ string, archive io.Reader) error {
+// File is a regular file Import unpacked: its name in the archive, the
+// folder the archive was unpacked into, and the user it went to.
+type File struct {
+	Dir, Name, User string
+	Data            []byte
+}
+
+// Import reads the archive to its end and keeps its regular files for Files.
+func (c *Computer) Import(_ context.Context, spec port.ImportSpec, archive io.Reader) error {
 	r := tar.NewReader(archive)
 	for {
-		_, err := r.Next()
+		hdr, err := r.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
 			return fmt.Errorf("fake import: %w", err)
 		}
+		if !filepath.IsLocal(hdr.Name) {
+			return fmt.Errorf("fake import: %q leads out of %s", hdr.Name, spec.Dir)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return fmt.Errorf("fake import %s: %w", hdr.Name, err)
+		}
+
+		c.mu.Lock()
+		c.files = append(c.files, File{Dir: spec.Dir, Name: hdr.Name, User: spec.User, Data: data})
+		c.mu.Unlock()
 	}
 
 	_, err := io.Copy(io.Discard, archive)
 
 	return err
+}
+
+// Files returns the regular files Import unpacked, in order.
+func (c *Computer) Files() []File {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return slices.Clone(c.files)
 }
 
 // Checkpoint refuses while a guest connection is open or a command runs,
