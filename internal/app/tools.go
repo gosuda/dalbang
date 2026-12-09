@@ -41,13 +41,20 @@ type toolInfo struct {
 	untrusted bool
 }
 
-// prepared is a decoded call: what runs it, what its card says, and its
-// tool's effect. call sets its digest, which freezes it.
+// prepared is a decoded call: what runs it, what its card says, and what
+// it can do. runCall freezes it: it sets its digest, and whether the turn
+// that planned it read outside content.
 type prepared struct {
 	run            func(ctx context.Context, env *taskEnv) (toolResult, error)
 	action, target string
 	effect         port.EffectClass
 	digest         port.CallDigest
+	tainted        bool
+}
+
+// asks reports whether p runs only with a grant for its digest.
+func (p prepared) asks() bool {
+	return approval.Needed(p.effect, p.tainted)
 }
 
 // toolResult is what a call returns to the model: text and images, and
@@ -72,11 +79,14 @@ func textResult(text string) toolResult {
 }
 
 // typedTool runs a port.Tool[A] with run. describe says what a call does and
-// where, for its card; a tool without one is described by its name.
+// where, for its card; a tool without one is described by its name. effect,
+// when set, classes one call by its arguments, at most the tool's Effect; a
+// tool without one classes every call as its Effect.
 type typedTool[A port.ToolArgs] struct {
 	port.Tool[A]
 	run      func(ctx context.Context, env *taskEnv, args A) (toolResult, error)
 	describe func(args A) (action, target string)
+	effect   func(args A) port.EffectClass
 }
 
 func (t typedTool[A]) info() toolInfo {
@@ -96,6 +106,10 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 	}
 	if t.describe != nil {
 		p.action, p.target = t.describe(args)
+	}
+
+	if t.effect != nil {
+		p.effect = t.effect(args)
 	}
 
 	return p, nil
@@ -192,10 +206,10 @@ func (a *agent) digest(call port.ToolCall) port.CallDigest {
 	return d
 }
 
-// execute runs the frozen call p. A gated call runs only with g covering
-// its digest (Invariant 3).
+// execute runs the frozen call p. A call that asks runs only with g
+// covering its digest (Invariants 3 and 5).
 func (p prepared) execute(ctx context.Context, env *taskEnv, g approval.Grant) (toolResult, error) {
-	if p.effect == port.EffectGated && !g.Covers(p.digest) {
+	if p.asks() && !g.Covers(p.digest) {
 		return toolResult{}, errNoGrant
 	}
 
@@ -230,7 +244,9 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 		return failedResult(call.ID, err.Error(), false), r.storeCall(ctx, rec, true)
 	}
 
+	rec.Effect = p.effect
 	p.digest = rec.Digest
+	p.tainted = r.tainted
 
 	g, err := r.admit(ctx, rec, p)
 
@@ -255,10 +271,10 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 	return port.ToolResultPart{CallID: call.ID, Parts: out.parts, Untrusted: info.untrusted, Failed: out.failed}, r.finishCall(ctx, rec)
 }
 
-// admit records the call as running, after its card allowed it when it is
-// gated, and returns the grant the card made.
+// admit records the call as running, after its card allowed it when it
+// asks, and returns the grant the card made.
 func (r *runner) admit(ctx context.Context, rec port.ToolCallRecord, p prepared) (approval.Grant, error) {
-	if p.effect == port.EffectGated {
+	if p.asks() {
 		return r.approve(ctx, rec, p)
 	}
 
@@ -307,7 +323,7 @@ func finished(bot port.BotID, rec port.ToolCallRecord) fact {
 	return fact{botStream(bot), port.ToolFinished{Task: rec.Task, Call: rec.ID, Status: rec.Status, ResultBytes: rec.ResultBytes}}
 }
 
-// approve freezes the gated call rec, raises a card for it and waits in
+// approve freezes the call rec that asks, raises a card for it and waits in
 // Waiting for its first decision. It returns the grant that decision makes,
 // or an error wrapping errNotGranted, with the call recorded as denied, when
 // it makes none.

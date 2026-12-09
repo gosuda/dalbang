@@ -45,6 +45,14 @@ func FromDecision(rec port.ApprovalRecord, digest port.CallDigest) (Grant, error
 	}
 }
 
+// Needed reports whether a call of effect runs only with a grant: a gated
+// call always does (Invariant 3), and so does an external one from a turn
+// that read outside content, which may have planned it to carry data out
+// (Invariant 5).
+func Needed(effect port.EffectClass, tainted bool) bool {
+	return effect == port.EffectGated || tainted && effect == port.EffectExternal
+}
+
 // Covers reports whether g lets the call frozen as digest run.
 func (g Grant) Covers(digest port.CallDigest) bool {
 	return g.valid && subtle.ConstantTimeCompare(g.digest[:], digest[:]) == 1

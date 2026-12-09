@@ -78,7 +78,7 @@ func checkWebURL(raw string) error {
 var browserTool = typedTool[browserArgs]{
 	Name:        "browser",
 	Description: "Drive the computer's web browser: open a page in the active tab, see which page it shows, or read its text.",
-	Effect:      port.EffectWrite,
+	Effect:      port.EffectExternal,
 	Untrusted:   true,
 	run: func(ctx context.Context, env *taskEnv, a browserArgs) (toolResult, error) {
 		_, r, err := env.computer(ctx)
@@ -117,6 +117,14 @@ var browserTool = typedTool[browserArgs]{
 		}
 	},
 	describe: func(a browserArgs) (string, string) { return "Use the browser", a.URL },
+	// A page load reaches its address, and its URL can carry data out.
+	effect: func(a browserArgs) port.EffectClass {
+		if a.Action == browserNavigate {
+			return port.EffectExternal
+		}
+
+		return port.EffectWrite
+	},
 }
 
 // browser connects to comp's browser. Nothing opens the browser at boot,

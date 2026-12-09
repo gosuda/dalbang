@@ -80,6 +80,32 @@ func (b *bots) post(text string) port.TaskID {
 	return task
 }
 
+// allowComputerCards allows every card the bot raises for a computer call
+// from now until the test ends, as a person who reads each one would: a
+// call that can reach the network from a turn that read outside content
+// asks first.
+func (b *bots) allowComputerCards() {
+	b.t.Helper()
+
+	var watch sync.WaitGroup
+	b.t.Cleanup(watch.Wait)
+
+	watch.Go(func() {
+		_ = b.app.WatchBot(b.t.Context(), b.p, port.BotCursor{Bot: b.bot.ID}, func(e port.Event) error {
+			if e.Kind != port.KindApprovalRequested {
+				return nil
+			}
+
+			var card port.ApprovalCard
+			if err := json.Unmarshal(e.Payload, &card); err != nil || card.Tool != port.ComputerToolName {
+				return err
+			}
+
+			return b.app.DecideApproval(b.t.Context(), b.p, card.ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce})
+		})
+	})
+}
+
 // postToBots posts text to n bots of ada's, the rig's and n-1 new ones, and
 // returns the tasks it starts.
 func (b *bots) postToBots(n int, text string) []port.TaskID {
