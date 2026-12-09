@@ -429,7 +429,7 @@ has no canonical form, such as a page addressed by IP, always asks.
 A **rule scope** names the calls a rule covers:
 
 ```json
-{"tool": "browser", "effect": "write", "target": {"kind": "domain", "value": "example.com"}}
+{"tool": "browser", "effect": "external", "target": {"kind": "domain", "value": "example.com"}}
 ```
 
 - `tool` is a tool name, such as `browser`. Absent means any tool.
