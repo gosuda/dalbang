@@ -307,6 +307,124 @@ var schema = []step{
 	// message, the only way a task started then.
 	{name: "add-task-origin", sql: `
 		ALTER TABLE tasks ADD COLUMN origin TEXT NOT NULL DEFAULT 'chat' CHECK (origin IN ('chat', 'background'))`},
+	// Memory, routines, skills, MCP servers and pages. A run's times are Unix
+	// nanoseconds, as usage's are, so the run window compares as numbers. A
+	// run keeps its account and outlives its routine, so deleting a routine
+	// does not lift its account's hourly limit.
+	// Every sealed column holds an age v1 file, as the vault's do; the client
+	// secret's check spells the header as text, the same bytes. A page ID
+	// is the 26 base32 letters of port.NewPageID. Vault items that triggers
+	// and servers name sit inside their JSON, so deleting an item leaves the
+	// reference, which then fails at use.
+	{name: "create-automation", sql: `
+		CREATE TABLE memory_entries (
+			id TEXT PRIMARY KEY,
+			bot TEXT NOT NULL REFERENCES bots (id),
+			kind TEXT NOT NULL CHECK (kind IN ('preference', 'rule', 'fact', 'work_log')),
+			text TEXT NOT NULL,
+			source_kind TEXT NOT NULL CHECK (source_kind IN ('chat', 'tool_call')),
+			source_task TEXT NOT NULL REFERENCES tasks (id),
+			source_call TEXT NOT NULL,
+			proposed_by TEXT NOT NULL REFERENCES accounts (id),
+			state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'rejected')),
+			untrusted INTEGER NOT NULL CHECK (untrusted IN (0, 1)),
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			CHECK ((source_kind = 'chat') = (source_call = ''))
+		) STRICT;
+		CREATE INDEX memory_entries_by_bot ON memory_entries (bot);
+		CREATE TABLE routines (
+			id TEXT PRIMARY KEY,
+			bot TEXT NOT NULL REFERENCES bots (id),
+			name TEXT NOT NULL,
+			instructions TEXT NOT NULL,
+			paused TEXT NOT NULL CHECK (paused IN ('', 'owner', 'run_limit', 'budget')),
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		) STRICT;
+		CREATE INDEX routines_by_bot ON routines (bot);
+		CREATE TABLE routine_triggers (
+			id TEXT PRIMARY KEY,
+			routine TEXT NOT NULL REFERENCES routines (id) ON DELETE CASCADE,
+			position INTEGER NOT NULL,
+			kind TEXT NOT NULL CHECK (kind IN ('schedule', 'webhook', 'page_watch', 'email')),
+			spec TEXT NOT NULL CHECK (json_valid(spec)),
+			key_hash BLOB UNIQUE CHECK (length(key_hash) = 32),
+			cursor TEXT NOT NULL,
+			checked_at TEXT,
+			UNIQUE (routine, position),
+			CHECK ((kind = 'webhook') = (key_hash IS NOT NULL))
+		) STRICT;
+		CREATE TABLE routine_runs (
+			id TEXT PRIMARY KEY,
+			routine TEXT NOT NULL,
+			account TEXT NOT NULL REFERENCES accounts (id),
+			trigger_id TEXT NOT NULL,
+			test INTEGER NOT NULL CHECK (test IN (0, 1)),
+			task TEXT UNIQUE REFERENCES tasks (id),
+			started_at INTEGER NOT NULL,
+			ended_at INTEGER,
+			outcome TEXT NOT NULL CHECK (outcome IN ('running', 'succeeded', 'stopped', 'failed', 'skipped')),
+			failure_cause TEXT,
+			failure_fix TEXT,
+			skip TEXT NOT NULL,
+			CHECK ((test = 1) = (trigger_id = '')),
+			CHECK ((outcome = 'running') = (ended_at IS NULL)),
+			CHECK ((outcome = 'failed') = (failure_cause IS NOT NULL) AND (failure_cause IS NULL) = (failure_fix IS NULL)),
+			CHECK ((outcome = 'skipped') = (skip <> ''))
+		) STRICT;
+		CREATE INDEX routine_runs_by_routine ON routine_runs (routine, started_at);
+		CREATE INDEX routine_runs_by_account ON routine_runs (account, started_at);
+		CREATE TABLE skills (
+			id TEXT PRIMARY KEY,
+			owner TEXT NOT NULL REFERENCES accounts (id),
+			name TEXT NOT NULL,
+			description TEXT NOT NULL,
+			instructions TEXT NOT NULL,
+			files TEXT NOT NULL CHECK (json_valid(files)),
+			team TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			UNIQUE (owner, name)
+		) STRICT;
+		CREATE TABLE mcp_servers (
+			id TEXT PRIMARY KEY,
+			owner TEXT NOT NULL REFERENCES accounts (id),
+			name TEXT NOT NULL,
+			transport TEXT NOT NULL CHECK (json_valid(transport)),
+			auth TEXT NOT NULL CHECK (json_valid(auth)),
+			enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+			state TEXT NOT NULL CHECK (state IN ('ready', 'needs_sign_in', 'failed')),
+			problem TEXT NOT NULL,
+			tools TEXT NOT NULL CHECK (json_valid(tools)),
+			oauth_issuer TEXT,
+			oauth_client_id TEXT,
+			oauth_client_secret BLOB CHECK (substr(oauth_client_secret, 1, 22) = CAST('age-encryption.org/v1' || char(10) AS BLOB)),
+			oauth_tokens BLOB CHECK (substr(oauth_tokens, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			UNIQUE (owner, name),
+			CHECK ((oauth_issuer IS NULL) = (oauth_client_id IS NULL)),
+			CHECK (oauth_issuer IS NOT NULL OR (oauth_client_secret IS NULL AND oauth_tokens IS NULL))
+		) STRICT;
+		CREATE TABLE mcp_sign_ins (
+			state_hash BLOB PRIMARY KEY CHECK (length(state_hash) = 32),
+			server TEXT NOT NULL REFERENCES mcp_servers (id) ON DELETE CASCADE,
+			verifier BLOB NOT NULL CHECK (substr(verifier, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
+			redirect_uri TEXT NOT NULL,
+			expires_at TEXT NOT NULL
+		) STRICT, WITHOUT ROWID;
+		CREATE TABLE pages (
+			id TEXT PRIMARY KEY CHECK (length(id) = 26 AND id NOT GLOB '*[^A-Z2-7]*'),
+			bot TEXT NOT NULL REFERENCES bots (id),
+			title TEXT NOT NULL,
+			format TEXT NOT NULL CHECK (format IN ('markdown', 'html')),
+			body TEXT NOT NULL,
+			access TEXT NOT NULL CHECK (access IN ('private', 'account', 'link')),
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		) STRICT;
+		CREATE INDEX pages_by_bot ON pages (bot)`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

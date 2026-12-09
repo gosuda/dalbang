@@ -28,6 +28,10 @@ func TestClassify_codeSurvivesWrapping(t *testing.T) {
 		{port.ErrUnavailable, "unavailable"},
 		{port.ErrNoComputerBackend, "unavailable"},
 		{&port.TransitionError{From: port.StateBooting, To: port.StateResetting}, "conflict"},
+		{port.ErrNoTeams, "forbidden"},
+		{&port.RoutineLimitError{Limit: port.LimitRoutinesPerBot}, "conflict"},
+		{&port.RoutineLimitError{Limit: port.LimitRunGap}, "rate_limited"},
+		{&port.RoutineLimitError{Limit: port.LimitRunsPerHour}, "rate_limited"},
 	}
 
 	for _, tc := range cases {

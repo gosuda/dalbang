@@ -106,6 +106,15 @@ type RepoTx interface {
 	VaultStore
 	RetiredVaultStore
 	SecureFormStore
+	MemoryStore
+	MemoryDecisionStore
+	RoutineStore
+	TriggerStore
+	RoutineRunStore
+	SkillStore
+	MCPServerStore
+	MCPSignInStore
+	PageStore
 }
 
 // SetupStore keeps the setup token hash until the instance is claimed.

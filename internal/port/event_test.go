@@ -64,6 +64,17 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 			Model:  port.ModelRef{Provider: port.ProviderAnthropic, ID: "claude-opus-5-5"},
 			Tokens: port.TokenUsage{Input: 12045, CachedInput: 11000, Output: 812},
 		}, "usage.recorded"},
+		{port.RoutineRunStarted{Routine: "rtn-1", Run: "run-1", Trigger: "trg-1", Task: "task-2"}, "routine.run_started"},
+		{port.RoutineRunStarted{Routine: "rtn-1", Run: "run-2", Test: true, Task: "task-3"}, "routine.run_started"},
+		{port.RoutineRunFinished{
+			Routine: "rtn-1", Run: "run-1", Outcome: port.RunFailed,
+			Failure: &port.RunFailure{Cause: port.RunFailedCredentials, Fix: "choose a mailbox login that lists the IMAP host"},
+		}, "routine.run_finished"},
+		{port.RoutineRunFinished{Routine: "rtn-1", Run: "run-3", Outcome: port.RunSkipped, Skip: port.SkippedForGap}, "routine.run_finished"},
+		{port.RoutinePauseChanged{Routine: "rtn-1", Paused: port.PausedByBudget}, "routine.pause_changed"},
+		{port.RoutinePauseChanged{Routine: "rtn-1"}, "routine.pause_changed"},
+		{port.MemoryProposed{Entry: "mem-1", Kind: port.MemoryRule, ProposedBy: "acc-2"}, "memory.proposed"},
+		{port.MemoryDecided{Entry: "mem-1", State: port.MemoryRejected}, "memory.decided"},
 	}
 
 	for _, tc := range cases {

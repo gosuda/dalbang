@@ -42,6 +42,11 @@ const (
 	KindUsageRecorded        EventKind = "usage.recorded"
 	KindSecureFormRequested  EventKind = "secure_form.requested"
 	KindSecureFormClosed     EventKind = "secure_form.closed"
+	KindRoutineRunStarted    EventKind = "routine.run_started"
+	KindRoutineRunFinished   EventKind = "routine.run_finished"
+	KindRoutinePauseChanged  EventKind = "routine.pause_changed"
+	KindMemoryProposed       EventKind = "memory.proposed"
+	KindMemoryDecided        EventKind = "memory.decided"
 )
 
 // Event is one entry of the append-only event log. Storage assigns Seq on
@@ -268,9 +273,59 @@ func (MessagePosted) kindVersion() (EventKind, int)        { return KindMessageP
 func (TaskStateChanged) kindVersion() (EventKind, int)     { return KindTaskStateChanged, 1 }
 func (ToolCalled) kindVersion() (EventKind, int)           { return KindToolCalled, 1 }
 func (ToolFinished) kindVersion() (EventKind, int)         { return KindToolFinished, 1 }
-func (ApprovalCard) kindVersion() (EventKind, int)         { return KindApprovalRequested, 2 }
-func (ApprovalDecided) kindVersion() (EventKind, int)      { return KindApprovalDecided, 2 }
-func (ReviewDenied) kindVersion() (EventKind, int)         { return KindReviewDenied, 1 }
-func (UsageRecord) kindVersion() (EventKind, int)          { return KindUsageRecorded, 1 }
-func (SecureFormRequest) kindVersion() (EventKind, int)    { return KindSecureFormRequested, 1 }
-func (SecureFormClosure) kindVersion() (EventKind, int)    { return KindSecureFormClosed, 1 }
+
+// RoutineRunStarted is the payload of routine.run_started, logged on the
+// stream of the routine's bot when a run starts its task. Trigger is empty
+// for a Test.
+type RoutineRunStarted struct {
+	Routine RoutineID    `json:"routine_id"`
+	Run     RoutineRunID `json:"run_id"`
+	Trigger TriggerID    `json:"trigger_id,omitempty"`
+	Test    bool         `json:"test,omitempty"`
+	Task    TaskID       `json:"task_id"`
+}
+
+// RoutineRunFinished is the payload of routine.run_finished: how a run
+// ended, logged once for each run, a skipped one or one that failed before
+// its task included.
+type RoutineRunFinished struct {
+	Routine RoutineID    `json:"routine_id"`
+	Run     RoutineRunID `json:"run_id"`
+	Outcome RunOutcome   `json:"outcome"`
+	Failure *RunFailure  `json:"failure,omitempty"`
+	Skip    RunSkip      `json:"skip,omitempty"`
+}
+
+// RoutinePauseChanged is the payload of routine.pause_changed: the routine
+// is paused for Paused, or runs again when Paused is empty.
+type RoutinePauseChanged struct {
+	Routine RoutineID  `json:"routine_id"`
+	Paused  PauseCause `json:"paused_by,omitempty"`
+}
+
+// MemoryProposed is the payload of memory.proposed: an entry waits for the
+// bot's owner to approve or reject it. It never carries the entry's text.
+type MemoryProposed struct {
+	Entry      MemoryEntryID `json:"entry_id"`
+	Kind       MemoryKind    `json:"kind"`
+	ProposedBy AccountID     `json:"proposed_by"`
+}
+
+// MemoryDecided is the payload of memory.decided: the owner approved
+// (active) or rejected a Pending entry.
+type MemoryDecided struct {
+	Entry MemoryEntryID `json:"entry_id"`
+	State MemoryState   `json:"state"`
+}
+
+func (ApprovalCard) kindVersion() (EventKind, int)        { return KindApprovalRequested, 2 }
+func (ApprovalDecided) kindVersion() (EventKind, int)     { return KindApprovalDecided, 2 }
+func (ReviewDenied) kindVersion() (EventKind, int)        { return KindReviewDenied, 1 }
+func (UsageRecord) kindVersion() (EventKind, int)         { return KindUsageRecorded, 1 }
+func (SecureFormRequest) kindVersion() (EventKind, int)   { return KindSecureFormRequested, 1 }
+func (SecureFormClosure) kindVersion() (EventKind, int)   { return KindSecureFormClosed, 1 }
+func (RoutineRunStarted) kindVersion() (EventKind, int)   { return KindRoutineRunStarted, 1 }
+func (RoutineRunFinished) kindVersion() (EventKind, int)  { return KindRoutineRunFinished, 1 }
+func (RoutinePauseChanged) kindVersion() (EventKind, int) { return KindRoutinePauseChanged, 1 }
+func (MemoryProposed) kindVersion() (EventKind, int)      { return KindMemoryProposed, 1 }
+func (MemoryDecided) kindVersion() (EventKind, int)       { return KindMemoryDecided, 1 }

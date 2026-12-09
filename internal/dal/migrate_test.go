@@ -3,6 +3,7 @@ package dal_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -103,5 +104,60 @@ func writeOldApproval(t *testing.T, path string) {
 		if _, err := db.ExecContext(t.Context(), q.sql, q.args...); err != nil {
 			t.Fatalf("%s: %v", q.sql, err)
 		}
+	}
+}
+
+// TestRepo_Migrate_addsAutomationToAFilledDatabase: the automation step
+// lands on a database an older dalbang filled, after a backup, and its
+// tables take records of the bots that were there.
+func TestRepo_Migrate_addsAutomationToAFilledDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+
+	old, err := dal.OpenBefore(path, "create-automation")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	bot := port.Bot{
+		ID: "bot-1", Owner: "acc-1", Name: "Scout", Model: port.ModelRef{Provider: port.ProviderXAI, ID: "grok-4.7"},
+		Status: port.BotActive, CreatedAt: oldDecided,
+	}
+	if err := old.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		account := port.Account{ID: "acc-1", Email: "ada@example.com", Name: "Ada", Role: port.RoleAdmin, CreatedAt: oldDecided}
+
+		return errors.Join(tx.CreateAccount(ctx, account, "hash"), tx.CreateBot(ctx, bot))
+	}); err != nil {
+		t.Fatalf("fill the older database: %v", err)
+	}
+
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := openRepo(t, path)
+
+	backups, err := filepath.Glob(path + ".*.before-create-automation.bak")
+	if err != nil || len(backups) != 1 {
+		t.Errorf("backups before the step: %v, %v; want one", backups, err)
+	}
+
+	page := port.Page{
+		ID: port.NewPageID(), Bot: bot.ID, Title: "Notes", Format: port.PageMarkdown, Body: "# Notes", Access: port.AccessPrivate,
+		CreatedAt: oldDecided, UpdatedAt: oldDecided,
+	}
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.CreatePage(ctx, page); err != nil {
+			return err
+		}
+
+		_, err := tx.Bot(ctx, bot.ID)
+
+		return err
+	}); err != nil {
+		t.Errorf("use the migrated database: %v", err)
 	}
 }
