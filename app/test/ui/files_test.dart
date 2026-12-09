@@ -100,6 +100,32 @@ void main() {
     );
   });
 
+  testWidgets('a save that fails with an Error says so and frees the screen', (
+    tester,
+  ) async {
+    local.saveFailure = UnimplementedError('no save dialog');
+    await open(tester);
+    await tester.tap(find.byTooltip('Download report.md'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Could not download: UnimplementedError: no save dialog'),
+      findsOneWidget,
+    );
+    final download = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.download),
+    );
+    expect(download.onPressed, isNotNull);
+  });
+
+  testWidgets('a listing that fails with an Error says why, with Retry', (
+    tester,
+  ) async {
+    api.filesFailure = StateError('bad listing');
+    await open(tester);
+    expect(find.text('Bad state: bad listing'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+  });
+
   testWidgets('a computer that is not ready says why, with Retry', (
     tester,
   ) async {

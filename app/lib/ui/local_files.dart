@@ -1,6 +1,6 @@
-import 'dart:typed_data';
-
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 
 /// A file the person picked on this device.
 typedef PickedFile = ({String name, Uint8List bytes});
@@ -15,7 +15,8 @@ abstract interface class LocalFiles {
   Future<bool> save(String name, Uint8List bytes);
 }
 
-/// The platform's file dialogs.
+/// The platform's file dialogs. file_selector has no save dialog on Android
+/// and iOS, so there flutter_file_dialog saves.
 final class DeviceFiles implements LocalFiles {
   const DeviceFiles();
 
@@ -30,6 +31,18 @@ final class DeviceFiles implements LocalFiles {
 
   @override
   Future<bool> save(String name, Uint8List bytes) async {
+    // A browser on a phone reports Android or iOS too, and saves through
+    // file_selector's download.
+    final mobile =
+        !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
+    if (mobile) {
+      final saved = await FlutterFileDialog.saveFile(
+        params: SaveFileDialogParams(data: bytes, fileName: name),
+      );
+      return saved != null;
+    }
     final place = await getSaveLocation(suggestedName: name);
     if (place == null) {
       return false;
