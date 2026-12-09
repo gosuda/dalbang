@@ -59,6 +59,9 @@ type prepared struct {
 	// cardTarget, when set, says on a card where the call acts with what
 	// only the computer knows, in place of target.
 	cardTarget func(ctx context.Context, env *taskEnv) (string, error)
+	// targetNow, when set, writes target from what storage holds now, for
+	// Auto Review and the card alike, or fails the call before either.
+	targetNow func(ctx context.Context, env *taskEnv) (string, error)
 	// resolve, set for a call whose target only the computer knows, returns
 	// the call as it acts on that target: the path the guest resolves its
 	// path to, or the page the browser's tab in front shows. Until then the
@@ -108,7 +111,9 @@ func textResult(text string) toolResult {
 // need the grant they run with: to open vault values, or to check the
 // screen a person's allow was given for. describe says what a
 // call does and where, for its card; a tool without one is described by its
-// name. target returns the raw text of what a call acts on, a path or a URL
+// name. targetNow, when set, writes the target of a call that changes what
+// storage holds from what it holds now, such as the memory entry a call
+// replaces. target returns the raw text of what a call acts on, a path or a URL
 // as targets says, for rules; a tool without one acts on nothing a rule
 // names. cardTarget, when set, writes a card's target from the computer, as
 // the diff of a file a call writes. effect, when set, classes one call by
@@ -124,6 +129,7 @@ type typedTool[A port.ToolArgs] struct {
 	runGranted func(ctx context.Context, env *taskEnv, args A, g granted) (toolResult, error)
 	describe   func(args A) (action, target string)
 	cardTarget func(ctx context.Context, env *taskEnv, args A) (string, error)
+	targetNow  func(ctx context.Context, env *taskEnv, args A) (string, error)
 	targets    port.TargetKind
 	target     func(args A) string
 	effect     func(args A) port.EffectClass
@@ -197,6 +203,10 @@ func (t typedTool[A]) describeCall(p *prepared, args A) {
 
 	if t.cardTarget != nil {
 		p.cardTarget = func(ctx context.Context, env *taskEnv) (string, error) { return t.cardTarget(ctx, env, args) }
+	}
+
+	if t.targetNow != nil {
+		p.targetNow = func(ctx context.Context, env *taskEnv) (string, error) { return t.targetNow(ctx, env, args) }
 	}
 }
 
@@ -394,6 +404,10 @@ func (r *runner) prepare(ctx context.Context, t tool, args json.RawMessage) (pre
 	p, err := t.prepare(args)
 	if err == nil && p.resolve != nil {
 		p, err = p.resolve(ctx, r.env)
+	}
+
+	if err == nil && p.targetNow != nil {
+		p.target, err = p.targetNow(ctx, r.env)
 	}
 
 	if err != nil {

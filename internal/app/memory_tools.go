@@ -41,18 +41,26 @@ var updateMemoryTool = typedTool[updateMemoryArgs]{
 	Description: "Replace the kind and text of an active entry of your memory, by the id your memory shows.",
 	Effect:      port.EffectWrite,
 	run:         updateMemory,
-	describe: func(a updateMemoryArgs) (string, string) {
-		return "Change an entry of the bot's memory", fmt.Sprintf("%s, to %s: %s", a.ID, a.Kind, a.Text)
+	describe:    func(updateMemoryArgs) (string, string) { return "Change an entry of the bot's memory", "" },
+	targetNow: func(ctx context.Context, env *taskEnv, a updateMemoryArgs) (string, error) {
+		now, err := env.entryNow(ctx, a.ID)
+
+		return fmt.Sprintf("%s, from %s, to %s: %s", a.ID, now, a.Kind, a.Text), err
 	},
 	writesMemory: true,
 }
 
 var forgetTool = typedTool[forgetArgs]{
-	Name:         "forget",
-	Description:  "Delete an active entry of your memory, by the id your memory shows.",
-	Effect:       port.EffectWrite,
-	run:          forget,
-	describe:     func(a forgetArgs) (string, string) { return "Delete an entry of the bot's memory", string(a.ID) },
+	Name:        "forget",
+	Description: "Delete an active entry of your memory, by the id your memory shows.",
+	Effect:      port.EffectWrite,
+	run:         forget,
+	describe:    func(forgetArgs) (string, string) { return "Delete an entry of the bot's memory", "" },
+	targetNow: func(ctx context.Context, env *taskEnv, a forgetArgs) (string, error) {
+		now, err := env.entryNow(ctx, a.ID)
+
+		return fmt.Sprintf("%s, %s", a.ID, now), err
+	},
 	writesMemory: true,
 }
 
@@ -244,6 +252,23 @@ func botEntry(ctx context.Context, tx port.RepoTx, bot port.BotID, id port.Memor
 	default:
 		return e, nil
 	}
+}
+
+// entryNow says what the task bot's active entry id holds now, its kind and
+// its text, for the card and the Auto Review of a call that replaces or
+// deletes it: a person allowing the call sees which rule or preference goes.
+func (env *taskEnv) entryNow(ctx context.Context, id port.MemoryEntryID) (string, error) {
+	var e port.MemoryEntry
+
+	err := env.r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		e, err = botEntry(ctx, tx, env.r.bot, id)
+
+		return err
+	})
+
+	return fmt.Sprintf("%s: %s", e.Kind, e.Text), err
 }
 
 // masked returns text with every vault value of the task's owner masked,

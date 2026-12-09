@@ -295,8 +295,29 @@ func wantWaitingCard(t *testing.T, b *bots, w memoryWrite, e port.MemoryEntry) {
 		t.Errorf("the card shows Auto Review %+v, want its allow", review)
 	}
 
+	if w.name != "remember" {
+		wantEntryShown(t, b, cards[0], e)
+	}
+
 	if entries := b.memory(); len(entries) != 1 || entries[0] != e {
 		t.Fatalf("while the card waits memory is %+v, want it untouched", entries)
+	}
+}
+
+// wantEntryShown checks that card, of a write that replaces or deletes e,
+// and its Auto Review say what e holds, so a person sees which rule or
+// preference goes.
+func wantEntryShown(t *testing.T, b *bots, card port.ApprovalCard, e port.MemoryEntry) {
+	t.Helper()
+
+	now := string(e.Kind) + ": " + e.Text
+	if !strings.Contains(card.Target, now) {
+		t.Errorf("the card's target %q does not show the entry as it is, %q", card.Target, now)
+	}
+
+	reviews := b.reviewer.Reviews()
+	if len(reviews) != 1 || !strings.Contains(fmt.Sprint(reviews[0].Transcript), now) {
+		t.Errorf("Auto Review was not shown the entry as it is, %q", now)
 	}
 }
 
