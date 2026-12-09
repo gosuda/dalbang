@@ -334,6 +334,17 @@ type TranscriptStore interface {
 	// bytes of continuations and tool arguments unchanged. A bot with none
 	// has an empty transcript; a missing bot fails with ErrNotFound.
 	Transcript(ctx context.Context, bot BotID) ([]Message, error)
+
+	// HoldMessage keeps msg for bot outside its transcript until AppendHeld,
+	// so a message posted while the transcript cannot take it, between a
+	// call and its result, outlives the process that took it. A message
+	// MarshalJSON refuses, or a missing bot, fails with a storage failure.
+	HoldMessage(ctx context.Context, bot BotID, msg Message) error
+
+	// AppendHeld appends bot's held messages to the end of its transcript, in
+	// the order they were held, holds none after, and returns how many it
+	// appended. A missing bot fails with a storage failure.
+	AppendHeld(ctx context.Context, bot BotID) (int, error)
 }
 
 // ToolCallStore keeps the tool calls of tasks, known by their task and ID.

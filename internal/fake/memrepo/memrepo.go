@@ -45,6 +45,7 @@ func New() *Repo {
 		bots:      map[port.BotID]port.Bot{},
 		tasks:     map[port.TaskID]port.TaskRecord{},
 		messages:  map[port.BotID][][]byte{},
+		held:      map[port.BotID][][]byte{},
 		calls:     map[callKey]storedCall{},
 		approvals: map[port.ApprovalID]port.ApprovalRecord{},
 		images:    map[imageKey]bool{},
@@ -99,7 +100,9 @@ type data struct {
 	tasks        map[port.TaskID]port.TaskRecord
 	// messages holds each bot's transcript as MarshalJSON stored it, so a
 	// message is checked as dal checks it and no caller shares its parts.
-	messages  map[port.BotID][][]byte
+	messages map[port.BotID][][]byte
+	// held holds each bot's held messages as messages holds its transcript.
+	held      map[port.BotID][][]byte
 	calls     map[callKey]storedCall
 	callsMade int
 	approvals map[port.ApprovalID]port.ApprovalRecord
@@ -131,6 +134,7 @@ func (d data) clone() data {
 	d.bots = maps.Clone(d.bots)
 	d.tasks = maps.Clone(d.tasks)
 	d.messages = maps.Clone(d.messages)
+	d.held = maps.Clone(d.held)
 	d.calls = maps.Clone(d.calls)
 	d.approvals = maps.Clone(d.approvals)
 	d.usage = slices.Clip(d.usage)

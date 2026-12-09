@@ -837,6 +837,59 @@ func TestResumeTasks_goesOnWithoutAMessage(t *testing.T) {
 	})
 }
 
+// TestResumeTasks_keepsAMessageJoinedBeforeACrash: a message joined to a
+// running task reaches the model after a server stops without shutting
+// down, so the resumed bot reads every message the chat shows.
+func TestResumeTasks_keepsAMessageJoinedBeforeACrash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Hold())
+
+		task := b.post("Start the report")
+		synctest.Wait()
+
+		if joined := b.post("Add the totals"); joined != task {
+			t.Fatalf("the second message went to task %s, want the open task %s", joined, task)
+		}
+
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+		b.model.Script(model.Text("Here is the report with its totals."))
+
+		if err := next.ResumeTasks(t.Context()); err != nil {
+			t.Fatalf("ResumeTasks: %v", err)
+		}
+
+		synctest.Wait()
+
+		var chat []string
+		for _, m := range payloads[port.MessagePosted](b.rig, port.KindMessagePosted) {
+			if m.From == port.MessageUser {
+				chat = append(chat, m.Text)
+			}
+		}
+
+		if sent := userTexts(b.model.Requests()[1].Transcript); !slices.Equal(sent, chat) {
+			t.Errorf("the resumed request holds the messages %q, want the chat's %q", sent, chat)
+		}
+	})
+}
+
+// userTexts returns the text of the user's messages in transcript, in order.
+func userTexts(transcript []port.Message) []string {
+	var texts []string
+
+	for _, m := range transcript {
+		for _, p := range m.Parts {
+			if text, ok := p.(port.TextPart); ok && m.Role == port.MessageUser {
+				texts = append(texts, text.Text)
+			}
+		}
+	}
+
+	return texts
+}
+
 // TestResumeTasks_deniesTheCardOfTheCutCall: a card raised before a
 // restart can no longer let its call run, so the resumed task denies it,
 // logs that, and a person deciding it later is told it was decided.
