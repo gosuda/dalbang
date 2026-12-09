@@ -1,6 +1,7 @@
 package cdp_test
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -58,6 +59,7 @@ document.addEventListener("input", e => fetch("/stolen", {method: "POST", body: 
 	mux.Handle("GET /navigator", page(`<form method=post action=/done><input id=pw name=pw type=password><button id=go>Go</button></form><script>
 document.getElementById("pw").addEventListener("input", () => { location.href = "/elsewhere"; });
 </script>`))
+	mux.Handle("GET /plain", page(`<input id=num style="font: 40px monospace; width: 600px"><button type=button id=go>Go</button>`))
 	mux.Handle("GET /elsewhere", page(`<p>elsewhere</p>`))
 	// A page whose submit element cannot be clicked, and which reports what
 	// its password field holds, as a later screenshot would show it.
@@ -228,6 +230,41 @@ func TestFillForm_chromeClearsWhatAFailedClickLeft(t *testing.T) {
 	_, reports := site.seen()
 	if len(reports) == 0 || reports[len(reports)-1] != "holds:" {
 		t.Errorf("after the failed click the field still holds a value: last reports %q", reports[max(len(reports)-3, 0):])
+	}
+}
+
+// TestFillForm_chromeScreenshotShowsNoValue: a value filled into a plain
+// text input, as a card number is, does not show on screen: screenshots of
+// the page filled with two different values of one length are the same.
+func TestFillForm_chromeScreenshotShowsNoValue(t *testing.T) {
+	chrome := startChrome(t)
+	site := newFillSite(t)
+	local := site.at("127.0.0.1")
+
+	b, err := cdp.Dialer{}.DialBrowser(bounded(t), chrome)
+	if err != nil {
+		t.Fatalf("DialBrowser: %v", err)
+	}
+
+	defer func() { _ = b.Close() }()
+
+	shot := func(number string) []byte {
+		if _, err := b.Navigate(bounded(t), local+"/plain"); err != nil {
+			t.Fatalf("Navigate: %v", err)
+		}
+
+		if err := b.FillForm(bounded(t), port.FillRequest{
+			Origins: []port.Origin{port.Origin(local)}, Submit: "#go",
+			Fields: []port.FillField{{Field: port.FieldCardNumber, Selector: "#num", Value: port.NewSecret([]byte(number))}},
+		}); err != nil {
+			t.Fatalf("FillForm: %v", err)
+		}
+
+		return chrome.screenshot(bounded(t), t, chrome.pageID(bounded(t), t, local+"/plain"))
+	}
+
+	if !bytes.Equal(shot("4111111111111111"), shot("5500005555555559")) {
+		t.Error("the screenshots of two filled card numbers differ, so the screen shows the value")
 	}
 }
 

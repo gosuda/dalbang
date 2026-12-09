@@ -556,7 +556,8 @@ func (f VaultField) FitsInto(t FillTarget) bool {
 //     anything. An opaque origin, such as a sandboxed frame's, matches none.
 //  3. It fills each field as typed input, setting the field's value and
 //     never an attribute, so the page's markup and Browser.ReadPage never
-//     show it, then clicks the submit element.
+//     show it, and masks the field on screen first, as a password input
+//     is, so no screenshot shows it; then it clicks the submit element.
 //  4. If the tab or a frame from step 2 navigates after step 2 and before
 //     the click, it clears the fields it filled and fails with
 //     ErrFillNavigated, submitting nothing. If the click fails, it clears

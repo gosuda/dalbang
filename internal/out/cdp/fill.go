@@ -21,9 +21,12 @@ import (
 // The functions a fill calls on the elements it found, in the adapter's
 // isolated world, where the page's scripts cannot replace what they call.
 // None returns what an element holds, so no value comes back over the
-// connection.
+// connection. setValue masks the field on screen before the value enters
+// it, as a password input is, so no screenshot shows a filled card number
+// or address.
 const (
 	setValue = `function (value) {
+	this.style.setProperty("-webkit-text-security", "disc", "important");
 	this.value = value;
 	this.dispatchEvent(new Event("input", {bubbles: true}));
 	this.dispatchEvent(new Event("change", {bubbles: true}));

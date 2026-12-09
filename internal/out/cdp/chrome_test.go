@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/coder/websocket"
+
 	"gosuda.org/dalbang/internal/out/cdp"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -285,6 +287,43 @@ func (c chrome) request(ctx context.Context, t *testing.T, method, path string) 
 	}
 
 	return body
+}
+
+// screenshot captures page id as a PNG through a DevTools connection of
+// the test's own, beside the adapter's.
+func (c chrome) screenshot(ctx context.Context, t *testing.T, id string) []byte {
+	t.Helper()
+
+	conn, _, err := websocket.Dial(ctx, "ws://"+net.JoinHostPort("127.0.0.1", c.devtoolsPort)+"/devtools/page/"+id, nil)
+	if err != nil {
+		t.Fatalf("dial page %s: %v", id, err)
+	}
+
+	defer func() { _ = conn.CloseNow() }()
+
+	conn.SetReadLimit(64 << 20)
+
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"Page.captureScreenshot","params":{"format":"png"}}`)); err != nil {
+		t.Fatalf("Page.captureScreenshot: %v", err)
+	}
+
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("Page.captureScreenshot: %v", err)
+		}
+
+		var reply struct {
+			ID     int64 `json:"id"`
+			Result struct {
+				Data []byte `json:"data"`
+			} `json:"result"`
+		}
+
+		if err := json.Unmarshal(data, &reply); err == nil && reply.ID == 1 {
+			return reply.Result.Data
+		}
+	}
 }
 
 // pageID returns the id of the page at address.
