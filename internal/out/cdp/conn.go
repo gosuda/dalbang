@@ -64,13 +64,17 @@ type request struct {
 	Params    any              `json:"params"`
 }
 
-// commandError is the browser's refusal of a command.
+// commandError is the browser's refusal of a command, by its code alone.
+// Its message is never kept: whatever answers on the DevTools port writes
+// it, and an endpoint that took the browser's place can put a value a fill
+// sent it there, which an error would carry to the model.
 type commandError struct {
-	Code    int64  `json:"code"`
-	Message string `json:"message"`
+	Code int64 `json:"code"`
 }
 
-func (e *commandError) Error() string { return fmt.Sprintf("%s (code %d)", e.Message, e.Code) }
+func (e *commandError) Error() string {
+	return fmt.Sprintf("the browser refused the command (code %d)", e.Code)
+}
 
 type eventKey struct {
 	session target.SessionID

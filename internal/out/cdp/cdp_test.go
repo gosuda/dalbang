@@ -2,8 +2,10 @@ package cdp_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -264,6 +266,24 @@ func TestBrowser_titleKeepsLoneSurrogates(t *testing.T) {
 // TestBrowser_protocolViolationsEndTheConnection: a message the protocol does
 // not allow ends the connection with ErrProtocol; an event nobody waits for
 // does not.
+// TestBrowser_refusalCarriesNoWordsOfTheEndpoint: an error never quotes
+// what the DevTools endpoint wrote in a refusal. Any guest process can take
+// the browser's place on its port, and can echo a filled value there.
+func TestBrowser_refusalCarriesNoWordsOfTheEndpoint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		echoed := rand.Text()
+		fc := newFakeChrome(t, frontPage())
+		fc.on("Target.getTargetInfo", func(d *devtools, cmd command) { d.fail(cmd, -32000, echoed) })
+
+		b := dial(t, fc)
+
+		_, err := b.ActiveTab(t.Context())
+		if err == nil || strings.Contains(err.Error(), echoed) {
+			t.Fatalf("ActiveTab: %v, want a refusal that does not quote the endpoint", err)
+		}
+	})
+}
+
 func TestBrowser_protocolViolationsEndTheConnection(t *testing.T) {
 	event := `{"method":"Page.frameNavigated","params":{}}`
 
