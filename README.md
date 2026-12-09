@@ -36,6 +36,7 @@ dalbang has no release yet, so it runs from a source checkout. To run your own i
 
 - Go 1.27.4 or newer, as `go.mod` says.
 - On Linux, a C compiler, gcc or clang: `go test -race` needs cgo there. macOS needs none.
+- `/usr/bin/python3`, 3.9 or newer: the Files tests run the guest program on the host.
 - git, curl, tar, and `sha256sum` or `shasum`. The gate script uses them to fetch and check sloplint.
 - Docker with buildx, only to build the desktop image.
 - Network access. Go modules and the sloplint release are fetched once, and govulncheck fetches the Go vulnerability database on every run.
