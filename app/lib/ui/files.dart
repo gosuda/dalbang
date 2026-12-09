@@ -38,7 +38,7 @@ class _FilesScreenState extends State<FilesScreen> {
       if (mounted && dir == _dir) {
         setState(() => _entries = entries);
       }
-    } on Exception catch (e) {
+    } catch (e) {
       if (mounted && dir == _dir) {
         setState(() => _error = e.toString());
       }
@@ -80,7 +80,7 @@ class _FilesScreenState extends State<FilesScreen> {
     setState(() => _busy = true);
     try {
       await call();
-    } on Exception catch (e) {
+    } catch (e) {
       _snack('$failure: $e');
     } finally {
       if (mounted) {

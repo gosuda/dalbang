@@ -125,7 +125,7 @@ final class FakeApi implements Api {
   var dirs = <String, List<FileEntry>>{};
   var contents = <String, Uint8List>{};
   final uploads = <String, Uint8List>{};
-  Exception? filesFailure;
+  Object? filesFailure;
 
   // Synchronous, so an event a test adds is on screen after one pump.
   final _streams = <String, StreamController<BotEvent>>{};
@@ -389,16 +389,21 @@ final class FakeNotifier implements Notifier {
   ];
 }
 
-/// FakeLocalFiles answers a pick with picked and keeps what is saved.
+/// FakeLocalFiles answers a pick with picked and keeps what is saved, or
+/// throws saveFailure.
 final class FakeLocalFiles implements LocalFiles {
   PickedFile? picked;
   final saved = <String, Uint8List>{};
+  Object? saveFailure;
 
   @override
   Future<PickedFile?> pick() async => picked;
 
   @override
   Future<bool> save(String name, Uint8List bytes) async {
+    if (saveFailure case final failure?) {
+      throw failure;
+    }
     saved[name] = bytes;
     return true;
   }
