@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -363,6 +364,162 @@ func TestFillForm_cardMasksTheValuesInThePageAddress(t *testing.T) {
 		}
 
 		wantNothingHolds(t, b, secret)
+	})
+}
+
+// paymentPage is a fillingBrowser whose tab in front is the card's payment
+// page at https://pay.example.com, which echoes what was filled into it, as
+// a page that confirms the code it took does, and puts the expiry into its
+// address, as a form that sends its fields in the query does. Its own
+// server shows the values on every page of its origin; navigate to another
+// origin leaves it.
+type paymentPage struct {
+	*fillingBrowser
+
+	mu sync.Mutex
+	// +checklocks:mu
+	at string
+}
+
+const paymentURL = "https://pay.example.com/checkout"
+
+func (p *paymentPage) DialBrowser(context.Context, port.GuestDialer) (port.Browser, error) {
+	return p, nil
+}
+
+func (p *paymentPage) url() string {
+	p.mu.Lock()
+	at := p.at
+	p.mu.Unlock()
+
+	if fills := p.recorded(); at == "" && len(fills) > 0 {
+		return paymentURL + "?expiry=" + fills[0].fields["#exp"]
+	}
+
+	return cmp.Or(at, paymentURL)
+}
+
+// echo is the page's text, and its title, at url.
+func (p *paymentPage) echo(ctx context.Context, url string) port.UntrustedText {
+	if !strings.HasPrefix(url, "https://pay.example.com/") {
+		return "Another site"
+	}
+
+	page, _ := p.fillingBrowser.ReadPage(ctx)
+
+	return page.Text
+}
+
+func (p *paymentPage) ActiveTab(ctx context.Context) (port.BrowserTab, error) {
+	return port.BrowserTab{URL: p.url(), Title: p.echo(ctx, p.url())}, nil
+}
+
+func (p *paymentPage) Navigate(ctx context.Context, url string) (port.BrowserTab, error) {
+	p.mu.Lock()
+	p.at = url
+	p.mu.Unlock()
+
+	return p.ActiveTab(ctx)
+}
+
+func (p *paymentPage) ReadPage(ctx context.Context) (port.BrowserPage, error) {
+	return port.BrowserPage{URL: p.url(), Text: p.echo(ctx, p.url())}, nil
+}
+
+func visa(code, expiry string) port.VaultItemInput {
+	return port.VaultItemInput{
+		Name: "Visa", Kind: port.VaultCard, Origins: []port.Origin{"https://pay.example.com"},
+		Values: port.VaultValues{
+			port.FieldCardNumber: port.NewSecret([]byte("4111111111114242")), port.FieldCardExpiry: port.NewSecret([]byte(expiry)),
+			port.FieldCardCode: port.NewSecret([]byte(code)),
+		},
+	}
+}
+
+var fillVisa = map[string]any{"item": "Visa", "fields": map[string]string{"security_code": "#cvc", "expiry": "#exp"}, "submit": "#pay"}
+
+// TestFillForm_heldPageKeepsAShortValue: a card code and expiry are too
+// short to mask, so once a fill writes them, the browser shows the model no
+// page and no address, the payment origin's included, and a fill's card
+// shows no address, until navigate opens a page at another origin; that
+// page it reads again.
+func TestFillForm_heldPageKeepsAShortValue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser := &paymentPage{fillingBrowser: &fillingBrowser{}}
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		code, expiry := "980", "12/30"
+		b.addItem(visa(code, expiry))
+
+		fill := model.Call("call-fill", "fill_form", fillVisa)
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		tab := model.Call("call-tab", "browser", map[string]string{"action": "active_tab"})
+		receipt := model.Call("call-receipt", "browser", map[string]string{"action": "navigate", "url": "https://pay.example.com/receipt"})
+		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
+		again := model.Call("call-again", "browser", map[string]string{"action": "read_page"})
+		refill := model.Call("call-refill", "fill_form", fillVisa)
+		b.model.Script(model.Calls(fill), model.Calls(read, tab, refill, receipt), model.Calls(away), model.Calls(again), model.Text("Paid."))
+
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		if got := browser.recorded(); len(got) != 2 || got[0].fields["#cvc"] != code || got[0].fields["#exp"] != expiry {
+			t.Fatalf("the page received %+v, want the code and the expiry, twice", got)
+		}
+
+		cards := b.cards()
+		if i := slices.IndexFunc(cards, func(c port.ApprovalCard) bool { return c.Call == refill.ID }); i < 0 || !strings.Contains(cards[i].Target, "withheld") {
+			t.Errorf("cards %+v, want the second fill's to withhold the page address", cards)
+		}
+
+		for _, id := range []port.ToolCallID{read.ID, tab.ID, receipt.ID} {
+			if res, _ := lastResult(b.transcript(), id); !res.Failed {
+				t.Errorf("call %s answered %q, want it refused while the fill's page may show the code", id, resultText(res))
+			}
+		}
+
+		wantResult(t, b, away.ID, "URL: https://example.org/")
+		wantResult(t, b, again.ID, "Another site")
+
+		// Three digits turn up by chance in the hex call digests that events
+		// carry, so the code is looked for where the model reads, and the
+		// expiry, whose slash no digest holds, everywhere.
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// wantModelNeverSaw fails the test when a model request holds secret in a
+// form a leak would take.
+func wantModelNeverSaw(t *testing.T, b *bots, secret string) {
+	t.Helper()
+
+	var sent bytes.Buffer
+	for _, req := range b.model.Requests() {
+		if err := port.WriteJSON(&sent, req.Transcript); err != nil {
+			t.Fatalf("encode a request: %v", err)
+		}
+	}
+
+	wantNoForms(t, "the model requests", sent.String(), secret)
+}
+
+// TestFillForm_unwrittenFillHoldsNothing: a fill whose selector names no
+// field writes nothing, so the page stays readable for the model to find
+// the right field.
+func TestFillForm_unwrittenFillHoldsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: &guestBrowser{serving: true}})
+		b.addItem(visa("980", "12/30"))
+
+		fill := model.Call("call-fill", "fill_form", fillVisa)
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(fill), model.Calls(read), model.Text("No such field."))
+
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		wantResult(t, b, fill.ID, port.ErrFillTarget.Error())
+		wantResult(t, b, read.ID, "Example Domain")
 	})
 }
 

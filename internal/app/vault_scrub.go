@@ -39,7 +39,8 @@ const scrubMargin = 6 * 4096
 // CRLF may stand between any two of its characters.
 //
 // shortcut: a value shorter than port.MinMaskedBytes, which only a page fill
-// uses, is not masked, since its mask would reveal it.
+// uses, is not masked, since its mask would reveal it. A fill of one holds
+// back what the browser shows of its pages instead (machine.holdPages).
 type scrubber struct {
 	literal, encoded [][]byte
 }

@@ -189,7 +189,9 @@ const (
 // or expiry, would itself tell the value: a command that prints every
 // three-digit number gets back exactly one line masked. A command variable,
 // the one kind of value a command gets, is at least this long, so whatever
-// a command prints of it is masked (Invariant 2).
+// a command prints of it is masked (Invariant 2). A page a shorter value was
+// filled into can show it, so the browser tool shows no page text or
+// address after such a fill until it opens a page at another site.
 const MinMaskedBytes = 8
 
 // Validate checks the shape of every field, values included: only the
@@ -570,6 +572,7 @@ func (f VaultField) FitsInto(t FillTarget) bool {
 //     never an attribute, so the page's markup and Browser.ReadPage never
 //     show it, and masks the field on screen first, as a password input
 //     is, so no screenshot shows it; then it clicks the submit element.
+//     The page itself can still show what it was given (MinMaskedBytes).
 //  4. If the tab or a frame from step 2 navigates after step 2 and before
 //     the click, it clears the fields it filled and fails with
 //     ErrFillNavigated, submitting nothing. If the click fails, it clears

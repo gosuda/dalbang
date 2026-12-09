@@ -138,6 +138,12 @@ type machine struct {
 	// tell that the screen changed under a person since it last looked.
 	humanChanges atomic.Uint64
 
+	// shortFills are the sites, as urlDomain gives them, whose pages may show a
+	// value a fill wrote that is too short to mask, once for each such fill;
+	// the browser shows no page text or address while it holds any.
+	// +checklocks:mu
+	shortFills []string
+
 	// unrecorded is a hibernation whose computer stopped but whose record
 	// write failed: the next settle stores it, so the save is not lost.
 	// Only the holder of turn uses it.

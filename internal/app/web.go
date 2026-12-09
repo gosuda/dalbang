@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"time"
 
 	"gosuda.org/dalbang/internal/port"
@@ -132,7 +133,7 @@ var browserTool = typedTool[browserArgs]{
 	Effect:      port.EffectExternal,
 	Untrusted:   true,
 	run: func(ctx context.Context, env *taskEnv, a browserArgs) (toolResult, error) {
-		_, r, err := env.computer(ctx)
+		m, r, err := env.computer(ctx)
 		if err != nil {
 			return toolResult{}, err
 		}
@@ -143,13 +144,25 @@ var browserTool = typedTool[browserArgs]{
 		}
 		defer b.Close()
 
+		// The hold is checked after the read, and a fill holds before it
+		// writes, so no read of a page with a short value on it gets past.
+		// A failed read is refused too, as its error can quote the page.
 		if a.Action != browserNavigate {
-			return a.onCurrentPage(ctx, env, b)
+			res, err := a.onCurrentPage(ctx, env, b)
+			if m.pageHeld() {
+				return toolResult{}, errPageHeld
+			}
+
+			return res, err
 		}
 
 		tab, err := b.Navigate(ctx, a.URL)
 		if err != nil {
 			return toolResult{}, err
+		}
+
+		if m.landed(tab.URL) {
+			return toolResult{}, errPageHeld
 		}
 
 		return tabResult(tab), nil
@@ -190,6 +203,56 @@ var browserTool = typedTool[browserArgs]{
 
 		return a, err == nil, err
 	},
+}
+
+// errPageHeld refuses what the browser shows of a page while a value a fill
+// wrote may be on it unmasked. It quotes nothing of the page.
+var errPageHeld = fmt.Errorf("a fill wrote a value shorter than %d bytes, which no mask can hide, "+
+	"so the browser shows no page text or address until navigate opens a page at another site than the fill's", port.MinMaskedBytes)
+
+// holdPages holds back every page text and address the browser shows,
+// until navigate opens a page outside sites.
+func (m *machine) holdPages(sites []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.shortFills = append(m.shortFills, sites...)
+}
+
+// unholdPages takes back what holdPages(sites) held, for a fill that wrote
+// nothing.
+func (m *machine) unholdPages(sites []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, site := range sites {
+		if i := slices.Index(m.shortFills, site); i >= 0 {
+			m.shortFills = slices.Delete(m.shortFills, i, i+1)
+		}
+	}
+}
+
+// pageHeld reports whether a value too short to mask may be on a page the
+// browser shows.
+func (m *machine) pageHeld() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return len(m.shortFills) > 0
+}
+
+// landed ends every hold once navigate took the tab to url, an http or
+// https page at none of the held sites, and reports whether a hold stays.
+// A fresh load there carries nothing the filled page showed.
+func (m *machine) landed(url string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if checkWebURL(url) == nil && !slices.Contains(m.shortFills, urlDomain(url)) {
+		m.shortFills = nil
+	}
+
+	return len(m.shortFills) > 0
 }
 
 // browser connects to comp's browser. Nothing opens the browser at boot,

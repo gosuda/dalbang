@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -146,7 +147,7 @@ var fillFormTool = typedTool[fillFormArgs]{
 			return toolResult{}, err
 		}
 
-		_, r, err := env.computer(ctx)
+		m, r, err := env.computer(ctx)
 		if err != nil {
 			return toolResult{}, err
 		}
@@ -157,7 +158,14 @@ var fillFormTool = typedTool[fillFormArgs]{
 		}
 		defer b.Close()
 
+		sites := heldSites(ctx, b, req)
+		m.holdPages(sites)
+
 		if err := b.FillForm(ctx, req); err != nil {
+			if errors.Is(err, port.ErrFillTarget) || errors.Is(err, port.ErrFillOrigin) {
+				m.unholdPages(sites)
+			}
+
 			return toolResult{}, fmt.Errorf("fill %q: %w", a.Item, err)
 		}
 
@@ -168,15 +176,53 @@ var fillFormTool = typedTool[fillFormArgs]{
 	},
 	cardTarget: func(ctx context.Context, env *taskEnv, a fillFormArgs) (string, error) {
 		page := "the tab in front, whose address could not be read"
-		if url, err := env.frontURL(ctx); err == nil {
+		url, err := env.frontURL(ctx)
+
+		switch {
+		case err == nil:
 			page = "the tab in front, at " + url
-		} else if ctx.Err() != nil {
+		case ctx.Err() != nil:
 			return "", context.Cause(ctx)
+		case errors.Is(err, errPageHeld):
+			page = "the tab in front, whose address is withheld after a fill of a value too short to mask"
 		}
 
 		return "In " + page + ":\n" + fillPlaces(a), nil
 	},
 	vaultItem: func(a fillFormArgs) port.VaultItemName { return a.Item },
+}
+
+// heldSites returns the sites whose pages may show a value of req that is
+// too short to mask once it is filled (port.MinMaskedBytes): the item's
+// origins, where the frame of each field is, and the tab's in front; or none
+// when req fills no such value but the login's username, which the model
+// sees anyway. The hold does not wait for the tab to leave those sites: the
+// submit can carry the value to another one.
+func heldSites(ctx context.Context, b port.Browser, req port.FillRequest) []string {
+	short := slices.ContainsFunc(req.Fields, func(f port.FillField) bool {
+		n := 0
+		_ = f.Value.Use(func(v []byte) error {
+			n = len(v)
+
+			return nil
+		})
+
+		return f.Field != usernameField && n < port.MinMaskedBytes
+	})
+	if !short {
+		return nil
+	}
+
+	var sites []string
+	for _, o := range req.Origins {
+		sites = append(sites, urlDomain(string(o)))
+	}
+
+	if tab, err := b.ActiveTab(ctx); err == nil {
+		sites = append(sites, urlDomain(tab.URL))
+	}
+
+	return sites
 }
 
 // fillPlaces says where a's fill puts each value and what it clicks, as
@@ -194,7 +240,7 @@ func fillPlaces(a fillFormArgs) string {
 
 // frontURL returns the address of the computer's tab in front.
 func (env *taskEnv) frontURL(ctx context.Context) (string, error) {
-	_, r, err := env.computer(ctx)
+	m, r, err := env.computer(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -206,6 +252,9 @@ func (env *taskEnv) frontURL(ctx context.Context) (string, error) {
 	defer b.Close()
 
 	tab, err := b.ActiveTab(ctx)
+	if m.pageHeld() {
+		return "", errPageHeld
+	}
 
 	return tab.URL, err
 }
