@@ -129,9 +129,11 @@ type ExecSpec struct {
 	Secrets []SecretVar
 	WorkDir string
 	// Stdin is what the command reads on its standard input; nil gives it
-	// an empty one. Exec returns once the command has exited and Stdin is
-	// no longer read, so what a command leaves unread stays in Stdin.
-	Stdin io.Reader
+	// an empty one. Once the command has exited, or been killed, Exec
+	// closes Stdin, whose Close must end a Read of it under way, and
+	// returns once Stdin is no longer read, so what a command leaves unread
+	// stays in Stdin.
+	Stdin io.ReadCloser
 	// Stdout and Stderr receive the command's output; nil discards it.
 	Stdout, Stderr io.Writer
 }

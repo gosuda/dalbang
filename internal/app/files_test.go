@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -128,9 +129,32 @@ func guestDir(root string) computer.Exec {
 		cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
 		cmd.Dir = filepath.Join(root, filepath.FromSlash(spec.WorkDir))
 		cmd.Env = append(cmd.Environ(), env...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = spec.Stdin, spec.Stdout, spec.Stderr
+		cmd.Stdout, cmd.Stderr = spec.Stdout, spec.Stderr
+
+		// As the port asks, the command's input closes once the command has
+		// exited, which ends a Read of it under way.
+		var feed sync.WaitGroup
+
+		if spec.Stdin != nil {
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				return -1, err
+			}
+
+			feed.Go(func() {
+				_, _ = io.Copy(stdin, spec.Stdin)
+				_ = stdin.Close()
+			})
+		}
 
 		err = cmd.Run()
+
+		if spec.Stdin != nil {
+			_ = spec.Stdin.Close()
+		}
+
+		feed.Wait()
+
 		exited, ok := errors.AsType[*exec.ExitError](err)
 
 		switch {
@@ -207,11 +231,11 @@ func TestFiles_neverFollowsALink(t *testing.T) {
 		// An upload onto a link replaces the link, so those go last, the
 		// deepest path first, while the links above it still stand.
 		for _, path := range paths {
-			_, _ = r.app.UploadFile(t.Context(), ada, path+"/new", strings.NewReader("overwritten"))
+			_, _ = r.app.UploadFile(t.Context(), ada, path+"/new", io.NopCloser(strings.NewReader("overwritten")))
 		}
 
 		for _, path := range slices.Backward(paths) {
-			_, _ = r.app.UploadFile(t.Context(), ada, path, strings.NewReader("overwritten"))
+			_, _ = r.app.UploadFile(t.Context(), ada, path, io.NopCloser(strings.NewReader("overwritten")))
 		}
 
 		if after := g.contents(t, "etc"); !maps.Equal(after, outside) {
@@ -391,13 +415,13 @@ func TestUploadFile_failingLeavesTheFileAsItWas(t *testing.T) {
 		r, ada := filesRig(t, g)
 		before := g.contents(t, "workspace")
 
-		_, err := r.app.UploadFile(t.Context(), ada, "/workspace/data.bin", &endless{n: port.MaxUploadBytes + 1})
+		_, err := r.app.UploadFile(t.Context(), ada, "/workspace/data.bin", io.NopCloser(&endless{n: port.MaxUploadBytes + 1}))
 		if invalid, ok := errors.AsType[*port.InvalidError](err); !ok || invalid.Field != "body" {
 			t.Errorf("an upload over the cap failed with %v, want an InvalidError for body", err)
 		}
 
 		broken := errors.New("the client went away")
-		if _, err := r.app.UploadFile(t.Context(), ada, "/workspace/data.bin", &endless{n: 3 * 64 << 10, err: broken}); !errors.Is(err, broken) {
+		if _, err := r.app.UploadFile(t.Context(), ada, "/workspace/data.bin", io.NopCloser(&endless{n: 3 * 64 << 10, err: broken})); !errors.Is(err, broken) {
 			t.Errorf("an upload whose reader failed returned %v, want its error", err)
 		}
 
@@ -417,7 +441,7 @@ func TestUploadFile_replacesTheFileWhole(t *testing.T) {
 		r, ada := filesRig(t, g)
 		before := g.contents(t, "workspace")
 
-		entry, err := r.app.UploadFile(t.Context(), ada, "/workspace/data.bin", &endless{n: port.MaxUploadBytes})
+		entry, err := r.app.UploadFile(t.Context(), ada, "/workspace/data.bin", io.NopCloser(&endless{n: port.MaxUploadBytes}))
 		if err != nil {
 			t.Fatalf("an upload of exactly the cap: %v", err)
 		}
@@ -468,9 +492,9 @@ func TestFiles_refusesWhatTheUseCannotDo(t *testing.T) {
 		_, _, err = r.app.OpenFile(t.Context(), ada, "/workspace/../etc/passwd")
 		wantCode(t, "a read of an unclean path", err, port.CodeInvalid)
 
-		_, err = r.app.UploadFile(t.Context(), ada, "/workspace/dir", strings.NewReader("x"))
+		_, err = r.app.UploadFile(t.Context(), ada, "/workspace/dir", io.NopCloser(strings.NewReader("x")))
 		wantCode(t, "an upload onto a directory", err, port.CodeConflict)
-		_, err = r.app.UploadFile(t.Context(), ada, "/workspace/missing/new.txt", strings.NewReader("x"))
+		_, err = r.app.UploadFile(t.Context(), ada, "/workspace/missing/new.txt", io.NopCloser(strings.NewReader("x")))
 		wantCode(t, "an upload into no directory", err, port.CodeConflict)
 
 		if _, err := os.Stat(g.host("workspace/missing")); !errors.Is(err, fs.ErrNotExist) {
@@ -499,7 +523,7 @@ func TestFiles_refusesWhatTheDesktopUserMayNotReach(t *testing.T) {
 
 		_, err := r.app.ListFiles(t.Context(), ada, "/workspace/locked")
 		wantCode(t, "a listing the desktop user may not read", err, port.CodeForbidden)
-		_, err = r.app.UploadFile(t.Context(), ada, "/workspace/locked/new.txt", strings.NewReader("x"))
+		_, err = r.app.UploadFile(t.Context(), ada, "/workspace/locked/new.txt", io.NopCloser(strings.NewReader("x")))
 		wantCode(t, "an upload the desktop user may not write", err, port.CodeForbidden)
 	})
 }
@@ -522,7 +546,7 @@ func TestUploadFile_refusesADirectoryTheUserMayNotSearch(t *testing.T) {
 
 		r, ada := filesRig(t, g)
 
-		_, err := r.app.UploadFile(t.Context(), ada, "/workspace/shut/f.txt", strings.NewReader("x"))
+		_, err := r.app.UploadFile(t.Context(), ada, "/workspace/shut/f.txt", io.NopCloser(strings.NewReader("x")))
 		wantCode(t, "an upload into a directory the desktop user may not search", err, port.CodeForbidden)
 	})
 }
@@ -585,7 +609,7 @@ func TestFiles_passesADirectoryTheUserMaySearchOnly(t *testing.T) {
 			t.Errorf("the read gave %q, %v; want the file's text", got, err)
 		}
 
-		if _, err := r.app.UploadFile(t.Context(), ada, "/workspace/drop/b.txt", strings.NewReader("new")); err != nil {
+		if _, err := r.app.UploadFile(t.Context(), ada, "/workspace/drop/b.txt", io.NopCloser(strings.NewReader("new"))); err != nil {
 			t.Errorf("an upload into a search-only directory: %v", err)
 		}
 
@@ -610,7 +634,7 @@ func TestFiles_refusesANameNoFileCanHave(t *testing.T) {
 		wantCode(t, "a listing of a name over 255 bytes", err, port.CodeInvalid)
 		_, _, err = r.app.OpenFile(t.Context(), ada, long)
 		wantCode(t, "a read of a name over 255 bytes", err, port.CodeInvalid)
-		_, err = r.app.UploadFile(t.Context(), ada, long, strings.NewReader("x"))
+		_, err = r.app.UploadFile(t.Context(), ada, long, io.NopCloser(strings.NewReader("x")))
 		wantCode(t, "an upload to a name over 255 bytes", err, port.CodeInvalid)
 
 		_, err = r.app.ListFiles(t.Context(), ada, port.GuestPath("/workspace/"+strings.Repeat("a", 255)))

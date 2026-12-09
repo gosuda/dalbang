@@ -1,11 +1,13 @@
 package http
 
 import (
+	"errors"
 	"io"
 	"mime"
 	nethttp "net/http"
 	"path"
 	"strconv"
+	"sync"
 	"time"
 
 	"gosuda.org/dalbang/internal/port"
@@ -115,7 +117,7 @@ func (h *handler) uploadFile(w nethttp.ResponseWriter, r *nethttp.Request, p por
 		return
 	}
 
-	entry, err := h.app.UploadFile(r.Context(), p, file, movingReader{r: r.Body, rc: nethttp.NewResponseController(w)})
+	entry, err := h.app.UploadFile(r.Context(), p, file, &movingReader{r: r.Body, rc: nethttp.NewResponseController(w)})
 	if err != nil {
 		h.writeError(w, r, err)
 
@@ -145,15 +147,57 @@ func moveDeadlines(rc *nethttp.ResponseController) {
 	_ = rc.SetWriteDeadline(at)
 }
 
+// movingReader is an upload's body. Its Close ends a read under way by
+// moving the read deadline to now, which a Close of the body cannot: the
+// body's Close waits for its Read. A body that has ended keeps its
+// deadline, so the server's own read after it is left alone.
 type movingReader struct {
-	r  io.Reader
+	r io.Reader
+
+	mu sync.Mutex
+	// +checklocks:mu
 	rc *nethttp.ResponseController
+	// closed and ended under mu order a Read's move of the deadline before
+	// a Close's, so no Read moves it past a Close.
+	// +checklocks:mu
+	closed bool
+	// +checklocks:mu
+	ended bool
 }
 
-func (m movingReader) Read(p []byte) (int, error) {
-	moveDeadlines(m.rc)
+// errUploadClosed fails a read of an upload's body after Close.
+var errUploadClosed = errors.New("the upload's body was closed")
 
-	return m.r.Read(p[:min(len(p), transferChunk)])
+func (m *movingReader) Read(p []byte) (int, error) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+
+		return 0, errUploadClosed
+	}
+	moveDeadlines(m.rc)
+	m.mu.Unlock()
+
+	n, err := m.r.Read(p[:min(len(p), transferChunk)])
+	if err != nil {
+		m.mu.Lock()
+		m.ended = true
+		m.mu.Unlock()
+	}
+
+	return n, err
+}
+
+func (m *movingReader) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.closed = true
+	if m.ended {
+		return nil
+	}
+
+	return m.rc.SetReadDeadline(time.Now())
 }
 
 type movingWriter struct {

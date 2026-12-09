@@ -421,6 +421,8 @@ func awaitExec(ctx, streamCtx context.Context, stream *control.Stream, spec port
 	defer stopFeed()
 
 	if spec.Stdin != nil {
+		// A feed blocked in a Read of Stdin ends only when Stdin closes.
+		defer spec.Stdin.Close()
 		tasks.Go(func() { feedStdin(feedCtx, stream, started, spec.Stdin) })
 	}
 

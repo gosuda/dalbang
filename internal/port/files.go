@@ -88,6 +88,7 @@ type Files interface {
 	// leaves file as it was, so more than MaxUploadBytes, which fails with
 	// an *InvalidError for field "body", writes nothing, and neither does a
 	// read of r that fails. A directory at file, or none at its parent,
-	// fails with ErrConflict.
-	UploadFile(ctx context.Context, p Principal, file GuestPath, r io.Reader) (FileEntry, error)
+	// fails with ErrConflict. UploadFile closes r to stop reading it early,
+	// so r's Close must end a Read of it under way.
+	UploadFile(ctx context.Context, p Principal, file GuestPath, r io.ReadCloser) (FileEntry, error)
 }

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	"gosuda.org/dalbang/internal/app"
@@ -81,9 +82,32 @@ func guestDir(root string) computer.Exec {
 		cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
 		cmd.Dir = filepath.Join(root, filepath.FromSlash(spec.WorkDir))
 		cmd.Env = append(cmd.Environ(), env...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = spec.Stdin, spec.Stdout, spec.Stderr
+		cmd.Stdout, cmd.Stderr = spec.Stdout, spec.Stderr
+
+		// As the port asks, the command's input closes once the command has
+		// exited, which ends a Read of it under way.
+		var feed sync.WaitGroup
+
+		if spec.Stdin != nil {
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				return -1, err
+			}
+
+			feed.Go(func() {
+				_, _ = io.Copy(stdin, spec.Stdin)
+				_ = stdin.Close()
+			})
+		}
 
 		err = cmd.Run()
+
+		if spec.Stdin != nil {
+			_ = spec.Stdin.Close()
+		}
+
+		feed.Wait()
+
 		exited, ok := errors.AsType[*exec.ExitError](err)
 
 		switch {

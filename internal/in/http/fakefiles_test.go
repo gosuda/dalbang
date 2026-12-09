@@ -18,12 +18,18 @@ type fakeFiles struct {
 	content []byte
 	// err fails every use case.
 	err error
+	// stop makes an upload close the body after its first read, as the
+	// app does to stop reading it early, and then read on.
+	stop bool
 
 	mu sync.Mutex
 	// +checklocks:mu
 	calls []any
 	// +checklocks:mu
 	closed int
+	// readAfterClose is how long, for stop, the read after Close took.
+	// +checklocks:mu
+	readAfterClose time.Duration
 }
 
 type (
@@ -84,8 +90,8 @@ func (f *fakeFiles) OpenFile(_ context.Context, p port.Principal, file port.Gues
 	return entry, &fakeContent{Reader: bytes.NewReader(f.content), f: f}, nil
 }
 
-func (f *fakeFiles) UploadFile(_ context.Context, p port.Principal, file port.GuestPath, r io.Reader) (port.FileEntry, error) {
-	data, err := io.ReadAll(r)
+func (f *fakeFiles) UploadFile(_ context.Context, p port.Principal, file port.GuestPath, r io.ReadCloser) (port.FileEntry, error) {
+	data, err := f.read(r)
 	f.record(uploadFileCall{p, file, string(data)})
 
 	if err != nil {
@@ -93,6 +99,36 @@ func (f *fakeFiles) UploadFile(_ context.Context, p port.Principal, file port.Gu
 	}
 
 	return port.FileEntry{Path: file, Kind: port.FileRegular, Size: int64(len(data)), ModTime: f.entries[0].ModTime}, f.err
+}
+
+// read reads all of an upload's body r, or, for stop, its first read, then
+// closes r while a second read waits on the client.
+func (f *fakeFiles) read(r io.ReadCloser) ([]byte, error) {
+	if !f.stop {
+		return io.ReadAll(r)
+	}
+
+	first := make([]byte, 64<<10)
+	n, _ := r.Read(first)
+
+	var (
+		second sync.WaitGroup
+		err    error
+		closed time.Time
+	)
+
+	second.Go(func() { _, err = r.Read(make([]byte, 1)) })
+	time.Sleep(time.Second)
+
+	_ = r.Close()
+	closed = time.Now()
+	second.Wait()
+
+	f.mu.Lock()
+	f.readAfterClose = time.Since(closed)
+	f.mu.Unlock()
+
+	return first[:n], err
 }
 
 type fakeContent struct {

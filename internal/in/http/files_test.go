@@ -229,6 +229,42 @@ func TestNew_fileTransfersOutlastTheServerTimeouts(t *testing.T) {
 	})
 }
 
+// TestNew_uploadCloseEndsAStalledRead: a use case that closes an upload's
+// body ends a read of it that waits on a stalled client at once, not when
+// the transfer's idle deadline passes.
+func TestNew_uploadCloseEndsAStalledRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeApp()
+		f.fakeFiles.stop = true
+
+		client, stop := serveOnPipes(newHandler(t, f))
+		defer stop()
+
+		var sender sync.WaitGroup
+		defer sender.Wait()
+
+		stalled, w := io.Pipe()
+
+		sender.Go(func() {
+			_, _ = w.Write([]byte(rand.Text()))
+			time.Sleep(5 * time.Minute)
+			_ = w.Close()
+		})
+
+		if status := upload(t, client, f, stalled); status == 200 {
+			t.Error("an upload whose body closed early succeeded")
+		}
+
+		f.fakeFiles.mu.Lock()
+		took := f.fakeFiles.readAfterClose
+		f.fakeFiles.mu.Unlock()
+
+		if took != 0 {
+			t.Errorf("the read after Close ended %v later, want at once", took)
+		}
+	})
+}
+
 // upload sends body to the upload route and returns the status, 0 when
 // the request failed.
 func upload(t *testing.T, client *nethttp.Client, f *fakeApp, body io.Reader) int {

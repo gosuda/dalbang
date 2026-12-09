@@ -121,7 +121,7 @@ func (c *computers) OpenFile(ctx context.Context, p port.Principal, file port.Gu
 	return entry, &fileReader{r: content, left: entry.Size, close: closeFile}, nil
 }
 
-func (c *computers) UploadFile(ctx context.Context, p port.Principal, file port.GuestPath, r io.Reader) (port.FileEntry, error) {
+func (c *computers) UploadFile(ctx context.Context, p port.Principal, file port.GuestPath, r io.ReadCloser) (port.FileEntry, error) {
 	if err := file.Validate(); err != nil {
 		return port.FileEntry{}, err
 	}
@@ -348,9 +348,9 @@ func (f *fileReader) Close() error {
 // line with its length in decimal and then that many bytes, and a frame of
 // length 0 once r ends. More than left bytes, or a read of r that fails,
 // ends the frames without the last, so guestFiles writes nothing; err says
-// why.
+// why. Closing the frames closes r.
 type frames struct {
-	r     io.Reader
+	r     io.ReadCloser
 	left  int64
 	chunk [frameBytes]byte
 	buf   []byte
@@ -373,6 +373,8 @@ func (f *frames) Read(p []byte) (int, error) {
 
 	return n, nil
 }
+
+func (f *frames) Close() error { return f.r.Close() }
 
 // next reads the next frame from r.
 func (f *frames) next() {
