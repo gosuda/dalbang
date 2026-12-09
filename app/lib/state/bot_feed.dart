@@ -81,6 +81,8 @@ final class BotFeed extends ChangeNotifier {
     required this.bot,
     required this._chat,
     required this._vault,
+    required this._routinesApi,
+    required this._memoryApi,
     required this._marks,
     required this._notice,
   });
@@ -88,6 +90,8 @@ final class BotFeed extends ChangeNotifier {
   Bot bot;
   final ChatApi _chat;
   final VaultApi _vault;
+  final RoutinesApi _routinesApi;
+  final MemoryApi _memoryApi;
   final DeviceMarks _marks;
   var _decidedHere = <String>{};
   final FeedEventHandler _notice;
@@ -99,6 +103,31 @@ final class BotFeed extends ChangeNotifier {
   /// The latest state of the bot's latest task.
   TaskStateChanged? task;
 
+  /// The bot's routines by id, as the server last listed them. A deleted
+  /// routine sends no event, so the list, not the stream, says which
+  /// routines exist.
+  var _routines = <String, Routine>{};
+  final _routineRead = _Reread();
+
+  /// Why each routine is paused, by the stream: every change of a pause
+  /// is an event, so the last one the stream gave is the pause now.
+  final _pauses = <String, PauseCause?>{};
+
+  /// The last run each routine finished, and the start of each failed
+  /// one, read from the routine's history.
+  final _lastRuns = <String, RoutineRunFinished>{};
+  final _runStarts = <String, DateTime>{};
+
+  /// The bot's pending memory entries, as the server last listed them.
+  /// An entry deleted while it waits sends no event, so the list, not the
+  /// stream, says which entries wait.
+  var _pendingMemory = <MemoryEntry>[];
+  final _memoryRead = _Reread();
+
+  /// The entries the stream says are decided, which a read begun before
+  /// the decision still lists as pending.
+  final _decidedMemory = <String>{};
+
   /// Why the stream ended for good, or null while it runs.
   Object? ended;
 
@@ -108,10 +137,12 @@ final class BotFeed extends ChangeNotifier {
   var _inFront = false;
   var _disposed = false;
 
-  /// start reads the device's marks, then follows the bot's events.
+  /// start reads the device's marks, the bot's routines and pending memory,
+  /// then follows the bot's events.
   Future<void> start() async {
     _shownSeq = await _marks.shown(bot.id);
     _decidedHere = await _marks.decided(bot.id);
+    await Future.wait([reloadRoutines(), reloadMemory()]);
     if (_disposed) {
       return;
     }
@@ -132,6 +163,64 @@ final class BotFeed extends ChangeNotifier {
   Iterable<CardEntry> get openCards => _cards.values.where((c) => c.open);
 
   Iterable<FormEntry> get openForms => _forms.values.where((f) => f.open);
+
+  /// The name of routine id, or null for one the server does not list.
+  String? routineName(String id) => _routines[id]?.name;
+
+  /// The routines a limit paused, each with the limit.
+  Iterable<(Routine, PauseCause)> get limitPaused => [
+    for (final MapEntry(key: id, value: cause) in _pauses.entries)
+      if (_routines[id] case final routine?
+          when cause == PauseCause.runLimit || cause == PauseCause.budget)
+        (routine, cause!),
+  ];
+
+  /// The routines whose last run failed, each with the failure and the
+  /// run's start once the history has given it.
+  Iterable<(Routine, RunFailure, DateTime?)> get failedRuns => [
+    for (final MapEntry(key: id, value: run) in _lastRuns.entries)
+      if ((_routines[id], run.outcome) case (
+        final routine?,
+        RunFailed(:final failure),
+      ))
+        (routine, failure, _runStarts[run.runId]),
+  ];
+
+  /// The memory entries that wait for the owner's decision.
+  List<MemoryEntry> get pendingMemory => _pendingMemory;
+
+  /// reloadRoutines reads the bot's routines again. Reads asked for while
+  /// one runs make one more read after it.
+  Future<void> reloadRoutines() => _routineRead.run(() async {
+    final list = await _routinesApi.routines(bot.id);
+    _routines = {for (final r in list) r.id: r};
+    for (final r in list) {
+      _pauses.putIfAbsent(r.id, () => r.pausedBy);
+    }
+    _notifyUnlessDisposed();
+  });
+
+  /// reloadMemory reads the bot's pending memory entries again, coalesced
+  /// as reloadRoutines is.
+  Future<void> reloadMemory() => _memoryRead.run(() async {
+    final entries = await _memoryApi.memory(bot.id);
+    _pendingMemory = [
+      for (final e in entries)
+        if (e.state == MemoryState.pending && !_decidedMemory.contains(e.id)) e,
+    ];
+    _notifyUnlessDisposed();
+  });
+
+  /// decideMemory approves or rejects a pending entry. Whatever the
+  /// answer, the entry list is read again, so an entry another device
+  /// decided first leaves too.
+  Future<void> decideMemory(MemoryEntry entry, MemoryVerdict verdict) async {
+    try {
+      await _memoryApi.decideMemory(entry.id, verdict);
+    } finally {
+      await reloadMemory();
+    }
+  }
 
   /// Whether the bot's chat is in front of the person on this device.
   bool get inFront => _inFront;
@@ -180,14 +269,63 @@ final class BotFeed extends ChangeNotifier {
         if (form != null && form.closed == null) {
           form.closed = payload;
         }
+      case RoutinePauseChanged(:final routineId, :final pausedBy):
+        _pauses[routineId] = pausedBy;
+      case RoutineRunFinished(:final routineId, :final runId, :final outcome):
+        _lastRuns[routineId] = payload;
+        if (outcome is RunFailed) {
+          // Deferred, so a replayed history reads only the failures that
+          // are still the last run of their routine.
+          scheduleMicrotask(() => _readRunStart(routineId, runId));
+        }
+      case MemoryProposed(:final entryId)
+          when !_pendingMemory.any((e) => e.id == entryId):
+        unawaited(reloadMemory());
+      case MemoryDecided(:final entryId):
+        _decidedMemory.add(entryId);
+        _pendingMemory = [
+          for (final e in _pendingMemory)
+            if (e.id != entryId) e,
+        ];
+      case MemoryProposed():
     }
     _lastSeq = event.seq;
     final unseen = !_inFront && event.seq > _shownSeq;
     if (_inFront) {
       _markShown();
     }
-    _notice(this, event, unseen: unseen);
+    final routineId = switch (payload) {
+      RoutinePauseChanged(:final routineId) ||
+      RoutineRunFinished(:final routineId) => routineId,
+      _ => null,
+    };
+    if (routineId != null && !_routines.containsKey(routineId)) {
+      // A routine made since the list was read: its notice needs its name.
+      unawaited(
+        reloadRoutines().then((_) => _notice(this, event, unseen: unseen)),
+      );
+    } else {
+      _notice(this, event, unseen: unseen);
+    }
     notifyListeners();
+  }
+
+  /// _readRunStart reads when the failed run runId started, from the
+  /// routine's history, while it is still the routine's last run.
+  Future<void> _readRunStart(String routineId, String runId) async {
+    if (_disposed || _lastRuns[routineId]?.runId != runId) {
+      return;
+    }
+    try {
+      for (final run in await _routinesApi.runs(routineId)) {
+        if (run.id == runId) {
+          _runStarts[runId] = run.startedAt;
+          _notifyUnlessDisposed();
+        }
+      }
+    } on Exception {
+      // The banner shows without the start until the history answers.
+    }
   }
 
   void _markShown() {
@@ -266,5 +404,32 @@ final class BotFeed extends ChangeNotifier {
     _disposed = true;
     unawaited(_events?.cancel());
     super.dispose();
+  }
+}
+
+/// _Reread runs one read at a time: a read asked for while one runs makes
+/// one more read after it, so a burst of events costs two reads, not one
+/// each. A failed read keeps what the last one gave.
+final class _Reread {
+  Future<void>? _running;
+  var _again = false;
+
+  Future<void> run(Future<void> Function() read) {
+    if (_running case final running?) {
+      _again = true;
+      return running;
+    }
+    return _running = _loop(read).whenComplete(() => _running = null);
+  }
+
+  Future<void> _loop(Future<void> Function() read) async {
+    do {
+      _again = false;
+      try {
+        await read();
+      } on Exception {
+        // The next event or screen asks again.
+      }
+    } while (_again);
   }
 }

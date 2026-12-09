@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
+import '../state/bot_feed.dart';
+import '../state/browser.dart';
 import '../state/notifier.dart';
 import '../state/device_marks.dart';
 import '../state/workspace.dart';
@@ -10,8 +12,13 @@ import 'chat.dart';
 import 'files.dart';
 import 'live_view.dart';
 import 'local_files.dart';
+import 'mcp.dart';
+import 'memory.dart';
+import 'pages.dart';
+import 'routines.dart';
 import 'settings.dart';
 import 'sidebar.dart';
+import 'skills.dart';
 import 'vault.dart';
 
 /// The width from which the sidebar, the chat and the live-view panel sit
@@ -27,6 +34,7 @@ class Shell extends StatefulWidget {
     required this.marks,
     required this.notifier,
     required this.local,
+    required this.browser,
     required this.signOut,
   });
 
@@ -34,6 +42,7 @@ class Shell extends StatefulWidget {
   final DeviceMarks marks;
   final Notifier? notifier;
   final LocalFiles local;
+  final Browser browser;
   final Future<void> Function() signOut;
 
   @override
@@ -44,6 +53,7 @@ class _ShellState extends State<Shell> {
   late final Workspace _workspace = Workspace(
     api: widget.api,
     marks: widget.marks,
+    browser: widget.browser,
     notifier: widget.notifier,
   );
   late final AppLifecycleListener _lifecycle;
@@ -83,28 +93,45 @@ class _ShellState extends State<Shell> {
     }
   }
 
-  void _open(Place place) {
-    unawaited(
-      _cover(
-        MaterialPageRoute<void>(
-          builder: (_) => ControlBar(
-            screen: _workspace.screen,
-            child: switch (place) {
-              Place.files => FilesScreen(
-                files: widget.api,
-                local: widget.local,
-              ),
-              Place.vault => VaultScreen(vault: widget.api),
-              Place.settings => SettingsScreen(
-                api: widget.api,
-                notifier: widget.notifier,
-                signOut: widget.signOut,
-              ),
-            },
-          ),
-        ),
+  /// _page pushes child, under the live view's control bar, over the chat.
+  Future<void> _page(Widget child) => _cover(
+    MaterialPageRoute<void>(
+      builder: (_) => ControlBar(screen: _workspace.screen, child: child),
+    ),
+  );
+
+  void _open(Place place) => unawaited(
+    _page(switch (place) {
+      Place.files => FilesScreen(files: widget.api, local: widget.local),
+      Place.vault => VaultScreen(vault: widget.api),
+      Place.skills => SkillsScreen(skills: widget.api),
+      Place.mcp => McpScreen(workspace: _workspace),
+      Place.pages => PagesScreen(
+        pages: widget.api,
+        bots: _workspace.bots ?? const [],
+        browser: widget.browser,
       ),
+      Place.settings => SettingsScreen(
+        api: widget.api,
+        notifier: widget.notifier,
+        signOut: widget.signOut,
+      ),
+    }),
+  );
+
+  /// _openMemory and _openRoutines open the bot's memory or routines. A
+  /// deletion there sends no event, so the bot's feed reads them again
+  /// once the screen closes.
+  Future<void> _openMemory(BotFeed feed) async {
+    await _page(MemoryScreen(memory: widget.api, bot: feed.bot));
+    await feed.reloadMemory();
+  }
+
+  Future<void> _openRoutines(BotFeed feed) async {
+    await _page(
+      RoutinesScreen(routines: widget.api, vault: widget.api, bot: feed.bot),
     );
+    await feed.reloadRoutines();
   }
 
   void _fullScreen() => unawaited(
@@ -137,6 +164,18 @@ class _ShellState extends State<Shell> {
             appBar: AppBar(
               title: Text(feed?.bot.name ?? 'dalbang'),
               actions: [
+                if (feed != null) ...[
+                  IconButton(
+                    tooltip: 'Memory of ${feed.bot.name}',
+                    icon: const Icon(Icons.psychology_outlined),
+                    onPressed: () => unawaited(_openMemory(feed)),
+                  ),
+                  IconButton(
+                    tooltip: 'Routines of ${feed.bot.name}',
+                    icon: const Icon(Icons.schedule),
+                    onPressed: () => unawaited(_openRoutines(feed)),
+                  ),
+                ],
                 LiveViewChip(
                   workspace: _workspace,
                   open: wide

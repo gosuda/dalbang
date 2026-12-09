@@ -5,7 +5,19 @@ import '../state/surfaces.dart';
 import '../state/workspace.dart';
 
 /// The places the sidebar opens besides a bot's chat.
-enum Place { files, vault, settings }
+enum Place {
+  files('Files', Icons.folder_outlined),
+  vault('Vault', Icons.lock_outline),
+  skills('Skills', Icons.menu_book_outlined),
+  mcp('MCP servers', Icons.hub_outlined),
+  pages('Pages', Icons.article_outlined),
+  settings('Settings', Icons.settings_outlined);
+
+  const Place(this.label, this.icon);
+
+  final String label;
+  final IconData icon;
+}
 
 /// Sidebar lists the bots with their badges under the computer chip, and
 /// opens the files, the vault and the settings.
@@ -76,21 +88,13 @@ class Sidebar extends StatelessWidget {
             ),
           ),
           const Divider(height: 1),
-          ListTile(
-            leading: const Icon(Icons.folder_outlined),
-            title: const Text('Files'),
-            onTap: () => open(Place.files),
-          ),
-          ListTile(
-            leading: const Icon(Icons.lock_outline),
-            title: const Text('Vault'),
-            onTap: () => open(Place.vault),
-          ),
-          ListTile(
-            leading: const Icon(Icons.settings_outlined),
-            title: const Text('Settings'),
-            onTap: () => open(Place.settings),
-          ),
+          for (final place in Place.values)
+            ListTile(
+              dense: true,
+              leading: Icon(place.icon),
+              title: Text(place.label),
+              onTap: () => open(place),
+            ),
         ],
       );
     },
@@ -146,7 +150,8 @@ class _BotTile extends StatelessWidget {
                 backgroundColor: switch (badge) {
                   BotBadge.needsAttention => scheme.tertiaryContainer,
                   BotBadge.failed => scheme.errorContainer,
-                  BotBadge.blocked => scheme.secondaryContainer,
+                  BotBadge.blocked ||
+                  BotBadge.routinePaused => scheme.secondaryContainer,
                   BotBadge.unread => scheme.primaryContainer,
                 },
               ),

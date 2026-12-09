@@ -8,12 +8,15 @@ import 'package:clock/clock.dart';
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/main.dart';
 import 'package:dalbang/ui/live_view.dart';
+import 'package:dalbang/ui/routine_editor.dart';
 import 'package:dalbang/ui/sidebar.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes.dart';
 import 'harness.dart';
+import 'secrets.dart';
 
 void main() {
   late FakeApi api;
@@ -41,6 +44,7 @@ void main() {
         notifier: notifier,
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
+        browser: FakeBrowser(),
       ),
     );
     await tester.enterText(
@@ -754,5 +758,347 @@ void main() {
     expect(api.links, hasLength(3));
     expect(notifier.shown, isEmpty);
     await h.close();
+  });
+
+  const brief = Routine(
+    id: 'routine-1',
+    botId: 'bot-1',
+    name: 'Morning brief',
+    instructions: 'Summarize what changed overnight.',
+    triggers: [
+      Trigger(
+        id: 'trigger-1',
+        spec: ScheduleSpec(
+          syntax: ScheduleSyntax.cron,
+          rule: '0 9 * * 1-5',
+          timeZone: 'Asia/Seoul',
+        ),
+      ),
+    ],
+  );
+
+  Routine pausedBrief(PauseCause cause) => Routine(
+    id: brief.id,
+    botId: brief.botId,
+    name: brief.name,
+    instructions: brief.instructions,
+    triggers: brief.triggers,
+    pausedBy: cause,
+  );
+
+  for (final (cause, banner) in [
+    (
+      PauseCause.runLimit,
+      'Morning brief is paused: your routines started 300 runs in the last '
+          "hour. It runs again by itself when the hour's runs fall below "
+          'that.',
+    ),
+    (
+      PauseCause.budget,
+      "Morning brief is paused: this month's token budget is used up. It "
+          'runs again when the month turns in UTC, or when the operator '
+          'raises the budget.',
+    ),
+  ]) {
+    testWidgets('22 routine paused by ${cause.wire}: the badge, the banner '
+        'and a notice; all gone when it runs again', (tester) async {
+      final h = ShellHarness(tester, api, notifier);
+      api.routineList = {
+        'bot-1': [pausedBrief(cause)],
+      };
+      await h.open();
+      await h.emit(RoutinePauseChanged(routineId: brief.id, pausedBy: cause));
+
+      expect(h.badge('Scout'), 'Routine paused');
+      expect(notifier.texts, ['Scout: Morning brief is paused']);
+      await h.noOverlay();
+      expect(find.text(banner), findsNothing, reason: "Other's chat");
+      await h.select('Scout');
+      expect(find.text(banner), findsOneWidget);
+
+      await h.emit(RoutinePauseChanged(routineId: brief.id));
+      expect(find.text(banner), findsNothing);
+      expect(h.badge('Scout'), isNull);
+      expect(notifier.dismissed, ['routine:${brief.id}']);
+      await h.close();
+    });
+  }
+
+  testWidgets('22 a routine its owner paused is no limit: no badge, banner '
+      'or notice', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.routineList = {
+      'bot-1': [pausedBrief(PauseCause.owner)],
+    };
+    await h.open();
+    await h.emit(
+      RoutinePauseChanged(routineId: brief.id, pausedBy: PauseCause.owner),
+    );
+    expect(h.badge('Scout'), isNull);
+    expect(notifier.shown, isEmpty);
+    await h.select('Scout');
+    expect(find.textContaining('is paused'), findsNothing);
+    await h.close();
+  });
+
+  RoutineRun failedRun(RunCause cause, DateTime startedAt) => RoutineRun(
+    id: 'run-1',
+    routineId: brief.id,
+    triggerId: 'trigger-1',
+    taskId: 'task-1',
+    startedAt: startedAt,
+    endedAt: startedAt.add(const Duration(minutes: 1)),
+    outcome: RunFailed(RunFailure(cause, 'Save the mailbox password again.')),
+  );
+
+  testWidgets('23 routine run failed: failed, the cause, the fix and the '
+      "run's start, and a notice", (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    final started = DateTime.utc(2026, 12, 9, 0, 30);
+    final run = failedRun(RunCause.credentials, started);
+    api
+      ..routineList = {
+        'bot-1': [brief],
+      }
+      ..runList = {
+        brief.id: [run],
+      };
+    await h.open();
+    await h.emit(
+      RoutineRunFinished(
+        routineId: brief.id,
+        runId: run.id,
+        outcome: run.outcome,
+      ),
+    );
+    await tester.pump();
+
+    expect(h.badge('Scout'), 'Failed');
+    expect(notifier.texts, ['Scout: Morning brief failed']);
+    await h.noOverlay();
+    const banner =
+        'Morning brief failed: the mailbox would not sign in. Fix: Save the '
+        'mailbox password again.';
+    expect(find.text(banner), findsNothing, reason: "Other's chat");
+    await h.select('Scout');
+    expect(find.text(banner), findsOneWidget);
+    final local = started.toLocal();
+    final minute = local.minute.toString().padLeft(2, '0');
+    expect(
+      find.textContaining(RegExp('started .*${local.hour}:$minute')),
+      findsOneWidget,
+    );
+
+    // A later run that succeeds ends the failure.
+    await h.emit(
+      RoutineRunFinished(
+        routineId: brief.id,
+        runId: 'run-2',
+        outcome: const RunSucceeded(),
+      ),
+    );
+    expect(find.text(banner), findsNothing);
+    expect(h.badge('Scout'), isNull);
+    await h.close();
+  });
+
+  testWidgets('23 the cause words of each failure', (tester) async {
+    const words = {
+      RunCause.model: 'the model refused or kept cutting its answer short',
+      RunCause.computer: 'the computer was not there',
+      RunCause.stepLimit: 'it used every step a task may take',
+      RunCause.budget: "this month's token budget is used up",
+      RunCause.internal: 'something went wrong on the server',
+      RunCause.source: 'the watched page or mailbox could not be read',
+      RunCause.credentials: 'the mailbox would not sign in',
+    };
+    final h = ShellHarness(tester, api, notifier);
+    api.routineList = {
+      'bot-1': [brief],
+    };
+    await h.open();
+    await h.select('Scout');
+    for (final MapEntry(key: cause, value: word) in words.entries) {
+      await h.emit(
+        RoutineRunFinished(
+          routineId: brief.id,
+          runId: 'run-${cause.wire}',
+          outcome: RunFailed(RunFailure(cause, 'Do this.')),
+        ),
+      );
+      expect(
+        find.text('Morning brief failed: $word. Fix: Do this.'),
+        findsOneWidget,
+        reason: cause.wire,
+      );
+    }
+    await h.close();
+  });
+
+  testWidgets('24 MCP server needs sign-in: every chat says so, and Sign in '
+      'connects it and opens its sign-in', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    final signIn = Uri.parse('https://auth.example.com/authorize?state=x');
+    api
+      ..mcpList = const [
+        McpServer(
+          id: 'mcp-1',
+          name: 'github',
+          transport: RemoteTransport(
+            RemoteKind.streamableHttp,
+            'https://mcp.example.com/mcp',
+          ),
+          auth: OAuthAuth(['repo']),
+          enabled: true,
+          state: McpState.needsSignIn,
+        ),
+      ]
+      ..signInUrl = signIn;
+    await h.open();
+    const banner =
+        'github needs you to sign in before your bots can use its tools.';
+
+    expect(find.text(banner), findsOneWidget, reason: "Other's chat");
+    expect(h.badge('Scout'), isNull);
+    expect(h.badge('Other'), isNull);
+    expect(find.byType(Chip), findsNothing);
+    await h.noOverlay();
+    expect(notifier.shown, isEmpty);
+    await h.select('Scout');
+    expect(find.text(banner), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Sign in'));
+    await tester.pump();
+    expect(api.mcpCalls, ['connect mcp-1']);
+    expect(h.browser.shown, [signIn]);
+    expect(h.browser.windows.single.closed, isFalse);
+    await h.close();
+  });
+
+  const proposal = MemoryEntry(
+    id: 'entry-1',
+    botId: 'bot-1',
+    kind: MemoryKind.fact,
+    text: 'The office closes at 6.',
+    source: ChatSource('task-9'),
+    proposedBy: 'acc-2',
+    state: MemoryState.pending,
+  );
+
+  testWidgets('25 memory entry awaiting approval: attention, the entry with '
+      'Approve and Reject, and a notice', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.memoryEntries = {
+      'bot-1': [proposal],
+    };
+    await h.open();
+    await h.emit(
+      const MemoryProposed(
+        entryId: 'entry-1',
+        kind: MemoryKind.fact,
+        proposedBy: 'acc-2',
+      ),
+    );
+
+    expect(h.badge('Scout'), 'Needs attention');
+    expect(notifier.texts, ['Scout has a memory entry to approve']);
+    await h.noOverlay();
+    const banner =
+        "acc-2 proposed a fact for Scout's memory: The office closes at 6.";
+    expect(find.text(banner), findsNothing, reason: "Other's chat");
+    await h.select('Scout');
+    expect(find.text(banner), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Reject'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Approve'));
+    await tester.pump();
+    expect(api.memoryCalls, ['decide entry-1 approve']);
+    await h.emit(const MemoryDecided(entryId: 'entry-1', approved: true));
+    expect(find.text(banner), findsNothing);
+    expect(h.badge('Scout'), isNull);
+    expect(notifier.dismissed, ['memory:entry-1']);
+    await h.close();
+  });
+
+  testWidgets('25 a proposal the stream gives later is read from the memory', (
+    tester,
+  ) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    expect(h.badge('Scout'), isNull);
+    api.memoryEntries = {
+      'bot-1': [proposal],
+    };
+    await h.emit(
+      const MemoryProposed(
+        entryId: 'entry-1',
+        kind: MemoryKind.fact,
+        proposedBy: 'acc-2',
+      ),
+    );
+    await tester.pump();
+    expect(h.badge('Scout'), 'Needs attention');
+    await h.close();
+  });
+
+  testWidgets('26 webhook key shown once: the dialog over the editor, Copy, '
+      'and nothing of the key once it closes', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final copied = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    final key = randomSecret();
+    api.nextKeys = [WebhookKey('trigger-new-0', key)];
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.select('Scout');
+    await tester.tap(find.byTooltip('Routines of Scout'));
+    await h.settleRoute();
+    await tester.tap(find.text('New routine'));
+    await h.settleRoute();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Deploys');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Instructions'),
+      'Report the deploy.',
+    );
+    await tester.tap(find.text('Add webhook'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, 'Save'));
+    await h.settleRoute();
+
+    expect(
+      find.text(
+        'Copy this key now. It is shown only once; requests to '
+        '/v1/hooks/trigger-new-0 carry it as Authorization: Bearer <key>.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(key), findsOneWidget);
+    expect(find.byType(RoutineEditor), findsOneWidget);
+    await tester.tap(find.text('Copy'));
+    await tester.pump();
+    expect(copied, [key]);
+    await tester.tap(find.text('Done'));
+    await h.settleRoute();
+
+    expectNotShown(tester, [key]);
+    expect(find.textContaining(key), findsNothing);
+    expect(h.badge('Scout'), isNull);
+    expect(notifier.shown, isEmpty);
+    await h.close();
+    semantics.dispose();
   });
 }

@@ -5,6 +5,7 @@ library;
 
 import 'dart:convert';
 
+import 'automation_wire.dart';
 import 'safety_wire.dart';
 
 /// The error codes of the API's error contract.
@@ -405,6 +406,51 @@ final class SecureFormClosed extends EventPayload {
   final FormOutcome outcome;
 }
 
+/// A routine's run ended, once for each run.
+final class RoutineRunFinished extends EventPayload {
+  const RoutineRunFinished({
+    required this.routineId,
+    required this.runId,
+    required this.outcome,
+  });
+
+  final String routineId;
+  final String runId;
+  final RunOutcome outcome;
+}
+
+final class RoutinePauseChanged extends EventPayload {
+  const RoutinePauseChanged({required this.routineId, this.pausedBy});
+
+  final String routineId;
+
+  /// Why the routine is paused now; null when it runs again.
+  final PauseCause? pausedBy;
+}
+
+/// A memory entry waits for the owner's decision. It carries no text: the
+/// entry is read from the bot's memory.
+final class MemoryProposed extends EventPayload {
+  const MemoryProposed({
+    required this.entryId,
+    required this.kind,
+    required this.proposedBy,
+  });
+
+  final String entryId;
+  final MemoryKind kind;
+  final String proposedBy;
+}
+
+final class MemoryDecided extends EventPayload {
+  const MemoryDecided({required this.entryId, required this.approved});
+
+  final String entryId;
+
+  /// Whether the owner approved the entry, which is active; else rejected.
+  final bool approved;
+}
+
 /// decodeEventPayload decodes the payload of kind at version, or returns
 /// null for a kind or version the client does not render, which docs/api.md
 /// asks it to skip.
@@ -454,6 +500,28 @@ EventPayload? decodeEventPayload(String kind, int version, JsonObject p) {
       formId: p.string('form_id'),
       taskId: p.string('task_id'),
       outcome: p.oneOf('outcome', FormOutcome.values, (o) => o.name),
+    ),
+    ('routine.run_finished', 1) => RoutineRunFinished(
+      routineId: p.string('routine_id'),
+      runId: p.string('run_id'),
+      outcome: RunOutcome.decode(p),
+    ),
+    ('routine.pause_changed', 1) => RoutinePauseChanged(
+      routineId: p.string('routine_id'),
+      pausedBy: PauseCause.decode(p, 'paused_by'),
+    ),
+    ('memory.proposed', 1) => MemoryProposed(
+      entryId: p.string('entry_id'),
+      kind: MemoryKind.decode(p, 'kind'),
+      proposedBy: p.string('proposed_by'),
+    ),
+    ('memory.decided', 1) => MemoryDecided(
+      entryId: p.string('entry_id'),
+      approved: switch (p.string('state')) {
+        'active' => true,
+        'rejected' => false,
+        final other => throw ProtocolException('memory.decided state $other'),
+      },
     ),
     _ => null,
   };

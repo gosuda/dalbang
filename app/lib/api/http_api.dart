@@ -252,6 +252,160 @@ final class HttpApi implements Api {
       );
 
   @override
+  Future<List<MemoryEntry>> memory(String botId) async => [
+    for (final entry in _object(
+      await _call('GET', 'v1/bots/${_segment(botId)}/memory'),
+    ).objects('entries'))
+      MemoryEntry.decode(entry),
+  ];
+
+  @override
+  Future<MemoryEntry> updateMemory(String id, MemoryInput input) async =>
+      MemoryEntry.decode(
+        _object(
+          await _call('PUT', 'v1/memory/${_segment(id)}', input.toJson()),
+        ),
+      );
+
+  @override
+  Future<MemoryEntry> decideMemory(String id, MemoryVerdict verdict) async =>
+      MemoryEntry.decode(
+        _object(
+          await _call('POST', 'v1/memory/${_segment(id)}/decision', {
+            'verdict': verdict.name,
+          }),
+        ),
+      );
+
+  @override
+  Future<void> deleteMemory(String id) =>
+      _call('DELETE', 'v1/memory/${_segment(id)}');
+
+  @override
+  Future<List<Routine>> routines(String botId) async => [
+    for (final routine in _object(
+      await _call('GET', 'v1/bots/${_segment(botId)}/routines'),
+    ).objects('routines'))
+      Routine.decode(routine),
+  ];
+
+  @override
+  Future<RoutineSaved> createRoutine(String botId, RoutineInput input) async =>
+      RoutineSaved.decode(
+        _object(
+          await _call(
+            'POST',
+            'v1/bots/${_segment(botId)}/routines',
+            input.toJson(),
+          ),
+        ),
+      );
+
+  @override
+  Future<RoutineSaved> updateRoutine(String id, RoutineInput input) async =>
+      RoutineSaved.decode(
+        _object(
+          await _call('PUT', 'v1/routines/${_segment(id)}', input.toJson()),
+        ),
+      );
+
+  @override
+  Future<void> deleteRoutine(String id) =>
+      _call('DELETE', 'v1/routines/${_segment(id)}');
+
+  @override
+  Future<RoutineRun> testRoutine(String id) async => RoutineRun.decode(
+    _object(await _call('POST', 'v1/routines/${_segment(id)}/test')),
+  );
+
+  @override
+  Future<List<RoutineRun>> runs(String routineId, {int limit = 20}) async => [
+    for (final run in _object(
+      await _call('GET', 'v1/routines/${_segment(routineId)}/runs', null, {
+        'limit': '$limit',
+      }),
+    ).objects('runs'))
+      RoutineRun.decode(run),
+  ];
+
+  @override
+  Future<List<Skill>> skills() async => [
+    for (final skill in _object(
+      await _call('GET', 'v1/skills'),
+    ).objects('skills'))
+      Skill.decode(skill),
+  ];
+
+  @override
+  Future<Skill> skill(String id) async =>
+      Skill.decode(_object(await _call('GET', 'v1/skills/${_segment(id)}')));
+
+  @override
+  Future<Skill> createSkill(SkillInput input) async =>
+      Skill.decode(_object(await _call('POST', 'v1/skills', input.toJson())));
+
+  @override
+  Future<Skill> updateSkill(String id, SkillInput input) async => Skill.decode(
+    _object(await _call('PUT', 'v1/skills/${_segment(id)}', input.toJson())),
+  );
+
+  @override
+  Future<void> deleteSkill(String id) =>
+      _call('DELETE', 'v1/skills/${_segment(id)}');
+
+  @override
+  Future<List<McpServer>> mcpServers() async => [
+    for (final server in _object(
+      await _call('GET', 'v1/mcp-servers'),
+    ).objects('servers'))
+      McpServer.decode(server),
+  ];
+
+  @override
+  Future<McpConnection> createMcpServer(McpServerInput input) async =>
+      McpConnection.decode(
+        _object(await _call('POST', 'v1/mcp-servers', input.toJson())),
+      );
+
+  @override
+  Future<McpConnection> updateMcpServer(
+    String id,
+    McpServerInput input,
+  ) async => McpConnection.decode(
+    _object(
+      await _call('PUT', 'v1/mcp-servers/${_segment(id)}', input.toJson()),
+    ),
+  );
+
+  @override
+  Future<void> deleteMcpServer(String id) =>
+      _call('DELETE', 'v1/mcp-servers/${_segment(id)}');
+
+  @override
+  Future<McpConnection> connectMcpServer(String id) async =>
+      McpConnection.decode(
+        _object(await _call('POST', 'v1/mcp-servers/${_segment(id)}/connect')),
+      );
+
+  @override
+  Future<List<PublishedPage>> pages() async => [
+    for (final page in _object(await _call('GET', 'v1/pages')).objects('pages'))
+      PublishedPage.decode(page),
+  ];
+
+  @override
+  Future<void> deletePage(String id) =>
+      _call('DELETE', 'v1/pages/${_segment(id)}');
+
+  @override
+  Future<String> pageDocument(String id) async => utf8.decode(
+    (await _exchange('GET', 'p/${_segment(id)}', _Body.none)).bodyBytes,
+  );
+
+  @override
+  Uri pageAddress(String id) => _server.resolve('p/${_segment(id)}');
+
+  @override
   Stream<BotEvent> watchBot(String botId) =>
       _EventWatch(this, 'v1/bots/${_segment(botId)}/events').events.stream;
 
