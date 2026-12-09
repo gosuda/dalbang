@@ -339,6 +339,25 @@ var printings = []func(key string) string{
 	func(key string) string { return hex.EncodeToString([]byte(key)) },
 	func(key string) string { return url.QueryEscape(key + "&x=1") },
 	func(key string) string { r := []byte(key); slices.Reverse(r); return string(r) },
+	func(key string) string {
+		return wrapLines(base64.StdEncoding.EncodeToString([]byte(key+"\n")), 7, "\n")
+	},
+	func(key string) string {
+		return wrapLines(base64.RawURLEncoding.EncodeToString([]byte(key)), 4, "\r\n")
+	},
+	func(key string) string { return wrapLines(hex.EncodeToString([]byte(key)), 1, "\r\n") },
+}
+
+// wrapLines breaks s into lines of column characters ending in end, as
+// base64 and xxd -p print past their column.
+func wrapLines(s string, column int, end string) string {
+	var b strings.Builder
+	for len(s) > column {
+		b.WriteString(s[:column] + end)
+		s = s[column:]
+	}
+
+	return b.String() + s
 }
 
 // echoingGuest is a computer whose commands print the API key they get as
@@ -535,7 +554,8 @@ func storedEventBytes(t *testing.T, s *inProcess) []byte {
 
 // leakIn returns the form in which data gives secret away: as it is,
 // reversed or URL-escaped, or inside hex or base64 that decodes, from any
-// offset, to bytes holding it.
+// offset, to bytes holding it. It joins lines first, those of the text and
+// those a JSON string escapes, so a wrapped encoding decodes whole.
 func leakIn(data, secret []byte) (string, bool) {
 	reversed := slices.Clone(secret)
 	slices.Reverse(reversed)
@@ -546,7 +566,7 @@ func leakIn(data, secret []byte) (string, bool) {
 		}
 	}
 
-	text := string(data)
+	text := strings.NewReplacer("\r", "", "\n", "", `\r`, "", `\n`, "").Replace(string(data))
 	b64 := strings.NewReplacer("-", "+", "_", "/").Replace(text)
 
 	if run, ok := hexText.run(text, secret); ok {

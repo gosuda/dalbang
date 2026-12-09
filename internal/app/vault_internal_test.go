@@ -97,8 +97,10 @@ func wantOpens(t *testing.T, sealed port.Sealed, id *age.HybridIdentity, want ma
 
 // leaks reports whether text gives away secret: in plaintext, reversed, URL
 // escaped, or in hex or base64 that decodes to bytes holding it. It decodes
-// every run of hex or base64 characters at every alignment, so it finds the
-// secret inside a longer encoded text, and it does not reuse the scrubber.
+// every run of hex or base64 characters at every alignment, with the text's
+// lines joined, so it finds the secret inside a longer encoded text and
+// across the line breaks a wrapped one has, and it does not reuse the
+// scrubber.
 func leaks(text string, secret []byte) bool {
 	reversed := slices.Clone(secret)
 	slices.Reverse(reversed)
@@ -109,9 +111,10 @@ func leaks(text string, secret []byte) bool {
 		}
 	}
 
-	b64 := strings.NewReplacer("-", "+", "_", "/").Replace(text)
+	joined := strings.NewReplacer("\r", "", "\n", "").Replace(text)
+	b64 := strings.NewReplacer("-", "+", "_", "/").Replace(joined)
 
-	return hexText.decodesTo(text, secret) || base64Text.decodesTo(b64, secret)
+	return hexText.decodesTo(joined, secret) || base64Text.decodesTo(b64, secret)
 }
 
 // textEncoding is an encoding of bytes as text: its alphabet, how many
@@ -166,6 +169,29 @@ var encodeAt = []func(lead, v, trail []byte) string{
 	func(lead, v, trail []byte) string {
 		return base64.RawStdEncoding.EncodeToString(slices.Concat(lead, v, trail))
 	},
+	func(lead, v, trail []byte) string {
+		return wrapLines(base64.StdEncoding.EncodeToString(slices.Concat(lead, v, trail)), len(lead)+len(v))
+	},
+	func(lead, v, trail []byte) string {
+		return wrapLines(base64.RawURLEncoding.EncodeToString(slices.Concat(lead, v, trail)), len(v))
+	},
+	func(lead, v, trail []byte) string {
+		return wrapLines(hex.EncodeToString(slices.Concat(lead, v, trail)), len(lead)*len(v))
+	},
+}
+
+// wrapLines breaks s into lines, as base64 and xxd -p print, at a column
+// and with LF or CRLF line ends that seed picks: any column from 1 to 76.
+func wrapLines(s string, seed int) string {
+	column, end := 1+seed*7%76, []string{"\n", "\r\n"}[seed%2]
+
+	var b strings.Builder
+	for len(s) > column {
+		b.WriteString(s[:column] + end)
+		s = s[column:]
+	}
+
+	return b.String() + s
 }
 
 // TestScrubber_masksEveryEncoding: whatever encoding a command prints a
@@ -263,6 +289,32 @@ func TestCappedBuffer_cutNeverSplitsAValue(t *testing.T) {
 			if strings.Contains(shown, string(secret[:n])) {
 				t.Fatalf("value at %d: the output shows %d bytes of it", at, n)
 			}
+		}
+	}
+}
+
+// TestCappedBuffer_keepsTheLongestFormWhole: the longest form a value takes,
+// one of the most bytes the vault holds printed in hex with each character
+// on a line of its own, is masked whole when it starts before the cap, so
+// the output shows nothing but the filler around it and the mask.
+func TestCappedBuffer_keepsTheLongestFormWhole(t *testing.T) {
+	secret := []byte(strings.Repeat(rand.Text(), 4096/26+1)[:4096])
+	s := newScrubber([]port.Secret{port.NewSecret(secret)})
+
+	var printed strings.Builder
+	for _, c := range hex.EncodeToString(secret) {
+		printed.WriteString(string(c) + "\r\n")
+	}
+
+	for _, before := range []int{1, 2, 3, 24, printed.Len() / 2} {
+		b := &cappedBuffer{}
+		_, _ = b.Write(bytes.Repeat([]byte("."), maxGuestOutput-before))
+		_, _ = b.Write([]byte(printed.String()))
+		_, _ = b.Write(bytes.Repeat([]byte("."), 4096))
+
+		shown, _, _ := strings.Cut(b.text(s), "\n[")
+		if rest := strings.Trim(strings.ReplaceAll(shown, scrubMask, ""), "."); rest != "" {
+			t.Fatalf("value %d bytes before the cap: the output shows %q of it", before, rest)
 		}
 	}
 }

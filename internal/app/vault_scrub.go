@@ -16,24 +16,26 @@ import (
 // scrubMask stands where a vault value was.
 const scrubMask = "[secret]"
 
-// scrubMargin is the longest form a vault value of 4 KiB takes: URL-escaped,
-// each byte as %XX. A capture keeps this much past its cap, so a value that
-// starts before the cap is whole when the scrub looks for it.
-const scrubMargin = 3 * 4096
+// scrubMargin is the longest form a vault value of 4 KiB takes: hex wrapped
+// after every character with CRLF line ends, each byte as six bytes. A
+// capture keeps this much past its cap, so a value that starts before the
+// cap is whole when the scrub looks for it.
+const scrubMargin = 6 * 4096
 
 // scrubber masks the account's vault values in what a tool returns to the
-// model (Invariant 1): each value as it is, reversed, in hex of either case,
-// URL-escaped, and in standard and URL-safe base64 at each of the three byte
-// alignments it can take inside a longer encoded text. Of a base64 form it
-// masks the characters the value alone decides, so the value followed or led
-// by other bytes, such as the newline echo adds, is caught too.
+// model (Invariant 1): each value as it is, reversed and URL-escaped, the
+// literal forms; and in hex of either case and in standard and URL-safe
+// base64 at each of the three byte alignments it can take inside a longer
+// encoded text, the encoded forms. Of a base64 form it masks the characters
+// the value alone decides, so the value followed or led by other bytes, such
+// as the newline echo adds, is caught too. An encoded form is caught wrapped
+// into lines as well, at any column, as base64 and xxd -p print it: one LF or
+// CRLF may stand between any two of its characters.
 //
-// shortcut: base64 a command wraps into lines, as the base64 tool does past
-// 76 characters, is not recognized across the line breaks; and a value
-// shorter than port.MinMaskedBytes, which only a page fill uses, is not
-// masked, since its mask would reveal it.
+// shortcut: a value shorter than port.MinMaskedBytes, which only a page fill
+// uses, is not masked, since its mask would reveal it.
 type scrubber struct {
-	needles [][]byte
+	literal, encoded [][]byte
 }
 
 func newScrubber(values []port.Secret) scrubber {
@@ -42,38 +44,39 @@ func newScrubber(values []port.Secret) scrubber {
 	for _, v := range values {
 		_ = v.Use(func(v []byte) error {
 			if len(v) >= port.MinMaskedBytes {
-				s.needles = append(s.needles, encodings(v)...)
+				literal, encoded := encodings(v)
+				s.literal, s.encoded = append(s.literal, literal...), append(s.encoded, encoded...)
 			}
 
 			return nil
 		})
 	}
 
-	s.needles = slices.DeleteFunc(s.needles, func(n []byte) bool { return len(n) < port.MinMaskedBytes })
+	short := func(n []byte) bool { return len(n) < port.MinMaskedBytes }
+	s.literal, s.encoded = slices.DeleteFunc(s.literal, short), slices.DeleteFunc(s.encoded, short)
 
 	return s
 }
 
-func encodings(v []byte) [][]byte {
+// empty reports whether s masks nothing.
+func (s scrubber) empty() bool { return len(s.literal)+len(s.encoded) == 0 }
+
+// encodings returns v's literal forms, and its encoded forms, whose
+// alphabets hold no line break.
+func encodings(v []byte) (literal, encoded [][]byte) {
 	reversed := slices.Clone(v)
 	slices.Reverse(reversed)
 
-	forms := [][]byte{
-		slices.Clone(v),
-		reversed,
-		[]byte(hex.EncodeToString(v)),
-		bytes.ToUpper([]byte(hex.EncodeToString(v))),
-		[]byte(url.QueryEscape(string(v))),
-		[]byte(url.PathEscape(string(v))),
-	}
+	literal = [][]byte{slices.Clone(v), reversed, []byte(url.QueryEscape(string(v))), []byte(url.PathEscape(string(v)))}
+	encoded = [][]byte{[]byte(hex.EncodeToString(v)), bytes.ToUpper([]byte(hex.EncodeToString(v)))}
 
 	for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
 		for lead := range 3 {
-			forms = append(forms, alignedBase64(enc, v, lead))
+			encoded = append(encoded, alignedBase64(enc, v, lead))
 		}
 	}
 
-	return forms
+	return literal, encoded
 }
 
 // alignedBase64 returns the characters of v's encoding that v alone decides
@@ -150,21 +153,13 @@ func (s scrubber) card(c port.ApprovalCard) port.ApprovalCard {
 }
 
 // spans returns where the values stand in raw, as disjoint [start, end)
-// ranges in order: overlapping and touching matches merge into one.
+// ranges in order: overlapping and touching matches merge into one. An
+// encoded form wrapped into lines spans its line breaks.
 func (s scrubber) spans(raw []byte) [][2]int {
-	var spans [][2]int
+	spans := appendSpans(nil, raw, func(i int) int { return i }, s.literal)
 
-	for _, n := range s.needles {
-		for at := 0; ; {
-			i := bytes.Index(raw[at:], n)
-			if i < 0 {
-				break
-			}
-
-			spans = append(spans, [2]int{at + i, at + i + len(n)})
-			at += i + 1
-		}
-	}
+	unwrapped, at := unwrap(raw)
+	spans = appendSpans(spans, unwrapped, func(i int) int { return at[i] }, s.encoded)
 
 	slices.SortFunc(spans, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
 
@@ -180,6 +175,50 @@ func (s scrubber) spans(raw []byte) [][2]int {
 	}
 
 	return merged
+}
+
+// appendSpans appends to spans where each needle stands in text, as ranges
+// of raw, where the byte i of text stands at rawAt(i).
+func appendSpans(spans [][2]int, text []byte, rawAt func(int) int, needles [][]byte) [][2]int {
+	for _, n := range needles {
+		for from := 0; ; {
+			i := bytes.Index(text[from:], n)
+			if i < 0 {
+				break
+			}
+
+			first := from + i
+			spans = append(spans, [2]int{rawAt(first), rawAt(first+len(n)-1) + 1})
+			from = first + 1
+		}
+	}
+
+	return spans
+}
+
+// unwrap returns raw without the line breaks that wrap an encoded text, and
+// where in raw each byte it keeps stands. A wrap is one LF or CRLF that
+// follows no other line break, so a value wrapped into lines takes at most
+// three times its length in raw, which scrubMargin counts on.
+func unwrap(raw []byte) ([]byte, []int) {
+	text, at := make([]byte, 0, len(raw)), make([]int, 0, len(raw))
+
+	for i := 0; i < len(raw); i++ {
+		afterBreak := i > 0 && raw[i-1] == '\n'
+
+		switch {
+		case raw[i] == '\n' && !afterBreak:
+			continue
+		case raw[i] == '\r' && !afterBreak && i+1 < len(raw) && raw[i+1] == '\n':
+			i++
+
+			continue
+		}
+
+		text, at = append(text, raw[i]), append(at, i)
+	}
+
+	return text, at
 }
 
 // scrubber returns the scrubber of the values of every vault item of the
@@ -238,7 +277,7 @@ func (env *taskEnv) scrubResult(ctx context.Context, res toolResult, runErr erro
 	}
 
 	s, err := env.scrubber(ctx)
-	if err != nil || len(s.needles) == 0 {
+	if err != nil || s.empty() {
 		return res, err
 	}
 
