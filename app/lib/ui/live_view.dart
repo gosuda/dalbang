@@ -28,6 +28,7 @@ String _statusText(Workspace workspace) {
     AsleepOverlay() => 'Computer asleep',
     UnreachableOverlay() => 'Computer unavailable',
     WaitingForScreenOverlay() => 'Waiting for the screen',
+    ScreenLostOverlay() => 'Screen disconnected',
     null when screen.held => 'You have control',
     null => 'Watching',
   };
@@ -291,20 +292,8 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
           children: [
             if (workspace.anyCardWaiting) const _ApprovalStrip(),
             if (_screen.notice case final notice?
-                when _screen.canvas.image != null)
-              Padding(
-                padding: const EdgeInsets.all(8),
-                child: Row(
-                  children: [
-                    Expanded(child: Text(notice)),
-                    if (_screen.phase == ScreenPhase.closed)
-                      TextButton(
-                        onPressed: _screen.retry,
-                        child: const Text('Reconnect'),
-                      ),
-                  ],
-                ),
-              ),
+                when _screen.phase == ScreenPhase.showing)
+              Padding(padding: const EdgeInsets.all(8), child: Text(notice)),
             Expanded(
               child: _ScreenArea(
                 workspace: workspace,
@@ -559,6 +548,13 @@ class _OverlayView extends StatelessWidget {
                       'Could not wake the computer',
                     ),
               child: const Text('Wake'),
+            ),
+          ],
+          ScreenLostOverlay() => [
+            if (workspace.screen.notice case final notice?) Text(notice),
+            TextButton(
+              onPressed: workspace.screen.retry,
+              child: const Text('Reconnect'),
             ),
           ],
           WaitingForScreenOverlay(:final retry) => [
