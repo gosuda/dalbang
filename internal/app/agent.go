@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync"
 
+	"golang.org/x/sync/semaphore"
+
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -60,6 +62,9 @@ type agent struct {
 	runners map[port.BotID]*runner
 	// +checklocks:mu
 	closing bool
+	// spending holds each account's spending slot (see runner.reserve).
+	// +checklocks:mu
+	spending map[port.AccountID]*semaphore.Weighted
 	// extra holds tools beyond the built-in ones. No Wave 3 tool is gated,
 	// so only tests add one, to drive the approvals.
 	// +checklocks:mu
@@ -82,7 +87,23 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		digestKey: []byte(rand.Text()),
 		bell:      newBell(),
 		runners:   map[port.BotID]*runner{},
+		spending:  map[port.AccountID]*semaphore.Weighted{},
 	}, nil
+}
+
+// spendingSlot returns account's spending slot, which one model call of the
+// account's tasks holds at a time.
+func (a *agent) spendingSlot(account port.AccountID) *semaphore.Weighted {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	slot, ok := a.spending[account]
+	if !ok {
+		slot = semaphore.NewWeighted(1)
+		a.spending[account] = slot
+	}
+
+	return slot
 }
 
 func botStream(id port.BotID) string { return "bot/" + string(id) }

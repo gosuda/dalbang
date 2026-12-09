@@ -209,6 +209,50 @@ func TestTask_budget(t *testing.T) {
 	})
 }
 
+// TestTask_budgetHoldsAcrossBots: the tasks of one account's bots share its
+// budget. Started together, they never call the model at once, and together
+// they exceed the budget by at most the one call that crossed it: with 110
+// tokens an answer against 200, the account's tasks make exactly two calls,
+// and every task then fails on the budget.
+func TestTask_budgetHoldsAcrossBots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const bots = 4
+
+		b := newBots(t, nil, 200)
+		answer := make(chan struct{})
+
+		for i := range bots * 2 {
+			call := model.Calls(unknownCall(i))
+			call.Wait = answer
+			b.model.Script(call)
+		}
+
+		tasks := b.postToBots(bots, "Work")
+		synctest.Wait()
+
+		if got := len(b.model.Requests()); got != 1 {
+			t.Errorf("%d model calls of the account are in flight at once, want 1", got)
+		}
+
+		close(answer)
+		synctest.Wait()
+
+		if got := len(b.model.Requests()); got != 2 {
+			t.Errorf("the account's tasks made %d model calls, want 2", got)
+		}
+
+		if spent, bound := b.spent(), 200+model.Usage.Input+model.Usage.Output; spent > bound {
+			t.Errorf("the account spent %d tokens, want at most %d: the budget and one call", spent, bound)
+		}
+
+		for _, task := range tasks {
+			if got, want := b.status(task), (port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemBudget}); got != want {
+				t.Errorf("task %s is %+v, want %+v", task, got, want)
+			}
+		}
+	})
+}
+
 // TestTask_blockedOnModelResumes: a provider that cannot be reached blocks
 // the task on the model; it tries again after a backoff of 1 to 2 seconds,
 // then 2 to 4, and goes on once the provider answers.

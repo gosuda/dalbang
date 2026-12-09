@@ -80,6 +80,40 @@ func (b *bots) post(text string) port.TaskID {
 	return task
 }
 
+// postToBots posts text to n bots of ada's, the rig's and n-1 new ones, and
+// returns the tasks it starts.
+func (b *bots) postToBots(n int, text string) []port.TaskID {
+	b.t.Helper()
+
+	tasks := []port.TaskID{b.post(text)}
+
+	for i := 1; i < n; i++ {
+		bot, err := b.app.CreateBot(b.t.Context(), b.p, port.BotSettings{Name: fmt.Sprintf("Dal %d", i), Model: testModel})
+		if err != nil {
+			b.t.Fatalf("CreateBot: %v", err)
+		}
+
+		task, err := b.app.PostMessage(b.t.Context(), b.p, bot.ID, port.ChatMessage{Text: text})
+		if err != nil {
+			b.t.Fatalf("PostMessage %q: %v", text, err)
+		}
+
+		tasks = append(tasks, task)
+	}
+
+	return tasks
+}
+
+// spent sums the tokens of every usage record logged.
+func (b *bots) spent() int64 {
+	var sum int64
+	for _, u := range payloads[port.UsageRecord](b.rig, port.KindUsageRecorded) {
+		sum += u.Tokens.Input + u.Tokens.Output
+	}
+
+	return sum
+}
+
 func (b *bots) stop(task port.TaskID) {
 	b.t.Helper()
 
