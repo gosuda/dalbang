@@ -1,0 +1,27 @@
+event: response.created
+data: {"type":"response.created","sequence_number":1,"response":{"id":"resp_06","object":"response","created_at":1765180800,"model":"grok-4.7","status":"in_progress","output":[],"usage":null}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"ctc_06","type":"custom_tool_call","call_id":"xs_06","name":"x_keyword_search","input":"","status":"in_progress"}}
+
+event: response.custom_tool_call_input.delta
+data: {"type":"response.custom_tool_call_input.delta","sequence_number":3,"output_index":0,"item_id":"ctc_06","delta":"{\"query\":\"dalbang release\"}"}
+
+event: response.custom_tool_call_input.done
+data: {"type":"response.custom_tool_call_input.done","sequence_number":4,"output_index":0,"item_id":"ctc_06","input":"{\"query\":\"dalbang release\"}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":5,"output_index":0,"item":{"id":"ctc_06","type":"custom_tool_call","call_id":"xs_06","name":"x_keyword_search","input":"{\"query\":\"dalbang release\"}","status":"completed"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":6,"output_index":1,"item":{"id":"ws_06","type":"web_search_call","status":"completed","action":{"type":"search","query":"dalbang release"}}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":7,"output_index":2,"item_id":"msg_06","content_index":0,"delta":"It shipped today.[[1]](https://x.com/i/status/1)"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":8,"output_index":2,"item":{"id":"msg_06","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"It shipped today.[[1]](https://x.com/i/status/1)","annotations":[{"type":"url_citation","url":"https://x.com/i/status/1","start_index":17,"end_index":48,"title":"1"}],"logprobs":[]}]}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":9,"response":{"id":"resp_06","object":"response","created_at":1765180800,"model":"grok-4.7","status":"completed","output":[{"id":"ctc_06","type":"custom_tool_call","call_id":"xs_06","name":"x_keyword_search","input":"{\"query\":\"dalbang release\"}","status":"completed"},{"id":"ws_06","type":"web_search_call","status":"completed","action":{"type":"search","query":"dalbang release"}},{"id":"msg_06","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"It shipped today.[[1]](https://x.com/i/status/1)","annotations":[{"type":"url_citation","url":"https://x.com/i/status/1","start_index":17,"end_index":48,"title":"1"}],"logprobs":[]}]}],"usage":{"input_tokens":900,"input_tokens_details":{"cached_tokens":300},"output_tokens":70,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":970}}}
+

@@ -1,8 +1,12 @@
 package port
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
+	"io"
 	"time"
 )
 
@@ -59,15 +63,28 @@ type EventPayload interface {
 // SetPayload stores p as e's JSON payload and sets e.Kind and e.KindVersion
 // from p, so the three always agree.
 func (e *Event) SetPayload(p EventPayload) error {
-	body, err := json.Marshal(p)
-	if err != nil {
+	var body bytes.Buffer
+	if err := WriteJSON(&body, p); err != nil {
 		return fmt.Errorf("encode %T: %w", p, err)
 	}
 
 	e.Kind, e.KindVersion = p.kindVersion()
-	e.Payload = body
+	e.Payload = body.Bytes()
 
 	return nil
+}
+
+// utcTimes writes each time as RFC 3339 in UTC.
+var utcTimes = jsonv2.WithMarshalers(jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, t time.Time) error {
+	return enc.WriteToken(jsontext.String(t.UTC().Format(time.RFC3339Nano)))
+}))
+
+// WriteJSON writes v to w as json.Marshal encodes it, but with every time
+// in UTC, as the API's times are: a time made on a host in another zone
+// keeps its instant and drops the zone's offset. Event payloads and every
+// answer and frame of the API are encoded with it.
+func WriteJSON(w io.Writer, v any) error {
+	return jsonv2.MarshalWrite(w, v, json.DefaultOptionsV1(), utcTimes)
 }
 
 // SetupClaimed is the payload of setup.claimed: the admin who claimed the

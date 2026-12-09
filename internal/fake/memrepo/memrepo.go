@@ -21,10 +21,11 @@ import (
 var errTxDone = errors.New("memrepo: transaction used after it ended")
 
 // Repo keeps one in-memory copy of everything a port.Repo stores. Only the
-// transaction holding turn reads or replaces data.
+// transaction or blob call holding turn reads or replaces data or blobs.
 type Repo struct {
-	turn *semaphore.Weighted
-	data data
+	turn  *semaphore.Weighted
+	data  data
+	blobs map[port.BlobRef][]byte
 }
 
 var _ port.Repo = (*Repo)(nil)
@@ -41,7 +42,14 @@ func New() *Repo {
 		codes:     map[port.TokenHash]port.InviteID{},
 		computers: map[port.AccountID]port.ComputerRecord{},
 		eventIDs:  map[port.EventID]bool{},
-	}}
+		bots:      map[port.BotID]port.Bot{},
+		tasks:     map[port.TaskID]port.TaskRecord{},
+		messages:  map[port.BotID][][]byte{},
+		held:      map[port.BotID][][]byte{},
+		calls:     map[callKey]storedCall{},
+		approvals: map[port.ApprovalID]port.ApprovalRecord{},
+		images:    map[imageKey]bool{},
+	}, blobs: map[port.BlobRef][]byte{}}
 }
 
 // Tx runs fn on a copy of the data and keeps the copy only when fn returns
@@ -88,10 +96,30 @@ type data struct {
 	computers    map[port.AccountID]port.ComputerRecord
 	events       []port.Event
 	eventIDs     map[port.EventID]bool
+	bots         map[port.BotID]port.Bot
+	tasks        map[port.TaskID]port.TaskRecord
+	// messages holds each bot's transcript as MarshalJSON stored it, so a
+	// message is checked as dal checks it and no caller shares its parts.
+	messages map[port.BotID][][]byte
+	// held holds each bot's held messages as messages holds its transcript.
+	held      map[port.BotID][][]byte
+	calls     map[callKey]storedCall
+	callsMade int
+	approvals map[port.ApprovalID]port.ApprovalRecord
+	usage     []usedTokens
+	images    map[imageKey]bool
 }
 
-// clone copies every map and the event list. Stored event payloads and
-// computer failures are never written to, so the copies share them.
+// imageKey is one image an account keeps.
+type imageKey struct {
+	account port.AccountID
+	ref     port.BlobRef
+}
+
+// clone copies every map and list. Stored event payloads, computer
+// failures, messages and decisions are never written to, so the copies share
+// them; an append to a copied list goes through slices.Clip, so it never
+// writes into an array the original shares.
 func (d data) clone() data {
 	d.accounts = maps.Clone(d.accounts)
 	d.emails = maps.Clone(d.emails)
@@ -103,6 +131,14 @@ func (d data) clone() data {
 	d.computers = maps.Clone(d.computers)
 	d.events = slices.Clone(d.events)
 	d.eventIDs = maps.Clone(d.eventIDs)
+	d.bots = maps.Clone(d.bots)
+	d.tasks = maps.Clone(d.tasks)
+	d.messages = maps.Clone(d.messages)
+	d.held = maps.Clone(d.held)
+	d.calls = maps.Clone(d.calls)
+	d.approvals = maps.Clone(d.approvals)
+	d.usage = slices.Clip(d.usage)
+	d.images = maps.Clone(d.images)
 
 	return d
 }
@@ -487,6 +523,28 @@ func (t *tx) Events(_ context.Context, after int64, limit int) ([]port.Event, er
 	for i, e := range page {
 		e.Payload = bytes.Clone(e.Payload)
 		out[i] = e
+	}
+
+	return out, nil
+}
+
+func (t *tx) StreamEvents(_ context.Context, stream string, after int64, limit int) ([]port.Event, error) {
+	d, err := t.live()
+	if err != nil {
+		return nil, err
+	}
+
+	var out []port.Event
+
+	for _, e := range d.events[min(max(after, 0), int64(len(d.events))):] {
+		if len(out) >= limit {
+			break
+		}
+
+		if e.Stream == stream {
+			e.Payload = bytes.Clone(e.Payload)
+			out = append(out, e)
+		}
 	}
 
 	return out, nil

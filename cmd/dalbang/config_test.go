@@ -9,12 +9,13 @@ import (
 	"testing"
 
 	httpin "gosuda.org/dalbang/internal/in/http"
+	"gosuda.org/dalbang/internal/port"
 )
 
-// TestLoadConfig: one model key boots with every other key at its default,
-// the environment overrides the file, an unknown key or a missing model key
-// is refused with a message that says what to fix, and no message quotes a
-// line of the file, which may hold an API key.
+// TestLoadConfig: no file and no environment boots with every key at its
+// default, the environment overrides the file, an unknown key or a value the
+// server cannot use is refused with a message that says what to fix, and no
+// message quotes a line of the file, which may hold an API key.
 func TestLoadConfig(t *testing.T) {
 	t.Chdir(t.TempDir())
 
@@ -31,6 +32,7 @@ func TestLoadConfig(t *testing.T) {
 	}{
 		{
 			name: "one key from the environment",
+			file: "[[providers.xai.models]]\nid = \"grok-5\"\n",
 			env:  map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
 			check: func(t *testing.T, c config) {
 				if c.DataDir != "data" || c.Listen.Mode != httpin.ModeLoopback || c.Providers.XAI.APIKey != key {
@@ -39,13 +41,92 @@ func TestLoadConfig(t *testing.T) {
 			},
 		},
 		{
-			name:    "no model key",
-			wantErr: []string{"DALBANG_PROVIDERS_XAI_API_KEY", "DALBANG_PROVIDERS_OPENAI_API_KEY", "DALBANG_PROVIDERS_ANTHROPIC_API_KEY", "api_key_env", "dalbang.toml"},
+			name: "nothing set",
+			check: func(t *testing.T, c config) {
+				for _, n := range c.Providers.named() {
+					if n.p.APIKey != "" || len(n.p.Models) != 0 {
+						t.Errorf("provider %s %+v, want no key and no models", n.name, *n.p)
+					}
+				}
+				if c.DataDir != "data" || c.MonthlyTokenBudget != 0 || c.DefaultModel != "" {
+					t.Errorf("config %+v, want data dir data, no budget and no default model", c)
+				}
+			},
+		},
+		{
+			name: "models, default model, budget and media",
+			file: "default_model = \"anthropic/claude-opus-5-5\"\nmonthly_token_budget = 1000\n" +
+				"[media]\nimage = \"openai/gpt-image-2\"\n" +
+				"[providers.anthropic]\nbase_url = \"https://gateway.example/anthropic\"\n" +
+				"[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\nimage_input = true\ncomputer = \"functions\"\n" +
+				"screenshot_long_edge = 1568\nscreenshot_pixels = 1150000\nweb_search = true\n",
+			env: map[string]string{
+				"DALBANG_PROVIDERS_ANTHROPIC_API_KEY":  key,
+				"DALBANG_PROVIDERS_ANTHROPIC_BASE_URL": "https://other.example",
+				"DALBANG_MONTHLY_TOKEN_BUDGET":         "5000000",
+				"DALBANG_MEDIA_VIDEO":                  "xai/grok-imagine-video",
+			},
+			check: func(t *testing.T, c config) {
+				p := c.Providers.Anthropic
+				want := port.ModelCapabilities{
+					ImageInput: true, Computer: port.ComputerFunctions,
+					Screenshot: port.ScreenshotLimit{LongEdge: 1568, Pixels: 1150000}, Search: port.SearchSources{Web: true},
+				}
+				if p.APIKey != key || p.BaseURL != "https://other.example" || len(p.Models) != 1 || p.Models[0].capabilities() != want {
+					t.Errorf("anthropic %+v, want the key, the environment's base URL and one model with %+v", p, want)
+				}
+				if c.DefaultModel != "anthropic/claude-opus-5-5" || c.MonthlyTokenBudget != 5000000 ||
+					c.Media != (mediaModels{Image: "openai/gpt-image-2", Video: "xai/grok-imagine-video"}) {
+					t.Errorf("config %+v, want the file's default model and image model, the environment's budget and video model", c)
+				}
+			},
+		},
+		{
+			name:    "a key with no models",
+			env:     map[string]string{"DALBANG_PROVIDERS_OPENAI_API_KEY": key},
+			wantErr: []string{"providers.openai has an API key but no models", "[[providers.openai.models]]"},
+			hidden:  []string{key},
+		},
+		{
+			name: "the built-in computer tools",
+			file: "[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\ncomputer = \"toolset\"\n" +
+				"[[providers.openai.models]]\nid = \"computer-use\"\ncomputer = \"actions\"\n",
+			check: func(t *testing.T, c config) {
+				anthropic, openai := c.Providers.Anthropic.Models, c.Providers.OpenAI.Models
+				if len(anthropic) != 1 || anthropic[0].capabilities().Computer != port.ComputerToolset ||
+					len(openai) != 1 || openai[0].capabilities().Computer != port.ComputerActions {
+					t.Errorf("anthropic models %+v, openai models %+v; want the toolset and the actions tool", anthropic, openai)
+				}
+			},
+		},
+		{
+			name:    "default model not listed",
+			file:    "default_model = \"xai/grok-5\"\n",
+			wantErr: []string{"default_model", "DALBANG_DEFAULT_MODEL", "xai/grok-5", "[[providers.xai.models]]"},
+		},
+		{
+			name:    "default model without a provider",
+			env:     map[string]string{"DALBANG_DEFAULT_MODEL": "grok-5"},
+			wantErr: []string{"default_model", "provider/id"},
+		},
+		{
+			name:    "negative budget",
+			file:    "monthly_token_budget = -1\n",
+			wantErr: []string{"monthly_token_budget", "DALBANG_MONTHLY_TOKEN_BUDGET"},
+		},
+		{
+			name:    "budget that is not a number",
+			env:     map[string]string{"DALBANG_MONTHLY_TOKEN_BUDGET": "lots"},
+			wantErr: []string{"monthly_token_budget", "DALBANG_MONTHLY_TOKEN_BUDGET", "whole number"},
+		},
+		{
+			name:    "video from a provider that makes none",
+			file:    "[media]\nvideo = \"openai/sora\"\n",
+			wantErr: []string{"media.video", "DALBANG_MEDIA_VIDEO", "openai makes none"},
 		},
 		{
 			name:    "unknown keys",
 			file:    "[listen]\nmod = \"proxy\"\n[providers.xai]\napi_kye = \"" + inlineSecret + "\"\n",
-			env:     map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
 			wantErr: []string{"dalbang.toml:2: unknown key listen.mod", "dalbang.toml:4: unknown key providers.xai.api_kye"},
 			hidden:  []string{inlineSecret},
 		},
@@ -69,7 +150,7 @@ func TestLoadConfig(t *testing.T) {
 		},
 		{
 			name: "a key in the environment replaces api_key_env in the file",
-			file: "[providers.xai]\napi_key_env = \"XAI_KEY\"\n",
+			file: "[providers.xai]\napi_key_env = \"XAI_KEY\"\n[[providers.xai.models]]\nid = \"grok-5\"\n",
 			env:  map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
 			check: func(t *testing.T, c config) {
 				if c.Providers.XAI.APIKey != key {
@@ -80,7 +161,7 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "file read, environment overrides it",
 			file: "data_dir = \"/srv/dalbang\"\n[listen]\nmode = \"proxy\"\naddr = \"127.0.0.1:9000\"\n" +
-				"[providers.anthropic]\napi_key_env = \"ANTHROPIC_KEY\"\n",
+				"[providers.anthropic]\napi_key_env = \"ANTHROPIC_KEY\"\n[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\n",
 			env: map[string]string{"ANTHROPIC_KEY": key, "DALBANG_LISTEN_ADDR": "/run/dalbang.sock"},
 			check: func(t *testing.T, c config) {
 				if c.DataDir != "/srv/dalbang" || c.Listen.Mode != httpin.ModeProxy || c.Listen.Addr != "/run/dalbang.sock" ||
@@ -97,9 +178,8 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "acme from the environment",
 			env: map[string]string{
-				"DALBANG_LISTEN_MODE":           "acme",
-				"DALBANG_LISTEN_ACME_HOSTS":     "a.example, b.example",
-				"DALBANG_PROVIDERS_XAI_API_KEY": key,
+				"DALBANG_LISTEN_MODE":       "acme",
+				"DALBANG_LISTEN_ACME_HOSTS": "a.example, b.example",
 			},
 			check: func(t *testing.T, c config) {
 				if !slices.Equal(c.Listen.ACMEHosts, []string{"a.example", "b.example"}) || c.Listen.ACMECacheDir != filepath.Join("data", "acme") {
@@ -109,7 +189,7 @@ func TestLoadConfig(t *testing.T) {
 		},
 		{
 			name: "plain HTTP on every interface",
-			env:  map[string]string{"DALBANG_LISTEN_ADDR": "0.0.0.0:8080", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:  map[string]string{"DALBANG_LISTEN_ADDR": "0.0.0.0:8080"},
 			wantErr: []string{
 				"listen.addr", "DALBANG_LISTEN_ADDR", "resolves to 0.0.0.0", "127.0.0.1:8080", "localhost:8080",
 				"listen.mode", "DALBANG_LISTEN_MODE", `"proxy"`, `"acme"`,
@@ -119,24 +199,24 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "proxy mode on every interface",
 			env: map[string]string{
-				"DALBANG_LISTEN_MODE": "proxy", "DALBANG_LISTEN_ADDR": "0.0.0.0:8080", "DALBANG_PROVIDERS_XAI_API_KEY": key,
+				"DALBANG_LISTEN_MODE": "proxy", "DALBANG_LISTEN_ADDR": "0.0.0.0:8080",
 			},
 			wantErr: []string{"listen.addr", "DALBANG_LISTEN_ADDR", "127.0.0.1:8080", "localhost:8080", "Unix socket"},
 			hidden:  []string{"listen.mode", `"proxy"`},
 		},
 		{
 			name:    "plain HTTP with no host",
-			env:     map[string]string{"DALBANG_LISTEN_ADDR": ":8080", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:     map[string]string{"DALBANG_LISTEN_ADDR": ":8080"},
 			wantErr: []string{"listen.addr", "DALBANG_LISTEN_ADDR", "names no host", "127.0.0.1:8080"},
 		},
 		{
 			name:    "acme without hosts",
-			env:     map[string]string{"DALBANG_LISTEN_MODE": "acme", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:     map[string]string{"DALBANG_LISTEN_MODE": "acme"},
 			wantErr: []string{"listen.acme_hosts", "DALBANG_LISTEN_ACME_HOSTS"},
 		},
 		{
 			name: "public origin from the environment",
-			env:  map[string]string{"DALBANG_LISTEN_PUBLIC_ORIGIN": "https://dalbang.example", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:  map[string]string{"DALBANG_LISTEN_PUBLIC_ORIGIN": "https://dalbang.example"},
 			check: func(t *testing.T, c config) {
 				if c.Listen.PublicOrigin != "https://dalbang.example" {
 					t.Errorf("public origin %q, want the one from DALBANG_LISTEN_PUBLIC_ORIGIN", c.Listen.PublicOrigin)
@@ -145,18 +225,17 @@ func TestLoadConfig(t *testing.T) {
 		},
 		{
 			name:    "public origin with a path",
-			env:     map[string]string{"DALBANG_LISTEN_PUBLIC_ORIGIN": "https://dalbang.example/app", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:     map[string]string{"DALBANG_LISTEN_PUBLIC_ORIGIN": "https://dalbang.example/app"},
 			wantErr: []string{"listen.public_origin", "DALBANG_LISTEN_PUBLIC_ORIGIN", "nothing after"},
 		},
 		{
 			name:    "unknown listen mode",
-			env:     map[string]string{"DALBANG_LISTEN_MODE": "tls", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:     map[string]string{"DALBANG_LISTEN_MODE": "tls"},
 			wantErr: []string{"listen.mode", "DALBANG_LISTEN_MODE"},
 		},
 		{
 			name: "computers from the file, on kvm unless a platform is set",
 			file: "[computers]\nimage = \"/srv/desktop.oci.tar\"\n",
-			env:  map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
 			check: func(t *testing.T, c config) {
 				if c.Computers != (computers{Image: "/srv/desktop.oci.tar", Platform: "kvm"}) {
 					t.Errorf("computers %+v, want the file's image on kvm", c.Computers)
@@ -165,13 +244,12 @@ func TestLoadConfig(t *testing.T) {
 		},
 		{
 			name:    "a computer platform without an image",
-			env:     map[string]string{"DALBANG_COMPUTERS_PLATFORM": "systrap", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			env:     map[string]string{"DALBANG_COMPUTERS_PLATFORM": "systrap"},
 			wantErr: []string{"computers.image", "DALBANG_COMPUTERS_IMAGE"},
 		},
 		{
 			name:    "a config file named on the command line must exist",
 			path:    "missing.toml",
-			env:     map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
 			wantErr: []string{"missing.toml"},
 		},
 	}

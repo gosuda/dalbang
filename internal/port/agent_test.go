@@ -52,6 +52,22 @@ func TestValidate_rejectsTheBadAgentField(t *testing.T) {
 		{"deny", port.ApprovalDecision{Verdict: port.VerdictDeny}.Validate(), ""},
 		{"always allow", port.ApprovalDecision{Verdict: "always_allow"}.Validate(), "verdict"},
 		{"no verdict", port.ApprovalDecision{}.Validate(), "verdict"},
+
+		{"a person allows", port.CardDecision{Verdict: port.VerdictAllowOnce, Source: port.DecidedByPerson}.Validate(), ""},
+		{"a lapse denies", port.CardDecision{Verdict: port.VerdictDeny, Source: port.DecidedOnExpiry}.Validate(), ""},
+		{"a stop denies", port.CardDecision{Verdict: port.VerdictDeny, Source: port.DecidedByStop}.Validate(), ""},
+		{"a lapse allows", port.CardDecision{Verdict: port.VerdictAllowOnce, Source: port.DecidedOnExpiry}.Validate(), "verdict"},
+		{"a stop allows", port.CardDecision{Verdict: port.VerdictAllowOnce, Source: port.DecidedByStop}.Validate(), "verdict"},
+		{"voice decides", port.CardDecision{Verdict: port.VerdictDeny, Source: "voice"}.Validate(), "source"},
+		{"an undecided decision", port.CardDecision{Source: port.DecidedByPerson}.Validate(), "verdict"},
+
+		{"image", port.MediaRequest{Kind: port.MediaImage, Prompt: "a lighthouse at dusk"}.Validate(), ""},
+		{"video", port.MediaRequest{Kind: port.MediaVideo, Prompt: "waves\nat night"}.Validate(), ""},
+		{"media of an unknown kind", port.MediaRequest{Kind: "audio", Prompt: "a song"}.Validate(), "kind"},
+		{"media of no kind", port.MediaRequest{Prompt: "a song"}.Validate(), "kind"},
+		{"media without a prompt", port.MediaRequest{Kind: port.MediaImage}.Validate(), "prompt"},
+		{"media prompt with escape", port.MediaRequest{Kind: port.MediaImage, Prompt: "a\x1b[2Jcat"}.Validate(), "prompt"},
+		{"media prompt of 32769 characters", port.MediaRequest{Kind: port.MediaVideo, Prompt: hangul(32769)}.Validate(), "prompt"},
 	}
 
 	for _, tc := range cases {

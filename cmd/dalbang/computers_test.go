@@ -36,7 +36,7 @@ import (
 func TestServer_stopHibernatesComputers(t *testing.T) {
 	dir := t.TempDir()
 	host := computer.NewHost(testDesktop(), nil)
-	s := startInProcess(t, dir, app.Computers{Host: host, Screens: rfb.Dialer{}})
+	s := startInProcess(t, dir, app.Computers{Host: host, Screens: rfb.Dialer{}}, config{}.agent)
 	_, admin := s.claim(t)
 	owner := s.me(t, admin).ID
 
@@ -86,7 +86,7 @@ func TestServer_startSettlesComputers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := startInProcess(t, dir, app.Computers{})
+	s := startInProcess(t, dir, app.Computers{}, config{}.agent)
 
 	if rec := s.record(t, owner); rec.Status.State != port.StateFailed || rec.Status.Failure == nil || rec.Status.Failure.Cause != port.FailedRunning {
 		t.Errorf("record once the server started: %+v, want failed with cause running", rec)
@@ -106,7 +106,7 @@ func TestComputer_endToEnd(t *testing.T) {
 
 	desktop := testDesktop()
 	host := computer.NewHost(desktop, nil)
-	s := startInProcess(t, t.TempDir(), app.Computers{Host: host, Screens: rfb.Dialer{}})
+	s := startInProcess(t, t.TempDir(), app.Computers{Host: host, Screens: rfb.Dialer{}}, config{}.agent)
 	ada, laptop := s.claim(t)
 	phone := decodeAnswer[sessionBody](t, s.expect(t, post("/v1/sessions", ada), nethttp.StatusCreated))
 	owner := s.me(t, laptop).ID
@@ -157,7 +157,7 @@ func TestComputer_signOutEndsLiveScreen(t *testing.T) {
 
 	desktop := testDesktop()
 	host := computer.NewHost(desktop, nil)
-	s := startInProcess(t, t.TempDir(), app.Computers{Host: host, Screens: rfb.Dialer{}})
+	s := startInProcess(t, t.TempDir(), app.Computers{Host: host, Screens: rfb.Dialer{}}, config{}.agent)
 	ada, laptop := s.claim(t)
 	phone := decodeAnswer[sessionBody](t, s.expect(t, post("/v1/sessions", ada), nethttp.StatusCreated))
 	owner := s.me(t, laptop).ID
@@ -491,9 +491,10 @@ type inProcess struct {
 	stopErr  error
 }
 
-// startInProcess opens the server on dataDir and returns once it listens.
-// The test's end stops it, unless the test stopped it first.
-func startInProcess(t *testing.T, dataDir string, computers app.Computers) *inProcess {
+// startInProcess opens the server on dataDir with computers and the agent
+// that agent builds, and returns once it listens. The test's end stops it,
+// unless the test stopped it first.
+func startInProcess(t *testing.T, dataDir string, computers app.Computers, agent agentFor) *inProcess {
 	t.Helper()
 
 	cfg := config{DataDir: dataDir, Listen: listen{Mode: httpin.ModeLoopback, Addr: "127.0.0.1:0"}}
@@ -505,7 +506,7 @@ func startInProcess(t *testing.T, dataDir string, computers app.Computers) *inPr
 
 	logs := &logBuffer{}
 
-	srv, err := openServer(cfg, computers, slog.New(slog.NewJSONHandler(logs, nil)))
+	srv, err := openServer(cfg, computers, agent, slog.New(slog.NewJSONHandler(logs, nil)))
 	if err != nil {
 		_ = listeners.Close()
 		t.Fatal(err)

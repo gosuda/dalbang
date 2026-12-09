@@ -13,6 +13,11 @@ const (
 	GuestBrowserPort uint16 = 9222
 )
 
+// GuestBrowserCommand is the browser wrapper the boot installs: run as the
+// desktop user, it opens the browser on the desktop with its DevTools on
+// GuestBrowserPort, or hands its arguments to the browser already open.
+const GuestBrowserCommand = "/usr/local/bin/chromium"
+
 // CheckpointRef names a computer's saved state for ComputerHost.Restore.
 // Storage keeps it and the app passes it back; like the IDs, it is opaque:
 // store and compare it, never parse it.
@@ -70,9 +75,11 @@ type GuestAccess interface {
 	// ends first, the command is killed and Exec fails with the cause of ctx.
 	Exec(ctx context.Context, spec ExecSpec) (int, error)
 
-	// Import unpacks the tar archive read from archive into guestDir as root.
-	// archive must end: Import reads it to its end.
-	Import(ctx context.Context, guestDir string, archive io.Reader) error
+	// Import unpacks the tar archive read from archive into spec.Dir, which
+	// must exist, and gives each file and folder of it to spec.User. A folder
+	// that a path of the archive needs but the archive does not hold is made
+	// root's. archive must end: Import reads it to its end.
+	Import(ctx context.Context, spec ImportSpec, archive io.Reader) error
 }
 
 // Computer is one running computer. Its methods are safe for concurrent use.
@@ -118,6 +125,15 @@ type ExecSpec struct {
 	WorkDir string
 	// Stdout and Stderr receive the command's output; nil discards it.
 	Stdout, Stderr io.Writer
+}
+
+// ImportSpec is where an archive unpacks in the guest, and whose its files
+// become.
+type ImportSpec struct {
+	Dir string
+	// User is a user name or uid. Empty means the desktop user, as for
+	// ExecSpec.
+	User string
 }
 
 // MemoryUsage is the memory of a computer's host processes, in bytes. RSS

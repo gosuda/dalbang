@@ -11,7 +11,7 @@ Follow the go-ultimate skill except where this list says otherwise. Both deviati
 
 ## Gates
 
-- `scripts/gates.sh` is the one gate command, and it must pass before every commit. On a fresh checkout, run `scripts/gates.sh tools` once: it installs the pinned sloplint, then runs the gates.
+- `scripts/gates.sh` is the gate command of the Go code, and it must pass before every commit. `scripts/client-gates.sh` must pass for a change to `app/`, `internal/in/web/`, `scripts/build-web.sh` or `scripts/client-gates.sh`; the hook runs it when the staged change touches one of them, so such a commit needs Flutter 3.50.2. On a fresh checkout, run `scripts/gates.sh tools` once: it installs the pinned sloplint, then runs the gates.
 - The gates need network access. Go modules and the sloplint release are fetched once, and govulncheck fetches the Go vulnerability database on every run.
 - Turn on the hook with `git config core.hooksPath .githooks`. The hook runs the gates on the whole working tree, not on the staged change. An unstaged edit or an untracked file can fail an unrelated commit, or let a broken staged change pass. Commit from a worktree that holds only the change being committed.
 - Fix each finding in the code. A `//nolint`, `sloplint-allow`, `[[exclude]]`, baseline or mode change needs the approval that REVIEW.md describes.
@@ -25,12 +25,20 @@ Follow the go-ultimate skill except where this list says otherwise. Both deviati
 
 ## Publication boundary
 
-Work stays local and reversible. Each act below needs the owner's explicit go-ahead for that act. Approval of the design plan does not cover any of them.
+The owner set these rules on 2026-12-08 (human supplied).
 
-- Creating the GitHub repository or the gosuda.org import path.
-- Pushing, opening a pull request, or creating a tag.
-- Publishing the desktop image to ghcr.io. The image workflow publishes only on a manual dispatch from `main`, through the `publish` environment. [SECURITY.md](SECURITY.md) lists the GitHub settings that this gate depends on.
-- Running a push relay.
-- Sending anything upstream, such as a gvx issue or patch.
+- Pushing a feature branch and opening or updating its pull request on gosuda/dalbang needs no further go-ahead. The default branch changes only through merged pull requests; never push to it.
+- Each act below still needs the owner's explicit go-ahead for that act:
+  - merging a pull request;
+  - creating a tag or a release;
+  - setting up the gosuda.org import path;
+  - publishing the desktop image to ghcr.io, and running a push relay.
+- The image workflow publishes only on a manual dispatch from `main`, through the `publish` environment. [SECURITY.md](SECURITY.md) lists the GitHub settings that this gate depends on.
 
-The default branch changes only through pull requests.
+## gvx
+
+dalbang dogfoods gvx (human supplied, 2026-12-08). A gvx defect, limitation or slow path found while working on dalbang is fixed upstream, never worked around silently:
+
+- File the issue and the pull request on https://github.com/gfire-sigs/gvx directly, following gvx's AGENTS.md, including the independent review it requires.
+- A workaround in dalbang names that gvx issue or pull request where it lives. Delete the workaround when a gvx release with the fix is pinned.
+- Measure gvx performance work on dalbang's own workload: boot, checkpoint, restore and screen latency, as `docs/spikes.md` records them.

@@ -69,4 +69,7 @@ const (
 	// DecidedByStop: the task was stopped while it waited, which denies the
 	// call.
 	DecidedByStop DecisionSource = "stop"
+	// DecidedOnAbandon: the call can no longer run, since the server stopped
+	// or the task failed while the card waited, which denies the call.
+	DecidedOnAbandon DecisionSource = "abandoned"
 )

@@ -51,6 +51,11 @@ const (
 	// ProblemStepLimit: the task used up the model calls one task may make
 	// (Failed).
 	ProblemStepLimit TaskProblem = "step_limit"
+	// ProblemBudget: the tokens of the bot's owner this month reached the
+	// deployment's TokenBudget (Failed). Waiting would hold the task until
+	// the month ends, so it fails and its owner sees why; a new task runs
+	// once the next month starts or the budget grows.
+	ProblemBudget TaskProblem = "budget"
 	// ProblemInternal: anything else (Failed); the server log says what.
 	ProblemInternal TaskProblem = "internal"
 )
@@ -76,6 +81,12 @@ func CheckTaskTransition(from TaskState, to TaskStatus) error {
 	}
 
 	return to.check()
+}
+
+// Ended reports whether s is Done or Failed, the states no task leaves. A
+// bot has at most one task that has not ended, which storage enforces.
+func (s TaskState) Ended() bool {
+	return s == TaskDone || s == TaskFailed
 }
 
 // next lists the states s may move to. Every state a task has not ended in
@@ -124,7 +135,7 @@ func (s TaskState) takes(p TaskProblem) bool {
 
 func (p TaskProblem) known() bool {
 	switch p {
-	case ProblemModel, ProblemComputer, ProblemStepLimit, ProblemInternal:
+	case ProblemModel, ProblemComputer, ProblemStepLimit, ProblemBudget, ProblemInternal:
 		return true
 	default:
 		return false

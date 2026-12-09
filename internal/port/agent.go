@@ -35,12 +35,13 @@ type Chat interface {
 	// with ErrConflict.
 	PostMessage(ctx context.Context, p Principal, bot BotID, msg ChatMessage) (TaskID, error)
 
-	// WatchBot sends to send the events of p's bot whose Seq is greater than
-	// after, in Seq order, then each new one as it commits. Each event is
-	// send's to keep. WatchBot returns when ctx ends, with its cause, and
-	// when send fails, with that error. No event holds the arguments or the
-	// result of a tool call.
-	WatchBot(ctx context.Context, p Principal, bot BotID, after int64, send func(Event) error) error
+	// WatchBot sends to send the events of p's bot from.Bot whose Seq is
+	// greater than from.After, in Seq order, then each new one as it commits.
+	// Each event is send's to keep. WatchBot returns when ctx ends, with its
+	// cause; when send fails, with that error; and with ErrUnauthenticated
+	// when p's session ends, as LiveView's uses do. No event holds the
+	// arguments or the result of a tool call.
+	WatchBot(ctx context.Context, p Principal, from BotCursor, send func(Event) error) error
 
 	// StopTask ends p's task now: from any state it has not ended in, it
 	// cancels the model call and the tool calls under way, denies the card
@@ -50,6 +51,13 @@ type Chat interface {
 	StopTask(ctx context.Context, p Principal, task TaskID) error
 }
 
+// BotCursor is where a watch of a bot's events starts: after the event
+// whose Seq is After, 0 for the first.
+type BotCursor struct {
+	Bot   BotID
+	After int64
+}
+
 // Approvals is how a person decides the approval cards of their bots.
 type Approvals interface {
 	// DecideApproval records d on p's card. The first decision logged wins:
@@ -57,4 +65,22 @@ type Approvals interface {
 	// fails with ErrExpired, since its lapse denied the call. A card that is
 	// not p's fails with ErrNotFound.
 	DecideApproval(ctx context.Context, p Principal, id ApprovalID, d ApprovalDecision) error
+}
+
+// Images is how a client shows the images of p's bots: their avatars and
+// the images in their chats. A ref that none of p's bots names fails as an
+// unknown one does, with ErrNotFound, so refs reveal nothing across
+// accounts.
+type Images interface {
+	// Image returns the PNG image that ref names.
+	Image(ctx context.Context, p Principal, ref BlobRef) ([]byte, error)
+}
+
+// Models is how a client learns the models the deployment offers, to choose
+// a bot's model.
+type Models interface {
+	// ListModels returns every model the deployment offers, in the order
+	// Model.Offered gives them, so the default model comes first. Every
+	// account sees the same list.
+	ListModels(ctx context.Context, p Principal) ([]ModelOffer, error)
 }

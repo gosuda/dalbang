@@ -21,6 +21,11 @@ type App interface {
 	Sessions
 	ComputerLifecycle
 	LiveView
+	Bots
+	Chat
+	Approvals
+	Images
+	Models
 
 	// Ready returns nil when the application can serve, which takes storage
 	// that is reachable and migrated, and fails with ErrUnavailable otherwise.

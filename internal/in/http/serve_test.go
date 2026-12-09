@@ -119,7 +119,7 @@ func startServe(t *testing.T, cfg http.Config, app *fakeApp, logs *logRecorder) 
 
 	logger := slog.New(logs)
 
-	handler, err := http.New(app, cfg, testVersion, logger)
+	handler, err := http.New(app, cfg, testBuild, logger)
 	if err != nil {
 		_ = ls.Close()
 		t.Fatalf("New: %v", err)

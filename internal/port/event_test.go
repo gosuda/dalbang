@@ -75,3 +75,27 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 		}
 	}
 }
+
+// TestEvent_setPayloadWritesTimesInUTC: the API's times are UTC, so a time
+// made on a host in another zone goes into the payload at its instant in
+// UTC, without the zone's offset.
+func TestEvent_setPayloadWritesTimesInUTC(t *testing.T) {
+	seoul := time.FixedZone("KST", 9*60*60)
+	expires := time.Date(2026, 12, 9, 1, 1, 20, 195316726, seoul)
+
+	var e port.Event
+	if err := e.SetPayload(port.ApprovalCard{ID: "apr-1", ExpiresAt: expires}); err != nil {
+		t.Fatalf("SetPayload: %v", err)
+	}
+
+	var got struct {
+		ExpiresAt string `json:"expires_at"`
+	}
+	if err := json.Unmarshal(e.Payload, &got); err != nil {
+		t.Fatalf("decode %s: %v", e.Payload, err)
+	}
+
+	if want := "2026-12-08T16:01:20.195316726Z"; got.ExpiresAt != want {
+		t.Errorf("expires_at = %q, want %q", got.ExpiresAt, want)
+	}
+}

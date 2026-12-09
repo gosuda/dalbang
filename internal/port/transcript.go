@@ -48,6 +48,18 @@ type TextPart struct {
 	// cannot rebuild it, as a Responses message item also carries an id and
 	// a phase. The zero Continuation means none.
 	Native Continuation
+	// Citations are the sources the model cites for the text, from a
+	// provider-native search (ModelRequest.Search), in the order the
+	// provider gave them. Only the model's text carries them.
+	Citations []Citation
+}
+
+// Citation is one source a model cites. Both fields come from the source,
+// so a client shows them as outside content and opens URL only on a click.
+type Citation struct {
+	// URL is never empty.
+	URL   UntrustedText
+	Title UntrustedText
 }
 
 // ImagePart is a PNG image in the blob store, such as a screenshot.
@@ -124,8 +136,14 @@ type (
 	}
 
 	wireText struct {
-		Text   string            `json:"text"`
-		Native *wireContinuation `json:"native,omitempty"`
+		Text      string            `json:"text"`
+		Native    *wireContinuation `json:"native,omitempty"`
+		Citations []wireCitation    `json:"citations,omitempty"`
+	}
+
+	wireCitation struct {
+		URL   UntrustedText `json:"url"`
+		Title UntrustedText `json:"title,omitempty"`
 	}
 
 	wireImage struct {
@@ -198,9 +216,9 @@ func (r MessageRole) check() error {
 
 // holds reports whether a message of role r may hold p.
 func (r MessageRole) holds(p Part) bool {
-	switch p.(type) {
+	switch p := p.(type) {
 	case TextPart:
-		return r == MessageUser || r == MessageAssistant
+		return r == MessageAssistant || r == MessageUser && len(p.Citations) == 0
 	case ImagePart:
 		return r == MessageUser
 	case ToolCallPart, Continuation:
@@ -212,10 +230,13 @@ func (r MessageRole) holds(p Part) bool {
 	}
 }
 
-// resultHolds reports whether a ToolResultPart may hold p.
+// resultHolds reports whether a ToolResultPart may hold p: text without
+// citations, which only the model's own text carries, and images.
 func resultHolds(p Part) bool {
-	switch p.(type) {
-	case TextPart, ImagePart:
+	switch p := p.(type) {
+	case TextPart:
+		return len(p.Citations) == 0
+	case ImagePart:
 		return true
 	default:
 		return false
@@ -244,7 +265,7 @@ func wireParts(parts []Part, holds func(Part) bool) ([]wirePart, error) {
 func wirePartOf(p Part) (wirePart, error) {
 	switch p := p.(type) {
 	case TextPart:
-		return wirePart{Text: &wireText{Text: p.Text, Native: wireNative(p.Native)}}, nil
+		return wireTextOf(p)
 	case ImagePart:
 		return wirePart{Image: &wireImage{PNG: p.PNG}}, nil
 	case ToolCallPart:
@@ -317,7 +338,7 @@ func (w wirePart) part() (Part, error) {
 
 	switch {
 	case w.Text != nil:
-		return TextPart{Text: w.Text.Text, Native: w.Text.Native.continuation()}, nil
+		return w.Text.part()
 	case w.Image != nil:
 		return ImagePart{PNG: w.Image.PNG}, nil
 	case w.ToolCall != nil:
@@ -331,6 +352,32 @@ func (w wirePart) part() (Part, error) {
 
 		return w.Continuation.continuation(), nil
 	}
+}
+
+func (w *wireText) part() (Part, error) {
+	var citations []Citation
+	for i, c := range w.Citations {
+		if c.URL == "" {
+			return nil, fmt.Errorf("%w: citation %d has no URL", errMalformed, i)
+		}
+
+		citations = append(citations, Citation(c))
+	}
+
+	return TextPart{Text: w.Text, Native: w.Native.continuation(), Citations: citations}, nil
+}
+
+func wireTextOf(p TextPart) (wirePart, error) {
+	var citations []wireCitation
+	for i, c := range p.Citations {
+		if c.URL == "" {
+			return wirePart{}, fmt.Errorf("%w: citation %d has no URL", errMalformed, i)
+		}
+
+		citations = append(citations, wireCitation(c))
+	}
+
+	return wirePart{Text: &wireText{Text: p.Text, Native: wireNative(p.Native), Citations: citations}}, nil
 }
 
 func (w *wireToolCall) part() (Part, error) {

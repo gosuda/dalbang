@@ -61,6 +61,10 @@ func (m ModelRef) Validate() error {
 // internal/out/anthropic. It hides each provider's wire format, its
 // continuations and its built-in computer tool.
 type Model interface {
+	// Offered returns the models the deployment offers: its default model
+	// first, then the others in the order its configuration lists them.
+	Offered() []ModelRef
+
 	// Capabilities returns what model can do. A model the deployment does
 	// not offer fails with ErrNotFound.
 	Capabilities(model ModelRef) (ModelCapabilities, error)
@@ -79,7 +83,10 @@ type Model interface {
 	// StopMaxTokens or StopRefusal is kept, but each of its tool calls is
 	// answered with a Failed result and never runs, since a call cut short
 	// can still parse. Parts yielded before a failure belong to no answer and
-	// are not kept.
+	// are not kept. Providers read a transcript that ends with an assistant
+	// message as a prefill, which some refuse, so the agent loop follows a cut
+	// answer that made no call with a user message; resuming an answer that
+	// ended with StopPaused is the one prefill it sends on purpose.
 	//
 	// A provider item that no part can hold fails the stream rather than
 	// being skipped, since the transcript would then be out of step with
@@ -116,6 +123,30 @@ type ModelRequest struct {
 	Computer bool
 	// MaxOutputTokens caps the answer, reasoning included.
 	MaxOutputTokens int64
+	// Search lets the model run its provider's own searches while it
+	// answers, and needs sources the model's ModelCapabilities.Search
+	// covers; the adapter fails a request asking for more with an internal
+	// error. The provider runs them, so no ToolCallPart comes out for them:
+	// what the model cites comes back as the Citations of its TextPart, and
+	// what replay needs as Continuation. What a search reads is outside
+	// content (Invariant 5), so the agent loop taints every turn whose
+	// request set Search, whether or not a search ran.
+	Search SearchSources
+}
+
+// SearchSources are the searches a provider runs itself, by provider-native
+// tools such as xAI's web and X searches.
+type SearchSources struct {
+	// Web searches the web and reads the pages it finds.
+	Web bool
+	// X searches posts on X; only xAI offers it.
+	X bool
+}
+
+// Within reports whether every source s asks for is one of c's, as a
+// request's Search must be within its model's capabilities.
+func (s SearchSources) Within(c SearchSources) bool {
+	return (!s.Web || c.Web) && (!s.X || c.X)
 }
 
 // ModelEvent is one event of a model's answer: a TextDelta; a finished part
@@ -158,6 +189,20 @@ type ModelCapabilities struct {
 	// Screenshot bounds the images the model reads; a larger screenshot is
 	// scaled down to fit before it is stored.
 	Screenshot ScreenshotLimit
+	// Search is the provider-native searches the model can run.
+	Search SearchSources
+}
+
+// ModelOffer is a model the deployment offers, as a client is shown it to
+// choose a bot's model: what it can do, without the limits only the agent
+// loop plans around.
+type ModelOffer struct {
+	Model      ModelRef
+	ImageInput bool
+	// Computer is whether the model can use the computer, which takes
+	// ImageInput as well.
+	Computer bool
+	Search   SearchSources
 }
 
 // ComputerUse is how a model is offered the computer tool.
@@ -165,12 +210,18 @@ type ComputerUse string
 
 const (
 	// ComputerToolset: the provider's computer toolset, one member tool per
-	// action, as Anthropic's computer_toolset_20260801. Only screenshot and
-	// zoom calls are answered with an image.
+	// action, as Anthropic's computer_toolset_20260801. A result goes back
+	// with its text and images, marked as an error when it failed.
 	ComputerToolset ComputerUse = "toolset"
 	// ComputerActions: one built-in computer tool whose calls carry a list
-	// of actions, as OpenAI's computer tool. Every call is answered with a
-	// screenshot.
+	// of actions, as OpenAI's computer tool, whose output is one screenshot
+	// and nothing else. A result's text, such as why the call failed, goes
+	// to the model after the outputs. The agent loop adds the screen to a
+	// result that holds no image, as for a call that failed, was cut short
+	// or was stopped, when the computer is Ready. Any result still without an
+	// image, as when the computer is not Ready or the server stopped, is
+	// answered with a blank image, since the output must hold one, and its
+	// text says why.
 	ComputerActions ComputerUse = "actions"
 	// ComputerFunctions: no built-in tool, so the computer tool is offered
 	// as a function named ComputerToolName, as for xAI.

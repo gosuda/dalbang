@@ -5,6 +5,7 @@ package gvx
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -45,10 +46,12 @@ func workerEnv(environ []string) []string {
 
 // outputLog logs the output of a worker and its guest's init line by line at
 // debug level. exec.Cmd calls Write from one goroutine and returns from Wait
-// only after the last Write, so flush after Wait needs no lock.
+// only after the last Write, so flush and last after Wait need no lock.
 type outputLog struct {
 	log  *slog.Logger
 	part []byte
+	// last is the last line logged: for a worker that failed, its error.
+	last []byte
 }
 
 func (o *outputLog) Write(p []byte) (int, error) {
@@ -80,4 +83,14 @@ func (o *outputLog) flush(ctx context.Context) {
 
 func (o *outputLog) emit(ctx context.Context, line []byte) {
 	o.log.DebugContext(ctx, "computer output", "line", string(line))
+	o.last = append(o.last[:0], line...)
+}
+
+// lastWords quotes the last line, for an error about a worker that exited.
+func (o *outputLog) lastWords() string {
+	if len(o.last) == 0 {
+		return "no output"
+	}
+
+	return fmt.Sprintf("last output %q", o.last)
 }

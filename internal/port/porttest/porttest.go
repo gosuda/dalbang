@@ -6,6 +6,7 @@ package porttest
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"gosuda.org/dalbang/internal/port"
@@ -17,10 +18,7 @@ import (
 func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 	t.Helper()
 
-	cases := []struct {
-		name  string
-		check func(t *testing.T, repo port.Repo)
-	}{
+	cases := slices.Concat([]check{
 		{"Ready", checkReady},
 		{"SetupTokenLatestPutWins", checkSetupTokenLatestPutWins},
 		{"SetupClaimOnce", checkSetupClaimOnce},
@@ -45,6 +43,7 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"ComputersInOwnerOrder", checkComputersInOwnerOrder},
 		{"EventsInCommitOrder", checkEventsInCommitOrder},
 		{"EventsPage", checkEventsPage},
+		{"StreamEventsPage", checkStreamEventsPage},
 		{"EventIDConflict", checkEventIDConflict},
 		{"EventPayloadIsJSON", checkEventPayloadIsJSON},
 		{"RollbackOnError", checkRollbackOnError},
@@ -55,13 +54,19 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"RaceToClaimSetup", checkRaceToClaimSetup},
 		{"RaceToAcceptInvite", checkRaceToAcceptInvite},
 		{"SerializableReadThenWrite", checkSerializableReadThenWrite},
-	}
+	}, agentChecks, blobChecks)
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			c.check(t, open(t))
 		})
 	}
+}
+
+// check is one documented contract, checked on a fresh repo.
+type check struct {
+	name  string
+	check func(t *testing.T, repo port.Repo)
 }
 
 type txFunc = func(ctx context.Context, tx port.RepoTx) error

@@ -39,6 +39,10 @@ const (
 	killWait = 5 * time.Second
 	// redial is the pause between attempts to reach a booting worker.
 	redial = 50 * time.Millisecond
+	// outputDrain bounds the wait for the worker's output once it has
+	// exited, since a descendant may hold the pipe open; the owner's next
+	// computer waits on that exit.
+	outputDrain = time.Second
 )
 
 // Computer is a running worker and its control connection.
@@ -50,7 +54,8 @@ type Computer struct {
 
 	reaper   sync.WaitGroup
 	exited   chan struct{}
-	waitErr  error // the worker's exit, set before exited closes
+	waitErr  error      // the worker's exit, set before exited closes
+	output   *outputLog // read only once exited closes
 	released sync.Once
 
 	// stopping is set once Stop is called and saving while a Checkpoint
@@ -73,38 +78,14 @@ var errEndedByItself = errors.New("gvx: the computer ended by itself")
 // guest has both already and only gets cfg's VNC password. ctx bounds only
 // the start: the computer runs until Stop.
 func Start(ctx context.Context, cfg Config) (*Computer, error) {
-	if err := validateStart(cfg); err != nil {
-		return nil, err
-	}
-
-	payload, err := json.Marshal(cfg)
+	c, err := startWorker(ctx, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("gvx: start: encode config: %w", err)
-	}
-
-	life, cancel := context.WithCancel(context.WithoutCancel(ctx))
-
-	output := &outputLog{log: cmp.Or(cfg.Log, slog.New(slog.DiscardHandler))}
-	cmd := workerCmd(life, payload, output)
-
-	if err := cmd.Start(); err != nil {
-		cancel()
-		return nil, fmt.Errorf("gvx: start worker: %w", err)
-	}
-
-	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), checkpoints: cfg.CheckpointDir}
-	c.reaper.Go(func() {
-		c.waitErr = cmd.Wait()
-		output.flush(life)
-
-		// Before Done, so a caller that sees the computer end can start the
-		// owner's next one at once.
 		if cfg.onExit != nil {
 			cfg.onExit()
 		}
 
-		close(c.exited)
-	})
+		return nil, err
+	}
 
 	if err := c.connect(ctx); err != nil {
 		return nil, errors.Join(err, c.kill(ctx))
@@ -125,6 +106,45 @@ func Start(ctx context.Context, cfg Config) (*Computer, error) {
 	return c, nil
 }
 
+// startWorker launches the worker for cfg and its reaper, which runs
+// cfg.onExit once the worker has exited. It launches none when it fails.
+func startWorker(ctx context.Context, cfg Config) (*Computer, error) {
+	if err := validateStart(cfg); err != nil {
+		return nil, err
+	}
+
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("gvx: start: encode config: %w", err)
+	}
+
+	life, cancel := context.WithCancel(context.WithoutCancel(ctx))
+
+	output := &outputLog{log: cmp.Or(cfg.Log, slog.New(slog.DiscardHandler))}
+	cmd := workerCmd(life, payload, output)
+
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, fmt.Errorf("gvx: start worker: %w", err)
+	}
+
+	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), output: output, checkpoints: cfg.CheckpointDir}
+	c.reaper.Go(func() {
+		c.waitErr = cmd.Wait()
+		output.flush(life)
+
+		// Before Done, so a caller that sees the computer end can start the
+		// owner's next one at once.
+		if cfg.onExit != nil {
+			cfg.onExit()
+		}
+
+		close(c.exited)
+	})
+
+	return c, nil
+}
+
 // workerCmd is the worker process for the config in payload, whose output
 // goes to output. It ends with life.
 func workerCmd(life context.Context, payload []byte, output *outputLog) *exec.Cmd {
@@ -140,6 +160,7 @@ func workerCmd(life context.Context, payload []byte, output *outputLog) *exec.Cm
 	// Its own process group keeps a terminal's Ctrl-C away from the worker,
 	// which stops on SIGINT, while the server checkpoints it on the way out.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: true}
+	cmd.WaitDelay = outputDrain
 
 	return cmd
 }
@@ -180,7 +201,10 @@ func (c *Computer) connect(ctx context.Context) error {
 
 		select {
 		case <-c.exited:
-			return fmt.Errorf("gvx: worker exited before serving control: %w", c.waitErr)
+			// A worker that fails prints why as its last line before it
+			// exits. Until it serves control, its guest has run no more than
+			// its init's boot or a restore that did not complete.
+			return fmt.Errorf("gvx: worker exited before serving control: %w, %s", c.waitErr, c.output.lastWords())
 		case <-ctx.Done():
 			return fmt.Errorf("gvx: connect to worker: %w (last dial: %w)", context.Cause(ctx), err)
 		case <-pause.C:
@@ -360,11 +384,12 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 }
 
 // awaitExec waits for the start of the command requested on stream, copies
-// its output and waits for its exit. The start is awaited on streamCtx, not
-// ctx: WaitResponse cancels the stream when its context ends, and gvx lets a
-// command whose stream is gone run on, so a command still starting when ctx
-// ends must get the kill on a live stream too. gvx reads the kill once the
-// command has started.
+// its output and waits for its exit. When ctx ends, the kill must go out on a
+// live stream: gvx lets a command whose stream is gone run on, and reads the
+// kill once the command has started. The start is therefore awaited on
+// streamCtx, which outlives ctx, so that no wait on ctx can end the stream
+// first. gfire-sigs/gvx#430 makes WaitResponse leave the stream open when its
+// ctx ends; once a gvx release with it is pinned, await the start on ctx.
 func awaitExec(ctx, streamCtx context.Context, stream *control.Stream, spec port.ExecSpec) (int, error) {
 	var tasks sync.WaitGroup
 
@@ -441,12 +466,15 @@ func recvExit(ctx context.Context, stream *control.Stream) execExit {
 	}
 }
 
-// Import unpacks the tar archive read from r into guestDir as root. r must
-// end: Import waits for it.
-func (c *Computer) Import(ctx context.Context, guestDir string, r io.Reader) error {
-	stream, err := c.client.OpenStream(ctx, control.MethodFSImport, control.FSImportRequest{DestPath: guestDir})
+// Import unpacks the tar archive read from r into spec.Dir, owned by
+// spec.User. r must end: Import waits for it.
+func (c *Computer) Import(ctx context.Context, spec port.ImportSpec, r io.Reader) error {
+	stream, err := c.client.OpenStream(ctx, control.MethodFSImport, control.FSImportRequest{
+		DestPath: spec.Dir,
+		User:     cmp.Or(spec.User, desktopUser),
+	})
 	if err != nil {
-		return fmt.Errorf("gvx: import into %s: %w", guestDir, err)
+		return fmt.Errorf("gvx: import into %s: %w", spec.Dir, err)
 	}
 	defer stream.Close()
 
@@ -465,14 +493,16 @@ func (c *Computer) Import(ctx context.Context, guestDir string, r io.Reader) err
 
 	respErr := stream.WaitResponse(ctx, &resp)
 	if respErr != nil {
-		// A refused import stops reading; closing the stream frees the sender.
-		stream.Close()
+		// The worker unpacks until told to stop, and only Cancel is certain to
+		// tell it; WaitResponse and Close may not. Cancel also frees a sender
+		// that a refused import left waiting for credit.
+		stream.Cancel(nil)
 	}
 
 	sender.Wait()
 
 	if err := errors.Join(respErr, sendErr); err != nil {
-		return fmt.Errorf("gvx: import into %s: %w", guestDir, err)
+		return fmt.Errorf("gvx: import into %s: %w", spec.Dir, err)
 	}
 
 	return nil
@@ -506,6 +536,9 @@ func (c *Computer) streamCheckpoint(ctx context.Context, w io.Writer) error {
 
 	var resp control.CheckpointStreamResponse
 	if err := stream.WaitResponse(ctx, &resp); err != nil {
+		// The worker streams until told to stop, and only Cancel is certain to
+		// tell it; WaitResponse and Close may not.
+		stream.Cancel(err)
 		return err
 	}
 

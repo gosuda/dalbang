@@ -62,13 +62,13 @@ func newFakeComputer() *fakeComputer {
 	return &fakeComputer{
 		status: port.ComputerStatus{
 			State:  port.StateReady,
-			Since:  time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+			Since:  time.Date(2026, 12, 1, 19, 0, 0, 0, seoul),
 			Detail: port.DetailColdBootFallback,
 		},
 		watchEnd: make(chan error),
 		lease: port.ScreenLease{
 			ID:        "lease-1",
-			ExpiresAt: time.Date(2026, 12, 1, 10, 0, 15, 0, time.UTC),
+			ExpiresAt: time.Date(2026, 12, 1, 19, 0, 15, 0, seoul),
 		},
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,13 +48,21 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 
-	r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), nil), screens: &freezingScreens{frozen: make(chan struct{})}}
+	return newRigWith(t, nil, app.Agent{})
+}
+
+// newRigWith returns a rig as newRig does, whose computers answer Exec with
+// exec and whose bots run with ag.
+func newRigWith(t *testing.T, exec computer.Exec, ag app.Agent) *rig {
+	t.Helper()
+
+	r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), exec), screens: &freezingScreens{frozen: make(chan struct{})}}
 	r.store = &flakyRepo{Repo: r.repo}
-	r.app = appOn(t, r.store, app.Computers{
+	r.app = appWith(t, r.store, app.Computers{
 		Host:    r.host,
 		Screens: r.screens,
 		Options: port.ComputerOptions{IdleTimeout: idleTimeout, LeaseTimeout: leaseTimeout},
-	})
+	}, ag)
 	t.Cleanup(func() {
 		if err := r.app.Shutdown(context.Background()); err != nil {
 			t.Errorf("Shutdown: %v", err)
@@ -251,6 +260,10 @@ type flakyRepo struct {
 	failRead error
 	// +checklocks:mu
 	failWrite error
+	// +checklocks:mu
+	failTranscript error
+	// txs counts the transactions the app began.
+	txs atomic.Int64
 }
 
 func (f *flakyRepo) stallNext(d time.Duration) {
@@ -267,6 +280,23 @@ func (f *flakyRepo) failNextRead(err error) {
 	f.failRead = err
 }
 
+func (f *flakyRepo) failNextTranscript(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.failTranscript = err
+}
+
+func (f *flakyRepo) takeTranscriptFailure() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	err := f.failTranscript
+	f.failTranscript = nil
+
+	return err
+}
+
 func (f *flakyRepo) failNextWrite(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -275,6 +305,8 @@ func (f *flakyRepo) failNextWrite(err error) {
 }
 
 func (f *flakyRepo) Tx(ctx context.Context, fn func(context.Context, port.RepoTx) error) error {
+	f.txs.Add(1)
+
 	f.mu.Lock()
 	d := f.stall
 	f.stall = 0
@@ -318,6 +350,14 @@ func (t flakyTx) Computer(ctx context.Context, owner port.AccountID) (port.Compu
 	}
 
 	return t.RepoTx.Computer(ctx, owner)
+}
+
+func (t flakyTx) Transcript(ctx context.Context, bot port.BotID) ([]port.Message, error) {
+	if err := t.f.takeTranscriptFailure(); err != nil {
+		return nil, err
+	}
+
+	return t.RepoTx.Transcript(ctx, bot)
 }
 
 func (t flakyTx) PutComputer(ctx context.Context, rec port.ComputerRecord) error {

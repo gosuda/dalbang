@@ -79,7 +79,7 @@ func serveCommand(args []string) error {
 		return errors.Join(err, listeners.Close())
 	}
 
-	srv, err := openServer(cfg, computers, logger)
+	srv, err := openServer(cfg, computers, cfg.agent, logger)
 	if err != nil {
 		return errors.Join(err, listeners.Close())
 	}

@@ -1,0 +1,25 @@
+name: dalbang
+description: The dalbang client.
+publish_to: none
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.2
+
+dependencies:
+  clock: ^1.1.3
+  flutter:
+    sdk: flutter
+  flutter_markdown_plus: 1.0.12
+  http: ^1.6.0
+  material_ui: ^1.13.0
+  web_socket_channel: 3.0.3
+
+dev_dependencies:
+  fake_async: ^1.3.3
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

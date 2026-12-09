@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	nethttp "net/http"
 	"net/http/httptest"
@@ -20,10 +21,19 @@ import (
 
 const testVersion = "v0.0.0-test"
 
+// testBuild has a site that stands in for the web client: it names the
+// path it was asked for.
+var testBuild = http.Build{
+	Version: testVersion,
+	Site: nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		_, _ = io.WriteString(w, "site "+r.URL.Path)
+	}),
+}
+
 func newHandler(t *testing.T, f *fakeApp) nethttp.Handler {
 	t.Helper()
 
-	h, err := http.New(f, http.Config{}, testVersion, slog.New(slog.DiscardHandler))
+	h, err := http.New(f, http.Config{}, testBuild, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,9 +86,9 @@ func jsonObject(t *testing.T, fields map[string]any) string {
 func sessionJSON(s port.Session) map[string]any {
 	return map[string]any{
 		"access_token":       s.AccessToken,
-		"access_expires_at":  s.AccessExpiresAt.Format(time.RFC3339Nano),
+		"access_expires_at":  s.AccessExpiresAt.UTC().Format(time.RFC3339Nano),
 		"refresh_token":      s.RefreshToken,
-		"refresh_expires_at": s.RefreshExpiresAt.Format(time.RFC3339Nano),
+		"refresh_expires_at": s.RefreshExpiresAt.UTC().Format(time.RFC3339Nano),
 	}
 }
 
@@ -138,7 +148,7 @@ func TestNew_routes(t *testing.T) {
 				"email":      "ada@example.com",
 				"name":       "Ada",
 				"role":       "admin",
-				"created_at": f.principal.Account.CreatedAt.Format(time.RFC3339Nano),
+				"created_at": f.principal.Account.CreatedAt.UTC().Format(time.RFC3339Nano),
 			},
 		},
 		{
@@ -149,7 +159,7 @@ func TestNew_routes(t *testing.T) {
 				"code":       f.invite.Code,
 				"email":      "bo@example.com",
 				"role":       "member",
-				"expires_at": f.invite.ExpiresAt.Format(time.RFC3339Nano),
+				"expires_at": f.invite.ExpiresAt.UTC().Format(time.RFC3339Nano),
 				"created_by": "account-ada",
 			},
 			wantCall: createInviteCall{by: f.principal, req: port.InviteRequest{Email: "bo@example.com", Role: port.RoleMember}},
@@ -289,8 +299,9 @@ func TestNew_unknownRoutesAndMethods(t *testing.T) {
 		wantCode     string
 		wantAllow    string
 	}{
-		{"GET", "/nowhere", 404, "not_found", ""},
 		{"GET", "/v1/nowhere", 404, "not_found", ""},
+		{"POST", "/v1/nowhere", 404, "not_found", ""},
+		{"POST", "/nowhere", 400, "invalid", "GET, HEAD"},
 		{"GET", "/v1/me/", 404, "not_found", ""},
 		{"PUT", "/v1/me", 400, "invalid", "GET"},
 		{"GET", "/v1/sessions", 400, "invalid", "POST"},
@@ -321,6 +332,38 @@ func TestNew_unknownRoutesAndMethods(t *testing.T) {
 
 			if got["request_id"] == "" || got["request_id"] != rec.Header().Get("X-Request-Id") {
 				t.Errorf("request_id = %v, want the X-Request-Id header", got["request_id"])
+			}
+		})
+	}
+}
+
+// TestNew_siteTakesWhatTheAPILeaves checks that the routes and the /v1/
+// tree keep priority, and that every other GET or HEAD reaches the site.
+func TestNew_siteTakesWhatTheAPILeaves(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		method, path string
+		wantBody     string
+	}{
+		{"GET", "/", "site /"},
+		{"GET", "/bots/42", "site /bots/42"},
+		{"GET", "/main.dart.js", "site /main.dart.js"},
+		{"HEAD", "/", "site /"},
+		{"GET", "/healthz", `{"status":"ok"}`},
+		{"GET", "/v1/version", `{"server":"` + testVersion + `","api":1}`},
+		{"GET", "/v1/", `"code":"not_found"`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			t.Parallel()
+
+			rec := httptest.NewRecorder()
+			newHandler(t, newFakeApp()).ServeHTTP(rec, newRequest(t, tc.method, tc.path, ""))
+
+			if body := rec.Body.String(); !strings.Contains(body, tc.wantBody) {
+				t.Errorf("%s %s = %d %q, want a body holding %q", tc.method, tc.path, rec.Code, body, tc.wantBody)
 			}
 		})
 	}
@@ -536,7 +579,7 @@ func TestNew_logsNoSecrets(t *testing.T) {
 	var logs bytes.Buffer
 
 	f := newFakeApp()
-	h, err := http.New(f, http.Config{}, testVersion, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	h, err := http.New(f, http.Config{}, testBuild, slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err != nil {
 		t.Fatal(err)
 	}

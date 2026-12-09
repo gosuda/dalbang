@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -123,6 +124,13 @@ type machine struct {
 	idle *time.Timer // set while Ready
 	// +checklocks:mu
 	lastUse time.Time
+	// freed is closed when the lease ends, for an agent that waits for the
+	// screen; nil until one waits.
+	// +checklocks:mu
+	freed chan struct{}
+	// humanChanges counts the leases of people that ended, so the agent can
+	// tell that the screen changed under a person since it last looked.
+	humanChanges atomic.Uint64
 
 	// unrecorded is a hibernation whose computer stopped but whose record
 	// write failed: the next settle stores it, so the save is not lost.
@@ -531,9 +539,9 @@ const (
 // leaveReady takes m's computer out of Ready ahead of a step that ends it:
 // the lease ends and lets go of what its holder held, the watchers and the
 // screen connection end, and the idle timer stops. It returns the computer,
-// nil when none was Ready or when, so told, it was in use, and the holder
-// whose lease it ended.
-func (m *machine) leaveReady(ctx context.Context, when leaving) (port.Computer, string) {
+// nil when none was Ready or when, so told, it was in use, and the lease
+// it ended.
+func (m *machine) leaveReady(ctx context.Context, when leaving) (port.Computer, *lease) {
 	m.mu.Lock()
 	r := m.run
 	if when == leaveIfIdle && !m.idleNow() {
@@ -542,7 +550,7 @@ func (m *machine) leaveReady(ctx context.Context, when leaving) (port.Computer, 
 	if r == nil {
 		m.mu.Unlock()
 
-		return nil, ""
+		return nil, nil
 	}
 	m.run = nil
 	if m.idle != nil {

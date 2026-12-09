@@ -1,0 +1,6 @@
+event: response.created
+data: {"type":"response.created","sequence_number":1,"response":{"id":"resp_09","object":"response","created_at":1765180800,"model":"gpt-5.5","status":"in_progress","output":[],"usage":null}}
+
+event: error
+data: {"type":"error","sequence_number":2,"code":"invalid_prompt","message":"Invalid prompt: the input was flagged.","param":null}
+
