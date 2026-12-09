@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"html"
 	"maps"
 	"slices"
 	"strconv"
@@ -20,16 +21,18 @@ import (
 const scrubMask = "[secret]"
 
 // scrubMargin is the longest form a vault value of 4 KiB takes, each byte as
-// six bytes: hex wrapped after every character with CRLF line ends, or each
-// byte as a \u escape. A capture keeps this much past its cap, so a value
-// that starts before the cap is whole when the scrub looks for it.
-const scrubMargin = 6 * 4096
+// eighteen bytes: an HTML character reference as long as &DiacriticalGrave;,
+// the longest that stands for an ASCII character. A capture keeps this much
+// past its cap, so a value that starts before the cap is whole when the
+// scrub looks for it.
+const scrubMargin = maxReferenceBytes * 4096
 
 // scrubber masks the account's vault values in what a tool returns to the
 // model (Invariant 1): each value as it is, reversed, or with its spaces as
 // plus signs, the literal forms, spelled as they are or with escapes, the
-// backslash escapes of JSON, string literals and shell quoting or the
-// percent escapes of URLs, each in whatever case and for whichever
+// backslash escapes of JSON, string literals and shell quoting, the
+// percent escapes of URLs or the character references of HTML, which a
+// Markdown page's renderer and a browser decode too, each in whatever case and for whichever
 // characters the writer chose; and in hex of either case and in standard and URL-safe
 // base64 at each of the three byte alignments it can take inside a longer
 // encoded text, the encoded forms. Of a base64 form it masks the characters
@@ -181,7 +184,7 @@ func (s scrubber) card(c port.ApprovalCard) port.ApprovalCard {
 func (s scrubber) spans(raw []byte) [][2]int {
 	spans := appendSpans(nil, raw, func(first, last int) [2]int { return [2]int{first, last + 1} }, s.literal)
 
-	for _, escape := range []func([]byte) ([]byte, int){backslashEscape, percentEscape} {
+	for _, escape := range []func([]byte) ([]byte, int){backslashEscape, percentEscape, htmlReference} {
 		text, from := unescape(raw, escape)
 		spans = appendSpans(spans, text, func(first, last int) [2]int { return [2]int{from[first][0], from[last][1]} }, s.literal)
 	}
@@ -381,6 +384,97 @@ func percentEscape(s []byte) ([]byte, int) {
 	}
 
 	return s[:1], 1
+}
+
+// maxReferenceBytes is the length of &DiacriticalGrave;, the longest HTML
+// character reference of one ASCII character.
+const maxReferenceBytes = len("&DiacriticalGrave;")
+
+// htmlReference returns what the HTML character reference at the start of s
+// stands for and its length: &#NNN; in decimal or &#xHHH; in hex, of either
+// case, the semicolon left out as a browser allows, or a named one such as
+// &period;. A byte that starts no reference stands for itself.
+func htmlReference(s []byte) ([]byte, int) {
+	if s[0] != '&' {
+		return s[:1], 1
+	}
+
+	if r, n := numericReference(s); n > 0 {
+		return utf8.AppendRune(nil, r), n
+	}
+
+	if end := bytes.IndexByte(s[:min(len(s), maxNamedReference)], ';'); end > 1 {
+		ref := string(s[:end+1])
+		if decoded := html.UnescapeString(ref); decoded != ref {
+			return []byte(decoded), end + 1
+		}
+	}
+
+	return s[:1], 1
+}
+
+// maxNamedReference is the length of the longest named reference HTML has,
+// &CounterClockwiseContourIntegral;.
+const maxNamedReference = len("&CounterClockwiseContourIntegral;")
+
+// numericReference reads &#NNN or &#xHHH at the start of s, with its
+// semicolon when one follows, and returns the character, U+FFFD for a
+// number that names none, as a browser shows it, and the length; 0 for no
+// reference.
+func numericReference(s []byte) (rune, int) {
+	if len(s) < 3 || s[1] != '#' {
+		return 0, 0
+	}
+
+	base, start := rune(10), 2
+	if s[2]|0x20 == 'x' {
+		base, start = 16, 3
+	}
+
+	end := start
+	for end < len(s) && digitValue(s[end], base) >= 0 {
+		end++
+	}
+
+	if end == start {
+		return 0, 0
+	}
+
+	r := referencedRune(s[start:end], base)
+	if end < len(s) && s[end] == ';' {
+		end++
+	}
+
+	return r, end
+}
+
+// referencedRune is the character the digits of a numeric reference name.
+func referencedRune(digits []byte, base rune) rune {
+	var r rune
+
+	for _, d := range digits {
+		if r = r*base + digitValue(d, base); r > unicode.MaxRune {
+			return unicode.ReplacementChar
+		}
+	}
+
+	if r == 0 {
+		return unicode.ReplacementChar
+	}
+
+	return r
+}
+
+// digitValue is the value of the digit b in base 10 or 16, -1 for none.
+func digitValue(b byte, base rune) rune {
+	switch {
+	case '0' <= b && b <= '9':
+		return rune(b - '0')
+	case base == 16 && 'a' <= b|0x20 && b|0x20 <= 'f':
+		return rune(b|0x20-'a') + 10
+	default:
+		return -1
+	}
 }
 
 // scrubber returns the scrubber of the task owner's secrets, as
