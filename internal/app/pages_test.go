@@ -162,11 +162,7 @@ func TestPublishPage_masksVaultValues(t *testing.T) {
 		}
 
 		stored := pages[0].Title + "\n" + string(pages[0].Body)
-		for _, form := range leakForms(secret) {
-			if strings.Contains(stored, form) {
-				t.Errorf("the stored page holds the value as %q", form)
-			}
-		}
+		wantNoForms(t, "the stored page", stored, secret)
 
 		if !strings.Contains(stored, "Password: [secret]") {
 			t.Errorf("the stored page %q does not show the mask", stored)
