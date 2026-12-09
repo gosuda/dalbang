@@ -377,8 +377,7 @@ func (r *runner) prepare(ctx context.Context, t tool, args json.RawMessage) (pre
 		return prepared{}, err
 	}
 
-	target, _ := s.scrub([]byte(p.target), len(p.target))
-	p.target = string(target)
+	p.target = s.text(p.target)
 
 	return p, nil
 }
@@ -519,14 +518,23 @@ func (r *runner) cardFor(ctx context.Context, rec port.ToolCallRecord, p prepare
 	return card, err
 }
 
-// approve raises card for the frozen call rec and waits in Waiting for its
-// first decision. It returns the grant that decision makes, or an error
-// wrapping errNotGranted, with the call recorded as denied, when it makes
-// none.
+// approve raises card for the frozen call rec, with every vault value
+// masked in all it shows, and waits in Waiting for its first decision. The
+// mask covers whatever a tool wrote on the card from the computer after
+// prepare, such as the address of a page or the diff of a file. It returns
+// the grant that decision makes, or an error wrapping errNotGranted, with
+// the call recorded as denied, when it makes none.
 func (r *runner) approve(ctx context.Context, rec port.ToolCallRecord, card port.ApprovalCard) (approval.Grant, error) {
 	rec.Status, rec.Approval = port.CallAwaitingApproval, card.ID
 
-	err := r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+	s, err := r.env.scrubber(ctx)
+	if err != nil {
+		return approval.Grant{}, err
+	}
+
+	card = s.card(card)
+
+	err = r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		if err := tx.CreateToolCall(ctx, rec); err != nil {
 			return err
 		}
