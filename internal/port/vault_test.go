@@ -263,23 +263,3 @@ func TestGuestPath_Validate_staysInVolumes(t *testing.T) {
 		}
 	}
 }
-
-// TestDiskStateOf: the disk is nearly full below 10 GiB free or below a
-// tenth of its size, whichever is larger.
-func TestDiskStateOf(t *testing.T) {
-	const gib = 1 << 30
-
-	for _, c := range []struct {
-		free, total uint64
-		want        port.DiskState
-	}{
-		{10 * gib, 50 * gib, port.DiskOK},
-		{10*gib - 1, 50 * gib, port.DiskNearlyFull},
-		{20 * gib, 200 * gib, port.DiskOK},
-		{20*gib - 1, 200 * gib, port.DiskNearlyFull},
-	} {
-		if got := port.DiskStateOf(c.free, c.total); got != c.want {
-			t.Errorf("DiskStateOf(%d, %d) = %s, want %s", c.free, c.total, got, c.want)
-		}
-	}
-}

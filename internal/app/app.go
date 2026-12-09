@@ -29,6 +29,7 @@ type App struct {
 	signIns   *limiter
 	passwords passwords
 	dummyHash port.PasswordHash
+	disk      port.DiskMeter
 	*computers
 	*agent
 }
@@ -46,9 +47,14 @@ type Computers struct {
 }
 
 // New returns an App on repo with empty brute-force counters, no computer
-// running and no task under way. It refuses a Host without Screens or the
-// other way round, options with a negative timeout, and a negative budget.
-func New(repo port.Repo, c Computers, ag Agent) (*App, error) {
+// running and no task under way, whose server status measures disk. It
+// refuses a Host without Screens or the other way round, options with a
+// negative timeout, a negative budget, and no disk.
+func New(repo port.Repo, c Computers, ag Agent, disk port.DiskMeter) (*App, error) {
+	if disk == nil {
+		return nil, errors.New("the server status needs the data directory's disk to measure")
+	}
+
 	opts, err := c.Options.Resolve()
 	if err != nil {
 		return nil, fmt.Errorf("computer options: %w", err)
@@ -75,6 +81,7 @@ func New(repo port.Repo, c Computers, ag Agent) (*App, error) {
 		signIns:   newLimiter(),
 		passwords: newPasswords(),
 		dummyHash: encodePassword(make([]byte, saltBytes), make([]byte, keyBytes)),
+		disk:      disk,
 		computers: comps,
 		agent:     bots,
 	}, nil

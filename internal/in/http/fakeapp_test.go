@@ -22,6 +22,8 @@ type fakeApp struct {
 	session     port.Session
 	invite      port.Invite
 	usage       port.UsageSummary
+	claimed     bool
+	status      port.ServerStatus
 
 	// err fails every use case but Authenticate; authErr fails Authenticate.
 	err     error
@@ -46,6 +48,10 @@ type signOutCall struct{ p port.Principal }
 type readyCall struct{}
 
 type usageCall struct{ p port.Principal }
+
+type setupClaimedCall struct{}
+
+type serverStatusCall struct{ p port.Principal }
 
 // seoul is a zone other than UTC. The fakes make their times in it, so the
 // tests check that every time goes out in UTC.
@@ -91,6 +97,8 @@ func newFakeApp() *fakeApp {
 			Budget:  5000000,
 			Reached: true,
 		},
+		claimed: true,
+		status:  port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskNearlyFull},
 	}
 }
 
@@ -165,4 +173,16 @@ func (f *fakeApp) UsageSummary(_ context.Context, p port.Principal) (port.UsageS
 	f.calls = append(f.calls, usageCall{p: p})
 
 	return f.usage, f.err
+}
+
+func (f *fakeApp) SetupClaimed(context.Context) (bool, error) {
+	f.calls = append(f.calls, setupClaimedCall{})
+
+	return f.claimed, f.err
+}
+
+func (f *fakeApp) ServerStatus(_ context.Context, p port.Principal) (port.ServerStatus, error) {
+	f.calls = append(f.calls, serverStatusCall{p: p})
+
+	return f.status, f.err
 }

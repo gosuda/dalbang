@@ -203,6 +203,7 @@ Keep `dalbang.toml` and the image archive with the backup: they live outside `da
 | `computers: gvx: invalid computer config: platform "hvf", want "kvm" or "systrap"` | An unknown backend | Set `computers.platform` to `kvm` or `systrap` |
 | `computers: gvx: invalid computer config: control socket path has 102 bytes, limit 100` | The absolute path of the data directory is longer than 68 bytes | Move `data_dir` to a shorter path |
 | `/v1/computer` answers 503 `unavailable` | No `computers.image` in the config | Add the image |
+| Clients say "The server's disk is nearly full" | The disk that holds `data_dir` has less than 10 GiB, or less than a tenth of its size, free to the server's user | Free space on that disk, or move `data_dir` to a larger one |
 | `computers need the vault identity, which seals their checkpoints: set vault.identity_file ...` | `computers.image` is set without a vault identity | Make `vault.key` and set `identity_file` ([Configure](#configure)) |
 | `vault.identity_file (DALBANG_VAULT_IDENTITY_FILE) names vault.key, which cannot be read: open vault.key: no such file or directory` | The key file is missing, or not at that path from the working directory | Restore the key from its backup, or fix the path |
 | A computer goes to `failed` on its first wake on kvm (not reproduced here) | The server's user cannot open `/dev/kvm` | Grant that user access to `/dev/kvm` (the `kvm` group), or use `systrap` |

@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gosuda.org/dalbang/internal/fake/disk"
 	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -180,7 +181,7 @@ func codeOnceCanceled(t *testing.T, call func(context.Context) error) (port.Code
 func withoutComputers(t *testing.T) *App {
 	t.Helper()
 
-	a, err := New(memrepo.New(), Computers{}, Agent{})
+	a, err := New(memrepo.New(), Computers{}, Agent{}, &disk.Meter{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

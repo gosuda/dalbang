@@ -114,6 +114,15 @@ type (
 		Reached bool             `json:"reached"`
 	}
 
+	serverBody struct {
+		SetupClaimed bool `json:"setup_claimed"`
+	}
+
+	serverStatusBody struct {
+		Voice port.Availability `json:"voice"`
+		Disk  port.DiskState    `json:"disk"`
+	}
+
 	computerStatusBody struct {
 		State   port.ComputerState    `json:"state"`
 		Since   time.Time             `json:"since,omitzero"`

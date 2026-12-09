@@ -179,6 +179,16 @@ func TestNew_routes(t *testing.T) {
 			},
 			wantCall: usageCall{p: f.principal},
 		},
+		{
+			name: "server, without a session", method: "GET", path: "/v1/server",
+			wantStatus: 200, wantBody: map[string]any{"setup_claimed": true},
+			wantCall: setupClaimedCall{},
+		},
+		{
+			name: "server status", method: "GET", path: "/v1/server/status", bearer: true,
+			wantStatus: 200, wantBody: map[string]any{"voice": "unavailable", "disk": "nearly_full"},
+			wantCall: serverStatusCall{p: f.principal},
+		},
 	}
 
 	for _, tc := range cases {

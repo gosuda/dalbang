@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 
 	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/disk"
 	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/fake/model"
 	"gosuda.org/dalbang/internal/port"
@@ -75,11 +76,11 @@ func TestNew_refusesAnUnofferedReviewModel(t *testing.T) {
 	m := model.New(port.ModelCapabilities{}, testModel)
 	unoffered := port.ModelRef{Provider: port.ProviderOpenAI, ID: "gpt-review"}
 
-	if _, err := app.New(memrepo.New(), app.Computers{}, app.Agent{Model: m, ReviewModel: unoffered}); err == nil {
+	if _, err := app.New(memrepo.New(), app.Computers{}, app.Agent{Model: m, ReviewModel: unoffered}, &disk.Meter{}); err == nil {
 		t.Fatal("New accepted a review model the deployment does not offer")
 	}
 
-	if _, err := app.New(memrepo.New(), app.Computers{}, app.Agent{ReviewModel: testModel}); err == nil {
+	if _, err := app.New(memrepo.New(), app.Computers{}, app.Agent{ReviewModel: testModel}, &disk.Meter{}); err == nil {
 		t.Fatal("New accepted a review model with no model at all")
 	}
 }

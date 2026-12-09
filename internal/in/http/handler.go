@@ -91,6 +91,8 @@ func (h *handler) appRoutes() []route {
 		{nethttp.MethodPost, "/v1/computer/recover", h.authenticated(h.computer(h.app.RecoverComputer))},
 		{nethttp.MethodGet, "/v1/computer/screen", h.viewScreen},
 		{nethttp.MethodGet, "/v1/usage", h.authenticated(h.usage)},
+		{nethttp.MethodGet, "/v1/server", h.server},
+		{nethttp.MethodGet, "/v1/server/status", h.authenticated(h.serverStatus)},
 	}
 }
 
@@ -357,4 +359,26 @@ func (h *handler) usage(w nethttp.ResponseWriter, r *nethttp.Request, p port.Pri
 	}
 
 	writeJSON(w, nethttp.StatusOK, usageBody(s))
+}
+
+func (h *handler) server(w nethttp.ResponseWriter, r *nethttp.Request) {
+	claimed, err := h.app.SetupClaimed(r.Context())
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	writeJSON(w, nethttp.StatusOK, serverBody{SetupClaimed: claimed})
+}
+
+func (h *handler) serverStatus(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
+	s, err := h.app.ServerStatus(r.Context(), p)
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	writeJSON(w, nethttp.StatusOK, serverStatusBody(s))
 }

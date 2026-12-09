@@ -26,8 +26,9 @@ import (
 )
 
 // TestServe_firstRunAndRestart runs the built binary as an operator would:
-// a first run on loopback logs one setup token, which claims the instance;
-// the admin invites a member; a replayed refresh token revokes its session;
+// a first run on loopback logs one setup token, which claims the instance,
+// and GET /v1/server tells clients before and after the claim; the admin
+// invites a member; a replayed refresh token revokes its session;
 // the computer routes say why this build runs no computer; SIGTERM stops the
 // server cleanly; and a restart on the same data
 // directory logs no token and keeps every account. No log line holds the
@@ -55,7 +56,10 @@ func TestServe_firstRunAndRestart(t *testing.T) {
 		t.Errorf("data directory mode %v, want 0700: it holds the database, its backups and the ACME account key", mode)
 	}
 	token := first.onlySetupToken(t)
+	wantSetupClaimed(t, first, false)
 	admin, member := enroll(t, first, token)
+	wantSetupClaimed(t, first, true)
+	wantServerStatus(t, first, admin)
 	refusesComputers(t, first, admin)
 	first.expect(t, get("/healthz"), nethttp.StatusOK)
 	first.expect(t, get("/readyz"), nethttp.StatusOK)
@@ -72,6 +76,7 @@ func TestServe_firstRunAndRestart(t *testing.T) {
 		second.expect(t, post("/v1/sessions", c), nethttp.StatusCreated)
 	}
 	second.expect(t, get("/readyz"), nethttp.StatusOK)
+	wantSetupClaimed(t, second, true)
 	secondLog := second.stop(t, syscall.SIGINT)
 
 	if strings.Contains(firstLog+secondLog, modelKey) {
@@ -212,6 +217,32 @@ func enroll(t *testing.T, p *serveProcess, token string) (admin, member credenti
 	p.expect(t, post("/v1/sessions/refresh", refreshBody{RefreshToken: rotated.RefreshToken}), nethttp.StatusUnauthorized)
 
 	return admin, member
+}
+
+// wantSetupClaimed checks what GET /v1/server, which needs no session, says
+// of the claim.
+func wantSetupClaimed(t *testing.T, p *serveProcess, want bool) {
+	t.Helper()
+
+	got := decodeAnswer[map[string]any](t, p.expect(t, get("/v1/server"), nethttp.StatusOK))
+	if len(got) != 1 || got["setup_claimed"] != want {
+		t.Errorf("GET /v1/server = %v, want setup_claimed %t", got, want)
+	}
+}
+
+// wantServerStatus checks GET /v1/server/status for c's session: no voice in
+// a build without speech, and a disk state measured on the data directory,
+// whichever state the test host's disk is in.
+func wantServerStatus(t *testing.T, p *serveProcess, c credentialsBody) {
+	t.Helper()
+
+	session := decodeAnswer[sessionBody](t, p.expect(t, post("/v1/sessions", c), nethttp.StatusCreated))
+	p.expect(t, get("/v1/server/status"), nethttp.StatusUnauthorized)
+
+	got := decodeAnswer[map[string]any](t, p.expect(t, get("/v1/server/status").as(session.AccessToken), nethttp.StatusOK))
+	if disk := got["disk"]; len(got) != 2 || got["voice"] != "unavailable" || disk != "ok" && disk != "nearly_full" {
+		t.Errorf("GET /v1/server/status = %v, want voice unavailable and the disk ok or nearly_full", got)
+	}
 }
 
 // refusesComputers holds a build without a computer backend to its error
