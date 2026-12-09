@@ -373,13 +373,19 @@ func (a *agent) inputMessages(ctx context.Context, tx port.RepoTx, f firing, run
 		text = append(text, "\n[the rest was cut]"...)
 	}
 
-	call := port.ToolCall{ID: port.ToolCallID("routine_input_" + string(run.ID)), Name: routineInputTool, Args: json.RawMessage("{}")}
+	call := port.ToolCall{ID: routineInputCall(run.ID), Name: routineInputTool, Args: json.RawMessage("{}")}
 	result := port.ToolResultPart{CallID: call.ID, Parts: []port.Part{port.TextPart{Text: string(text)}}, Untrusted: true}
 
 	return []port.Message{
 		{Role: port.MessageAssistant, Parts: []port.Part{port.ToolCallPart{Call: call}}},
 		{Role: port.MessageTool, Parts: []port.Part{result}},
 	}, nil
+}
+
+// routineInputCall is the ID of the server's routine_input call of run,
+// which no ToolCallRecord holds since the model never made it.
+func routineInputCall(run port.RoutineRunID) port.ToolCallID {
+	return port.ToolCallID("routine_input_" + string(run))
 }
 
 // storeEnded stores run of f, which ended as it started, and logs its end.

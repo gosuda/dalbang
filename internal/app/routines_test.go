@@ -136,3 +136,42 @@ func TestFireWebhook_repeatedSkipsStoreOne(t *testing.T) {
 		}
 	})
 }
+
+// TestFireWebhook_rememberNamesTheBody: a run that saves what its webhook's
+// body says can name the routine_input call that carried it as the entry's
+// source, so the owner's memory screen says it came from a tool's result,
+// not from a chat message.
+func TestFireWebhook_rememberNamesTheBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		_, keys := b.createRoutine(webhookOnly("Hook"))
+
+		// The run's first answer names the run's routine_input call, which
+		// is known only once the webhook fired, so it waits to be written.
+		written := make(chan struct{})
+		answer := model.Calls(model.Call("call-w", "remember", map[string]string{}))
+		b.model.Script(model.Answer{Events: answer.Events, Wait: written}, model.Text("Saved."))
+
+		run := b.fire(keys[0], "The invoice is due Friday.")
+		from := "routine_input_" + string(run.ID)
+		answer.Events[0] = port.ToolCallPart{Call: model.Call("call-w", "remember", map[string]string{"kind": "fact", "text": "The invoice is due Friday.", "from_call": from})}
+		close(written)
+		synctest.Wait()
+
+		cards := b.cards()
+		if len(cards) != 1 {
+			t.Fatalf("cards %+v, want the tainted remember's", cards)
+		}
+
+		if err := b.app.DecideApproval(t.Context(), b.p, cards[0].ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce}); err != nil {
+			t.Fatalf("DecideApproval: %v", err)
+		}
+
+		synctest.Wait()
+
+		entries := b.memory()
+		if len(entries) != 1 || entries[0].Source.Kind != port.SourceToolCall || entries[0].Source.Call != port.ToolCallID(from) || !entries[0].Untrusted {
+			t.Errorf("memory is %+v, want the fact sourced to %s and untrusted", entries, from)
+		}
+	})
+}

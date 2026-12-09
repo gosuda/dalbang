@@ -175,10 +175,20 @@ func countRejected(entries []port.MemoryEntry) int {
 }
 
 // checkSourceCall refuses a tool call source that names no call of its
-// task.
+// task: neither one of its records nor the routine_input call of the
+// routine run that started it, which carries a webhook's body or mail.
 func checkSourceCall(ctx context.Context, tx port.RepoTx, s port.MemorySource) error {
 	if s.Kind != port.SourceToolCall {
 		return nil
+	}
+
+	run, err := tx.RoutineRunByTask(ctx, s.Task)
+
+	switch {
+	case err == nil && s.Call == routineInputCall(run.ID):
+		return nil
+	case err != nil && !errors.Is(err, port.ErrNotFound):
+		return err
 	}
 
 	calls, err := tx.ToolCalls(ctx, s.Task)
