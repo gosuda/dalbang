@@ -654,7 +654,7 @@ The values never enter the chat, the model's context or any event.
   - `input` includes `cached_input`.
   - `budget` is the monthly token budget, `0` for none.
   - `reached` is true once `input` plus `output` reaches `budget`. Until
-    the month turns, the caller's tasks then block with problem `budget`.
+    the month turns, the caller's tasks then fail with problem `budget`.
 
 ## Files
 
