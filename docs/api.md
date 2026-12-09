@@ -439,7 +439,13 @@ A **rule scope** names the calls a rule covers:
     The value is lowercase.
   - `{"kind":"path","value":"/workspace/reports"}` covers that path and
     everything beneath it. The value is absolute and clean, with no `..`,
-    `.` or trailing slash.
+    `.` or trailing slash. A call's path is compared as the computer
+    resolves it, through every symbolic link on the way, so a link cannot
+    lead a call past a rule that guards where it lands. A `write_file`
+    never follows a link that is the file itself: such a call fails. A
+    path the computer cannot resolve, such as one in a loop of links, asks
+    first, and one that leads out of `/home/ubuntu` and `/workspace`
+    fails.
 - A scope names at least one of the three. Every scope error is `invalid`,
   with field `tool`, `effect`, `target` or `scope`.
 

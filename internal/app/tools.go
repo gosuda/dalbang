@@ -55,10 +55,15 @@ type prepared struct {
 	// cardTarget, when set, says on a card where the call acts with what
 	// only the computer knows, in place of target.
 	cardTarget func(ctx context.Context, env *taskEnv) (string, error)
-	vaultItem  port.VaultItemName
-	effect     port.EffectClass
-	scope      port.CallScope
-	digest     port.CallDigest
+	// resolve, set for a call that names a path, returns the call as it
+	// acts on the path the guest resolves it to. Until then the call's
+	// scope has a path target with no value, which is not canonical, so a
+	// call that is never resolved asks first.
+	resolve   func(ctx context.Context, env *taskEnv) (prepared, error)
+	vaultItem port.VaultItemName
+	effect    port.EffectClass
+	scope     port.CallScope
+	digest    port.CallDigest
 }
 
 // granted is what a frozen call runs with: the grant that let it run and the
@@ -103,7 +108,10 @@ func textResult(text string) toolResult {
 // the diff of a file a call writes. gated and vaultItem make a call gated
 // whatever the tool's Effect, so
 // a call can only be made stricter than its tool: gated for the calls it
-// holds, vaultItem for a call that names the vault item it uses.
+// holds, vaultItem for a call that names the vault item it uses. resolve,
+// for a tool whose target is a path, returns args acting on the path the
+// guest resolves theirs to, false when the guest cannot resolve it, or an
+// *InvalidError for a path the tool refuses once resolved.
 type typedTool[A port.ToolArgs] struct {
 	port.Tool[A]
 	run        func(ctx context.Context, env *taskEnv, args A) (toolResult, error)
@@ -114,6 +122,7 @@ type typedTool[A port.ToolArgs] struct {
 	target     func(args A) string
 	gated      func(args A) bool
 	vaultItem  func(args A) port.VaultItemName
+	resolve    func(ctx context.Context, env *taskEnv, args A) (A, bool, error)
 }
 
 func (t typedTool[A]) info() toolInfo {
@@ -126,6 +135,24 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 		return prepared{}, err
 	}
 
+	p := t.prepared(args)
+	if t.resolve != nil {
+		p.scope.Target = port.CallTarget{Kind: t.targets}
+		p.resolve = func(ctx context.Context, env *taskEnv) (prepared, error) {
+			resolved, ok, err := t.resolve(ctx, env, args)
+			if err != nil || !ok {
+				return p, err
+			}
+
+			return t.prepared(resolved), nil
+		}
+	}
+
+	return p, nil
+}
+
+// prepared returns the call args make.
+func (t typedTool[A]) prepared(args A) prepared {
 	p := prepared{
 		run:    func(ctx context.Context, env *taskEnv, _ granted) (toolResult, error) { return t.run(ctx, env, args) },
 		action: fmt.Sprintf("Use the %s tool", t.Name),
@@ -150,7 +177,7 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 		p.scope.Target = callTarget(t.targets, t.target(args))
 	}
 
-	return p, nil
+	return p
 }
 
 // describeCall sets what p's card says of the call args.
@@ -293,8 +320,12 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 	info := t.info()
 	rec := port.ToolCallRecord{Task: r.task, ID: call.ID, Tool: call.Name, Effect: info.effect, Digest: r.a.digest(call)}
 
-	p, err := t.prepare(call.Args)
+	p, err := r.prepare(ctx, t, call.Args)
 	if err != nil {
+		if endsTask(ctx, err) {
+			return port.ToolResultPart{}, err
+		}
+
 		rec.Status = port.CallFailed
 
 		return failedResult(call.ID, err.Error(), false), r.storeCall(ctx, rec, finished(r.bot, rec))
@@ -312,7 +343,7 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 	}
 
 	out, err := p.execute(ctx, r.env, g)
-	if err != nil && (ctx.Err() != nil || errors.As(err, new(*taskEnd))) {
+	if endsTask(ctx, err) {
 		return port.ToolResultPart{}, err
 	}
 
@@ -323,6 +354,23 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 	rec.Status, rec.ResultBytes = out.status(), out.bytes
 
 	return port.ToolResultPart{CallID: call.ID, Parts: out.parts, Untrusted: info.untrusted, Failed: out.failed}, r.finishCall(ctx, rec)
+}
+
+// prepare decodes args for t into a call ready to run, acting on the path
+// the guest resolves the one it names to, for a tool whose calls name one.
+func (r *runner) prepare(ctx context.Context, t tool, args json.RawMessage) (prepared, error) {
+	p, err := t.prepare(args)
+	if err != nil || p.resolve == nil {
+		return p, err
+	}
+
+	return p.resolve(ctx, r.env)
+}
+
+// endsTask reports whether err, from a tool, ends the task rather than
+// the call: ctx ended, or the task failed.
+func endsTask(ctx context.Context, err error) bool {
+	return err != nil && (ctx.Err() != nil || errors.As(err, new(*taskEnd)))
 }
 
 // admit rules on call by the decision table and returns the grant that lets
