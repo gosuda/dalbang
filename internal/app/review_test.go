@@ -1,11 +1,13 @@
 package app_test
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/disk"
@@ -157,6 +159,39 @@ func TestAutoReview_denyRaisesNoCard(t *testing.T) {
 				t.Errorf("the transcript holds the review's reason: %+v", m)
 			}
 		}
+	})
+}
+
+// TestAutoReview_deniedComputerCallSaysItsActions: a computer call that
+// Auto Review denies is logged with its actions, as its card would show
+// them and with a typed vault value masked, not with an empty target, so
+// the person sees which clicks and which text were stopped.
+func TestAutoReview_deniedComputerCallSaysItsActions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		password := rand.Text()
+
+		b := newVaultBots(t, nil, &fillingBrowser{})
+		b.addItem(login("Shop", password))
+		b.wake(b.p)
+
+		b.model.Script(
+			model.Calls(computerCall("call-1", clickAt(10, 10), map[string]any{"type": "type", "text": "pw " + password})),
+			model.Text("Stopped."),
+		)
+		b.reviewer.Review(model.Text(`{"verdict":"deny","reason":"It types a password."}`))
+
+		task := b.post("Sign in")
+		time.Sleep(time.Minute)
+
+		calls := b.calls(task)
+		if len(calls) != 1 {
+			t.Fatalf("calls %+v, want the computer call", calls)
+		}
+
+		wantDenied(t, b, port.ReviewDenied{
+			Task: task, Call: "call-1", Tool: port.ComputerToolName, Digest: calls[0].Digest, Action: "Use the computer",
+			Target: "left click at (10, 10), 1 times\ntype \"pw [secret]\"", Reason: "It types a password.",
+		})
 	})
 }
 

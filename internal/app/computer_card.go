@@ -15,25 +15,17 @@ import (
 // action, and runs on a person's allow only on the screen it was planned on
 // (Invariant 3).
 
-// computerTarget says on a card what a computer call does, action by
-// action, with each point in the pixels of the screenshot the call was
-// planned on and typed text with vault values masked.
-func computerTarget(ctx context.Context, env *taskEnv, a port.ComputerArgs) (string, error) {
+// computerActions is the target of a computer call, as its card and its
+// review.denied show it: what it does, action by action, with each point in
+// the pixels of the screenshot the call was planned on. runner.prepare masks
+// the vault values in typed text.
+func computerActions(a port.ComputerArgs) string {
 	lines := make([]string, len(a.Actions))
 	for i, act := range a.Actions {
 		lines[i] = actionText(act)
 	}
 
-	text := strings.Join(lines, "\n")
-
-	s, err := env.scrubber(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	masked, _ := s.scrub([]byte(text), len(text))
-
-	return string(masked), nil
+	return strings.Join(lines, "\n")
 }
 
 // actionText says what act does, in words for a person.

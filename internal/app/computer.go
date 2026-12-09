@@ -43,8 +43,7 @@ var computerTool = typedTool[port.ComputerArgs]{
 	runGranted: func(ctx context.Context, env *taskEnv, a port.ComputerArgs, g granted) (toolResult, error) {
 		return env.useComputer(ctx, a, g.grant.ByPerson())
 	},
-	describe:   func(port.ComputerArgs) (string, string) { return "Use the computer", "" },
-	cardTarget: computerTarget,
+	describe: func(a port.ComputerArgs) (string, string) { return "Use the computer", computerActions(a) },
 }
 
 // view is what the agent last saw of the screen: the Ready computer it
