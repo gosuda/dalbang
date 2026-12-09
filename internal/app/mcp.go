@@ -24,6 +24,8 @@ const (
 	refreshAhead = time.Minute
 	// maxProblemBytes caps the problem a failed connection records.
 	maxProblemBytes = 1 << 10
+	// notConnected is the problem of a server before its first connection.
+	notConnected = "It has not connected yet."
 )
 
 // MCP is what the app reaches MCP servers with. A zero MCP serves no MCP
@@ -99,7 +101,7 @@ func (a *agent) CreateMCPServer(ctx context.Context, p port.Principal, in port.M
 	now := time.Now()
 	rec := port.MCPServerRecord{Owner: p.Account.ID, Server: port.MCPServer{
 		ID: port.MCPServerID(rand.Text()), CreatedAt: now, UpdatedAt: now,
-		State: port.MCPFailed, Problem: "It has not connected yet.",
+		State: port.MCPFailed, Problem: notConnected,
 	}}
 	setInput(&rec.Server, in)
 
@@ -137,8 +139,10 @@ func (a *agent) UpdateMCPServer(ctx context.Context, p port.Principal, id port.M
 			return err
 		}
 
+		// What was learned of how the server was reached holds no more.
 		if !sameReach(rec.Server, in) {
 			rec.OAuth = nil
+			rec.Server.State, rec.Server.Problem, rec.Server.Tools = port.MCPFailed, notConnected, nil
 		}
 
 		setInput(&rec.Server, in)
