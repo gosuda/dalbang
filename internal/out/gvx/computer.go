@@ -497,8 +497,11 @@ func (c *Computer) Import(ctx context.Context, spec port.ImportSpec, r io.Reader
 
 // Checkpoint saves the guest's state as a bundle in the checkpoint dir and
 // stops the guest, whose worker then exits; call Stop to clean up. A failed
-// save leaves no bundle behind. It fails while an Exec runs. gvx closes every
-// DialGuest connection before the save, so their reads end.
+// save leaves no bundle behind. It fails while an Exec runs, and for a while
+// after the guest read an outbound TCP connection to its end, so that the
+// server closed it first: gvx's NAT keeps that connection's relay endpoint in
+// TIME_WAIT, and its save cannot encode the endpoint's owner. gvx closes every DialGuest connection
+// before the save, so their reads end.
 func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	c.saving.Store(true)
 

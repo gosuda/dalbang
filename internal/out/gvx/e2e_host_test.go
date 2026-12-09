@@ -52,6 +52,7 @@ func TestHost_hibernateAndWake(t *testing.T) {
 	}
 
 	udpStaysInside(ctx, t, comp, "on the cold boot")
+	tcpLeavesOnce(ctx, t, comp)
 
 	ref := checkpointWithScreenOpen(ctx, t, comp, first.ScreenPassword)
 
@@ -101,6 +102,23 @@ func checkpointWithScreenOpen(ctx context.Context, t *testing.T, comp port.Compu
 	}
 
 	return ref
+}
+
+// tcpLeavesOnce makes one outbound TCP connection from the guest and reads
+// it to the end, so the server closes it first, as many page loads in
+// Chromium do. The checkpoint after it must save the NAT state that such a
+// connection leaves behind.
+func tcpLeavesOnce(ctx context.Context, t *testing.T, comp port.Computer) {
+	t.Helper()
+
+	const fetch = `exec 3<>/dev/tcp/example.com/80 && printf 'HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n' >&3 && timeout 10 cat <&3 | head -c 8`
+
+	var out, errOut strings.Builder
+
+	status, err := comp.Exec(ctx, port.ExecSpec{Argv: []string{"bash", "-c", fetch}, Stdout: &out, Stderr: &errOut})
+	if err != nil || status != 0 || !strings.HasPrefix(out.String(), "HTTP/1.") {
+		t.Fatalf("outbound TCP from the guest = %d, %v, %q; stderr %q", status, err, out.String(), errOut.String())
+	}
 }
 
 // dnsQuery asks for the A record of example.com, recursion desired.
