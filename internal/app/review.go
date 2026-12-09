@@ -57,10 +57,10 @@ type reviewSubject struct {
 // call, and logs it. A review that fails or answers
 // out of shape returns nil, which the decision table reads as no verdict,
 // so the call asks. It fails only when ctx ends, storage fails, or the
-// owner's tokens this month reached the budget, which fails the task as a
-// turn would.
+// task reached the step limit or its owner the budget, which fails the task
+// as a turn would.
 func (r *runner) review(ctx context.Context, call port.ToolCall, p prepared) (*port.AutoReview, error) {
-	if err := r.checkBudget(ctx, r.env.owner); err != nil {
+	if err := r.checkLimits(ctx); err != nil {
 		return nil, err
 	}
 

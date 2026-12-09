@@ -370,6 +370,44 @@ func TestTask_stepLimitCountsReviews(t *testing.T) {
 	})
 }
 
+// TestTask_stepLimitHoldsBetweenReviews: the step limit holds before each
+// Auto Review, not only before each turn, so an answer with two reviewed
+// calls cannot take the task past 50 model calls. Sixteen turns and their
+// 32 reviews make 48; the 17th turn and the first call's review reach 50,
+// and the second call is never reviewed and never runs.
+func TestTask_stepLimitHoldsBetweenReviews(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		ran := app.AddProbeTool(b.app, port.EffectRead)
+
+		for i := range 30 {
+			b.model.Script(model.Calls(
+				model.Call(port.ToolCallID(fmt.Sprintf("call-%d-a", i)), "probe", map[string]string{"url": "https://example.com/a"}),
+				model.Call(port.ToolCallID(fmt.Sprintf("call-%d-b", i)), "probe", map[string]string{"url": "https://example.com/b"}),
+			))
+		}
+
+		task := b.post("Keep going")
+		synctest.Wait()
+
+		if got, want := b.status(task), (port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemStepLimit}); got != want {
+			t.Fatalf("the task is %+v, want %+v", got, want)
+		}
+
+		if turns, reviews := len(b.model.Requests()), len(b.reviewer.Reviews()); turns != 17 || reviews != 33 {
+			t.Errorf("%d turns and %d reviews, want 17 and 33: 50 model calls in all", turns, reviews)
+		}
+
+		if got := ran.Load(); got != 33 {
+			t.Errorf("the probe ran %d times, want 33: none past the step limit", got)
+		}
+
+		if res, ok := lastResult(b.transcript(), "call-16-b"); !ok || !res.Failed {
+			t.Errorf("call-16-b's result is %+v, want it answered as not run", res)
+		}
+	})
+}
+
 // offers reports whether card offers always_allow of scope, raised by Auto
 // Review's ask.
 func offers(card port.ApprovalCard, scope port.RuleScope) bool {

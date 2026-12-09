@@ -276,10 +276,6 @@ func (r *runner) drive(ctx context.Context) error {
 	r.steps = taken
 
 	for cut := 0; ; {
-		if r.steps >= maxSteps {
-			return failed(port.ProblemStepLimit)
-		}
-
 		ans, err := r.turn(ctx, b, tools)
 		if err != nil {
 			return err
@@ -312,7 +308,7 @@ func (r *runner) capabilities(ctx context.Context, model port.ModelRef) (port.Mo
 // turn makes one model call with the transcript as it stands, the messages
 // posted since the last call included, and stores the answer.
 func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, error) {
-	if err := r.checkBudget(ctx, b.Owner); err != nil {
+	if err := r.checkLimits(ctx); err != nil {
 		return answer{}, err
 	}
 
@@ -498,9 +494,14 @@ func (r *runner) readTranscript(ctx context.Context) ([]port.Message, error) {
 	return transcript, nil
 }
 
-// checkBudget fails the task once its owner's tokens this month reached the
-// budget.
-func (r *runner) checkBudget(ctx context.Context, owner port.AccountID) error {
+// checkLimits runs before each model call of the task, turn or Auto
+// Review: it fails the task once the task made maxSteps model calls, or its
+// owner's tokens this month reached the budget.
+func (r *runner) checkLimits(ctx context.Context) error {
+	if r.steps >= maxSteps {
+		return failed(port.ProblemStepLimit)
+	}
+
 	if r.a.budget == 0 {
 		return nil
 	}
@@ -510,7 +511,7 @@ func (r *runner) checkBudget(ctx context.Context, owner port.AccountID) error {
 	err := r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
-		month, err = r.a.monthUsage(ctx, tx, owner, time.Now())
+		month, err = r.a.monthUsage(ctx, tx, r.env.owner, time.Now())
 
 		return err
 	})
