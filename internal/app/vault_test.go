@@ -514,14 +514,15 @@ func TestShellVariable_runsNoPlantedCode(t *testing.T) {
 	}
 }
 
-// TestScrub_masksValuesThatLeftTheVault: a value deleted with its item or
-// replaced by an update stays masked in what commands print, since a file a
-// command wrote it to outlives it in the vault.
+// TestScrub_masksValuesThatLeftTheVault: a value deleted with its item,
+// replaced by an update, or deleted as the task it served ended stays masked
+// in what commands print, since a file a command wrote it to outlives it in
+// the vault.
 func TestScrub_masksValuesThatLeftTheVault(t *testing.T) {
-	deleted, replaced := rand.Text(), rand.Text()
+	deleted, replaced, ended := rand.Text(), rand.Text(), rand.Text()
 
 	guest := func(_ context.Context, spec port.ExecSpec) (int, error) {
-		_, _ = fmt.Fprintf(spec.Stdout, "token: %s\nold key: %s\n", deleted, replaced)
+		_, _ = fmt.Fprintf(spec.Stdout, "token: %s\nold key: %s\npassword: %s\n", deleted, replaced, ended)
 
 		return 0, nil
 	}
@@ -546,13 +547,90 @@ func TestScrub_masksValuesThatLeftTheVault(t *testing.T) {
 		}
 
 		read := model.Call("call-read", "shell", map[string]any{"command": "cat ~/.config/gh/hosts.yml"})
-		b.model.Script(model.Calls(read), model.Text("Done."))
+		b.model.Script(model.Calls(secureForm), model.Text("Signed in."), model.Calls(read), model.Text("Done."))
+		b.post("Sign in to the shop")
+		synctest.Wait()
+
+		forms := payloads[port.SecureFormRequest](b.rig, port.KindSecureFormRequested)
+		if _, err := b.app.AnswerSecureForm(t.Context(), b.p, forms[0].ID, port.SecureFormAnswer{
+			Username: "ada", Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte(ended))},
+		}); err != nil {
+			t.Fatalf("AnswerSecureForm: %v", err)
+		}
+
+		synctest.Wait()
 		b.post("Why does gh fail?")
 		synctest.Wait()
 
-		wantResult(t, b, read.ID, "token: [secret]\nold key: [secret]")
-		wantNothingHolds(t, b, deleted, replaced)
+		wantResult(t, b, read.ID, "token: [secret]\nold key: [secret]\npassword: [secret]")
+		wantNothingHolds(t, b, deleted, replaced, ended)
 	})
+}
+
+// TestScrub_masksValuesThatLeaveDuringACommand: a command that got a
+// command variable still holds the value when its owner deletes the item,
+// or updates its value, while the command runs; what it prints after
+// reaches the model masked.
+func TestScrub_masksValuesThatLeaveDuringACommand(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(b *bots, id port.VaultItemID) error
+	}{
+		{"deleted", func(b *bots, id port.VaultItemID) error { return b.app.DeleteVaultItem(b.t.Context(), b.p, id) }},
+		{"updated", func(b *bots, id port.VaultItemID) error {
+			_, err := b.app.UpdateVaultItem(b.t.Context(), b.p, id, port.VaultItemInput{
+				Name: "OpenAI key", Kind: port.VaultCommandVariable, EnvName: "API_KEY",
+				Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(rand.Text()))},
+			})
+
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				key, release := rand.Text(), make(chan struct{})
+				guest := func(_ context.Context, spec port.ExecSpec) (int, error) {
+					<-release
+
+					env, err := spec.Environ()
+					if err != nil {
+						return 1, err
+					}
+
+					for _, kv := range env {
+						if v, ok := strings.CutPrefix(kv, "API_KEY="); ok {
+							_, _ = fmt.Fprintf(spec.Stdout, "key: %s\n", v)
+						}
+					}
+
+					return 0, nil
+				}
+
+				b := newVaultBots(t, guest, &fillingBrowser{})
+				item := b.addItem(port.VaultItemInput{
+					Name: "OpenAI key", Kind: port.VaultCommandVariable, EnvName: "API_KEY",
+					Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(key))},
+				})
+
+				call := model.Call("call-key", "shell", map[string]any{"command": "echo key: $API_KEY", "variable": "OpenAI key"})
+				b.model.Script(model.Calls(call), model.Text("Done."))
+				b.post("Check the key")
+				synctest.Wait()
+				b.allow(b.cards()[0])
+				synctest.Wait()
+
+				if err := tc.change(b, item.ID); err != nil {
+					t.Fatal(err)
+				}
+
+				close(release)
+				synctest.Wait()
+
+				wantResult(t, b, call.ID, "key: [secret]")
+				wantNothingHolds(t, b, key)
+			})
+		})
+	}
 }
 
 // givenKeys says what each command got: each variable's name, with =key
