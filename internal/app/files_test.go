@@ -499,6 +499,29 @@ func TestFiles_refusesWhatTheDesktopUserMayNotReach(t *testing.T) {
 	})
 }
 
+// TestUploadFile_refusesADirectoryTheUserMayNotSearch: an upload into a
+// directory the desktop user may open but not search answers forbidden.
+func TestUploadFile_refusesADirectoryTheUserMayNotSearch(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads and writes every directory")
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		g := newGuestTree(t)
+		g.mkdir(t, "workspace/shut")
+
+		if err := os.Chmod(g.host("workspace/shut"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(g.host("workspace/shut"), 0o755) })
+
+		r, ada := filesRig(t, g)
+
+		_, err := r.app.UploadFile(t.Context(), ada, "/workspace/shut/f.txt", strings.NewReader("x"))
+		wantCode(t, "an upload into a directory the desktop user may not search", err, port.CodeForbidden)
+	})
+}
+
 // TestListFiles_refusesADirectoryTheUserMayNotSearch: the names of a
 // directory the desktop user may read but not search show, but not what
 // each is, so its listing answers forbidden.

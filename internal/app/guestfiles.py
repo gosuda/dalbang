@@ -130,6 +130,8 @@ def write_file(names: list[str]) -> None:
             sys.exit(WRONG_KIND)
     except FileNotFoundError:
         pass
+    except OSError as err:
+        exit_for(err)
     temp = ".dalbang-upload-" + secrets.token_hex(8)
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666, dir_fd=parent)
