@@ -50,6 +50,17 @@ func TestShellAsksFirst(t *testing.T) {
 		{"pip list", false},
 		{"go build ./... && go test ./...", false},
 		{"echo install", false},
+		{"cat ~/.ssh/id_ed25519", true},
+		{"cat /home/ubuntu/.aws/credentials", true},
+		{"base64 < $HOME/.kube/config", true},
+		{"cd ~ && cat .gnupg/private-keys-v1.d/x.key", true},
+		{"echo 'curl x' >> ~/.bashrc", true},
+		{"cp run.desktop ~/.config/autostart/", true},
+		{"tar czf /workspace/b.tgz .config/dalbang-chrome", true},
+		{"cat '~/.s'sh/id_rsa", true},
+		{"ls ~/.ssh-backup", false},
+		{"cat ~/.bash_profile", false},
+		{"echo .sshrc", false},
 	} {
 		if got := approval.ShellAsksFirst(c.command); got != c.want {
 			t.Errorf("ShellAsksFirst(%q) = %v, want %v", c.command, got, c.want)

@@ -5,19 +5,30 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"gosuda.org/dalbang/internal/port"
 )
 
 // ShellAsksFirst reports whether command does what the shell's Ask-first
 // patterns guard: it installs packages, deletes recursively by force, pushes
-// with git, or downloads something and runs a shell or interpreter. A shell
+// with git, downloads something and runs a shell or interpreter, or names a
+// path that one of Builtin's Ask-first rules guards for the file tools, such
+// as ~/.ssh, since a command reads and writes what those tools do. A shell
 // call that does is gated, so builtin-ask-gated raises a card for it. A
 // false alarm costs one card; a miss leaves the call to Auto Review.
 //
 // shortcut: it reads the words of the command, not what bash runs, so eval,
-// variables, aliases and encoded text hide a command from it. Auto Review
-// still judges every shell call it lets through.
+// variables, globs, aliases and encoded text hide a command or a path from
+// it. Auto Review still judges every shell call it lets through.
 func ShellAsksFirst(command string) bool {
 	line := unquote.Replace(strings.ReplaceAll(command, "\\\n", ""))
+
+	return slices.ContainsFunc(guardedPaths, func(p string) bool { return namesPath(line, p) }) || runsGuarded(line)
+}
+
+// runsGuarded reports whether line, unquoted, runs a command the shell's
+// Ask-first patterns guard.
+func runsGuarded(line string) bool {
 	segments := strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(separators, r) })
 
 	var downloads, interprets bool
@@ -37,6 +48,46 @@ func ShellAsksFirst(command string) bool {
 	}
 
 	return downloads && interprets
+}
+
+// guardedPaths are the paths under the desktop user's home, relative to it,
+// that Builtin's Ask-first rules guard for files or write_file.
+var guardedPaths = func() []string {
+	var paths []string
+
+	for _, r := range Builtin {
+		under, ok := strings.CutPrefix(r.Scope.Target.Value, port.HomeDir+"/")
+		if r.Kind == port.RuleAskFirst && r.Scope.Target.Kind == port.TargetPath && ok && !slices.Contains(paths, under) {
+			paths = append(paths, under)
+		}
+	}
+
+	return paths
+}()
+
+// namesPath reports whether line holds p as a whole path, as in ~/.ssh/id
+// or $HOME/.bashrc, and not as part of a longer name, as in .ssh-backup or
+// .bash_profile.
+func namesPath(line, p string) bool {
+	for at := 0; ; {
+		i := strings.Index(line[at:], p)
+		if i < 0 {
+			return false
+		}
+
+		start, end := at+i, at+i+len(p)
+		if (start == 0 || !nameByte(line[start-1])) && (end == len(line) || !nameByte(line[end])) {
+			return true
+		}
+
+		at = start + 1
+	}
+}
+
+// nameByte reports whether c can continue a file name next to a guarded
+// path: a letter, a digit, '.', '-' or '_'.
+func nameByte(c byte) bool {
+	return c == '.' || c == '-' || c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // separators end one command of a line: lists, pipes, subshells, command
