@@ -466,12 +466,15 @@ func recvExit(ctx context.Context, stream *control.Stream) execExit {
 	}
 }
 
-// Import unpacks the tar archive read from r into guestDir as root. r must
-// end: Import waits for it.
-func (c *Computer) Import(ctx context.Context, guestDir string, r io.Reader) error {
-	stream, err := c.client.OpenStream(ctx, control.MethodFSImport, control.FSImportRequest{DestPath: guestDir})
+// Import unpacks the tar archive read from r into spec.Dir, owned by
+// spec.User. r must end: Import waits for it.
+func (c *Computer) Import(ctx context.Context, spec port.ImportSpec, r io.Reader) error {
+	stream, err := c.client.OpenStream(ctx, control.MethodFSImport, control.FSImportRequest{
+		DestPath: spec.Dir,
+		User:     cmp.Or(spec.User, desktopUser),
+	})
 	if err != nil {
-		return fmt.Errorf("gvx: import into %s: %w", guestDir, err)
+		return fmt.Errorf("gvx: import into %s: %w", spec.Dir, err)
 	}
 	defer stream.Close()
 
@@ -499,7 +502,7 @@ func (c *Computer) Import(ctx context.Context, guestDir string, r io.Reader) err
 	sender.Wait()
 
 	if err := errors.Join(respErr, sendErr); err != nil {
-		return fmt.Errorf("gvx: import into %s: %w", guestDir, err)
+		return fmt.Errorf("gvx: import into %s: %w", spec.Dir, err)
 	}
 
 	return nil

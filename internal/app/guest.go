@@ -1,11 +1,13 @@
 package app
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 	"sync"
@@ -31,6 +33,10 @@ const (
 
 // The folders the file tools reach: the volumes that outlive a reset.
 var fileRoots = []string{"/home/ubuntu", "/workspace"}
+
+// mediaDir is the folder of the desktop user's home that generated media is
+// saved in, where a browser puts what it downloads.
+const mediaDir = "Downloads"
 
 // taskEnv is what the tools of one task share: the task's runner, whose
 // status a tool moves while it waits for the computer or the screen, and
@@ -140,6 +146,60 @@ func (b *cappedBuffer) String() string {
 	}
 
 	return b.buf.String()
+}
+
+// save writes made, of kind, into mediaDir on the computer, owned by the
+// desktop user, and returns its path there. The file is named after its
+// bytes, so saving the same media again rewrites the file as it was.
+func (env *taskEnv) save(ctx context.Context, kind port.MediaKind, made port.GeneratedMedia) (string, error) {
+	data, err := env.r.a.repo.Blob(ctx, made.Blob)
+	if err != nil {
+		return "", fmt.Errorf("read the %s: %w", kind, err)
+	}
+
+	_, r, err := env.computer(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	home := fileRoots[0]
+	name := fmt.Sprintf("%s/%s-%.12s.%s", mediaDir, kind, strings.TrimPrefix(string(made.Blob), "sha256-"), path.Base(made.MediaType))
+
+	archive, packed := io.Pipe()
+
+	var packing sync.WaitGroup
+
+	packing.Go(func() { packed.CloseWithError(packFile(packed, name, data)) })
+
+	err = r.comp.Import(ctx, port.ImportSpec{Dir: home}, archive)
+	archive.CloseWithError(err)
+	packing.Wait()
+
+	if err != nil {
+		return "", fmt.Errorf("save the %s on the computer: %w", kind, err)
+	}
+
+	return path.Join(home, name), nil
+}
+
+// packFile writes to w a tar archive of the file name holding data, and of
+// its folder, so the import makes the folder the desktop user's too.
+func packFile(w io.Writer, name string, data []byte) error {
+	tw := tar.NewWriter(w)
+
+	err := errors.Join(
+		tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: path.Dir(name) + "/"}),
+		tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644, Size: int64(len(data))}),
+	)
+	if err != nil {
+		return err
+	}
+
+	if _, err := tw.Write(data); err != nil {
+		return err
+	}
+
+	return tw.Close()
 }
 
 type shellArgs struct {
