@@ -18,6 +18,10 @@ type MCPEndpoint struct {
 	// of the server's command running in the guest, for TransportStdio.
 	// Close ends the command's input.
 	Stdio io.ReadWriteCloser
+	// Elicit, when set, answers each question the server asks during the
+	// connection, and the client tells the server it may ask, in form and
+	// URL modes; nil, it may not.
+	Elicit func(ctx context.Context, ask MCPElicitation) (MCPElicitAnswer, error)
 }
 
 // MCPResult is what one tool call returned, all of it from the server.

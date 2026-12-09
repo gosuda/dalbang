@@ -1249,6 +1249,41 @@ session: `state` names the sign-in, at most once, for 10 minutes.
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
   `Cache-Control: no-store`.
 
+### MCP questions
+
+During a tool call, an MCP server may ask the bot's owner a question, and
+the call waits for the answer, with the task `waiting`. The model sees
+neither the question nor the answer; the answer goes to the server alone.
+
+1. The bot's stream carries `mcp.elicitation_requested`:
+   `{"elicitation_id","task_id","server","mode","message","fields"?,"url"?,"expires_at"}`.
+   `message` is the server's, outside content to show as such.
+   - `mode` `form`: `fields` is the JSON schema of the answer, an object
+     of fields of the types `string` (plain, or of format `email`, `uri`,
+     `date` or `date-time`, or one of an `enum`), `number`, `integer`,
+     `boolean` and `array`. A form is for what is not secret; the client
+     shows it, and the person submits or declines it.
+   - `mode` `url`: `url` is an `https` page of the server's, for what
+     is secret. The client opens it in the person's browser, never inside
+     the app, and the person says when they are done or declines. A
+     question whose page is not `https` is declined without being asked.
+2. The client answers with `POST /v1/mcp-elicitations/{id}/answer`.
+3. The stream carries `mcp.elicitation_closed`:
+   `{"elicitation_id","task_id","outcome"}`, `outcome` `accepted`,
+   `declined`, `cancelled`, `expired` (unanswered when its call's five
+   minutes ran out, at `expires_at`) or `stopped` (the task stopped). It
+   never carries the answer. A question whose server stopped first, as at a
+   restart, closes with the next `tool.finished` of its task instead.
+
+### `POST /v1/mcp-elicitations/{id}/answer` (auth)
+
+- Request: `{"action":"accept","content":{...}}`. `action` is
+  `accept`, `decline` or `cancel`; `content`, an object of the form's
+  fields with every required one, comes only with a form's `accept`.
+- 204, with no body. The first answer counts.
+- Errors: `not_found` (unknown, not the caller's, answered or closed),
+  `invalid` with field `action` or `content`.
+
 ## Pages
 
 A bot publishes pages: a title and a Markdown or HTML body, served at
@@ -1393,6 +1428,8 @@ client must not rely on any one kind arriving.
 | `routine.pause_changed` | `{"routine_id","paused_by"?}`: `paused_by` is `owner`, `run_limit` or `budget`, and absent when the routine runs again. |
 | `memory.proposed` | `{"entry_id","kind","proposed_by"}`: an entry waits for the owner's decision. It carries no text; read the entry from [Memory](#memory). |
 | `memory.decided` | `{"entry_id","state"}`: `state` is `active` (approved) or `rejected`. |
+| `mcp.elicitation_requested` | See [MCP questions](#mcp-questions). |
+| `mcp.elicitation_closed` | See [MCP questions](#mcp-questions). |
 
 #### `task.state_changed`
 

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"html/template"
 	nethttp "net/http"
 	"time"
@@ -56,6 +57,11 @@ type (
 		Server    mcpServerBody `json:"server"`
 		SignInURL string        `json:"sign_in_url,omitempty"`
 	}
+
+	mcpElicitAnswerBody struct {
+		Action  port.MCPElicitAction `json:"action"`
+		Content json.RawMessage      `json:"content"`
+	}
 )
 
 func (in mcpServerInputBody) input() port.MCPServerInput {
@@ -88,6 +94,7 @@ func (h *handler) mcpRoutes() []route {
 		{nethttp.MethodDelete, "/v1/mcp-servers/{id}", h.authenticated(h.deleteMCPServer)},
 		{nethttp.MethodPost, "/v1/mcp-servers/{id}/connect", h.authenticated(h.connectMCPServer)},
 		{nethttp.MethodGet, "/v1/mcp/oauth/callback", h.finishMCPSignIn},
+		{nethttp.MethodPost, "/v1/mcp-elicitations/{id}/answer", h.authenticated(h.answerMCPElicitation)},
 	}
 }
 
@@ -162,6 +169,23 @@ func (h *handler) connectMCPServer(w nethttp.ResponseWriter, r *nethttp.Request,
 	}
 
 	writeJSON(w, nethttp.StatusOK, connectionOf(conn))
+}
+
+func (h *handler) answerMCPElicitation(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
+	var in mcpElicitAnswerBody
+	if err := readJSON(w, r, &in); err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	if err := h.app.AnswerMCPElicitation(r.Context(), p, port.MCPElicitationID(r.PathValue("id")), port.MCPElicitAnswer(in)); err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	w.WriteHeader(nethttp.StatusNoContent)
 }
 
 func connectionOf(conn port.MCPConnection) mcpConnectionBody {

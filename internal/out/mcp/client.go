@@ -128,7 +128,7 @@ func (c *Client) session(ctx context.Context, e port.MCPEndpoint, use func(cs *s
 		return err
 	}
 
-	client := sdk.NewClient(&sdk.Implementation{Name: "dalbang", Version: c.version}, &sdk.ClientOptions{Capabilities: &sdk.ClientCapabilities{}})
+	client := sdk.NewClient(&sdk.Implementation{Name: "dalbang", Version: c.version}, clientOptions(e))
 
 	cs, err := client.Connect(ctx, t, nil)
 	if err == nil {
@@ -143,6 +143,52 @@ func (c *Client) session(ctx context.Context, e port.MCPEndpoint, use func(cs *s
 	}
 
 	return err
+}
+
+// clientOptions advertises no capability but elicitation, in form and URL
+// modes, and that only when e answers questions.
+func clientOptions(e port.MCPEndpoint) *sdk.ClientOptions {
+	opts := &sdk.ClientOptions{Capabilities: &sdk.ClientCapabilities{}}
+	if e.Elicit == nil {
+		return opts
+	}
+
+	opts.Capabilities.Elicitation = &sdk.ElicitationCapabilities{Form: &sdk.FormElicitationCapabilities{}, URL: &sdk.URLElicitationCapabilities{}}
+	opts.ElicitationHandler = func(ctx context.Context, req *sdk.ElicitRequest) (*sdk.ElicitResult, error) {
+		ask, err := elicitationOf(req.Params)
+		if err != nil {
+			return nil, err
+		}
+
+		answer, err := e.Elicit(ctx, ask)
+		if err != nil {
+			return nil, err
+		}
+
+		res := &sdk.ElicitResult{Action: string(answer.Action)}
+		if len(answer.Content) > 0 {
+			err = json.Unmarshal(answer.Content, &res.Content)
+		}
+
+		return res, err
+	}
+
+	return opts
+}
+
+// elicitationOf is the question p asks, in form mode when it names none.
+func elicitationOf(p *sdk.ElicitParams) (port.MCPElicitation, error) {
+	ask := port.MCPElicitation{Mode: port.ElicitForm, Message: port.UntrustedText(p.Message), URL: p.URL}
+	if p.Mode == string(port.ElicitURL) {
+		ask.Mode = port.ElicitURL
+
+		return ask, nil
+	}
+
+	fields, err := json.Marshal(p.RequestedSchema)
+	ask.Fields = fields
+
+	return ask, err
 }
 
 // closeErr drops the error of closing a connection whose server already

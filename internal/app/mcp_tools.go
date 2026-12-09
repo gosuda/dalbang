@@ -145,16 +145,7 @@ func (env *taskEnv) callMCP(ctx context.Context, t mcpTool, args json.RawMessage
 		}
 	}
 
-	var res port.MCPResult
-
-	a := env.r.a
-	err = a.withServer(ctx, rec, mcpCallTimeout, func(ctx context.Context, e port.MCPEndpoint) error {
-		var err error
-
-		res, err = a.mcp.Client.CallMCPTool(ctx, e, t.tool.Name, args)
-
-		return err
-	})
+	res, err := env.callAsking(ctx, rec, t, args)
 
 	switch {
 	case errors.Is(err, errSignInNeeded):

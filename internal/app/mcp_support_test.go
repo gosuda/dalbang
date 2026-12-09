@@ -51,6 +51,11 @@ type fakeMCP struct {
 	clients, refreshes, refreshing, maxRefreshing int
 	// +checklocks:mu
 	issued []string
+	// ask, when set, is what each call asks the person before it answers.
+	// +checklocks:mu
+	ask *port.MCPElicitation
+	// +checklocks:mu
+	told []port.MCPElicitAnswer
 }
 
 type fakeMCPCall struct {
@@ -97,17 +102,48 @@ func (f *fakeMCP) ListMCPTools(_ context.Context, e port.MCPEndpoint) ([]port.MC
 	return slices.Clone(f.tools), nil
 }
 
-func (f *fakeMCP) CallMCPTool(_ context.Context, e port.MCPEndpoint, tool string, args json.RawMessage) (port.MCPResult, error) {
+func (f *fakeMCP) CallMCPTool(ctx context.Context, e port.MCPEndpoint, tool string, args json.RawMessage) (port.MCPResult, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	admitted, ask := f.admits(e), f.ask
+	f.mu.Unlock()
 
-	if !f.admits(e) {
+	if !admitted {
 		return port.MCPResult{}, port.ErrMCPUnauthorized
 	}
+
+	if ask != nil && e.Elicit != nil {
+		told, err := e.Elicit(ctx, *ask)
+		if err != nil {
+			return port.MCPResult{}, err
+		}
+
+		f.mu.Lock()
+		f.told = append(f.told, told)
+		f.mu.Unlock()
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
 
 	f.calls = append(f.calls, fakeMCPCall{tool: tool, args: string(args), token: reveal(e.AccessToken)})
 
 	return port.MCPResult{Text: port.UntrustedText(f.answer(e))}, nil
+}
+
+// asking makes each call ask the person ask first.
+func (f *fakeMCP) asking(ask port.MCPElicitation) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.ask = &ask
+}
+
+// answers returns what the calls were told.
+func (f *fakeMCP) answers() []port.MCPElicitAnswer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.told)
 }
 
 func (f *fakeMCP) DiscoverMCPAuth(_ context.Context, serverURL string) (port.MCPAuthServer, error) {

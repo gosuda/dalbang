@@ -22,31 +22,33 @@ type EventKind string
 // item and rule scope, and chat cards lost their expiry, and decisions
 // gained always_allow.
 const (
-	KindSetupClaimed         EventKind = "setup.claimed"
-	KindAccountCreated       EventKind = "account.created"
-	KindSessionStarted       EventKind = "session.started"
-	KindSessionRevoked       EventKind = "session.revoked"
-	KindInviteCreated        EventKind = "invite.created"
-	KindInviteAccepted       EventKind = "invite.accepted"
-	KindComputerStateChanged EventKind = "computer.state_changed"
-	KindScreenLeaseAcquired  EventKind = "screen.lease_acquired"
-	KindScreenLeaseReleased  EventKind = "screen.lease_released"
-	KindScreenHumanChanged   EventKind = "screen.human_changed"
-	KindMessagePosted        EventKind = "message.posted"
-	KindTaskStateChanged     EventKind = "task.state_changed"
-	KindToolCalled           EventKind = "tool.called"
-	KindToolFinished         EventKind = "tool.finished"
-	KindApprovalRequested    EventKind = "approval.requested"
-	KindApprovalDecided      EventKind = "approval.decided"
-	KindReviewDenied         EventKind = "review.denied"
-	KindUsageRecorded        EventKind = "usage.recorded"
-	KindSecureFormRequested  EventKind = "secure_form.requested"
-	KindSecureFormClosed     EventKind = "secure_form.closed"
-	KindRoutineRunStarted    EventKind = "routine.run_started"
-	KindRoutineRunFinished   EventKind = "routine.run_finished"
-	KindRoutinePauseChanged  EventKind = "routine.pause_changed"
-	KindMemoryProposed       EventKind = "memory.proposed"
-	KindMemoryDecided        EventKind = "memory.decided"
+	KindSetupClaimed            EventKind = "setup.claimed"
+	KindAccountCreated          EventKind = "account.created"
+	KindSessionStarted          EventKind = "session.started"
+	KindSessionRevoked          EventKind = "session.revoked"
+	KindInviteCreated           EventKind = "invite.created"
+	KindInviteAccepted          EventKind = "invite.accepted"
+	KindComputerStateChanged    EventKind = "computer.state_changed"
+	KindScreenLeaseAcquired     EventKind = "screen.lease_acquired"
+	KindScreenLeaseReleased     EventKind = "screen.lease_released"
+	KindScreenHumanChanged      EventKind = "screen.human_changed"
+	KindMessagePosted           EventKind = "message.posted"
+	KindTaskStateChanged        EventKind = "task.state_changed"
+	KindToolCalled              EventKind = "tool.called"
+	KindToolFinished            EventKind = "tool.finished"
+	KindApprovalRequested       EventKind = "approval.requested"
+	KindApprovalDecided         EventKind = "approval.decided"
+	KindReviewDenied            EventKind = "review.denied"
+	KindUsageRecorded           EventKind = "usage.recorded"
+	KindSecureFormRequested     EventKind = "secure_form.requested"
+	KindSecureFormClosed        EventKind = "secure_form.closed"
+	KindRoutineRunStarted       EventKind = "routine.run_started"
+	KindRoutineRunFinished      EventKind = "routine.run_finished"
+	KindRoutinePauseChanged     EventKind = "routine.pause_changed"
+	KindMemoryProposed          EventKind = "memory.proposed"
+	KindMemoryDecided           EventKind = "memory.decided"
+	KindMCPElicitationRequested EventKind = "mcp.elicitation_requested"
+	KindMCPElicitationClosed    EventKind = "mcp.elicitation_closed"
 )
 
 // Event is one entry of the append-only event log. Storage assigns Seq on
@@ -318,14 +320,16 @@ type MemoryDecided struct {
 	State MemoryState   `json:"state"`
 }
 
-func (ApprovalCard) kindVersion() (EventKind, int)        { return KindApprovalRequested, 2 }
-func (ApprovalDecided) kindVersion() (EventKind, int)     { return KindApprovalDecided, 2 }
-func (ReviewDenied) kindVersion() (EventKind, int)        { return KindReviewDenied, 1 }
-func (UsageRecord) kindVersion() (EventKind, int)         { return KindUsageRecorded, 1 }
-func (SecureFormRequest) kindVersion() (EventKind, int)   { return KindSecureFormRequested, 1 }
-func (SecureFormClosure) kindVersion() (EventKind, int)   { return KindSecureFormClosed, 1 }
-func (RoutineRunStarted) kindVersion() (EventKind, int)   { return KindRoutineRunStarted, 1 }
-func (RoutineRunFinished) kindVersion() (EventKind, int)  { return KindRoutineRunFinished, 1 }
-func (RoutinePauseChanged) kindVersion() (EventKind, int) { return KindRoutinePauseChanged, 1 }
-func (MemoryProposed) kindVersion() (EventKind, int)      { return KindMemoryProposed, 1 }
-func (MemoryDecided) kindVersion() (EventKind, int)       { return KindMemoryDecided, 1 }
+func (ApprovalCard) kindVersion() (EventKind, int)            { return KindApprovalRequested, 2 }
+func (ApprovalDecided) kindVersion() (EventKind, int)         { return KindApprovalDecided, 2 }
+func (ReviewDenied) kindVersion() (EventKind, int)            { return KindReviewDenied, 1 }
+func (UsageRecord) kindVersion() (EventKind, int)             { return KindUsageRecorded, 1 }
+func (SecureFormRequest) kindVersion() (EventKind, int)       { return KindSecureFormRequested, 1 }
+func (SecureFormClosure) kindVersion() (EventKind, int)       { return KindSecureFormClosed, 1 }
+func (RoutineRunStarted) kindVersion() (EventKind, int)       { return KindRoutineRunStarted, 1 }
+func (RoutineRunFinished) kindVersion() (EventKind, int)      { return KindRoutineRunFinished, 1 }
+func (RoutinePauseChanged) kindVersion() (EventKind, int)     { return KindRoutinePauseChanged, 1 }
+func (MemoryProposed) kindVersion() (EventKind, int)          { return KindMemoryProposed, 1 }
+func (MemoryDecided) kindVersion() (EventKind, int)           { return KindMemoryDecided, 1 }
+func (MCPElicitationRequested) kindVersion() (EventKind, int) { return KindMCPElicitationRequested, 1 }
+func (MCPElicitationClosed) kindVersion() (EventKind, int)    { return KindMCPElicitationClosed, 1 }

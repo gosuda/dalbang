@@ -28,9 +28,10 @@ func mcpServerJSON(s port.MCPServer) map[string]any {
 	}
 }
 
-// TestNew_mcpServerRoutes: each MCP server route hands its use case the
-// server and input the request named, and answers with the server as
-// docs/api.md shows it, times in UTC, and the sign-in URL of a connection.
+// TestNew_mcpServerRoutes: each MCP server route, and the answer to an MCP
+// question, hands its use case the server and input the request named, and
+// answers with the server as docs/api.md shows it, times in UTC, and the
+// sign-in URL of a connection.
 func TestNew_mcpServerRoutes(t *testing.T) {
 	t.Parallel()
 

@@ -23,6 +23,9 @@ type mcpLink struct {
 	mu sync.Mutex
 	// +checklocks:mu
 	refreshing map[port.MCPServerID]*semaphore.Weighted
+	// waiting holds the questions MCP servers asked that wait for answers.
+	// +checklocks:mu
+	waiting map[port.MCPElicitationID]*waitingQuestion
 }
 
 // refreshSlot returns the slot of server id, which one refresh holds at a
