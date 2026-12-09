@@ -134,7 +134,7 @@ const ReviewInstructions = reviewInstructions
 // allTools returns every tool the app can offer a task, by name.
 func allTools() map[port.ToolName]tool {
 	tools := map[port.ToolName]tool{}
-	for _, t := range []tool{computerTool, shellTool, readFilesTool, writeFileTool, browserTool, fetchTool, vaultItemsTool, fillFormTool, secureFormTool} {
+	for _, t := range []tool{computerTool, shellTool, readFilesTool, writeFileTool, browserTool, fetchTool, vaultItemsTool, fillFormTool, secureFormTool, listSkillsTool, loadSkillTool, publishPageTool} {
 		tools[t.info().spec.Name] = t
 	}
 

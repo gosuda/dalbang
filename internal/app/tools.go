@@ -246,6 +246,10 @@ func (a *agent) toolsFor(caps port.ModelCapabilities) toolbox {
 		tb.add(vaultItemsTool)
 		tb.add(secureFormTool)
 	}
+
+	tb.add(listSkillsTool)
+	tb.add(loadSkillTool)
+	tb.add(publishPageTool)
 	a.mu.Lock()
 	for _, t := range a.extra {
 		tb.add(t)

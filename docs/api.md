@@ -1315,14 +1315,13 @@ header and showing the document in a sandboxed frame.
 - 200: the page. A `markdown` page is rendered to HTML with any raw HTML in
   it escaped; an `html` page is served as written. Headers:
   - `Content-Type: text/html; charset=utf-8`
-  - `Content-Security-Policy: sandbox allow-scripts allow-popups
-    allow-popups-to-escape-sandbox; default-src 'none'; script-src
-    'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:;
-    media-src data: https:; font-src data:; base-uri 'none'; form-action
-    'none'; frame-ancestors 'self'` (one line). `sandbox` without
-    `allow-same-origin` gives the document an opaque origin, so its scripts
-    cannot read the app's storage, cookies or tokens, or call the API as the
-    viewer; `default-src 'none'` keeps them from fetching anything.
+  - `Content-Security-Policy: sandbox; default-src 'none'; img-src data:
+    https:; style-src 'unsafe-inline'` (one line). `sandbox` with no
+    flags runs no script, and without `allow-same-origin` gives the
+    document an opaque origin, so a page never acts in the app's origin: it
+    cannot read the app's storage, cookies or tokens, or call the API as
+    the viewer. `default-src 'none'` keeps it from loading anything but
+    images and inline styles.
   - `X-Content-Type-Options: nosniff`
   - `Referrer-Policy: no-referrer`
   - `Cache-Control: no-store`
