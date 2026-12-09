@@ -131,7 +131,7 @@ func sampleTranscript() []port.Message {
 			port.Continuation{Producer: grok, Data: []byte("encrypted reasoning")},
 			port.TextPart{Text: "Mailing her.", Citations: []port.Citation{{URL: "https://x.ai", Title: "xAI"}}},
 			port.ToolCallPart{Call: port.ToolCall{ID: "call-1", Name: "send_mail", Args: args}},
-		}},
+		}, Searched: true},
 		{Role: port.MessageTool, Parts: []port.Part{port.ToolResultPart{
 			CallID: "call-1", Parts: []port.Part{port.TextPart{Text: "sent"}}, Untrusted: true,
 		}}},

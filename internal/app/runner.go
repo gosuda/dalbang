@@ -456,11 +456,16 @@ func (r *runner) resume(ctx context.Context) (port.Bot, int, error) {
 	return b, taken, err
 }
 
-// readsOutside reports whether transcript holds an untrusted result. The
+// readsOutside reports whether transcript holds an untrusted result or an
+// answer written with a search. The
 // model reads the whole transcript, the bot's earlier tasks included, so
 // outside content taints every turn after it, in this task and the next.
 func readsOutside(transcript []port.Message) bool {
 	for _, m := range transcript {
+		if m.Searched {
+			return true
+		}
+
 		for _, p := range m.Parts {
 			if res, ok := p.(port.ToolResultPart); ok && res.Untrusted {
 				return true
@@ -560,7 +565,7 @@ func (r *runner) keepAnswer(ctx context.Context, ans answer) error {
 		facts := []fact{usage}
 
 		if len(ans.parts) > 0 {
-			if err := tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageAssistant, Parts: ans.parts}); err != nil {
+			if err := tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageAssistant, Parts: ans.parts, Searched: ans.searched}); err != nil {
 				return err
 			}
 		}
@@ -712,6 +717,8 @@ type answer struct {
 	calls []port.ToolCall
 	usage port.TokenUsage
 	stop  port.StopReason
+	// searched is set for an answer whose request let the model search.
+	searched bool
 }
 
 // text is what the answer says, for the chat.
