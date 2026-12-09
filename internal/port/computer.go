@@ -128,6 +128,10 @@ type ExecSpec struct {
 	// after Env, as Environ joins them.
 	Secrets []SecretVar
 	WorkDir string
+	// Stdin is what the command reads on its standard input; nil gives it
+	// an empty one. Exec returns once the command has exited and Stdin is
+	// no longer read, so what a command leaves unread stays in Stdin.
+	Stdin io.Reader
 	// Stdout and Stderr receive the command's output; nil discards it.
 	Stdout, Stderr io.Writer
 }
