@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"math/big"
@@ -206,6 +207,35 @@ func TestScrubber_leavesShortValuesAlone(t *testing.T) {
 
 	if out, _ := s.scrub([]byte(every.String()), every.Len()); string(out) != every.String() {
 		t.Error("the output of every short value changed, which tells which one is in the vault")
+	}
+}
+
+// TestCommandVariable_isAlwaysMasked: every command variable the vault
+// accepts is one the scrubber masks in whatever encoding a command prints
+// it, and every one it refuses is refused as an invalid value, so no command
+// gets a value its output would show (Invariant 2).
+func TestCommandVariable_isAlwaysMasked(t *testing.T) {
+	for i := range 400 {
+		value := []byte(rand.Text()[:1+randomInt(t, 16)])
+		in := port.VaultItemInput{
+			Name: "API key", Kind: port.VaultCommandVariable, EnvName: "API_KEY",
+			Values: port.VaultValues{port.FieldValue: port.NewSecret(value)},
+		}
+
+		if err := in.Validate(); err != nil {
+			if invalid, ok := errors.AsType[*port.InvalidError](err); !ok || invalid.Field != "values.value" {
+				t.Fatalf("a %d-byte value was refused with %v, want invalid values.value", len(value), err)
+			}
+
+			continue
+		}
+
+		printed := encodeAt[i%len(encodeAt)](nil, value, []byte("\n"))
+		s := newScrubber([]port.Secret{port.NewSecret(value)})
+
+		if out, _ := s.scrub([]byte(printed), len(printed)); leaks(string(out), value) {
+			t.Fatalf("the vault accepted %q, and a command that printed %q shows it as %q", value, printed, out)
+		}
 	}
 }
 

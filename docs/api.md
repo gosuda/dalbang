@@ -566,10 +566,12 @@ A **vault item** answer:
   | `card` | `number`, `expiry`, `security_code`, `holder`, `billing_address` | `number` (12 to 19 digits), `expiry` (`MM/YY`) |
   | `contact` | `name`, `address`, `phone`, `email` | at least one |
   | `secure_value` | `value` | `value` |
-  | `command_variable` | `value` | `value` |
+  | `command_variable` | `value` | `value` (8 bytes or more) |
 
   Each value is 1 to 4096 bytes of text, with newline and tab as its only
-  control characters.
+  control characters. A command variable's value is at least 8 bytes: the
+  server masks a value in what a command prints only from that length, since
+  a mask on a shorter value would tell it.
 - `env_name` is needed on a command variable and refused on any other kind.
   It is an uppercase name such as `API_KEY`. A name that steers the shell or
   the loader, such as `PATH`, `HOME` or one that starts with `LD_`, is
@@ -642,7 +644,8 @@ The values never enter the chat, the model's context or any event.
   in no list, and is deleted when the task ends.
 - 201: the vault item the values made.
 - Errors: `not_found`, `conflict` (closed already), `expired`, `invalid`
-  (field `name` when a saved item, or a value another running task was
+  (a value vault item input refuses, such as a command variable under 8
+  bytes; field `name` when a saved item, or a value another running task was
   given, took the request's name after it was raised).
 
 ### `POST /v1/secure-forms/{id}/decline` (auth)

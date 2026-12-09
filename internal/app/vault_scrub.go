@@ -21,12 +21,6 @@ const scrubMask = "[secret]"
 // starts before the cap is whole when the scrub looks for it.
 const scrubMargin = 3 * 4096
 
-// minScrubbed is the shortest value the scrubber masks, and the shortest
-// form of one it looks for. A mask on a value of a few bytes, such as a
-// card's security code or expiry, would itself tell the value: a command
-// that prints every three-digit number gets back exactly one line masked.
-const minScrubbed = 8
-
 // scrubber masks the account's vault values in what a tool returns to the
 // model (Invariant 1): each value as it is, reversed, in hex of either case,
 // URL-escaped, and in standard and URL-safe base64 at each of the three byte
@@ -36,7 +30,8 @@ const minScrubbed = 8
 //
 // shortcut: base64 a command wraps into lines, as the base64 tool does past
 // 76 characters, is not recognized across the line breaks; and a value
-// shorter than minScrubbed is not masked, since its mask would reveal it.
+// shorter than port.MinMaskedBytes, which only a page fill uses, is not
+// masked, since its mask would reveal it.
 type scrubber struct {
 	needles [][]byte
 }
@@ -46,7 +41,7 @@ func newScrubber(values []port.Secret) scrubber {
 
 	for _, v := range values {
 		_ = v.Use(func(v []byte) error {
-			if len(v) >= minScrubbed {
+			if len(v) >= port.MinMaskedBytes {
 				s.needles = append(s.needles, encodings(v)...)
 			}
 
@@ -54,7 +49,7 @@ func newScrubber(values []port.Secret) scrubber {
 		})
 	}
 
-	s.needles = slices.DeleteFunc(s.needles, func(n []byte) bool { return len(n) < minScrubbed })
+	s.needles = slices.DeleteFunc(s.needles, func(n []byte) bool { return len(n) < port.MinMaskedBytes })
 
 	return s
 }
