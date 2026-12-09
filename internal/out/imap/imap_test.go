@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -213,6 +214,35 @@ func wantMessage(t *testing.T, got, want port.MailMessage) {
 
 	if got.From != want.From || got.Subject != want.Subject || !strings.Contains(string(got.Text), string(want.Text)) {
 		t.Errorf("the message is %+v, want from %s, subject %q and text holding %q", got, want.From, want.Subject, want.Text)
+	}
+}
+
+// TestReadMail_pagesThroughAFlood: a folder with more new messages than
+// Max is read Max at a time, each read going on from the last one's mark
+// until none is left.
+func TestReadMail_pagesThroughAFlood(t *testing.T) {
+	s := newMailServer(t)
+	mark := s.mark(t)
+
+	for range 5 {
+		s.deliver(t, plainMail)
+	}
+
+	c := s.client(s.roots, publicAddr)
+
+	var sizes []int
+
+	for range 4 {
+		batch, err := c.ReadMail(t.Context(), s.query(mark, 2))
+		if err != nil {
+			t.Fatalf("ReadMail: %v", err)
+		}
+
+		sizes, mark = append(sizes, len(batch.Messages)), batch.Mark
+	}
+
+	if !slices.Equal(sizes, []int{2, 2, 1, 0}) || mark.UID != 5 {
+		t.Errorf("the reads returned %v messages up to UID %d, want 2, 2, 1 and 0 up to UID 5", sizes, mark.UID)
 	}
 }
 

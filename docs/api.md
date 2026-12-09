@@ -950,9 +950,11 @@ it asks before every call that can reach the network.
   any pause.
 
 Every input error is `invalid`, and its `field` is `name`,
-`instructions`, `triggers` or `trigger.<field>`, such as `trigger.rule`
-for a rule the scheduler cannot read, or `trigger.mailbox_item` for an
-item that is not a login listing the host.
+`instructions`, `triggers`, `trigger` for a trigger with a field its kind
+does not have, or `trigger.<field>`, such as `trigger.rule` for a rule the
+scheduler cannot read, `trigger.mailbox_item` for an item that is not a
+login listing the host, or `trigger.kind` for an update that changes the
+kind of a trigger it names by `id`.
 
 A **routine answer with keys** is the answer of create and update:
 
@@ -1023,7 +1025,7 @@ This deletes the routine and its triggers; its history goes with it. A run
 under way goes on to its end.
 
 - 204, with no body.
-- Errors: `not_found`.
+- Errors: `not_found`, `conflict` (the bot is archived).
 
 ### `POST /v1/routines/{id}/test` (auth)
 

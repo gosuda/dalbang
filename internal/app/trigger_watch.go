@@ -173,21 +173,29 @@ func (w *triggerScheduler) planLocked(ctx context.Context, r port.Routine, t por
 		return
 	}
 
+	w.planJobLocked(ctx, job{routine: r.ID, trigger: t.ID, due: due}, due)
+}
+
+// planJobLocked plans j to run at at, or at once when at has passed. Its
+// task's context is gocron's own for the job, which Shutdown cancels.
+//
+// +checklocks:w.mu
+func (w *triggerScheduler) planJobLocked(ctx context.Context, j job, at time.Time) {
 	start := gocron.OneTimeJobStartImmediately()
-	if due.After(now) {
-		start = gocron.OneTimeJobStartDateTime(due)
+	if at.After(time.Now()) {
+		start = gocron.OneTimeJobStartDateTime(at)
 	}
 
-	id := uuid.New()
-	task := gocron.NewTask(func(ctx context.Context) { w.run(ctx, job{routine: r.ID, trigger: t.ID, due: due, id: id}) })
+	j.id = uuid.New()
+	task := gocron.NewTask(func(ctx context.Context) { w.run(ctx, j) })
 
-	if _, err := w.sched.NewJob(gocron.OneTimeJob(start), task, gocron.WithIdentifier(id), gocron.WithContext(context.WithoutCancel(ctx))); err != nil {
-		slog.WarnContext(ctx, "a trigger's job could not be planned", "routine", r.ID, "trigger", t.ID, "err", err)
+	if _, err := w.sched.NewJob(gocron.OneTimeJob(start), task, gocron.WithIdentifier(j.id)); err != nil {
+		slog.WarnContext(ctx, "a trigger's job could not be planned", "routine", j.routine, "trigger", j.trigger, "err", err)
 
 		return
 	}
 
-	w.jobs[t.ID] = id
+	w.jobs[j.trigger] = j.id
 }
 
 // dueAt returns when t of r is next due after now, or now when it is due
@@ -227,26 +235,35 @@ type job struct {
 	id      uuid.UUID
 }
 
+// retryAfter is how long a job that could not read its routine waits
+// before it tries again.
+const retryAfter = time.Minute
+
 // run acts on j's trigger and plans its next job unless the trigger was
-// planned again meanwhile.
+// planned again meanwhile. A routine that is gone, or whose bot is
+// archived, plans nothing more; one storage cannot read now is tried again
+// after retryAfter.
 func (w *triggerScheduler) run(ctx context.Context, j job) {
-	r, t, ok := w.load(ctx, j.routine, j.trigger)
-	if !ok {
-		return
-	}
+	r, t, err := w.load(ctx, j)
+	if err == nil {
+		if err := w.a.act(ctx, r, t, j.due); err != nil {
+			slog.WarnContext(ctx, "a routine's trigger failed", "routine", j.routine, "trigger", j.trigger, "err", err)
+		}
 
-	if err := w.a.act(ctx, r, t, j.due); err != nil {
-		slog.WarnContext(ctx, "a routine's trigger failed", "routine", j.routine, "trigger", j.trigger, "err", err)
-	}
-
-	if r, t, ok = w.load(ctx, j.routine, j.trigger); !ok {
-		return
+		r, t, err = w.load(ctx, j)
 	}
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.jobs[j.trigger] == j.id {
+	switch {
+	case w.jobs[j.trigger] != j.id:
+	case errors.Is(err, errNotPlanned):
+		delete(w.jobs, j.trigger)
+	case err != nil:
+		slog.WarnContext(ctx, "a routine could not be read", "routine", j.routine, "err", err)
+		w.planJobLocked(ctx, j, time.Now().Add(retryAfter))
+	default:
 		delete(w.jobs, j.trigger)
 		w.planLocked(ctx, r, t)
 	}
@@ -276,29 +293,40 @@ func (a *agent) act(ctx context.Context, r port.Routine, t port.Trigger, due tim
 	return nil
 }
 
-// load returns routine with its trigger, and false when either is gone or
-// storage fails.
-func (w *triggerScheduler) load(ctx context.Context, routine port.RoutineID, trigger port.TriggerID) (port.Routine, port.Trigger, bool) {
-	var r port.Routine
+// errNotPlanned marks a trigger that is gone, or whose routine's bot is
+// archived, so nothing plans it again.
+var errNotPlanned = errors.New("the trigger is gone or its bot archived")
+
+// load returns j's routine with its trigger, and fails with errNotPlanned
+// when either is gone or the routine's bot is archived.
+func (w *triggerScheduler) load(ctx context.Context, j job) (port.Routine, port.Trigger, error) {
+	var (
+		r port.Routine
+		b port.Bot
+	)
 
 	err := w.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
-		r, err = tx.Routine(ctx, routine)
+		if r, err = tx.Routine(ctx, j.routine); err != nil {
+			return err
+		}
+
+		b, err = tx.Bot(ctx, r.Bot)
 
 		return err
 	})
-	if err != nil {
-		if !errors.Is(err, port.ErrNotFound) {
-			slog.WarnContext(ctx, "a routine could not be read", "routine", routine, "err", err)
-		}
 
-		return port.Routine{}, port.Trigger{}, false
+	t, ok := triggerOf(r, j.trigger)
+
+	switch {
+	case errors.Is(err, port.ErrNotFound), err == nil && (!ok || b.Status == port.BotArchived):
+		return port.Routine{}, port.Trigger{}, errNotPlanned
+	case err != nil:
+		return port.Routine{}, port.Trigger{}, err
+	default:
+		return r, t, nil
 	}
-
-	t, ok := triggerOf(r, trigger)
-
-	return r, t, ok
 }
 
 func triggerOf(r port.Routine, id port.TriggerID) (port.Trigger, bool) {

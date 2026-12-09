@@ -87,6 +87,56 @@ func restartHistory(t *testing.T, rng *rand.Rand) {
 	wantMarksOnce(t, runStarts(t, repo, r.ID), ups)
 }
 
+// TestSchedule_overlappingServersFireEachMarkOnce: two servers that run at
+// once on one storage, as an old one does while a new one starts, plan the
+// same marks; the trigger's cursor lets one fire each mark and the other
+// fire nothing, not even a skip.
+func TestSchedule_overlappingServersFireEachMarkOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := memrepo.New()
+		ag := app.Agent{Model: model.New(port.ModelCapabilities{}, testModel), VaultIdentity: newVaultIdentity(t)}
+		p := storedPerson(t, repo, "ada")
+
+		var servers []*app.App
+
+		for range 2 {
+			ag.Scheduler = newScheduler(t)
+			servers = append(servers, appWith(t, repo, app.Computers{}, ag))
+		}
+
+		bot, err := servers[0].CreateBot(t.Context(), p, port.BotSettings{Name: "Dal", Model: testModel})
+		if err != nil {
+			t.Fatalf("CreateBot: %v", err)
+		}
+
+		r, _, err := servers[0].CreateRoutine(t.Context(), p, bot.ID, port.RoutineInput{Name: "Tick", Instructions: "Tick.", Triggers: []port.TriggerInput{
+			{Spec: port.ScheduleTrigger{Syntax: port.ScheduleCron, Rule: "*/10 * * * *", TimeZone: "UTC"}},
+		}})
+		if err != nil {
+			t.Fatalf("CreateRoutine: %v", err)
+		}
+
+		for _, s := range servers {
+			if err := s.StartRoutines(t.Context()); err != nil {
+				t.Fatalf("StartRoutines: %v", err)
+			}
+		}
+
+		time.Sleep(45 * time.Minute)
+		synctest.Wait()
+
+		for _, s := range servers {
+			if err := s.Shutdown(context.Background()); err != nil {
+				t.Fatalf("Shutdown: %v", err)
+			}
+		}
+
+		if starts := runStarts(t, repo, r.ID); len(starts) != 4 {
+			t.Errorf("the two servers made %d runs in 45 minutes, want one for each of the 4 marks: %v", len(starts), starts)
+		}
+	})
+}
+
 // lifetime draws how long a server runs from up: a random span of up to 90
 // minutes, or one that ends exactly on a mark.
 func lifetime(rng *rand.Rand, up time.Time) time.Duration {

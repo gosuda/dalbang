@@ -150,7 +150,12 @@ func read(client *imapclient.Client, q port.MailQuery) (port.MailBatch, error) {
 		return port.MailBatch{Mark: q.After}, nil
 	}
 
-	bufs, err := client.Fetch(imap.UIDSet{{Start: imap.UID(q.After.UID + 1), Stop: imap.UID(top.UID)}}, &imap.FetchOptions{
+	uids, err := newUIDs(client, q, top)
+	if err != nil || len(uids) == 0 {
+		return port.MailBatch{Mark: q.After}, err
+	}
+
+	bufs, err := client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
 		UID: true, Envelope: true,
 		BodySection: []*imap.FetchItemBodySection{{Peek: true, Partial: &imap.SectionPartial{Size: maxMessageBytes}}},
 	}).Collect()
@@ -159,6 +164,20 @@ func read(client *imapclient.Client, q port.MailQuery) (port.MailBatch, error) {
 	}
 
 	return batchOf(bufs, q), nil
+}
+
+// newUIDs returns the UIDs after q.After up to top, the lowest q.Max of
+// them, so a read fetches no more messages than it returns.
+func newUIDs(client *imapclient.Client, q port.MailQuery, top port.MailMark) ([]imap.UID, error) {
+	found, err := client.UIDSearch(&imap.SearchCriteria{UID: []imap.UIDSet{{{Start: imap.UID(q.After.UID + 1), Stop: imap.UID(top.UID)}}}}, nil).Wait()
+	if err != nil {
+		return nil, fmt.Errorf("%w: search %s: %w", port.ErrUnavailable, q.Folder, err)
+	}
+
+	uids := slices.DeleteFunc(found.AllUIDs(), func(u imap.UID) bool { return uint32(u) <= q.After.UID })
+	slices.Sort(uids)
+
+	return uids[:min(len(uids), q.Max)], nil
 }
 
 // batchOf is the messages of bufs after q.After, oldest first, at most
