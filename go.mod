@@ -20,7 +20,7 @@ require (
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.64.0
-	z.gfire.dev/gvx v0.35.10002026113000
+	z.gfire.dev/gvx v0.37.10002026120701-0.20261209102650-04efe8fdb79d
 )
 
 require (
