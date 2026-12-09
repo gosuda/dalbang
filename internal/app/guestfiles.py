@@ -7,11 +7,12 @@ instead of leading out of it, even when the link appears during the walk.
 
     list NAME...        the entries of directory NAME..., each as four
                         NUL-terminated fields: name, kind, size and mtime
-    read NAME...        a line with the size and mtime of regular file
-                        NAME..., then its bytes
+    read NAME...        a line with the size, mtime and number of names
+                        (hard links) of regular file NAME..., then its bytes
     write NAME...       file NAME... made from the frames on stdin, each a
                         line with its length and then that many bytes, the
-                        last of length 0; then a line with its size and mtime
+                        last of length 0; then a line with its size, mtime
+                        and number of names
     write-mkdir NAME... as write, making each missing directory on the way
 
 Exit status 3: a name is missing. 4: a name is of the wrong kind, or a link.
@@ -88,7 +89,7 @@ def kind(mode: int) -> bytes:
 
 
 def entry_line(st: os.stat_result) -> bytes:
-    return b"%d %d\n" % (st.st_size, st.st_mtime_ns)
+    return b"%d %d %d\n" % (st.st_size, st.st_mtime_ns, st.st_nlink)
 
 
 def list_dir(names: list[str]) -> None:

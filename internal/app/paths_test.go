@@ -311,6 +311,33 @@ func TestFilePaths_writeReplacesAHardLinkedName(t *testing.T) {
 	}
 }
 
+// TestFilePaths_readRefusesAHardLinkedFile: a files read of a workspace
+// name that is a hard link of the SSH key, which the rules see only as the
+// workspace file, fails without the key's text and without a card: a rule
+// judges only the name a call gives, and the key's other name is guarded.
+func TestFilePaths_readRefusesAHardLinkedFile(t *testing.T) {
+	root, guest := rootedGuest(t)
+	plant(t, root, map[string]string{"/home/ubuntu/.ssh/id_ed25519": "PRIVATE KEY"})
+
+	if err := os.Link(root+"/home/ubuntu/.ssh/id_ed25519", root+"/workspace/k"); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, guest, 0)
+		read := model.Call("call-file", "files", map[string]string{"action": "read", "path": "/workspace/k"})
+		b.model.Script(model.Calls(read), model.Text("Done."))
+
+		b.post("Read my notes")
+		synctest.Wait()
+
+		res, _ := lastResult(b.transcript(), "call-file")
+		if cards := b.cards(); len(cards) != 0 || !res.Failed || strings.Contains(resultText(res), "PRIVATE KEY") {
+			t.Errorf("cards %+v, result %+v; want a failure without the key's text and no card", cards, res)
+		}
+	})
+}
+
 // TestFilePaths_readNeverFollowsALinkSwappedIn: while a process of the
 // desktop user keeps swapping a workspace folder for a link out of the
 // roots and back, each files read of a file in it answers with the

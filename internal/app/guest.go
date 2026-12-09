@@ -329,6 +329,27 @@ func (env *taskEnv) fileWalk(ctx context.Context, op, p string, stdio port.ExecS
 	}
 }
 
+// readFile writes to out the bytes of the file p, which must have no name
+// but p. Rules judge the name a call gives, so a hard link that names a
+// guarded file elsewhere would lead the read past the rule that guards it.
+func (env *taskEnv) readFile(ctx context.Context, p string, out io.Writer) error {
+	content := &afterLine{rest: out}
+	if err := env.fileWalk(ctx, "read", p, port.ExecSpec{Stdout: content}); err != nil {
+		return err
+	}
+
+	e, err := parseEntryLine(string(content.line))
+	if err != nil {
+		return err
+	}
+
+	if e.links > 1 {
+		return fmt.Errorf("the file has %d names, hard links, and the files tool reads only a file whose one name is the path a rule judges", e.links)
+	}
+
+	return nil
+}
+
 // listFolder writes to out a line for each entry of folder p, by name: its
 // kind, size, modification time and name.
 func (env *taskEnv) listFolder(ctx context.Context, p string, out io.Writer) error {
@@ -353,9 +374,10 @@ func (env *taskEnv) listFolder(ctx context.Context, p string, out io.Writer) err
 	return nil
 }
 
-// afterLine drops the first line written to it, guestFiles' line about the
+// afterLine keeps the first line written to it, guestFiles' line about the
 // file it reads, and passes the rest, the file's bytes, on to rest.
 type afterLine struct {
+	line []byte
 	done bool
 	rest io.Writer
 }
@@ -366,10 +388,12 @@ func (w *afterLine) Write(p []byte) (int, error) {
 	if !w.done {
 		end := bytes.IndexByte(p, '\n')
 		if end < 0 {
+			w.line = append(w.line, p...)
+
 			return n, nil
 		}
 
-		w.done, p = true, p[end+1:]
+		w.line, w.done, p = append(w.line, p[:end+1]...), true, p[end+1:]
 	}
 
 	if _, err := w.rest.Write(p); err != nil {
@@ -501,7 +525,7 @@ var readFilesTool = typedTool[readFilesArgs]{
 		if a.Action == fileList {
 			err = env.listFolder(ctx, a.Path, out)
 		} else {
-			err = env.fileWalk(ctx, "read", a.Path, port.ExecSpec{Stdout: &afterLine{rest: out}})
+			err = env.readFile(ctx, a.Path, out)
 		}
 
 		if err != nil {

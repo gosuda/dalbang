@@ -439,7 +439,7 @@ func TestFiles_transferKeepsTheComputerAwake(t *testing.T) {
 		// A guest whose read prints the entry of a 5-byte file, then hangs
 		// until it is killed.
 		hang := func(ctx context.Context, spec port.ExecSpec) (int, error) {
-			_, _ = io.WriteString(spec.Stdout, "5 0\n")
+			_, _ = io.WriteString(spec.Stdout, "5 0 1\n")
 			<-ctx.Done()
 
 			return -1, context.Cause(ctx)

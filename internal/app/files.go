@@ -261,7 +261,7 @@ func (u *filesUse) run(ctx context.Context, spec port.ExecSpec, missing error, c
 	}
 }
 
-// readEntry reads guestFiles' line about file: its size and mtime.
+// readEntry reads guestFiles' line about file: its size, mtime and names.
 func readEntry(r *bufio.Reader, file port.GuestPath) (port.FileEntry, error) {
 	line, err := r.ReadString('\n')
 	if errors.Is(err, io.EOF) {
@@ -272,15 +272,37 @@ func readEntry(r *bufio.Reader, file port.GuestPath) (port.FileEntry, error) {
 		return port.FileEntry{}, err
 	}
 
-	sizeText, mtimeText, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
-	size, sizeErr := strconv.ParseInt(sizeText, 10, 64)
-	mtime, mtimeErr := strconv.ParseInt(mtimeText, 10, 64)
-
-	if err := errors.Join(sizeErr, mtimeErr); err != nil || size < 0 {
-		return port.FileEntry{}, fmt.Errorf("the guest's file command printed the entry %q: %w", line, err)
+	e, err := parseEntryLine(line)
+	if err != nil {
+		return port.FileEntry{}, err
 	}
 
-	return port.FileEntry{Path: file, Kind: port.FileRegular, Size: size, ModTime: time.Unix(0, mtime).UTC()}, nil
+	return port.FileEntry{Path: file, Kind: port.FileRegular, Size: e.size, ModTime: time.Unix(0, e.mtime).UTC()}, nil
+}
+
+// entryLine is guestFiles' line about a file it read or wrote.
+type entryLine struct {
+	size, mtime int64
+	// links is how many names the file has: more than one when a hard link
+	// names it besides the path.
+	links int64
+}
+
+func parseEntryLine(line string) (entryLine, error) {
+	fields := strings.Fields(line)
+	if len(fields) != 3 {
+		return entryLine{}, fmt.Errorf("the guest's file command printed the entry %q", line)
+	}
+
+	size, sizeErr := strconv.ParseInt(fields[0], 10, 64)
+	mtime, mtimeErr := strconv.ParseInt(fields[1], 10, 64)
+	links, linksErr := strconv.ParseInt(fields[2], 10, 64)
+
+	if err := errors.Join(sizeErr, mtimeErr, linksErr); err != nil || size < 0 || links < 1 {
+		return entryLine{}, fmt.Errorf("the guest's file command printed the entry %q: %w", line, err)
+	}
+
+	return entryLine{size: size, mtime: mtime, links: links}, nil
 }
 
 // listingFields is how many NUL-terminated fields guestFiles prints for one
