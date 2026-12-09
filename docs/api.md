@@ -571,7 +571,9 @@ error message quotes a value.
 
 - Request: vault item input.
 - 201: the new item.
-- Errors: `conflict` (the name is taken), `invalid`.
+- Errors: `invalid` (field `name` when the name is taken, by a saved item
+  or by a value a running task was given, which no list shows and which
+  frees when that task ends).
 
 ### `PUT /v1/vault/items/{id}` (auth)
 
@@ -581,8 +583,8 @@ cannot change.
 
 - Request: vault item input, with the item's `kind`.
 - 200: the item.
-- Errors: `not_found`, `conflict` (the name is taken), `invalid` (field
-  `kind` for another kind).
+- Errors: `not_found`, `invalid` (field `kind` for another kind, or field
+  `name` when the name is taken, as on create).
 
 ### `DELETE /v1/vault/items/{id}` (auth)
 
@@ -620,8 +622,9 @@ The values never enter the chat, the model's context or any event.
   With `save` false or absent, it serves only the task that asked, appears
   in no list, and is deleted when the task ends.
 - 201: the vault item the values made.
-- Errors: `not_found`, `conflict` (closed already, or a saved item has the
-  name), `expired`, `invalid`.
+- Errors: `not_found`, `conflict` (closed already), `expired`, `invalid`
+  (field `name` when a saved item, or a value another running task was
+  given, took the request's name after it was raised).
 
 ### `POST /v1/secure-forms/{id}/decline` (auth)
 

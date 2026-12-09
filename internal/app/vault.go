@@ -68,6 +68,10 @@ func (a *agent) newItem(ctx context.Context, tx port.RepoTx, whose port.VaultIte
 		return port.VaultItem{}, err
 	}
 
+	if err := nameFree(ctx, tx, port.VaultItem{Owner: whose.Owner, Name: in.Name}); err != nil {
+		return port.VaultItem{}, err
+	}
+
 	now := time.Now()
 	item := port.VaultItem{ID: port.VaultItemID(rand.Text()), Owner: whose.Owner, Kind: in.Kind, Task: whose.Task, CreatedAt: now}
 	describe(&item, in, now)
@@ -96,6 +100,10 @@ func (a *agent) UpdateVaultItem(ctx context.Context, p port.Principal, id port.V
 
 		if in.Kind != stored.Item.Kind {
 			return &port.InvalidError{Field: "kind", Reason: fmt.Sprintf("must stay %s", stored.Item.Kind)}
+		}
+
+		if err := nameFree(ctx, tx, port.VaultItem{ID: id, Owner: p.Account.ID, Name: in.Name}); err != nil {
+			return err
 		}
 
 		key, err := a.keys.account(ctx, tx, p.Account.ID)
@@ -144,6 +152,29 @@ func (a *agent) DeleteVaultItem(ctx context.Context, p port.Principal, id port.V
 
 // ownedItem returns p's saved item id, and fails with ErrNotFound for
 // another account's and for the values of one task, as for an unknown one.
+// nameFree fails with an *InvalidError when another item of item's owner
+// holds item's name. Names are unique across all of an account's
+// items, those that serve one running task included, which no list shows;
+// so the error says which kind holds it, and a name a task holds frees
+// when that task ends.
+func nameFree(ctx context.Context, tx port.RepoTx, item port.VaultItem) error {
+	recs, err := tx.VaultItems(ctx, item.Owner)
+	if err != nil {
+		return err
+	}
+
+	i := slices.IndexFunc(recs, func(rec port.VaultRecord) bool { return rec.Item.Name == item.Name && rec.Item.ID != item.ID })
+
+	switch {
+	case i < 0:
+		return nil
+	case recs[i].Item.Task != "":
+		return &port.InvalidError{Field: "name", Reason: "is held by a value a running task was given, until that task ends"}
+	default:
+		return &port.InvalidError{Field: "name", Reason: "is the name of a saved vault item"}
+	}
+}
+
 func ownedItem(ctx context.Context, tx port.RepoTx, p port.Principal, id port.VaultItemID) (port.VaultRecord, error) {
 	rec, err := tx.VaultItem(ctx, id)
 	if err != nil {

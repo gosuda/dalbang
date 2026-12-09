@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -166,15 +167,8 @@ var secureFormTool = typedTool[secureFormArgs]{
 		"The values go straight into the vault; you never see them, and use the item by name once the owner sent it.",
 	Effect: port.EffectWrite,
 	run: func(ctx context.Context, env *taskEnv, a secureFormArgs) (toolResult, error) {
-		items, err := env.usableItems(ctx)
-		if err != nil {
+		if err := env.formNameFree(ctx, a.Name); err != nil {
 			return toolResult{}, err
-		}
-
-		for _, item := range items {
-			if item.Name == a.Name {
-				return toolResult{}, fmt.Errorf("the vault holds an item named %q already; use it", a.Name)
-			}
 		}
 
 		c, err := env.r.askSecureForm(ctx, port.SecureFormRequest{
@@ -195,6 +189,29 @@ var secureFormTool = typedTool[secureFormArgs]{
 			return toolResult{}, fmt.Errorf("the request closed as %s without values", c.Outcome)
 		}
 	},
+}
+
+// formNameFree fails for a name the owner's answer could not take: one an
+// item the task may use holds, which it should use instead, or one a value
+// another running task was given holds.
+func (env *taskEnv) formNameFree(ctx context.Context, name port.VaultItemName) error {
+	return env.r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		usable, err := env.usable(ctx, tx)
+		if err != nil {
+			return err
+		}
+
+		if slices.ContainsFunc(usable, func(rec port.VaultRecord) bool { return rec.Item.Name == name }) {
+			return fmt.Errorf("the vault holds an item named %q already; use it", name)
+		}
+
+		err = nameFree(ctx, tx, port.VaultItem{Owner: env.owner, Name: name})
+		if errors.As(err, new(*port.InvalidError)) {
+			return fmt.Errorf("another task holds a value named %q; ask under another name", name)
+		}
+
+		return err
+	})
 }
 
 // askSecureForm raises req and waits in Waiting for how it closes. A

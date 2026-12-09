@@ -224,7 +224,7 @@ func TestVault_refuses(t *testing.T) {
 		wantCode(t, "delete another account's item", b.app.DeleteVaultItem(t.Context(), bob, item.ID), port.CodeNotFound)
 
 		_, err = b.app.CreateVaultItem(t.Context(), b.p, login("Shop", secret))
-		wantCode(t, "a second item named Shop", err, port.CodeConflict)
+		wantCode(t, "a second item named Shop", err, port.CodeInvalid)
 
 		_, err = b.app.UpdateVaultItem(t.Context(), b.p, item.ID, port.VaultItemInput{
 			Name: "Shop", Kind: port.VaultSecureValue, Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(secret))},
@@ -534,6 +534,52 @@ func givenKeys(runs [][]port.SecretVar, key string) []string {
 var secureForm = model.Call("call-form", "secure_form", map[string]any{
 	"name": "Shop", "kind": "login", "origins": []string{"https://shop.example.com"}, "reason": "The shop asks me to sign in.",
 })
+
+// TestVaultNames_sayWhoHoldsThem: a name a running task's value holds, which
+// no list shows, is refused as an invalid name that says so, not as a
+// conflict the owner cannot see the cause of; and an answer whose name a
+// saved item took after the form was raised is refused the same way, never
+// with the conflict that says the form closed already.
+func TestVaultNames_sayWhoHoldsThem(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVaultBots(t, nil, &fillingBrowser{})
+		card := model.Call("call-card", "secure_form", map[string]any{
+			"name": "Card", "kind": "card", "origins": []string{"https://shop.example.com"}, "reason": "The shop asks for a card.",
+		})
+		b.model.Script(model.Calls(secureForm), model.Calls(card), model.Text("Paid."))
+
+		b.post("Buy it")
+		synctest.Wait()
+
+		forms := payloads[port.SecureFormRequest](b.rig, port.KindSecureFormRequested)
+		if _, err := b.app.AnswerSecureForm(t.Context(), b.p, forms[0].ID, port.SecureFormAnswer{
+			Username: "ada", Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte(rand.Text()))},
+		}); err != nil {
+			t.Fatalf("AnswerSecureForm: %v", err)
+		}
+
+		synctest.Wait()
+
+		_, err := b.app.CreateVaultItem(t.Context(), b.p, login("Shop", rand.Text()))
+		if invalid, ok := errors.AsType[*port.InvalidError](err); !ok || invalid.Field != "name" || !strings.Contains(invalid.Reason, "running task") {
+			t.Errorf("creating a name a task holds failed with %v, want an invalid name that says a running task holds it", err)
+		}
+
+		b.addItem(port.VaultItemInput{
+			Name: "Card", Kind: port.VaultSecureValue, Origins: []port.Origin{"https://shop.example.com"},
+			Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(rand.Text()))},
+		})
+
+		forms = payloads[port.SecureFormRequest](b.rig, port.KindSecureFormRequested)
+
+		_, err = b.app.AnswerSecureForm(t.Context(), b.p, forms[1].ID, port.SecureFormAnswer{Values: port.VaultValues{
+			port.FieldCardNumber: port.NewSecret([]byte("4242424242424242")), port.FieldCardExpiry: port.NewSecret([]byte("12/30")),
+		}})
+		if invalid, ok := errors.AsType[*port.InvalidError](err); !ok || invalid.Field != "name" || errors.Is(err, port.ErrConflict) {
+			t.Errorf("answering a form whose name a saved item took failed with %v, want an invalid name", err)
+		}
+	})
+}
 
 // TestSecureForm_valuesServeOnlyTheTask: a Secure Form waits for its owner;
 // the values sent go into the vault for the task, never into an event or
