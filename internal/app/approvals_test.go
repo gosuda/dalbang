@@ -54,10 +54,12 @@ func wantBuiltin(t *testing.T, r port.Rule, seen bool) {
 }
 
 // TestCallScope_matchesBuiltinRules: a call's target reaches the rules in
-// canonical form, so an Ask-first rule covers a host in capitals or outside
-// ASCII; a target with no canonical form, such as an address by IP, asks
-// first, and so does a path before the guest resolved it, which
-// TestFilePaths_rulesSeeWhereLinksLead covers once resolved.
+// canonical form, so a rule covers a host in capitals or outside ASCII; a
+// target with no canonical form, such as an address by IP, asks first, and
+// so does a path before the guest resolved it, which
+// TestFilePaths_rulesSeeWhereLinksLead covers once resolved, and a browser
+// call before the computer named the page it acts on, which
+// TestBrowserTool_matchesRulesWhereItActs covers once named.
 func TestCallScope_matchesBuiltinRules(t *testing.T) {
 	for _, c := range []struct {
 		tool port.ToolName
@@ -66,9 +68,9 @@ func TestCallScope_matchesBuiltinRules(t *testing.T) {
 	}{
 		{"files", `{"action":"read","path":"/workspace/notes.md"}`, port.RuleMatch{Kind: port.RuleAskFirst}},
 		{"write_file", `{"path":"/workspace/notes.md","content":"x"}`, port.RuleMatch{Kind: port.RuleAskFirst}},
-		{"browser", `{"action":"navigate","url":"https://Accounts.Google.COM/signin"}`, ask("builtin-ask-browser-google-sign-in")},
-		{"browser", `{"action":"navigate","url":"http://127.0.0.1:8080/"}`, port.RuleMatch{Kind: port.RuleAskFirst}},
-		{"fetch", `{"url":"https://de.wikipedia.org/wiki/B%C3%BCcher"}`, allowBy("builtin-allow-fetch-wikipedia")},
+		{"browser", `{"action":"read_page"}`, port.RuleMatch{Kind: port.RuleAskFirst}},
+		{"fetch", `{"url":"http://127.0.0.1:8080/"}`, port.RuleMatch{Kind: port.RuleAskFirst}},
+		{"fetch", `{"url":"https://De.Wikipedia.ORG/wiki/B%C3%BCcher"}`, allowBy("builtin-allow-fetch-wikipedia")},
 		{"fetch", `{"url":"https://bücher.example/"}`, port.RuleMatch{}},
 		{"fetch", `{"url":"https://evilwikipedia.org/"}`, port.RuleMatch{}},
 		{"shell", `{"command":"ls -la /workspace"}`, allowBy("builtin-allow-shell")},

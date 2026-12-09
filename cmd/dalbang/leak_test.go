@@ -544,16 +544,18 @@ func (p *echoingPage) typed() []string {
 	return slices.Clone(p.values)
 }
 
-func (p *echoingPage) ReadPage(context.Context) (port.UntrustedText, error) {
-	return port.UntrustedText("Welcome back, " + strings.Join(p.typed(), " and ")), nil
+func (p *echoingPage) ReadPage(context.Context) (port.BrowserPage, error) {
+	return port.BrowserPage{URL: shopPage, Text: port.UntrustedText("Welcome back, " + strings.Join(p.typed(), " and "))}, nil
 }
 
+const shopPage = "https://shop.example.com/"
+
 func (*echoingPage) ActiveTab(context.Context) (port.BrowserTab, error) {
-	return port.BrowserTab{URL: "https://shop.example.com/"}, nil
+	return port.BrowserTab{URL: shopPage}, nil
 }
 
 func (*echoingPage) Navigate(context.Context, string) (port.BrowserTab, error) {
-	return port.BrowserTab{URL: "https://shop.example.com/"}, nil
+	return port.BrowserTab{URL: shopPage}, nil
 }
 
 func (*echoingPage) Close() error { return nil }

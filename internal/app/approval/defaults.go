@@ -6,8 +6,8 @@ import "gosuda.org/dalbang/internal/port"
 // change: 20 Allow and 20 Ask-first, Grok Bot's cap for each kind. Grok Bot
 // publishes no default list, so these are dalbang's. Each names only targets
 // its tool's calls carry: files and write_file a path under /home/ubuntu or
-// /workspace, browser and fetch the domain of their URL, and the other tools
-// none.
+// /workspace, browser the domain of the page it loads or acts on, fetch the
+// domain of its URL, and the other tools none.
 //
 // The Allow rules let the work a bot does inside its own computer run once
 // Auto Review finds no reason to stop it, and let it read well-known

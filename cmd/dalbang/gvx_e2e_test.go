@@ -66,7 +66,6 @@ func TestAgent_onGVX(t *testing.T) {
 		allowReview,
 		model.Calls(model.Call("open", "browser", map[string]string{"action": "navigate", "url": "http://127.0.0.1:8000/"})),
 		model.Calls(model.Call("read", "browser", map[string]string{"action": "read_page"})),
-		allowReview,
 		model.Calls(computerCall("see", map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
 		allowReview,
 		model.Calls(computerCall("type", map[string]any{"actions": []map[string]any{
@@ -77,7 +76,6 @@ func TestAgent_onGVX(t *testing.T) {
 		}})),
 		allowReview,
 		model.Calls(model.Call("title", "browser", map[string]string{"action": "active_tab"})),
-		allowReview,
 		model.Calls(model.Call("list", "files", map[string]string{"action": "list", "path": "/workspace/site"})),
 		allowReview,
 		model.Text("Done."),
@@ -85,13 +83,13 @@ func TestAgent_onGVX(t *testing.T) {
 
 	task := s.post(t, ada, bot, "check every tool on the computer")
 
-	// A page addressed by IP has no canonical target, so opening it asks
-	// first, without Auto Review. The first screenshot is outside content,
-	// so the shell command and the typing, which can reach the network, ask
-	// too. Ada allows each card.
+	// A page addressed by IP has no canonical target, so opening it, reading
+	// it and showing its tab ask first, without Auto Review. The first
+	// screenshot is outside content, so the shell command and the typing,
+	// which can reach the network, ask too. Ada allows each card.
 	var asked []port.ToolCallID
 
-	seen := events.until(t, func(e eventFrame) bool {
+	allowCards := func(e eventFrame) bool {
 		if e.Kind == port.KindApprovalRequested {
 			card := decodePayload[port.ApprovalCard](t, e)
 			asked = append(asked, card.Call)
@@ -99,9 +97,11 @@ func TestAgent_onGVX(t *testing.T) {
 		}
 
 		return isTaskEnd(t, e, task)
-	})
-	if !slices.Equal(asked, []port.ToolCallID{"serve", "open", "type"}) {
-		t.Errorf("the task asked for %v, want serve, open and type", asked)
+	}
+
+	seen := events.until(t, allowCards)
+	if !slices.Equal(asked, []port.ToolCallID{"serve", "open", "read", "type", "title"}) {
+		t.Errorf("the task asked for %v, want serve, open, read, type and title", asked)
 	}
 
 	wantToolsWorked(t, seen, m.Requests(), token)
@@ -121,9 +121,9 @@ func TestAgent_onGVX(t *testing.T) {
 		t.Fatalf("the wake after hibernate answered %+v, want ready from the checkpoint", woke)
 	}
 
-	m.Script(model.Calls(model.Call("after", "browser", map[string]string{"action": "active_tab"})), allowReview, model.Text("Still open."))
+	m.Script(model.Calls(model.Call("after", "browser", map[string]string{"action": "active_tab"})), model.Text("Still open."))
 	task = s.post(t, ada, bot, "is the page still open?")
-	events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })
+	events.until(t, allowCards)
 
 	reqs := m.Requests()
 	if results, _ := toolResults(reqs[len(reqs)-1]); !strings.Contains(results["after"], "Title: typed dal") {
