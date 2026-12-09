@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/model"
@@ -102,6 +103,36 @@ func TestFireWebhook_onlyItsKeyFires(t *testing.T) {
 
 		if runs := b.history(r.ID); len(runs) != 0 {
 			t.Errorf("the refused fires left runs %+v", runs)
+		}
+	})
+}
+
+// TestFireWebhook_repeatedSkipsStoreOne: a webhook fired again and again
+// while its routine is paused stores, and logs, one skipped run for each
+// five minutes, and answers every request inside them with that run.
+func TestFireWebhook_repeatedSkipsStoreOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		in := webhookOnly("Hook")
+		in.Paused = true
+		r, keys := b.createRoutine(in)
+
+		first := b.fire(keys[0], "go")
+		for range 50 {
+			if run := b.fire(keys[0], "again"); run.ID != first.ID {
+				t.Fatalf("a repeat inside the gap answered run %+v, want %+v", run, first)
+			}
+		}
+
+		time.Sleep(port.MinRunGap)
+		wantSkipped(t, b.fire(keys[0], "later"), port.SkippedWhilePaused)
+
+		if got := len(b.history(r.ID)); got != 2 {
+			t.Errorf("the routine stored %d runs, want 2", got)
+		}
+
+		if got := len(payloads[port.RoutineRunFinished](b.rig, port.KindRoutineRunFinished)); got != 2 {
+			t.Errorf("routine.run_finished was logged %d times, want 2", got)
 		}
 	})
 }

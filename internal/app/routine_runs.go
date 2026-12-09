@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -164,8 +165,9 @@ func (f firing) test() bool { return f.trigger == "" }
 
 // fire stores the run of f, in tx, with its events, and creates its task,
 // which the caller starts once tx commits. A trigger that the limits, a
-// pause or a busy bot keep from starting a task stores a skipped run, and a
-// limit pauses or resumes the routine as the limits stand. A Test runs
+// pause or a busy bot keep from starting a task stores a skipped run, unless
+// recentSkip finds one it stored for the same reason, and a limit pauses or
+// resumes the routine as the limits stand. A Test runs
 // paused or not and changes no pause; the limits refuse it with their error,
 // storing nothing. Nothing fires for an archived bot, which fails with
 // errArchived.
@@ -189,6 +191,10 @@ func (a *agent) fire(ctx context.Context, tx port.RepoTx, f firing) (port.Routin
 	case skip != "":
 		run.Outcome, run.Skip, run.EndedAt = port.RunSkipped, skip, f.at
 
+		if prior, ok, err := recentSkip(ctx, tx, f, skip); err != nil || ok {
+			return prior, err
+		}
+
 		return run, a.storeEnded(ctx, tx, f, run)
 	}
 
@@ -200,6 +206,27 @@ func (a *agent) fire(ctx context.Context, tx port.RepoTx, f firing) (port.Routin
 	started := port.RoutineRunStarted{Routine: run.Routine, Run: run.ID, Trigger: run.Trigger, Test: run.Test, Task: run.Task}
 
 	return run, appendEvents(ctx, tx, f.actor, posted(f.bot.ID, run.Task, port.MessageUser, f.routine.Instructions), fact{botStream(f.bot.ID), started})
+}
+
+// recentSkip returns the last run of f's trigger when it was skipped for
+// skip less than MinRunGap before f, so a trigger fired again and again, as
+// by a leaked webhook key or a sender that retries in a loop, stores and
+// logs at most one skipped run per reason in each gap: the limits bound what
+// it starts, and this bounds what it stores.
+func recentSkip(ctx context.Context, tx port.RepoTx, f firing, skip port.RunSkip) (port.RoutineRun, bool, error) {
+	runs, err := tx.RoutineRuns(ctx, f.routine.ID, port.MaxTriggersPerRoutine)
+	if err != nil {
+		return port.RoutineRun{}, false, err
+	}
+
+	i := slices.IndexFunc(runs, func(r port.RoutineRun) bool { return r.Trigger == f.trigger })
+	if i < 0 {
+		return port.RoutineRun{}, false, nil
+	}
+
+	last, since := runs[i], f.at.Sub(runs[i].StartedAt)
+
+	return last, last.Outcome == port.RunSkipped && last.Skip == skip && since >= 0 && since < port.MinRunGap, nil
 }
 
 // startOrSkip admits the run of f, gives its routine the pause the limits

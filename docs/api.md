@@ -1067,7 +1067,9 @@ of any content type; the run gets it as outside content.
 
 - 202: `{"run_id":"...","outcome":"running"}`, or `"outcome":"skipped"`
   with `"skip"` when a limit, a pause or a busy bot kept it from starting
-  a task.
+  a task. A request less than 5 minutes after a run of the same trigger
+  that was skipped for the same reason stores no run and logs no event: it
+  answers that run.
 - Errors: `unauthenticated` (no key, an unknown trigger or a wrong key
   answer the same), `invalid` (field `body`, over 64 KiB), `conflict`
   (the routine's bot is archived).
