@@ -212,6 +212,37 @@ func (t *tx) DeleteVaultItem(_ context.Context, id port.VaultItemID) error {
 	}
 }
 
+func (t *tx) RetireVaultValues(_ context.Context, owner port.AccountID, sealed port.Sealed) error {
+	d, err := t.live()
+
+	switch {
+	case err != nil:
+		return err
+	case !hasKey(d.accounts, owner):
+		return fmt.Errorf("memrepo: retired vault values name account %s, which is not stored", owner)
+	case sealed.Validate() != nil:
+		return fmt.Errorf("memrepo: retired vault values of %s are not sealed", owner)
+	default:
+		d.retired[owner] = append(slices.Clip(d.retired[owner]), slices.Clone(sealed))
+
+		return nil
+	}
+}
+
+func (t *tx) RetiredVaultValues(_ context.Context, owner port.AccountID) ([]port.Sealed, error) {
+	d, err := t.live()
+	if err != nil {
+		return nil, err
+	}
+
+	sealed := make([]port.Sealed, len(d.retired[owner]))
+	for i, s := range d.retired[owner] {
+		sealed[i] = slices.Clone(s)
+	}
+
+	return sealed, nil
+}
+
 // vaultNameTaken reports whether another item of item's owner has its name.
 func (d *data) vaultNameTaken(item port.VaultItem) bool {
 	for _, other := range d.vault {

@@ -588,7 +588,10 @@ cannot change.
 
 ### `DELETE /v1/vault/items/{id}` (auth)
 
-This deletes the item and its values.
+This deletes the item and its values. A copy of a value may stay in the
+computer's files, so the server keeps the values sealed, as it keeps those an
+update replaces and those a Secure Form gave one task, only to mask them in
+what tools return, for as long as the account exists.
 
 - 204, with no body.
 - Errors: `not_found`.

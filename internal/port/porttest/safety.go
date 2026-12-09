@@ -1,6 +1,7 @@
 package porttest
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -25,6 +26,7 @@ var safetyChecks = []check{
 	{"VaultUpdateKeepsOwnerKind", checkVaultUpdateKeepsOwnerKind},
 	{"VaultRefusesPlaintext", checkVaultRefusesPlaintext},
 	{"VaultTaskMustBeStored", checkVaultTaskMustBeStored},
+	{"VaultRetiredValuesStay", checkVaultRetiredValuesStay},
 	{"SecureFormFirstClosureWins", checkSecureFormFirstClosureWins},
 	{"SecureFormRefusesBadClosure", checkSecureFormRefusesBadClosure},
 	{"RaceToCloseSecureForm", checkRaceToCloseSecureForm},
@@ -357,6 +359,37 @@ func checkVaultRefusesPlaintext(t *testing.T, repo port.Repo) {
 
 	failsWith(t, repo, port.ErrNotFound, onlyErr(itemOf("item-2")))
 	equalItem(t, "item after refusals", read(t, repo, itemOf(rec.Item.ID)), rec)
+}
+
+// checkVaultRetiredValuesStay: values retired from the vault come back for
+// their owner alone, in the order kept, and only sealed values are kept.
+func checkVaultRetiredValuesStay(t *testing.T, repo port.Repo) {
+	ada := addAccount(t, repo, "acc-ada", "ada@example.com").ID
+	bob := addAccount(t, repo, "acc-bob", "bob@example.com").ID
+	first, second := newItem("item-1", ada, "One").Values, newItem("item-2", ada, "Two").Values
+	second[len(second)-1] ^= 1
+
+	retire := func(owner port.AccountID, sealed port.Sealed) txFunc {
+		return func(ctx context.Context, tx port.RepoTx) error { return tx.RetireVaultValues(ctx, owner, sealed) }
+	}
+	retired := func(owner port.AccountID) func(ctx context.Context, tx port.RepoTx) ([]port.Sealed, error) {
+		return func(ctx context.Context, tx port.RepoTx) ([]port.Sealed, error) {
+			return tx.RetiredVaultValues(ctx, owner)
+		}
+	}
+
+	commit(t, repo, retire(ada, first))
+	commit(t, repo, retire(ada, second))
+	refused(t, repo, "RetireVaultValues of plaintext", retire(ada, port.Sealed(rand.Text())))
+	refused(t, repo, "RetireVaultValues for a missing account", retire("acc-missing", first))
+
+	if got := read(t, repo, retired(ada)); len(got) != 2 || !bytes.Equal(got[0], first) || !bytes.Equal(got[1], second) {
+		t.Errorf("ada's retired values = %d values, want the two she retired, in order", len(got))
+	}
+
+	if got := read(t, repo, retired(bob)); len(got) != 0 {
+		t.Errorf("bob's retired values = %d values, want none", len(got))
+	}
 }
 
 // checkVaultTaskMustBeStored: an item that serves one task names a stored

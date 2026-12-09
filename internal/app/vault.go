@@ -116,6 +116,12 @@ func (a *agent) UpdateVaultItem(ctx context.Context, p port.Principal, id port.V
 			return err
 		}
 
+		if len(in.Values) > 0 {
+			if err := tx.RetireVaultValues(ctx, stored.Item.Owner, stored.Values); err != nil {
+				return err
+			}
+		}
+
 		maps.Copy(values, in.Values)
 
 		item = stored.Item
@@ -137,11 +143,12 @@ func (a *agent) UpdateVaultItem(ctx context.Context, p port.Principal, id port.V
 
 func (a *agent) DeleteVaultItem(ctx context.Context, p port.Principal, id port.VaultItemID) error {
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if _, err := ownedItem(ctx, tx, p, id); err != nil {
+		rec, err := ownedItem(ctx, tx, p, id)
+		if err != nil {
 			return err
 		}
 
-		return tx.DeleteVaultItem(ctx, id)
+		return retireItem(ctx, tx, rec)
 	})
 	if err != nil {
 		return fmt.Errorf("delete vault item: %w", err)
@@ -152,6 +159,16 @@ func (a *agent) DeleteVaultItem(ctx context.Context, p port.Principal, id port.V
 
 // ownedItem returns p's saved item id, and fails with ErrNotFound for
 // another account's and for the values of one task, as for an unknown one.
+// retireItem deletes rec's item and keeps its values for the scrubber
+// (Invariant 1): a guest file or process may still hold a copy.
+func retireItem(ctx context.Context, tx port.RepoTx, rec port.VaultRecord) error {
+	if err := tx.RetireVaultValues(ctx, rec.Item.Owner, rec.Values); err != nil {
+		return err
+	}
+
+	return tx.DeleteVaultItem(ctx, rec.Item.ID)
+}
+
 // nameFree fails with an *InvalidError when another item of item's owner
 // holds item's name. Names are unique across all of an account's
 // items, those that serve one running task included, which no list shows;

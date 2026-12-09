@@ -514,6 +514,47 @@ func TestShellVariable_runsNoPlantedCode(t *testing.T) {
 	}
 }
 
+// TestScrub_masksValuesThatLeftTheVault: a value deleted with its item or
+// replaced by an update stays masked in what commands print, since a file a
+// command wrote it to outlives it in the vault.
+func TestScrub_masksValuesThatLeftTheVault(t *testing.T) {
+	deleted, replaced := rand.Text(), rand.Text()
+
+	guest := func(_ context.Context, spec port.ExecSpec) (int, error) {
+		_, _ = fmt.Fprintf(spec.Stdout, "token: %s\nold key: %s\n", deleted, replaced)
+
+		return 0, nil
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		b := newVaultBots(t, guest, &fillingBrowser{})
+		variable := func(name port.VaultItemName, value string) port.VaultItemInput {
+			return port.VaultItemInput{
+				Name: name, Kind: port.VaultCommandVariable, EnvName: "API_KEY",
+				Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(value))},
+			}
+		}
+
+		gone := b.addItem(variable("GitHub token", deleted))
+		if err := b.app.DeleteVaultItem(t.Context(), b.p, gone.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		kept := b.addItem(variable("OpenAI key", replaced))
+		if _, err := b.app.UpdateVaultItem(t.Context(), b.p, kept.ID, variable("OpenAI key", rand.Text())); err != nil {
+			t.Fatal(err)
+		}
+
+		read := model.Call("call-read", "shell", map[string]any{"command": "cat ~/.config/gh/hosts.yml"})
+		b.model.Script(model.Calls(read), model.Text("Done."))
+		b.post("Why does gh fail?")
+		synctest.Wait()
+
+		wantResult(t, b, read.ID, "token: [secret]\nold key: [secret]")
+		wantNothingHolds(t, b, deleted, replaced)
+	})
+}
+
 // givenKeys says what each command got: each variable's name, with =key
 // when its value is key.
 func givenKeys(runs [][]port.SecretVar, key string) []string {

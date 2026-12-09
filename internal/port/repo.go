@@ -104,6 +104,7 @@ type RepoTx interface {
 	RuleStore
 	VaultKeyStore
 	VaultStore
+	RetiredVaultStore
 	SecureFormStore
 }
 
@@ -504,6 +505,21 @@ type VaultStore interface {
 
 	// DeleteVaultItem deletes item id.
 	DeleteVaultItem(ctx context.Context, id VaultItemID) error
+}
+
+// RetiredVaultStore keeps the sealed values that left an account's vault.
+type RetiredVaultStore interface {
+	// RetireVaultValues keeps sealed, values of owner's that left the
+	// vault, as a deleted item's or a replaced value's, for the output
+	// scrubber alone: copies of them may stay on the computer's volumes,
+	// which outlive every reset. Nothing drops them while owner's account
+	// is stored. It fails as CreateVaultItem does for a missing account or
+	// values that fail Sealed.Validate.
+	RetireVaultValues(ctx context.Context, owner AccountID, sealed Sealed) error
+
+	// RetiredVaultValues returns every value RetireVaultValues kept for
+	// owner, in the order it kept them.
+	RetiredVaultValues(ctx context.Context, owner AccountID) ([]Sealed, error)
 }
 
 // SecureFormStore keeps Secure Form requests and the first closure of each.

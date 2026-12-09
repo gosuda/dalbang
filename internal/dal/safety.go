@@ -224,6 +224,28 @@ func (t *tx) DeleteVaultItem(ctx context.Context, id port.VaultItemID) error {
 	return t.deleteRow(ctx, `DELETE FROM vault_items WHERE id = ?`, "vault item", string(id))
 }
 
+func (t *tx) RetireVaultValues(ctx context.Context, owner port.AccountID, sealed port.Sealed) error {
+	if _, err := t.exec(ctx, `INSERT INTO vault_retired (owner, sealed) VALUES (?, ?)`, string(owner), []byte(sealed)); err != nil {
+		return fmt.Errorf("retire vault values of %s: %w", owner, err)
+	}
+
+	return nil
+}
+
+func (t *tx) RetiredVaultValues(ctx context.Context, owner port.AccountID) ([]port.Sealed, error) {
+	rows, err := t.sql.QueryContext(ctx, `SELECT sealed FROM vault_retired WHERE owner = ? ORDER BY seq`, string(owner))
+	sealed, err := scanAll(rows, err, func(row scanner) (port.Sealed, error) {
+		var s port.Sealed
+
+		return s, row.Scan(&s)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("retired vault values of %s: %w", owner, err)
+	}
+
+	return sealed, nil
+}
+
 // originsJSON encodes origins as the JSON array the column keeps, [] for
 // none.
 func originsJSON(origins []port.Origin) (string, error) {

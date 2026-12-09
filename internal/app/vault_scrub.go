@@ -162,8 +162,9 @@ func (s scrubber) spans(raw []byte) [][2]int {
 }
 
 // scrubber returns the scrubber of the values of every vault item of the
-// task's owner. An account without items, or a server without a vault, has
-// nothing to scrub.
+// task's owner, and of every value that left the owner's vault, since a
+// guest file or process may still hold a copy. An account without either,
+// or a server without a vault, has nothing to scrub.
 func (env *taskEnv) scrubber(ctx context.Context) (scrubber, error) {
 	keys := env.r.a.keys
 	if keys.server == nil {
@@ -174,8 +175,17 @@ func (env *taskEnv) scrubber(ctx context.Context) (scrubber, error) {
 
 	err := env.r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		recs, err := tx.VaultItems(ctx, env.owner)
-		if err != nil || len(recs) == 0 {
+		if err != nil {
 			return err
+		}
+
+		sealed, err := tx.RetiredVaultValues(ctx, env.owner)
+		if err != nil || len(recs)+len(sealed) == 0 {
+			return err
+		}
+
+		for _, rec := range recs {
+			sealed = append(sealed, rec.Values)
 		}
 
 		key, err := keys.account(ctx, tx, env.owner)
@@ -183,8 +193,8 @@ func (env *taskEnv) scrubber(ctx context.Context) (scrubber, error) {
 			return err
 		}
 
-		for _, rec := range recs {
-			opened, err := openValues(rec.Values, key)
+		for _, s := range sealed {
+			opened, err := openValues(s, key)
 			if err != nil {
 				return err
 			}

@@ -51,6 +51,7 @@ func New() *Repo {
 		rules:     map[port.RuleID]port.RuleRecord{},
 		vaultKeys: map[port.AccountID]port.AccountKeyRecord{},
 		vault:     map[port.VaultItemID]port.VaultRecord{},
+		retired:   map[port.AccountID][]port.Sealed{},
 		forms:     map[port.SecureFormID]port.SecureFormRecord{},
 	}, blobs: map[port.BlobRef][]byte{}}
 }
@@ -112,6 +113,7 @@ type data struct {
 	rules     map[port.RuleID]port.RuleRecord
 	vaultKeys map[port.AccountID]port.AccountKeyRecord
 	vault     map[port.VaultItemID]port.VaultRecord
+	retired   map[port.AccountID][]port.Sealed
 	forms     map[port.SecureFormID]port.SecureFormRecord
 }
 
@@ -146,6 +148,7 @@ func (d data) clone() data {
 	d.rules = maps.Clone(d.rules)
 	d.vaultKeys = maps.Clone(d.vaultKeys)
 	d.vault = maps.Clone(d.vault)
+	d.retired = maps.Clone(d.retired)
 	d.forms = maps.Clone(d.forms)
 
 	return d

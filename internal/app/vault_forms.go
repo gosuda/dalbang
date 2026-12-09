@@ -337,7 +337,7 @@ func (r *runner) endVaultUse(ctx context.Context, tx port.RepoTx) error {
 			continue
 		}
 
-		if err := tx.DeleteVaultItem(ctx, rec.Item.ID); err != nil {
+		if err := retireItem(ctx, tx, rec); err != nil {
 			return err
 		}
 	}

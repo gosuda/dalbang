@@ -283,6 +283,14 @@ var schema = []step{
 			CHECK ((outcome IS NULL) = (closed_at IS NULL)),
 			CHECK ((outcome IS 'submitted') = (item IS NOT NULL))
 		) STRICT`},
+	// Sealed values that left the vault, kept for the output scrubber.
+	{name: "create-vault-retired", sql: `
+		CREATE TABLE vault_retired (
+			seq INTEGER PRIMARY KEY,
+			owner TEXT NOT NULL REFERENCES accounts (id),
+			sealed BLOB NOT NULL CHECK (substr(sealed, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A')
+		) STRICT;
+		CREATE INDEX vault_retired_owner ON vault_retired (owner, seq)`},
 }
 
 // migrate applies the steps the database lacks, in order, in one
