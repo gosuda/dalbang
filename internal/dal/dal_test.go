@@ -248,6 +248,96 @@ func TestRepo_Migrate_failedStepChangesNothing(t *testing.T) {
 	}
 }
 
+// TestRepo_Migrate_indexesStreamOnUpgrade: a database migrated before the
+// index-events-by-stream step reads one stream's events through the
+// events_by_stream index, as a fresh database does, whether or not the older
+// dalbang built the index in create-event-log.
+func TestRepo_Migrate_indexesStreamOnUpgrade(t *testing.T) {
+	fresh := filepath.Join(t.TempDir(), "dalbang.db")
+	openRepo(t, fresh)
+	want := streamPlan(t, fresh)
+	if !strings.Contains(want, "events_by_stream") {
+		t.Fatalf("fresh database plan %q does not use events_by_stream", want)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		hadIndex bool
+	}{
+		{name: "without the index", hadIndex: false},
+		{name: "with the index", hadIndex: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "dalbang.db")
+			if err := migrated(t, path).Close(); err != nil {
+				t.Fatal(err)
+			}
+			olderDatabase(t, path, tc.hadIndex)
+
+			openRepo(t, path)
+			if got := streamPlan(t, path); got != want {
+				t.Errorf("plan after the upgrade = %q, want %q as on a fresh database", got, want)
+			}
+		})
+	}
+}
+
+// olderDatabase turns the migrated database at path into one a dalbang
+// without the index-events-by-stream step left, with or without the index.
+func olderDatabase(t *testing.T, path string, hadIndex bool) {
+	t.Helper()
+
+	stmts := []string{`DELETE FROM migration_steps WHERE name = 'index-events-by-stream'`}
+	if !hadIndex {
+		stmts = append(stmts, `DROP INDEX events_by_stream`)
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, s := range stmts {
+		if _, err := db.ExecContext(t.Context(), s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+}
+
+// streamPlan returns SQLite's query plan for reading one stream's events.
+func streamPlan(t *testing.T, path string) string {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	rows, err := db.QueryContext(t.Context(),
+		`EXPLAIN QUERY PLAN SELECT seq, id, stream, kind, kind_version, time, actor, payload FROM events
+		WHERE stream = ? AND seq > ? ORDER BY seq LIMIT ?`, "bot/b", 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	return strings.Join(plan, "; ")
+}
+
 // TestOpen_pathTakenLiterally: the path names the database file as given,
 // relative or holding characters that mean something in a URI.
 func TestOpen_pathTakenLiterally(t *testing.T) {

@@ -84,8 +84,7 @@ var schema = []step{
 			time TEXT NOT NULL,
 			actor TEXT NOT NULL,
 			payload TEXT NOT NULL CHECK (json_valid(payload))
-		) STRICT;
-		CREATE INDEX events_by_stream ON events (stream, seq)`},
+		) STRICT`},
 	// A failure is its two columns, both NULL when the computer has none. An
 	// empty checkpoint means none, as port.ComputerRecord has it.
 	{name: "create-computers", sql: `
@@ -204,6 +203,10 @@ var schema = []step{
 			message TEXT NOT NULL CHECK (json_valid(message))
 		) STRICT;
 		CREATE INDEX held_messages_by_bot ON held_messages (bot)`},
+	// A database that a dalbang which built this index in create-event-log
+	// migrated already has it, hence IF NOT EXISTS.
+	{name: "index-events-by-stream", sql: `
+		CREATE INDEX IF NOT EXISTS events_by_stream ON events (stream, seq)`},
 	// approvals is rebuilt because SQLite cannot change a CHECK in place: a
 	// card now carries its vault item, Auto Review verdict, taint and the
 	// rule scope an always_allow saves, a chat card has no expiry, and a
