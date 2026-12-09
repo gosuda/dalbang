@@ -143,7 +143,7 @@ class _ChatViewState extends State<ChatView> {
             decoration: const InputDecoration(labelText: 'Message'),
           ),
         ),
-        // docs/api.md has no speech route yet, so the client takes no voice;
+        // The client takes no voice, since docs/api.md has no speech route;
         // a server without voice says so where the microphone goes.
         if (server != null && !server.voice)
           const IconButton(

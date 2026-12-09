@@ -14,6 +14,7 @@ import (
 	"filippo.io/age"
 
 	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/disk"
 	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -39,7 +40,7 @@ func appOn(t *testing.T, repo port.Repo, c app.Computers) *app.App {
 }
 
 // appWith returns an App on repo with c and ag, and a vault identity of its
-// own when ag has none.
+// own when ag has none. Its disk measures as empty.
 func appWith(t *testing.T, repo port.Repo, c app.Computers, ag app.Agent) *app.App {
 	t.Helper()
 
@@ -47,7 +48,7 @@ func appWith(t *testing.T, repo port.Repo, c app.Computers, ag app.Agent) *app.A
 		ag.VaultIdentity = newVaultIdentity(t)
 	}
 
-	a, err := app.New(repo, c, ag)
+	a, err := app.New(repo, c, ag, &disk.Meter{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

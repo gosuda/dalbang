@@ -501,22 +501,20 @@ func (r *runner) checkBudget(ctx context.Context, owner port.AccountID) error {
 		return nil
 	}
 
-	from, to := port.UsageMonth(time.Now())
-
-	var used port.TokenUsage
+	var month port.UsageSummary
 
 	err := r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
-		used, err = tx.AccountTokens(ctx, owner, from, to)
+		month, err = r.a.monthUsage(ctx, tx, owner, time.Now())
 
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("read the month's tokens: %w", err)
+		return err
 	}
 
-	if r.a.budget.Reached(used) {
+	if month.Reached {
 		return failed(port.ProblemBudget)
 	}
 

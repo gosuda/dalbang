@@ -28,8 +28,8 @@ final class FakeGateway implements Gateway {
   final calls = <String>[];
   Exception? failure;
 
-  /// What GET /v1/server answers; null as a server without the route.
-  bool? claimed = true;
+  /// What GET /v1/server answers.
+  var claimed = true;
 
   Future<Api> _answer(String call) async {
     calls.add(call);
@@ -40,7 +40,7 @@ final class FakeGateway implements Gateway {
   }
 
   @override
-  Future<bool?> setupClaimed(Uri server) async {
+  Future<bool> setupClaimed(Uri server) async {
     calls.add('setupClaimed $server');
     return claimed;
   }
@@ -96,9 +96,20 @@ final class FakeApi implements Api {
   /// What wake and recover answer; null answers the current status.
   Completer<ComputerStatus>? change;
 
-  /// What GET /v1/server/status answers, or null as a server without it.
-  ServerStatus? status = const ServerStatus(voice: true, diskNearlyFull: false);
-  Usage? usageAnswer;
+  /// What GET /v1/server/status answers.
+  var status = const ServerStatus(voice: true, diskNearlyFull: false);
+
+  /// What GET /v1/usage answers, unless usageFailure is set.
+  var usageAnswer = Usage(
+    from: DateTime.utc(2026, 12),
+    to: DateTime.utc(2027),
+    input: 0,
+    cachedInput: 0,
+    output: 0,
+    budget: 0,
+    reached: false,
+  );
+  Exception? usageFailure;
 
   var ruleList = <Rule>[];
   final ruleCalls = <String>[];
@@ -203,10 +214,15 @@ final class FakeApi implements Api {
   }
 
   @override
-  Future<ServerStatus> serverStatus() async => status ?? (throw notServed);
+  Future<ServerStatus> serverStatus() async => status;
 
   @override
-  Future<Usage> usage() async => usageAnswer ?? (throw notServed);
+  Future<Usage> usage() async {
+    if (usageFailure case final failure?) {
+      throw failure;
+    }
+    return usageAnswer;
+  }
 
   @override
   Future<List<Rule>> rules() async {

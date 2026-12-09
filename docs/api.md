@@ -7,9 +7,8 @@ format is documented once, in the comment on `viewScreen` in
 [internal/in/http/screen.go](../internal/in/http/screen.go); this document
 covers the rest of that socket.
 
-The sections [Usage](#usage), [Files](#files) and [Server](#server) are the
-contract of routes the server does not serve yet: until it does, they answer
-404 `not_found`. A server started without its vault identity answers every
+The section [Files](#files) is the contract of routes the server does not
+serve yet: until it does, they answer 404 `not_found`. A server started without its vault identity answers every
 [Vault](#vault) and [Secure Forms](#secure-forms) route with 503
 `unavailable`.
 
@@ -655,7 +654,7 @@ The values never enter the chat, the model's context or any event.
   - `input` includes `cached_input`.
   - `budget` is the monthly token budget, `0` for none.
   - `reached` is true once `input` plus `output` reaches `budget`. Until
-    the month turns, the caller's tasks then block with problem `budget`.
+    the month turns, the caller's tasks then fail with problem `budget`.
 
 ## Files
 
@@ -715,10 +714,12 @@ in.
 
 - 200: `{"voice":"unavailable","disk":"ok"}`.
   - `voice` is `available` when the deployment has a speech endpoint
-    configured, and `unavailable` otherwise.
-  - `disk` is `nearly_full` when the disk that holds the computers has less
-    than 10 GiB or less than a tenth of its size free, so a hibernate or a
-    first wake may fail; `ok` otherwise.
+    configured, and `unavailable` otherwise. This server has no speech
+    endpoint to configure, so it answers `unavailable`.
+  - `disk` is `nearly_full` when the disk that holds `data_dir`, and with
+    it the computers, has less than 10 GiB or less than a tenth of its size
+    free to the server's user, so a hibernate or a first wake may fail; `ok`
+    otherwise. The server measures it on every request.
 
 ## Images
 

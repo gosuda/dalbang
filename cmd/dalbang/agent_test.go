@@ -82,6 +82,27 @@ func TestAgent_endToEnd(t *testing.T) {
 	}
 
 	wantComputerRequests(t, m.Requests())
+	wantUsage(t, s, ada, len(m.Requests()))
+}
+
+// wantUsage checks that GET /v1/usage counts calls model answers of
+// model.Usage each, this calendar month in UTC, with no budget set.
+func wantUsage(t *testing.T, s *inProcess, session sessionBody, calls int) {
+	t.Helper()
+
+	usage := decodeAnswer[usageBody](t, s.expect(t, get("/v1/usage").as(session.AccessToken), nethttp.StatusOK))
+	n := int64(calls)
+	want := port.TokenUsage{Input: n * model.Usage.Input, CachedInput: n * model.Usage.CachedInput, Output: n * model.Usage.Output}
+
+	if usage.Tokens != want || usage.Budget != 0 || usage.Reached {
+		t.Errorf("GET /v1/usage: %+v, want %+v of %d calls and no budget", usage, want, calls)
+	}
+
+	now := time.Now()
+	if y, m, _ := usage.From.UTC().Date(); !usage.From.Equal(time.Date(y, m, 1, 0, 0, 0, 0, time.UTC)) ||
+		!usage.To.Equal(usage.From.AddDate(0, 1, 0)) || now.Before(usage.From) || !now.Before(usage.To) {
+		t.Errorf("GET /v1/usage spans [%v, %v), want the UTC calendar month that holds %v", usage.From, usage.To, now)
+	}
 }
 
 // wantComputerTask checks the events of the end-to-end task: its moves, both
@@ -342,6 +363,13 @@ type (
 	}
 	postedBody struct {
 		Task port.TaskID `json:"task_id"`
+	}
+	usageBody struct {
+		From    time.Time        `json:"from"`
+		To      time.Time        `json:"to"`
+		Tokens  port.TokenUsage  `json:"tokens"`
+		Budget  port.TokenBudget `json:"budget"`
+		Reached bool             `json:"reached"`
 	}
 	modelsBody struct {
 		Models []struct {

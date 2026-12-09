@@ -96,16 +96,6 @@ void main() {
     );
   });
 
-  testWidgets(
-    'a server that does not say offers setting up beside signing in',
-    (tester) async {
-      gateway.claimed = null;
-      await open(tester, server: 'https://dalbang.test');
-      expect(find.text('Sign in'), findsWidgets);
-      expect(find.text('Set up'), findsOneWidget);
-    },
-  );
-
   testWidgets("shows the server's refusal and stays", (tester) async {
     gateway.failure = const ApiException(
       ErrorCode.unauthenticated,
