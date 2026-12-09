@@ -16,6 +16,7 @@ type fakeApp struct {
 	*fakeComputer
 	*fakeAgent
 	*fakeVault
+	*fakeFiles
 
 	accessToken string
 	principal   port.Principal
@@ -65,6 +66,7 @@ func newFakeApp() *fakeApp {
 		fakeComputer: newFakeComputer(),
 		fakeAgent:    newFakeAgent(),
 		fakeVault:    newFakeVault(),
+		fakeFiles:    newFakeFiles(),
 		accessToken:  rand.Text(),
 		principal: port.Principal{
 			Account: port.Account{

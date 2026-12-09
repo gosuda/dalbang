@@ -1,0 +1,153 @@
+"""Reach the files under the working directory without following a link.
+
+dalbang's Files runs this as the desktop user, in the guest's root
+directory. Each name of a path is opened relative to the directory before it
+with O_NOFOLLOW, so a symbolic link anywhere on the path fails the walk
+instead of leading out of it, even when the link appears during the walk.
+
+    list NAME...        the entries of directory NAME..., each as four
+                        NUL-terminated fields: name, kind, size and mtime
+    read NAME...        a line with the size and mtime of regular file
+                        NAME..., then its bytes
+    write NAME...       file NAME... made from the frames on stdin, each a
+                        line with its length and then that many bytes, the
+                        last of length 0; then a line with its size and mtime
+
+Exit status 3: a name is missing. 4: a name is of the wrong kind, or a link.
+5: stdin ended before the last frame, so nothing was written. 6: the user
+may not read or write there.
+"""
+
+import errno
+import os
+import secrets
+import stat
+import sys
+from typing import BinaryIO, NoReturn
+
+MISSING = 3
+WRONG_KIND = 4
+CUT_SHORT = 5
+DENIED = 6
+
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+CHUNK = 1 << 16
+MAX_LENGTH_DIGITS = 20
+
+
+def exit_for(err: OSError) -> NoReturn:
+    """Exit with the status of an error a walk can meet, or raise it."""
+    if err.errno == errno.ENOENT:
+        sys.exit(MISSING)
+    if err.errno in (errno.ENOTDIR, errno.EISDIR, errno.ELOOP):
+        sys.exit(WRONG_KIND)
+    if err.errno in (errno.EACCES, errno.EPERM):
+        sys.exit(DENIED)
+    raise err
+
+
+def walk(names: list[str]) -> int:
+    """Return a descriptor of directory names, opened one name at a time."""
+    fd = os.open(".", DIRECTORY)
+    for name in names:
+        try:
+            inner = os.open(name, DIRECTORY, dir_fd=fd)
+        except OSError as err:
+            exit_for(err)
+        os.close(fd)
+        fd = inner
+    return fd
+
+
+def kind(mode: int) -> bytes:
+    if stat.S_ISREG(mode):
+        return b"file"
+    if stat.S_ISDIR(mode):
+        return b"dir"
+    if stat.S_ISLNK(mode):
+        return b"link"
+    return b"other"
+
+
+def entry_line(st: os.stat_result) -> bytes:
+    return b"%d %d\n" % (st.st_size, st.st_mtime_ns)
+
+
+def list_dir(names: list[str]) -> None:
+    out = sys.stdout.buffer
+    with os.scandir(walk(names)) as entries:
+        for entry in entries:
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            fields = (os.fsencode(entry.name), kind(st.st_mode), b"%d" % st.st_size, b"%d" % st.st_mtime_ns)
+            out.write(b"".join(field + b"\0" for field in fields))
+
+
+def read_file(names: list[str]) -> None:
+    parent = walk(names[:-1])
+    try:
+        fd = os.open(names[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+    except OSError as err:
+        exit_for(err)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        sys.exit(WRONG_KIND)
+    out = sys.stdout.buffer
+    out.write(entry_line(st))
+    left = st.st_size
+    while left > 0:
+        chunk = os.read(fd, min(left, CHUNK))
+        if not chunk:
+            break
+        out.write(chunk)
+        left -= len(chunk)
+
+
+def copy_frames(src: BinaryIO, dst: BinaryIO) -> bool:
+    """Copy the frames of src to dst; return whether the last one came."""
+    while True:
+        line = src.readline(MAX_LENGTH_DIGITS + 1)
+        if not line.endswith(b"\n") or not line[:-1].isdigit():
+            return False
+        length = int(line)
+        if length == 0:
+            return True
+        data = src.read(length)
+        if len(data) != length:
+            return False
+        dst.write(data)
+
+
+def write_file(names: list[str]) -> None:
+    parent = walk(names[:-1])
+    name = names[-1]
+    try:
+        if stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+            sys.exit(WRONG_KIND)
+    except FileNotFoundError:
+        pass
+    temp = ".dalbang-upload-" + secrets.token_hex(8)
+    try:
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666, dir_fd=parent)
+    except OSError as err:
+        exit_for(err)
+    try:
+        with os.fdopen(fd, "wb") as dst:
+            if not copy_frames(sys.stdin.buffer, dst):
+                sys.exit(CUT_SHORT)
+            dst.flush()
+            st = os.fstat(dst.fileno())
+        os.rename(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+    except BaseException as err:
+        os.unlink(temp, dir_fd=parent)
+        if isinstance(err, OSError):
+            exit_for(err)
+        raise
+    sys.stdout.buffer.write(entry_line(st))
+
+
+OPS = {"list": list_dir, "read": read_file, "write": write_file}
+
+OPS[sys.argv[1]](sys.argv[2:])

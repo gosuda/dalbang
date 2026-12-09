@@ -72,6 +72,7 @@ What works now:
 | Each account's computer: wake, hibernate, reset and recover, settled at start and hibernated at stop | `internal/app` |
 | The computer backend: each desktop in a locked gvx worker of its own, which boots the desktop itself, with the account's volumes and checkpoints on disk. Each checkpoint is sealed with its owner's vault key as it is written. A restore unpacks it to disk in plaintext, since gvx restores only from files, and removes it once the worker has read it | `internal/out/gvx` |
 | The live screen: tiles over a WebSocket, with a screen lease the server holds | `internal/app`, `internal/in/http`, `internal/out/rfb` |
+| Files: list, download and upload the computer's files under `/home/ubuntu` and `/workspace` with the desktop user's rights, never through a symbolic link; an upload replaces its file at once or not at all | `internal/app`, `internal/in/http` ([API](docs/api.md#files)) |
 | Browser driving over the Chrome DevTools Protocol, offered to bots whose computer runs | `internal/out/cdp` |
 | Bots: create, list, update and archive; chat, and each bot's events over a WebSocket | `internal/app`, `internal/in/http` ([API](docs/api.md)) |
 | The agent loop: one runner per task, at most 50 model calls, stop from any state, backoff while a provider is down, and open tasks resumed at start | `internal/app` |
@@ -81,13 +82,12 @@ What works now:
 | Model adapters: xAI and OpenAI over the Responses API, Anthropic over the Messages API, with provider web and X search | `internal/out/responses`, `internal/out/anthropic` |
 | A monthly token budget per account, and each account's usage this month against it | `internal/app` |
 | The server's status for clients: whether the instance is claimed, and a warning when the disk under `data_dir` is nearly full | `internal/app`, `internal/out/disk` |
-| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules and the live view; only the web build is checked | [`app/`](app) |
+| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files and the live view; only the web build is checked | [`app/`](app) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
 
 - Egress control for the computers.
-- The server side of the client's Files screen: its routes answer 404 until a server serves them.
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Memory, routines, skills, MCP and Pages.
 - Voice.
@@ -181,6 +181,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /v1/computer` | bearer | none | 200 and the caller's computer: `state`, `since`, and `detail` or `failure` when they apply |
 | `POST /v1/computer/wake`, `/hibernate`, `/reset`, `/recover` | bearer | none | 200 and the computer once the change is done |
 | `GET /v1/computer/screen` | in the first message | WebSocket | The caller's screen, live, and control of it under a lease. The doc comment on `viewScreen` in [`internal/in/http/screen.go`](internal/in/http/screen.go) is its wire format |
+| `GET /v1/computer/files`, `GET` and `PUT /v1/computer/files/content` | bearer | | The caller's computer's files under `/home/ubuntu` and `/workspace`: list a folder, download a file and upload one; see [`docs/api.md`](docs/api.md#files) |
 | `GET /v1/version` | none | none | 200, with `server` (the build version) and `api` (the API version) |
 | `GET /healthz` | none | none | 200 while the server runs |
 | `GET /readyz` | none | none | 200 when the server can reach its storage |

@@ -7,8 +7,7 @@ format is documented once, in the comment on `viewScreen` in
 [internal/in/http/screen.go](../internal/in/http/screen.go); this document
 covers the rest of that socket.
 
-The section [Files](#files) is the contract of routes the server does not
-serve yet: until it does, they answer 404 `not_found`. A server started without its vault identity answers every
+A server started without its vault identity answers every
 [Vault](#vault) and [Secure Forms](#secure-forms) route with 503
 `unavailable`.
 
@@ -56,7 +55,7 @@ Every failure has this body:
 |---|---|---|
 | `invalid` | 400 | A field, the body, the method or the API version is wrong. `field` names it. |
 | `unauthenticated` | 401 | No valid session. Sign in again. |
-| `forbidden` | 403 | The account may not do this, or the WebSocket origin is not trusted. |
+| `forbidden` | 403 | The account may not do this, the WebSocket origin is not trusted, or the computer's desktop user may not reach the file. |
 | `not_found` | 404 | No such thing, or it is not the caller's. The two answers are the same, so IDs reveal nothing. |
 | `conflict` | 409 | The current state does not allow this, or the data exists already. |
 | `setup_claimed` | 409 | The instance is set up already. |
@@ -659,11 +658,15 @@ The values never enter the chat, the model's context or any event.
 ## Files
 
 These routes reach the files of the caller's computer under `/home/ubuntu`
-and `/workspace`, the two directories that survive a reset. Every route needs
-the computer `ready`, and answers `conflict` otherwise. `path` is a query
-parameter: an absolute, clean path that is one of the two directories or
+and `/workspace`, the two directories that survive a reset, with the rights
+of the desktop user. Every route needs the computer `ready`, which it does
+not wake, and answers `conflict` otherwise. `path` is a query parameter,
+given once: an absolute, clean path that is one of the two directories or
 under them, else `invalid` with field `path`. No route follows a symbolic
-link.
+link at any part of the path: a link where the path needs a directory, or a
+file to download, answers `conflict`. What the desktop user may not read or
+write answers `forbidden`. A transfer may run past the server's 30-second
+timeouts as long as it does not stall for 30 seconds.
 
 A **file entry**:
 
@@ -675,9 +678,10 @@ A **file entry**:
 
 ### `GET /v1/computer/files?path=<dir>` (auth)
 
-- 200: `{"entries":[<file entry>, ...]}`, the directory's entries by name.
+- 200: `{"entries":[<file entry>, ...]}`, the directory's entries by name. An
+  entry whose name is not UTF-8 is left out, since no `path` names it.
 - Errors: `not_found`, `conflict` (not a directory, or the computer is not
-  ready), `invalid`.
+  ready), `forbidden`, `invalid`.
 
 ### `GET /v1/computer/files/content?path=<file>` (auth)
 
@@ -685,19 +689,22 @@ A **file entry**:
   `Content-Length`, `Content-Disposition: attachment` naming the file, and
   `X-Content-Type-Options: nosniff`. Errors are JSON, as everywhere.
 - Errors: `not_found`, `conflict` (not a regular file, or the computer is
-  not ready), `invalid`.
+  not ready), `forbidden`, `invalid`.
 
 ### `PUT /v1/computer/files/content?path=<file>` (auth)
 
-This writes the request body to the file, replacing a regular file there.
-The desktop user owns the new file.
+This writes the request body to the file, replacing what is there unless it
+is a directory: a link is replaced, never followed. The desktop user owns
+the new file. The file changes at once when the whole body has arrived, so
+an upload that fails leaves it as it was.
 
 - Request: the file's bytes, with `Content-Type: application/octet-stream`,
   at most 100 MiB.
 - 200: the file entry.
-- Errors: `invalid` (field `path`, or the body is over 100 MiB),
-  `conflict` (a directory at `path`, no directory above it, or the
-  computer is not ready).
+- Errors: `invalid` (field `path`; field `content_type`; field `body` when
+  the body is over 100 MiB, which a `Content-Length` over it answers before
+  the body is read), `conflict` (a directory at `path`, no directory above
+  it, or the computer is not ready), `forbidden`.
 
 ## Server
 
