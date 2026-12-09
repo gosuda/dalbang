@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -286,6 +288,108 @@ func fileShell(script string, args ...string) port.ExecSpec {
 	}
 }
 
+// fileWalk runs guestFiles' op on the file or folder p for a file tool,
+// with stdio's Stdin and Stdout. guestFiles reaches p name by name
+// and follows no symbolic link, so a link put on its way after the rules
+// judged p, or one swapped in while it walks, fails the call rather than
+// lead it elsewhere. p must be a GuestPath, which a path the guest could
+// not resolve need not be.
+func (env *taskEnv) fileWalk(ctx context.Context, op, p string, stdio port.ExecSpec) error {
+	file := port.GuestPath(p)
+	if err := file.Validate(); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
+	defer cancel()
+
+	_, r, err := env.computer(ctx)
+	if err != nil {
+		return err
+	}
+
+	stderr := &limitedBuffer{limit: stderrBytes}
+	stdio.Argv, stdio.WorkDir, stdio.Stderr = filesArgv(op, file), "/", stderr
+
+	status, err := r.comp.Exec(ctx, stdio)
+
+	switch {
+	case err != nil:
+		return err
+	case status == 0:
+		return nil
+	case status == filesMissing:
+		return errors.New("a name of the path does not exist")
+	case status == filesWrongKind:
+		return errors.New("a name of the path is not of the kind the call needs, or is a symbolic link, which the file tools never follow")
+	case status == filesDenied:
+		return errors.New("the desktop user may not reach the path")
+	default:
+		return fmt.Errorf("the guest's file command exited with status %d: %q", status, stderr.String())
+	}
+}
+
+// listFolder writes to out a line for each entry of folder p, by name: its
+// kind, size, modification time and name.
+func (env *taskEnv) listFolder(ctx context.Context, p string, out io.Writer) error {
+	listing := &limitedBuffer{limit: maxListing}
+	if err := env.fileWalk(ctx, "list", p, port.ExecSpec{Stdout: listing}); err != nil {
+		return err
+	}
+
+	if listing.over {
+		return fmt.Errorf("the listing is over %d bytes", maxListing)
+	}
+
+	entries, err := parseListing(port.GuestPath(p), listing.Bytes())
+	if err != nil {
+		return err
+	}
+
+	for _, e := range entries {
+		_, _ = fmt.Fprintf(out, "%s %d %s %s\n", e.Kind, e.Size, e.ModTime.Format(time.RFC3339), path.Base(string(e.Path)))
+	}
+
+	return nil
+}
+
+// afterLine drops the first line written to it, guestFiles' line about the
+// file it reads, and passes the rest, the file's bytes, on to rest.
+type afterLine struct {
+	done bool
+	rest io.Writer
+}
+
+func (w *afterLine) Write(p []byte) (int, error) {
+	n := len(p)
+
+	if !w.done {
+		end := bytes.IndexByte(p, '\n')
+		if end < 0 {
+			return n, nil
+		}
+
+		w.done, p = true, p[end+1:]
+	}
+
+	if _, err := w.rest.Write(p); err != nil {
+		return 0, err
+	}
+
+	return n, nil
+}
+
+// contentFrames is content as guestFiles reads a file to write: one frame
+// of its bytes, if any, then the last frame, of length 0.
+func contentFrames(content string) io.ReadCloser {
+	frames := "0\n"
+	if content != "" {
+		frames = strconv.Itoa(len(content)) + "\n" + content + frames
+	}
+
+	return io.NopCloser(strings.NewReader(frames))
+}
+
 // resolveScript prints the path its first argument names with every
 // symbolic link on the way resolved, missing components kept as named.
 // With "keep-last" as its second argument it resolves all but the last
@@ -297,15 +401,6 @@ const resolveScript = `if [ "$2" != keep-last ]; then exec realpath -m -- "$1"; 
 d=$(dirname -- "$1") b=$(basename -- "$1")
 [ -L "$d/$b" ] && exit 3
 d=$(realpath -m -- "$d") && printf '%s/%s\n' "${d%/}" "$b"`
-
-// pathChanged is the exit status of a file tool's command whose path is no
-// longer the one the guest resolved it to: a symbolic link appeared on its
-// way after rules judged it.
-const pathChanged = 9
-
-// stillResolved exits with pathChanged unless no symbolic link lies on the
-// way to the path in $1, the last component included.
-var stillResolved = fmt.Sprintf(`[ "$(realpath -m -- "$1")" = "$1" ] || exit %d; `, pathChanged)
 
 // canonicalPath returns p as the guest resolves it, with no symbolic link
 // left on its way, or with its last component kept as named for keepLast.
@@ -400,26 +495,25 @@ var readFilesTool = typedTool[readFilesArgs]{
 		return a, ok, err
 	},
 	run: func(ctx context.Context, env *taskEnv, a readFilesArgs) (toolResult, error) {
-		script := stillResolved + `ls -la -- "$1"`
-		if a.Action == fileRead {
-			script = stillResolved + `cat -- "$1"`
+		out := &cappedBuffer{}
+
+		var err error
+		if a.Action == fileList {
+			err = env.listFolder(ctx, a.Path, out)
+		} else {
+			err = env.fileWalk(ctx, "read", a.Path, port.ExecSpec{Stdout: &afterLine{rest: out}})
 		}
 
-		ctx, cancel := context.WithTimeout(ctx, fileTimeout)
-		defer cancel()
+		if err != nil {
+			return toolResult{}, fmt.Errorf("%s %s failed: %w", a.Action, a.Path, err)
+		}
 
-		status, out, err := env.run(ctx, fileShell(script, a.Path))
-
-		switch {
-		case err != nil:
+		s, err := env.scrubber(ctx)
+		if err != nil {
 			return toolResult{}, err
-		case status == pathChanged:
-			return toolResult{}, errPathChanged
-		case status != 0:
-			return toolResult{}, fmt.Errorf("%s %s failed with exit status %d: %s", a.Action, a.Path, status, out)
-		default:
-			return textResult(out), nil
 		}
+
+		return textResult(out.text(s)), nil
 	},
 }
 
@@ -440,36 +534,19 @@ func (a writeFileArgs) Validate() error {
 	return checkFilePath(a.Path)
 }
 
-// writeScript writes its second argument to the file its first names,
-// making the folders on the way. It exits with pathChanged when a symbolic
-// link now lies on the way to that file, or is the file.
-var writeScript = fmt.Sprintf(`d=$(dirname -- "$1"); { [ "$(realpath -m -- "$d")" = "$d" ] && [ ! -L "$1" ]; } || exit %d; `, pathChanged) +
-	`mkdir -p -- "$d" && printf '%s' "$2" > "$1"`
-
-// errPathChanged fails a file call whose path a symbolic link redirected
-// after rules judged it.
-var errPathChanged = errors.New("a symbolic link now leads the path elsewhere than when the call was checked; call it again")
-
 var writeFileTool = typedTool[writeFileArgs]{
 	Name:        "write_file",
 	Description: "Write a text file on the computer, under /home/ubuntu or /workspace, replacing what it held.",
 	Effect:      port.EffectWrite,
+	// guestFiles writes a new file and renames it over the name, so the
+	// write replaces what the name named and never writes into a file that
+	// another name, a hard link that no rule judged, also names.
 	run: func(ctx context.Context, env *taskEnv, a writeFileArgs) (toolResult, error) {
-		ctx, cancel := context.WithTimeout(ctx, fileTimeout)
-		defer cancel()
-
-		status, out, err := env.run(ctx, fileShell(writeScript, a.Path, a.Content))
-
-		switch {
-		case err != nil:
-			return toolResult{}, err
-		case status == pathChanged:
-			return toolResult{}, errPathChanged
-		case status != 0:
-			return toolResult{}, fmt.Errorf("writing %s failed with exit status %d: %s", a.Path, status, out)
-		default:
-			return textResult(fmt.Sprintf("wrote %d bytes to %s", len(a.Content), a.Path)), nil
+		if err := env.fileWalk(ctx, "write-mkdir", a.Path, port.ExecSpec{Stdin: contentFrames(a.Content)}); err != nil {
+			return toolResult{}, fmt.Errorf("writing %s failed: %w", a.Path, err)
 		}
+
+		return textResult(fmt.Sprintf("wrote %d bytes to %s", len(a.Content), a.Path)), nil
 	},
 	describe:   func(a writeFileArgs) (string, string) { return "Write a file", a.Path },
 	cardTarget: writeTarget,

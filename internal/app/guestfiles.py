@@ -1,7 +1,7 @@
 """Reach the files under the working directory without following a link.
 
-dalbang's Files runs this as the desktop user, in the guest's root
-directory. Each name of a path is opened relative to the directory before it
+dalbang's Files and the agent's file tools run this as the desktop user,
+in the guest's root directory. Each name of a path is opened relative to the directory before it
 with O_NOFOLLOW, so a symbolic link anywhere on the path fails the walk
 instead of leading out of it, even when the link appears during the walk.
 
@@ -12,6 +12,7 @@ instead of leading out of it, even when the link appears during the walk.
     write NAME...       file NAME... made from the frames on stdin, each a
                         line with its length and then that many bytes, the
                         last of length 0; then a line with its size and mtime
+    write-mkdir NAME... as write, making each missing directory on the way
 
 Exit status 3: a name is missing. 4: a name is of the wrong kind, or a link.
 5: stdin ended before the last frame, so nothing was written. 6: the user
@@ -50,10 +51,18 @@ def exit_for(err: OSError) -> NoReturn:
     raise err
 
 
-def walk(names: list[str]) -> int:
-    """Return a descriptor of directory names, opened one name at a time."""
+def walk(names: list[str], make: bool = False) -> int:
+    """Return a descriptor of directory names, opened one name at a time,
+    each made first if it is missing and make is set."""
     fd = os.open(".", PASS)
     for name in names:
+        if make:
+            try:
+                os.mkdir(name, dir_fd=fd)
+            except FileExistsError:
+                pass
+            except OSError as err:
+                exit_for(err)
         fd = step(fd, name, PASS)
     return fd
 
@@ -131,8 +140,8 @@ def copy_frames(src: BinaryIO, dst: BinaryIO) -> bool:
         dst.write(data)
 
 
-def write_file(names: list[str]) -> None:
-    parent = walk(names[:-1])
+def write_file(names: list[str], make: bool = False) -> None:
+    parent = walk(names[:-1], make)
     name = names[-1]
     try:
         if stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
@@ -161,6 +170,11 @@ def write_file(names: list[str]) -> None:
     sys.stdout.buffer.write(entry_line(st))
 
 
-OPS = {"list": list_dir, "read": read_file, "write": write_file}
+OPS = {
+    "list": list_dir,
+    "read": read_file,
+    "write": write_file,
+    "write-mkdir": lambda names: write_file(names, make=True),
+}
 
 OPS[sys.argv[1]](sys.argv[2:])
