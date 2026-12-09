@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 
+	"filippo.io/age"
 	"golang.org/x/sync/semaphore"
 
 	"gosuda.org/dalbang/internal/port"
@@ -18,6 +19,9 @@ import (
 type Agent struct {
 	// Model answers the bots' requests; nil offers no model.
 	Model port.Model
+	// ReviewModel is the model of Model that Auto Review asks; the zero
+	// ModelRef asks each bot's own model.
+	ReviewModel port.ModelRef
 	// Media backs the media tools; nil offers none.
 	Media port.Media
 	// Web backs the fetch tool; nil offers none.
@@ -26,6 +30,11 @@ type Agent struct {
 	Browsers port.BrowserDialer
 	// Budget bounds each account's tokens a month; 0 means none.
 	Budget port.TokenBudget
+	// VaultIdentity is the server's identity, from its configuration, which
+	// wraps every account's vault key. Nil leaves out the vault, whose use
+	// cases then fail with ErrUnavailable, and sealed checkpoints, so a
+	// server with a computer host needs it.
+	VaultIdentity *age.HybridIdentity
 }
 
 var (
@@ -42,10 +51,13 @@ type agent struct {
 	repo      port.Repo
 	computers *computers
 	model     port.Model
-	media     port.Media
-	web       port.Web
-	browsers  port.BrowserDialer
-	budget    port.TokenBudget
+	// reviewModel is Agent.ReviewModel.
+	reviewModel port.ModelRef
+	media       port.Media
+	web         port.Web
+	browsers    port.BrowserDialer
+	budget      port.TokenBudget
+	keys        keyring
 	// digestKey keys the CallDigest of every frozen call. A digest binds a
 	// card only for the life of the process that raised it, so a key of its
 	// own per process is enough.
@@ -65,8 +77,8 @@ type agent struct {
 	// spending holds each account's spending slot (see runner.reserve).
 	// +checklocks:mu
 	spending map[port.AccountID]*semaphore.Weighted
-	// extra holds tools beyond the built-in ones. No Wave 3 tool is gated,
-	// so only tests add one, to drive the approvals.
+	// extra holds tools beyond the built-in ones, which only tests add, to
+	// drive the approvals with a tool of any effect.
 	// +checklocks:mu
 	extra []tool
 }
@@ -76,18 +88,24 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		return nil, fmt.Errorf("agent: %w", err)
 	}
 
+	if ag.ReviewModel != (port.ModelRef{}) && (ag.Model == nil || !slices.Contains(ag.Model.Offered(), ag.ReviewModel)) {
+		return nil, fmt.Errorf("agent: Auto Review's model %s/%s is not offered", ag.ReviewModel.Provider, ag.ReviewModel.ID)
+	}
+
 	return &agent{
-		repo:      repo,
-		computers: c,
-		model:     ag.Model,
-		media:     ag.Media,
-		web:       ag.Web,
-		browsers:  ag.Browsers,
-		budget:    ag.Budget,
-		digestKey: []byte(rand.Text()),
-		bell:      newBell(),
-		runners:   map[port.BotID]*runner{},
-		spending:  map[port.AccountID]*semaphore.Weighted{},
+		repo:        repo,
+		computers:   c,
+		model:       ag.Model,
+		reviewModel: ag.ReviewModel,
+		media:       ag.Media,
+		web:         ag.Web,
+		browsers:    ag.Browsers,
+		budget:      ag.Budget,
+		keys:        keyring{server: ag.VaultIdentity},
+		digestKey:   []byte(rand.Text()),
+		bell:        newBell(),
+		runners:     map[port.BotID]*runner{},
+		spending:    map[port.AccountID]*semaphore.Weighted{},
 	}, nil
 }
 

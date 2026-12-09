@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // TaskID identifies a task; like every ID here it is opaque.
@@ -157,6 +158,42 @@ func (*TaskTransitionError) errorCode() Code { return CodeConflict }
 
 // Unwrap makes errors.Is(err, ErrConflict) hold for a refused move.
 func (*TaskTransitionError) Unwrap() error { return ErrConflict }
+
+// TaskOrigin is what started a task: a person in the bot's chat, or work
+// that runs while nobody watches. It decides how long the task's cards and
+// Secure Forms wait for a person.
+type TaskOrigin string
+
+const (
+	// OriginChat: a person's message in the bot's chat. That person is
+	// there to answer, so a card waits until it is decided or the task
+	// stops.
+	OriginChat TaskOrigin = "chat"
+	// OriginBackground: work that starts without a person, such as a
+	// routine or an incoming message. Nobody may see its card in time, so
+	// the card lapses after BackgroundCardLifetime and denies its call.
+	OriginBackground TaskOrigin = "background"
+)
+
+// Validate accepts the two origins.
+func (o TaskOrigin) Validate() error {
+	if o != OriginChat && o != OriginBackground {
+		return fmt.Errorf("unknown task origin %q", o)
+	}
+
+	return nil
+}
+
+// CardExpiry returns when a card or a Secure Form a task of origin o raises
+// at raised lapses: BackgroundCardLifetime later for background work, and
+// never, the zero time, for a chat request.
+func (o TaskOrigin) CardExpiry(raised time.Time) time.Time {
+	if o == OriginChat {
+		return time.Time{}
+	}
+
+	return raised.Add(BackgroundCardLifetime)
+}
 
 // ChatMessage is what a person posts to a bot.
 type ChatMessage struct {

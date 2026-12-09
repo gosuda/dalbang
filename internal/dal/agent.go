@@ -134,12 +134,12 @@ func scanBot(row scanner) (port.Bot, error) {
 	return b, err
 }
 
-const taskColumns = `id, bot, state, problem, stopped, created_at`
+const taskColumns = `id, bot, state, problem, stopped, origin, created_at`
 
 func (t *tx) CreateTask(ctx context.Context, rec port.TaskRecord) error {
-	_, err := t.exec(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES (?, ?, ?, ?, ?, ?)`,
+	_, err := t.exec(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		string(rec.ID), string(rec.Bot), string(rec.Status.State), string(rec.Status.Problem), rec.Status.Stopped,
-		timeText(rec.CreatedAt))
+		string(rec.Origin), timeText(rec.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("create task %s: %w", rec.ID, err)
 	}
@@ -192,7 +192,7 @@ func (t *tx) OpenTasks(ctx context.Context) ([]port.TaskRecord, error) {
 
 func scanTask(row scanner) (port.TaskRecord, error) {
 	var rec port.TaskRecord
-	err := row.Scan(&rec.ID, &rec.Bot, &rec.Status.State, &rec.Status.Problem, &rec.Status.Stopped,
+	err := row.Scan(&rec.ID, &rec.Bot, &rec.Status.State, &rec.Status.Problem, &rec.Status.Stopped, &rec.Origin,
 		timeColumn(&rec.CreatedAt))
 
 	return rec, err
@@ -362,10 +362,21 @@ func scanToolCall(row scanner) (port.ToolCallRecord, error) {
 }
 
 func (t *tx) CreateApproval(ctx context.Context, card port.ApprovalCard) error {
-	_, err := t.exec(ctx, `
-		INSERT INTO approvals (id, task, call_id, tool, digest, action, target, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	review, err := jsonOrNull(card.Review)
+	if err != nil {
+		return fmt.Errorf("create approval %s: %w", card.ID, err)
+	}
+
+	scope, err := jsonOrNull(card.Scope)
+	if err != nil {
+		return fmt.Errorf("create approval %s: %w", card.ID, err)
+	}
+
+	_, err = t.exec(ctx, `
+		INSERT INTO approvals (id, task, call_id, tool, digest, action, target, vault_item, review, taint, scope, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(card.ID), string(card.Task), string(card.Call), string(card.Tool), card.Digest[:], card.Action, card.Target,
-		timeText(card.ExpiresAt))
+		string(card.VaultItem), review, card.Taint, scope, timeOrNull(card.ExpiresAt))
 	if err != nil {
 		return fmt.Errorf("create approval %s: %w", card.ID, err)
 	}
@@ -375,21 +386,28 @@ func (t *tx) CreateApproval(ctx context.Context, card port.ApprovalCard) error {
 
 func (t *tx) Approval(ctx context.Context, id port.ApprovalID) (port.ApprovalRecord, error) {
 	var (
-		rec                      port.ApprovalRecord
-		verdict, source, decided sql.NullString
+		rec                            port.ApprovalRecord
+		review, scope, expires         sql.NullString
+		verdict, source, decided, rule sql.NullString
 	)
 	c := &rec.Card
 	err := t.sql.QueryRowContext(ctx, `
-		SELECT id, task, call_id, tool, digest, action, target, expires_at, verdict, source, decided_at
+		SELECT id, task, call_id, tool, digest, action, target, vault_item, review, taint, scope, expires_at,
+			verdict, source, decided_at, rule
 		FROM approvals WHERE id = ?`, string(id)).
-		Scan(&c.ID, &c.Task, &c.Call, &c.Tool, hashColumn(c.Digest[:]), &c.Action, &c.Target, timeColumn(&c.ExpiresAt),
-			&verdict, &source, &decided)
+		Scan(&c.ID, &c.Task, &c.Call, &c.Tool, hashColumn(c.Digest[:]), &c.Action, &c.Target, &c.VaultItem, &review,
+			&c.Taint, &scope, &expires, &verdict, &source, &decided, &rule)
 	if err != nil {
 		return port.ApprovalRecord{}, fmt.Errorf("approval %s: %w", id, classify(err))
 	}
 
+	if err := errors.Join(unmarshalNull(review, &c.Review), unmarshalNull(scope, &c.Scope),
+		scanTimeOrNull(expires, &c.ExpiresAt)); err != nil {
+		return port.ApprovalRecord{}, fmt.Errorf("approval %s: %w", id, err)
+	}
+
 	if verdict.Valid {
-		d := port.CardDecision{Verdict: port.Verdict(verdict.String), Source: port.DecisionSource(source.String)}
+		d := port.CardDecision{Verdict: port.Verdict(verdict.String), Source: port.DecisionSource(source.String), Rule: port.RuleID(rule.String)}
 		if err := timeColumn(&d.At).Scan(decided.String); err != nil {
 			return port.ApprovalRecord{}, fmt.Errorf("approval %s: %w", id, err)
 		}
@@ -411,8 +429,13 @@ func (t *tx) DecideApproval(ctx context.Context, id port.ApprovalID, d port.Card
 		return fmt.Errorf("decide approval %s: already decided: %w", id, port.ErrConflict)
 	}
 
-	if _, err := t.exec(ctx, `UPDATE approvals SET verdict = ?, source = ?, decided_at = ? WHERE id = ?`,
-		string(d.Verdict), string(d.Source), timeText(d.At), string(id)); err != nil {
+	var rule sql.NullString
+	if d.Rule != "" {
+		rule = sql.NullString{String: string(d.Rule), Valid: true}
+	}
+
+	if _, err := t.exec(ctx, `UPDATE approvals SET verdict = ?, source = ?, decided_at = ?, rule = ? WHERE id = ?`,
+		string(d.Verdict), string(d.Source), timeText(d.At), rule, string(id)); err != nil {
 		return fmt.Errorf("decide approval %s: %w", id, err)
 	}
 

@@ -19,15 +19,15 @@ const (
 	retryMax   = 2 * time.Minute
 )
 
-// ask sends req for b from Thinking and returns the model's answer, stored
-// with its usage. While the provider cannot be reached, the task is Blocked
-// on the model and tries again after a backoff with jitter, until the
-// provider answers or the task is stopped.
-func (r *runner) ask(ctx context.Context, b port.Bot, req port.ModelRequest) (answer, error) {
+// ask sends req from Thinking and returns the model's answer, stored with
+// its usage. While the provider cannot be reached, the task is Blocked on
+// the model and tries again after a backoff with jitter, until the provider
+// answers or the task is stopped.
+func (r *runner) ask(ctx context.Context, req port.ModelRequest) (answer, error) {
 	r.tainted = r.tainted || req.Search.Web || req.Search.X
 
 	for attempt := 0; ; attempt++ {
-		ans, unavailable, err := r.spend(ctx, b, req)
+		ans, unavailable, err := r.spend(ctx, req)
 		if !unavailable {
 			return ans, err
 		}
@@ -38,12 +38,12 @@ func (r *runner) ask(ctx context.Context, b port.Bot, req port.ModelRequest) (an
 	}
 }
 
-// spend makes one model call within the budget, as reserve bounds it, and
-// stores the answer with its usage before it gives the owner's slot back.
-// It reports whether the provider could not be reached, so the call can be
-// tried again; the slot is free while the task waits.
-func (r *runner) spend(ctx context.Context, b port.Bot, req port.ModelRequest) (answer, bool, error) {
-	release, err := r.reserve(ctx, b.Owner)
+// spend makes one model call within the task's limits, as reserve bounds
+// it, and stores the answer with its usage before it gives the owner's slot
+// back. It reports whether the provider could not be reached, so the call
+// can be tried again; the slot is free while the task waits.
+func (r *runner) spend(ctx context.Context, req port.ModelRequest) (answer, bool, error) {
+	release, err := r.reserve(ctx)
 	if err != nil {
 		return answer{}, false, err
 	}
@@ -58,7 +58,7 @@ func (r *runner) spend(ctx context.Context, b port.Bot, req port.ModelRequest) (
 		return answer{}, ctx.Err() == nil && errors.Is(err, port.ErrUnavailable), errors.Join(err, context.Cause(ctx))
 	}
 
-	return ans, false, r.keepAnswer(ctx, b, ans)
+	return ans, false, r.keepAnswer(ctx, ans)
 }
 
 // blockOnModel moves the task to Blocked on the model and waits out the

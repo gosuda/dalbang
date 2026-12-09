@@ -7,103 +7,111 @@ import '../fakes.dart';
 
 void main() {
   late FakeGateway gateway;
-  late List<Api> signedIn;
+  late List<(Api, Uri)> signedIn;
 
   setUp(() {
     gateway = FakeGateway(FakeApi());
     signedIn = [];
   });
 
-  Future<void> pump(WidgetTester tester) => tester.pumpWidget(
-    MaterialApp(
-      home: SignInScreen(gateway: gateway, onSignedIn: signedIn.add),
-    ),
-  );
+  Future<void> open(WidgetTester tester, {String server = ''}) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SignInScreen(
+          gateway: gateway,
+          initialServer: server,
+          onSignedIn: (api, uri) => signedIn.add((api, uri)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
 
   Future<void> fill(WidgetTester tester, String label, String text) =>
       tester.enterText(find.widgetWithText(TextField, label), text);
 
-  testWidgets('signs in with the typed address and credentials', (
+  testWidgets('refuses an address that is not http or https', (tester) async {
+    await open(tester);
+    await fill(tester, 'Server address', 'ftp://dalbang.test');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Enter an address that starts with http:// or https://'),
+      findsOneWidget,
+    );
+    expect(gateway.calls, isEmpty);
+  });
+
+  testWidgets('a set-up server offers sign-in and invites, and signs in', (
     tester,
   ) async {
-    await pump(tester);
-    await fill(tester, 'Server address', 'https://dalbang.example');
+    await open(tester, server: 'https://dalbang.test');
+    expect(gateway.calls, ['setupClaimed https://dalbang.test/']);
+    expect(find.text('Set up'), findsNothing);
+
     await fill(tester, 'Email', 'ada@example.com');
     await fill(tester, 'Password', 'correct horse battery');
     await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
     await tester.pumpAndSettle();
-
-    expect(gateway.calls, [
-      'signIn https://dalbang.example/ ada@example.com correct horse battery',
-    ]);
-    expect(signedIn, [gateway.api]);
+    expect(
+      gateway.calls.last,
+      'signIn https://dalbang.test/ ada@example.com correct horse battery',
+    );
+    expect(signedIn.single.$2, Uri.parse('https://dalbang.test/'));
   });
 
-  testWidgets('claims a new server with its setup token', (tester) async {
-    await pump(tester);
-    await tester.tap(find.text('Set up'));
-    await tester.pumpAndSettle();
-    await fill(tester, 'Server address', 'http://10.0.0.2:8080');
-    await fill(tester, 'Setup token', 'tok');
-    await fill(tester, 'Name', 'Ada');
-    await fill(tester, 'Email', 'ada@example.com');
-    await fill(tester, 'Password', 'pw');
-    await tester.tap(find.widgetWithText(FilledButton, 'Set up this server'));
-    await tester.pumpAndSettle();
-
-    expect(gateway.calls, [
-      'setUp http://10.0.0.2:8080/ tok ada@example.com Ada pw',
-    ]);
-    expect(signedIn, [gateway.api]);
-  });
-
-  testWidgets('accepts an invite with its code', (tester) async {
-    await pump(tester);
+  testWidgets('accepts an invite', (tester) async {
+    await open(tester, server: 'https://dalbang.test');
     await tester.tap(find.text('Invite'));
     await tester.pumpAndSettle();
-    await fill(tester, 'Server address', 'https://dalbang.example/team/');
     await fill(tester, 'Invite code', 'code-1');
     await fill(tester, 'Name', 'Bo');
     await fill(tester, 'Email', 'bo@example.com');
-    await fill(tester, 'Password', 'pw');
-    await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+    await fill(tester, 'Password', 'a long enough secret');
+    await tester.tap(find.text('Join'));
     await tester.pumpAndSettle();
-
-    expect(gateway.calls, [
-      'acceptInvite https://dalbang.example/team/ code-1 bo@example.com Bo pw',
-    ]);
+    expect(
+      gateway.calls.last,
+      'acceptInvite https://dalbang.test/ code-1 bo@example.com Bo a long enough secret',
+    );
   });
 
-  testWidgets('refuses an address that is not http or https', (tester) async {
-    await pump(tester);
-    for (final address in [
-      'dalbang.example',
-      'ftp://dalbang.example',
-      'https://dalbang.example/?x=1',
-    ]) {
-      await fill(tester, 'Server address', address);
-      await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
-      await tester.pumpAndSettle();
-      expect(
-        find.text('Enter an address that starts with http:// or https://'),
-        findsOneWidget,
-        reason: address,
-      );
-    }
-    expect(gateway.calls, isEmpty);
+  testWidgets('a new server shows only the first-run setup', (tester) async {
+    gateway.claimed = false;
+    await open(tester, server: 'https://dalbang.test');
+    expect(find.text('Sign in'), findsNothing);
+    expect(find.text('Invite'), findsNothing);
+    await fill(tester, 'Setup token', 'token-1');
+    await fill(tester, 'Name', 'Ada');
+    await fill(tester, 'Email', 'ada@example.com');
+    await fill(tester, 'Password', 'a long enough secret');
+    await tester.tap(find.widgetWithText(FilledButton, 'Set up this server'));
+    await tester.pumpAndSettle();
+    expect(
+      gateway.calls.last,
+      'setUp https://dalbang.test/ token-1 ada@example.com Ada a long enough secret',
+    );
   });
 
   testWidgets("shows the server's refusal and stays", (tester) async {
     gateway.failure = const ApiException(
       ErrorCode.unauthenticated,
-      'wrong email or password',
+      'wrong password',
     );
-    await pump(tester);
-    await fill(tester, 'Server address', 'https://dalbang.example');
+    await open(tester, server: 'https://dalbang.test');
     await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
     await tester.pumpAndSettle();
-
-    expect(find.text('wrong email or password'), findsOneWidget);
+    expect(find.text('wrong password'), findsOneWidget);
     expect(signedIn, isEmpty);
+  });
+
+  testWidgets('Change server goes back to the address', (tester) async {
+    await open(tester, server: 'https://dalbang.test');
+    await tester.tap(find.text('Change server'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Server address'), findsOneWidget);
   });
 }

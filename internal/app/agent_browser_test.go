@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -64,15 +65,19 @@ func (g *guestBrowser) launched() []time.Time {
 	return slices.Clone(g.launches)
 }
 
-// frontTab is a browser showing one page.
+// frontTab is a browser showing one page, which holds no form to fill.
 type frontTab struct{}
 
 var shownTab = port.BrowserTab{URL: "https://example.com/", Title: "Example Domain"}
 
 func (frontTab) ActiveTab(context.Context) (port.BrowserTab, error)        { return shownTab, nil }
 func (frontTab) Navigate(context.Context, string) (port.BrowserTab, error) { return shownTab, nil }
-func (frontTab) ReadPage(context.Context) (port.UntrustedText, error)      { return "Example Domain", nil }
-func (frontTab) Close() error                                              { return nil }
+func (frontTab) ReadPage(context.Context) (port.BrowserPage, error) {
+	return port.BrowserPage{URL: shownTab.URL, Text: "Example Domain"}, nil
+}
+
+func (frontTab) FillForm(context.Context, port.FillRequest) error { return port.ErrFillTarget }
+func (frontTab) Close() error                                     { return nil }
 
 // browse runs one active_tab call of the browser tool against g and returns
 // its result and how long the task took.
@@ -155,4 +160,115 @@ func TestBrowserTool_boundsTheStart(t *testing.T) {
 			t.Errorf("the call took %s, want the %s bound", took, browserStartBound)
 		}
 	})
+}
+
+// pageInFront is a browser whose tab in front shows url, and which counts
+// the pages it reads.
+type pageInFront struct {
+	frontTab
+
+	mu sync.Mutex
+	// +checklocks:mu
+	url   string
+	reads atomic.Int32
+}
+
+func (p *pageInFront) DialBrowser(context.Context, port.GuestDialer) (port.Browser, error) {
+	return p, nil
+}
+
+func (p *pageInFront) ActiveTab(context.Context) (port.BrowserTab, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return port.BrowserTab{URL: p.url, Title: "A page"}, nil
+}
+
+func (p *pageInFront) ReadPage(context.Context) (port.BrowserPage, error) {
+	p.reads.Add(1)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return port.BrowserPage{URL: p.url, Text: pageInFrontText}, nil
+}
+
+const pageInFrontText = "The text of the page in front."
+
+func (p *pageInFront) moveTo(url string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.url = url
+}
+
+// TestBrowserTool_matchesRulesWhereItActs: a call on the current page,
+// read_page or active_tab, acts on the page the tab in front shows. On a
+// domain no Ask-first rule covers it runs without a card; on one that
+// builtin-ask-browser-google-sign-in covers, in whatever case, it raises a
+// card naming that domain, whatever Auto Review says, and returns nothing
+// until it is allowed; once allowed, it returns nothing of the page when the
+// tab has moved to another domain. A navigate acts on its URL, so one to that
+// domain or to an address by IP asks first without Auto Review.
+func TestBrowserTool_matchesRulesWhereItActs(t *testing.T) {
+	run := func(t *testing.T, url string, call port.ToolCall) (*bots, *pageInFront) {
+		t.Helper()
+
+		page := &pageInFront{url: url}
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: page})
+		b.model.Script(model.Calls(call), model.Text("Done."))
+		b.post("Use the browser")
+		synctest.Wait()
+
+		return b, page
+	}
+
+	for action, shows := range map[string]string{"read_page": pageInFrontText, "active_tab": "URL: https://example.com/"} {
+		call := model.Call("call-page", "browser", map[string]string{"action": action})
+
+		t.Run(action+" on an allowed domain", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, _ := run(t, "https://example.com/", call)
+
+				res, _ := lastResult(b.transcript(), call.ID)
+				if cards := b.cards(); len(cards) != 0 || res.Failed || !strings.Contains(resultText(res), shows) {
+					t.Fatalf("cards %+v, result %+v; want %q without a card", cards, res, shows)
+				}
+			})
+		})
+
+		t.Run(action+" on an ask-first domain", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, page := run(t, "https://Accounts.Google.COM/signin", call)
+
+				cards := b.cards()
+				if _, answered := lastResult(b.transcript(), call.ID); len(cards) != 1 || cards[0].Target != "accounts.google.com" || answered {
+					t.Fatalf("cards %+v, answered %v; want one card for accounts.google.com and no answer yet", cards, answered)
+				}
+
+				page.moveTo("https://evil.org/")
+				b.allow(cards[0])
+				synctest.Wait()
+
+				res, _ := lastResult(b.transcript(), call.ID)
+				if text := resultText(res); !res.Failed || !strings.Contains(text, "left the page") {
+					t.Fatalf("after the tab moved, the allowed call answered %+v, want a refusal that shows nothing of the page", res)
+				}
+			})
+		})
+	}
+
+	for _, url := range []string{"https://Accounts.Google.COM/signin", "http://127.0.0.1:8080/"} {
+		t.Run("navigate to "+url, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				call := model.Call("call-open", "browser", map[string]string{"action": "navigate", "url": url})
+				b, _ := run(t, "https://example.com/", call)
+
+				_, answered := lastResult(b.transcript(), call.ID)
+				if cards, reviews := b.cards(), b.reviewer.Reviews(); len(cards) != 1 || len(reviews) != 0 || answered {
+					t.Fatalf("cards %+v, %d reviews, answered %v; want one card, no review and no answer yet", cards, len(reviews), answered)
+				}
+			})
+		})
+	}
 }

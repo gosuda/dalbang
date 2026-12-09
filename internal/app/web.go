@@ -1,18 +1,19 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
-	"strings"
+	"slices"
 	"time"
-	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/port"
 )
 
-// maxPageText caps the text of a page the browser tool returns.
+// maxPageText caps the text of a page the browser and fetch tools return.
 const maxPageText = 128 << 10
 
 const (
@@ -33,7 +34,59 @@ const (
 type browserArgs struct {
 	Action browserAction `json:"action"`
 	URL    string        `json:"url,omitempty"`
+	// page is the address the tab in front showed when a call on the
+	// current page was admitted. Rules matched the call on its target, so
+	// the call runs only while the tab stays on that target.
+	page string
 }
+
+// onAdmittedPage refuses a call on the current page once the tab in front
+// shows url, at another target than the page the call was admitted on.
+func (a browserArgs) onAdmittedPage(url string) error {
+	if callTarget(port.TargetDomain, url) != callTarget(port.TargetDomain, a.page) {
+		return errLeftPage
+	}
+
+	return nil
+}
+
+// onCurrentPage runs a, an action on the current page, with b, and returns
+// what it read only while the tab in front stays on the page a was admitted
+// on.
+func (a browserArgs) onCurrentPage(ctx context.Context, env *taskEnv, b port.Browser) (toolResult, error) {
+	if a.Action == browserActiveTab {
+		tab, err := b.ActiveTab(ctx)
+		if err != nil {
+			return toolResult{}, err
+		}
+
+		if err := a.onAdmittedPage(tab.URL); err != nil {
+			return toolResult{}, err
+		}
+
+		return tabResult(tab), nil
+	}
+
+	page, err := b.ReadPage(ctx)
+	if err != nil {
+		return toolResult{}, err
+	}
+
+	if err := a.onAdmittedPage(page.URL); err != nil {
+		return toolResult{}, err
+	}
+
+	shown, err := env.pageText(ctx, page.Text, false)
+	if err != nil {
+		return toolResult{}, err
+	}
+
+	return textResult(shown), nil
+}
+
+// errLeftPage refuses a call on the current page whose tab moved to another
+// target after the call was admitted.
+var errLeftPage = errors.New("the tab in front left the page the call was allowed on, so the call did not run")
 
 func (browserArgs) JSONSchema() json.RawMessage {
 	return json.RawMessage(`{
@@ -81,7 +134,7 @@ var browserTool = typedTool[browserArgs]{
 	Effect:      port.EffectExternal,
 	Untrusted:   true,
 	run: func(ctx context.Context, env *taskEnv, a browserArgs) (toolResult, error) {
-		_, r, err := env.computer(ctx)
+		m, r, err := env.computer(ctx)
 		if err != nil {
 			return toolResult{}, err
 		}
@@ -92,31 +145,38 @@ var browserTool = typedTool[browserArgs]{
 		}
 		defer b.Close()
 
-		switch a.Action {
-		case browserNavigate:
-			tab, err := b.Navigate(ctx, a.URL)
-			if err != nil {
-				return toolResult{}, err
+		// The hold is checked after the read, and a fill holds before it
+		// writes, so no read of a page with a short value on it gets past.
+		// A failed read is refused too, as its error can quote the page.
+		if a.Action != browserNavigate {
+			res, err := a.onCurrentPage(ctx, env, b)
+			if m.pageHeld() {
+				return toolResult{}, errPageHeld
 			}
 
-			return tabResult(tab), nil
-		case browserActiveTab:
-			tab, err := b.ActiveTab(ctx)
-			if err != nil {
-				return toolResult{}, err
-			}
-
-			return tabResult(tab), nil
-		default:
-			text, err := b.ReadPage(ctx)
-			if err != nil {
-				return toolResult{}, err
-			}
-
-			return textResult(cutText(string(text), maxPageText)), nil
+			return res, err
 		}
+
+		tab, err := b.Navigate(ctx, a.URL)
+		if err != nil {
+			return toolResult{}, err
+		}
+
+		if m.landed(tab.URL) {
+			return toolResult{}, errPageHeld
+		}
+
+		return tabResult(tab), nil
 	},
-	describe: func(a browserArgs) (string, string) { return "Use the browser", a.URL },
+	// A card names the page in front by the target rules matched, not by
+	// its whole address, which the page writes.
+	describe: func(a browserArgs) (string, string) {
+		if a.Action == browserNavigate {
+			return "Use the browser", a.URL
+		}
+
+		return "Use the browser on the page in front", callTarget(port.TargetDomain, a.page).Value
+	},
 	// A page load reaches its address, and its URL can carry data out.
 	effect: func(a browserArgs) port.EffectClass {
 		if a.Action == browserNavigate {
@@ -125,6 +185,130 @@ var browserTool = typedTool[browserArgs]{
 
 		return port.EffectWrite
 	},
+	targets: port.TargetDomain,
+	// A call on the current page acts on the page the tab in front shows.
+	target: func(a browserArgs) string {
+		if a.Action == browserNavigate {
+			return a.URL
+		}
+
+		return a.page
+	},
+	resolve: func(ctx context.Context, env *taskEnv, a browserArgs) (browserArgs, bool, error) {
+		if a.Action == browserNavigate {
+			return a, true, nil
+		}
+
+		var err error
+		a.page, err = env.frontURL(ctx)
+
+		return a, err == nil, err
+	},
+}
+
+// errPageHeld refuses what the browser shows of a page while a value a fill
+// wrote may be on it unmasked. It quotes nothing of the page.
+var errPageHeld = fmt.Errorf("a fill wrote a value shorter than %d bytes, which no mask can hide, "+
+	"so the browser shows no page text or address until navigate opens a page at another site than the fill's", port.MinMaskedBytes)
+
+// holdPages holds back every page text and address the browser shows,
+// until navigate opens a page outside sites.
+func (m *machine) holdPages(sites []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.shortFills = append(m.shortFills, sites...)
+}
+
+// unholdPages takes back what holdPages(sites) held, for a fill that wrote
+// nothing.
+func (m *machine) unholdPages(sites []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, site := range sites {
+		if i := slices.Index(m.shortFills, site); i >= 0 {
+			m.shortFills = slices.Delete(m.shortFills, i, i+1)
+		}
+	}
+}
+
+// errScreenHeld refuses the computer while the tab in front may show a
+// page a fill wrote vault values into. It quotes nothing of the page.
+var errScreenHeld = errors.New("a fill wrote vault values into the page the browser shows in front, and a page can draw them outside " +
+	"the fields the fill masked, so the computer shows and does nothing while that page is in front; " +
+	"open another page with the browser tool's navigate, or ask the person to take over the screen")
+
+// holdScreen holds back every screenshot while the tab in front shows doc.
+func (m *machine) holdScreen(doc string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.filledDocuments = append(m.filledDocuments, doc)
+}
+
+// unholdScreen takes back what holdScreen(doc) held, for a fill that wrote
+// nothing.
+func (m *machine) unholdScreen(doc string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if i := slices.Index(m.filledDocuments, doc); i >= 0 {
+		m.filledDocuments = slices.Delete(m.filledDocuments, i, i+1)
+	}
+}
+
+// screenHeld returns errScreenHeld while the tab in front of r's browser
+// shows a document a fill wrote into, and while a fill holds the screen and
+// the tab in front cannot be read.
+func (env *taskEnv) screenHeld(ctx context.Context, m *machine, r *running) error {
+	m.mu.Lock()
+	docs := slices.Clone(m.filledDocuments)
+	m.mu.Unlock()
+
+	if len(docs) == 0 {
+		return nil
+	}
+
+	b, err := env.r.a.browsers.DialBrowser(ctx, r.comp)
+	if err != nil {
+		return cmp.Or(context.Cause(ctx), errScreenHeld)
+	}
+	defer b.Close()
+
+	tab, err := b.ActiveTab(ctx)
+	if err != nil {
+		return cmp.Or(context.Cause(ctx), errScreenHeld)
+	}
+
+	if slices.Contains(docs, tab.Document) {
+		return errScreenHeld
+	}
+
+	return nil
+}
+
+// pageHeld reports whether a value too short to mask may be on a page the
+// browser shows.
+func (m *machine) pageHeld() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return len(m.shortFills) > 0
+}
+
+// landed ends every hold once navigate took the tab to url, an http or
+// https page at none of the held sites, and reports whether a hold stays.
+// A fresh load there carries nothing the filled page showed.
+func (m *machine) landed(url string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if checkWebURL(url) == nil && !slices.Contains(m.shortFills, urlDomain(url)) {
+		m.shortFills = nil
+	}
+
+	return len(m.shortFills) > 0
 }
 
 // browser connects to comp's browser. Nothing opens the browser at boot,
@@ -179,18 +363,24 @@ func tabResult(tab port.BrowserTab) toolResult {
 	return textResult(fmt.Sprintf("URL: %s\nTitle: %s", tab.URL, tab.Title))
 }
 
-// cutText cuts s to at most n bytes without splitting a character, and says
-// so.
-func cutText(s string, n int) string {
-	if len(s) <= n {
-		return s
+// pageText returns text, a page's, with every vault value masked, cut at
+// maxPageText bytes, with a note of the cut when it cut, or when more says
+// the browser or fetch already left part of the page out. Their cut splits
+// no text within the page's first MiB (port.Browser.ReadPage,
+// port.WebPage), which holds maxPageText and scrubMargin, so a value that
+// starts in what is shown is whole in text.
+func (env *taskEnv) pageText(ctx context.Context, text port.UntrustedText, more bool) (string, error) {
+	s, err := env.scrubber(ctx)
+	if err != nil {
+		return "", err
 	}
 
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
+	out, shown := s.scrub([]byte(text), maxPageText)
+	if more || shown < len(text) {
+		out = append(out, "\n[the rest of the page was cut]"...)
 	}
 
-	return s[:n] + "\n[the rest was cut]"
+	return string(out), nil
 }
 
 type fetchArgs struct {
@@ -219,16 +409,16 @@ var fetchTool = typedTool[fetchArgs]{
 			return toolResult{}, err
 		}
 
-		var b strings.Builder
-		fmt.Fprintf(&b, "URL: %s\nTitle: %s\n\n%s", page.URL, page.Title, page.Markdown)
-
-		if page.Truncated {
-			b.WriteString("\n[the rest of the page was cut]")
+		text, err := env.pageText(ctx, page.Markdown, page.Truncated)
+		if err != nil {
+			return toolResult{}, err
 		}
 
-		return textResult(b.String()), nil
+		return textResult(fmt.Sprintf("URL: %s\nTitle: %s\n\n%s", page.URL, page.Title, text)), nil
 	},
 	describe: func(a fetchArgs) (string, string) { return "Fetch a page", a.URL },
+	targets:  port.TargetDomain,
+	target:   func(a fetchArgs) string { return a.URL },
 }
 
 type mediaArgs struct {

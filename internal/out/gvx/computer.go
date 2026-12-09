@@ -65,6 +65,7 @@ type Computer struct {
 	stopping    atomic.Bool
 	saving      atomic.Bool
 	checkpoints string
+	sealer      port.CheckpointSealer
 }
 
 var _ port.Computer = (*Computer)(nil)
@@ -128,7 +129,7 @@ func startWorker(ctx context.Context, cfg Config) (*Computer, error) {
 		return nil, fmt.Errorf("gvx: start worker: %w", err)
 	}
 
-	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), output: output, checkpoints: cfg.CheckpointDir}
+	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), output: output, checkpoints: cfg.CheckpointDir, sealer: cfg.Checkpoints}
 	c.reaper.Go(func() {
 		c.waitErr = cmd.Wait()
 		output.flush(life)
@@ -178,6 +179,10 @@ func validateStart(cfg Config) error {
 
 	if !filepath.IsAbs(cfg.CheckpointDir) || filepath.Clean(cfg.CheckpointDir) != cfg.CheckpointDir {
 		return fmt.Errorf("%w: checkpoint dir %q is not a clean absolute path", ErrInvalidConfig, cfg.CheckpointDir)
+	}
+
+	if cfg.Checkpoints == nil {
+		return fmt.Errorf("%w: no checkpoint sealer", ErrInvalidConfig)
 	}
 
 	return nil
@@ -364,11 +369,17 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 	// The stream must outlive ctx to deliver the kill and the exit after it.
 	streamCtx := context.WithoutCancel(ctx)
 
+	env, err := spec.Environ()
+	if err != nil {
+		return -1, fmt.Errorf("gvx: exec %q: %w", spec.Argv, err)
+	}
+
 	stream, err := c.client.OpenStream(streamCtx, control.MethodExecStart, control.ExecStartRequest{
 		Argv:    spec.Argv,
-		Env:     spec.Env,
+		Env:     env,
 		WorkDir: spec.WorkDir,
 		User:    cmp.Or(spec.User, desktopUser),
+		Stdin:   spec.Stdin != nil,
 	})
 	if err != nil {
 		return -1, fmt.Errorf("gvx: exec %q: %w", spec.Argv, err)
@@ -384,9 +395,10 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 }
 
 // awaitExec waits for the start of the command requested on stream, copies
-// its output and waits for its exit. When ctx ends, the kill must go out on a
-// live stream: gvx lets a command whose stream is gone run on, and reads the
-// kill once the command has started. The start is therefore awaited on
+// its output and, once it has started, spec.Stdin to it, and waits for its
+// exit. When ctx ends, the kill must go out on a live stream: gvx lets a
+// command whose stream is gone run on, and reads the kill once the command
+// has started. The start is therefore awaited on
 // streamCtx, which outlives ctx, so that no wait on ctx can end the stream
 // first. gfire-sigs/gvx#430 makes WaitResponse leave the stream open when its
 // ctx ends; once a gvx release with it is pinned, await the start on ctx.
@@ -397,10 +409,22 @@ func awaitExec(ctx, streamCtx context.Context, stream *control.Stream, spec port
 	tasks.Go(func() { copyChannel(streamCtx, stream, control.ChannelStderr, spec.Stderr) })
 
 	exited := make(chan execExit, 1)
+	started := make(chan struct{})
 
-	tasks.Go(func() { exited <- startThenExit(streamCtx, stream) })
+	tasks.Go(func() { exited <- startThenExit(streamCtx, stream, started) })
+
+	// Once the command has exited, what it left unread of its input stays
+	// in spec.Stdin: the feed stops waiting for the guest to take more.
+	feedCtx, stopFeed := context.WithCancel(streamCtx)
 
 	defer tasks.Wait()
+	defer stopFeed()
+
+	if spec.Stdin != nil {
+		// A feed blocked in a Read of Stdin ends only when Stdin closes.
+		defer spec.Stdin.Close()
+		tasks.Go(func() { feedStdin(feedCtx, stream, started, spec.Stdin) })
+	}
 
 	select {
 	case res := <-exited:
@@ -437,13 +461,30 @@ type execExit struct {
 	err    error
 }
 
-// startThenExit waits for the command's start, then for its exit.
-func startThenExit(ctx context.Context, stream *control.Stream) execExit {
+// startThenExit waits for the command's start, closes started, then waits
+// for its exit.
+func startThenExit(ctx context.Context, stream *control.Stream, started chan<- struct{}) execExit {
 	if err := stream.WaitResponse(ctx, nil); err != nil {
 		return execExit{err: err}
 	}
 
+	close(started)
+
 	return recvExit(ctx, stream)
+}
+
+// feedStdin copies in to the command's standard input once it has started,
+// then closes the input, which the command reads as its end.
+func feedStdin(ctx context.Context, stream *control.Stream, started <-chan struct{}, in io.Reader) {
+	select {
+	case <-started:
+	case <-ctx.Done():
+		return
+	}
+
+	w := stream.ChannelWriter(ctx, control.ChannelStdin, false)
+	_, _ = io.Copy(w, in)
+	_ = w.Close()
 }
 
 func recvExit(ctx context.Context, stream *control.Stream) execExit {
@@ -517,7 +558,14 @@ func (c *Computer) Import(ctx context.Context, spec port.ImportSpec, r io.Reader
 func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	c.saving.Store(true)
 
-	ref, err := storeBundle(c.checkpoints, func(w io.Writer) error { return c.streamCheckpoint(ctx, w) })
+	ref, err := storeBundle(c.checkpoints, func(w io.Writer) error {
+		sealed, err := c.sealer.Seal(w)
+		if err != nil {
+			return err
+		}
+
+		return errors.Join(c.streamCheckpoint(ctx, sealed), sealed.Close())
+	})
 	if err != nil {
 		c.saving.Store(false)
 		return "", fmt.Errorf("gvx: checkpoint: %w", err)
@@ -526,7 +574,9 @@ func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	return ref, nil
 }
 
-// streamCheckpoint copies the checkpoint stream, a tar bundle, to w.
+// streamCheckpoint copies the checkpoint stream, a tar bundle, to w, which
+// seals it: the guest's memory is in it, and with it whatever its commands
+// held, command variables included.
 func (c *Computer) streamCheckpoint(ctx context.Context, w io.Writer) error {
 	stream, err := c.client.OpenStream(ctx, control.MethodCheckpointStream, control.CheckpointStreamRequest{})
 	if err != nil {

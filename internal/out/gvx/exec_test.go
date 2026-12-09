@@ -58,11 +58,10 @@ func (execServer) HandleLegacyCheckpoint(context.Context, control.LegacyCheckpoi
 	return errors.New("no checkpoints here")
 }
 
-// TestExec_killsACommandThatHasNotStartedYet: when ctx ends before the
-// worker answers the start, the command still gets SIGKILL on the live
-// stream, and Exec returns the cause of ctx once the command has exited.
-// A dropped stream would leave the command running in gvx.
-func TestExec_killsACommandThatHasNotStartedYet(t *testing.T) {
+// execOn returns a Computer whose control client talks to handler.
+func execOn(t *testing.T, handler control.Handler) *Computer {
+	t.Helper()
+
 	sock := filepath.Join(t.TempDir(), "control.sock")
 
 	ln, err := net.Listen("unix", sock)
@@ -70,8 +69,7 @@ func TestExec_killsACommandThatHasNotStartedYet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := execServer{signals: make(chan string, 1)}
-	server := control.NewServer(ln, control.ServerConfig{Capabilities: []string{control.CapExec}, Handler: srv})
+	server := control.NewServer(ln, control.ServerConfig{Capabilities: []string{control.CapExec}, Handler: handler})
 
 	var serving sync.WaitGroup
 
@@ -87,10 +85,21 @@ func TestExec_killsACommandThatHasNotStartedYet(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = client.Close() })
 
+	return &Computer{client: client}
+}
+
+// TestExec_killsACommandThatHasNotStartedYet: when ctx ends before the
+// worker answers the start, the command still gets SIGKILL on the live
+// stream, and Exec returns the cause of ctx once the command has exited.
+// A dropped stream would leave the command running in gvx.
+func TestExec_killsACommandThatHasNotStartedYet(t *testing.T) {
+	srv := execServer{signals: make(chan string, 1)}
+	c := execOn(t, srv)
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err = (&Computer{client: client}).Exec(ctx, port.ExecSpec{Argv: []string{"sleep", "1000"}})
+	_, err := c.Exec(ctx, port.ExecSpec{Argv: []string{"sleep", "1000"}})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Exec under an ended context = %v, want its cause", err)
 	}

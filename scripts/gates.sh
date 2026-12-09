@@ -6,7 +6,7 @@
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 
-sloplint_version=0.1.1
+sloplint_version=0.1.3
 sloplint_dir=.cache/tools/sloplint-$sloplint_version
 sloplint=$sloplint_dir/sloplint
 
@@ -14,15 +14,15 @@ install_sloplint() {
 	case "$(uname -s)-$(uname -m)" in
 	Linux-x86_64)
 		target=x86_64-unknown-linux-gnu
-		want=d247c056553c7799a6ac2981afa53a556b6bf0a1453661616b0225ac0bf7d086
+		want=318b4faa0c5018b09089a62d79714bfb48e9cced947e9129e3c60d38086ce77b
 		;;
 	Linux-aarch64)
 		target=aarch64-unknown-linux-gnu
-		want=705c3df0b757a907cab3fa9d964b83f4d36b00764d02add09c3d69f9a5fed042
+		want=8a1d18ae22f4b422286fac871eeb0a2f04a12dd28601df24b3b6f1a267389f8d
 		;;
 	Darwin-arm64)
 		target=aarch64-apple-darwin
-		want=111171af5efbf2e5ed6e6f1d768eb415408370f564d89f060e96b51e7af8c329
+		want=cc7a02161f41721ab48cd65493276df124b5560a86bcb95cab2e9eb56d9239b5
 		;;
 	*)
 		echo "gates: no sloplint $sloplint_version release for $(uname -sm)" >&2
@@ -62,4 +62,4 @@ go vet ./...
 go test -race -count=1 ./...
 go tool govulncheck ./...
 go tool gglint run -format agent ./...
-"$sloplint" check --format agent
+"$sloplint" check --root . --config sloplint.toml --format agent

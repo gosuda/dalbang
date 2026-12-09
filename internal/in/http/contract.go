@@ -62,7 +62,13 @@ type (
 	}
 
 	decisionBody struct {
-		Verdict port.Verdict `json:"verdict"`
+		Verdict port.Verdict    `json:"verdict"`
+		Scope   *port.RuleScope `json:"scope"`
+	}
+
+	ruleInputBody struct {
+		Kind  port.RuleKind  `json:"kind"`
+		Scope port.RuleScope `json:"scope"`
 	}
 )
 
@@ -98,6 +104,23 @@ type (
 
 	statusBody struct {
 		Status string `json:"status"`
+	}
+
+	usageBody struct {
+		From    time.Time        `json:"from"`
+		To      time.Time        `json:"to"`
+		Tokens  port.TokenUsage  `json:"tokens"`
+		Budget  port.TokenBudget `json:"budget"`
+		Reached bool             `json:"reached"`
+	}
+
+	serverBody struct {
+		SetupClaimed bool `json:"setup_claimed"`
+	}
+
+	serverStatusBody struct {
+		Voice port.Availability `json:"voice"`
+		Disk  port.DiskState    `json:"disk"`
 	}
 
 	computerStatusBody struct {
@@ -140,6 +163,17 @@ type (
 
 	postedBody struct {
 		Task port.TaskID `json:"task_id"`
+	}
+
+	ruleBody struct {
+		ID      port.RuleID    `json:"id"`
+		Kind    port.RuleKind  `json:"kind"`
+		Scope   port.RuleScope `json:"scope"`
+		Builtin bool           `json:"builtin,omitempty"`
+	}
+
+	rulesBody struct {
+		Rules []ruleBody `json:"rules"`
 	}
 
 	errorBody struct {

@@ -15,6 +15,7 @@ import (
 	"gosuda.org/dalbang/internal/dal"
 	httpin "gosuda.org/dalbang/internal/in/http"
 	"gosuda.org/dalbang/internal/in/web"
+	"gosuda.org/dalbang/internal/out/disk"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -55,7 +56,9 @@ func openServer(cfg config, computers app.Computers, agent agentFor, logger *slo
 		return nil, errors.Join(err, repo.Close())
 	}
 
-	a, err := app.New(repo, computers, ag)
+	ag.VaultIdentity = cfg.Vault.identity
+
+	a, err := app.New(repo, computers, ag, disk.Dir(cfg.DataDir))
 	if err != nil {
 		return nil, errors.Join(err, repo.Close())
 	}

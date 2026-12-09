@@ -195,7 +195,12 @@ func (w *wave0) unpack(bundle, dir string, rec *hibernateReceipt) string {
 
 	start := time.Now()
 
-	if err := gvx.UnpackBundle(f, dir); err != nil {
+	opened, err := w.cfg.Checkpoints.Open(f)
+	if err != nil {
+		w.t.Fatalf("open the sealed bundle: %v", err)
+	}
+
+	if err := gvx.UnpackBundle(opened, dir); err != nil {
 		w.t.Fatalf("UnpackBundle: %v", err)
 	}
 

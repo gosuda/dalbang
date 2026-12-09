@@ -2,9 +2,9 @@
 
 An open-source, self-hosted alternative to Grok Bot, written in Go. Unofficial; not affiliated with xAI.
 
-> **Pre-alpha: nothing here is ready to deploy.** The agent loop runs, but this build has no computer backend, so a bot can fetch pages, search through its provider and make images and videos, and cannot yet use a desktop.
+> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, but egress control, channels and the rest of the plan are still to come.
 
-dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), and Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view.
+dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view; and Wave 4: approval rules with Auto Review, the credentials vault with Secure Forms, sealed checkpoints, and the client screens for them.
 
 - **Owned screen protocol client:** `internal/out/rfb` speaks RFB (RFC 6143, the VNC protocol) over any stream. It decodes Raw, CopyRect and ZRLE, follows DesktopSize, ExtendedDesktopSize and cursor updates, and authenticates with VNC Authentication. Its tests run against `internal/fake/rfbserver`, which is written from the RFC rather than from the client, except for VNC Authentication: the fake server checks the response with the client's own `vncauth` package, whose tests hold it to published DES vectors.
 - **Screenshots after the screen settles:** `Client.Settle` returns the frame once updates stop, within a time limit, so a screenshot shows the screen after an action and not during it.
@@ -32,10 +32,11 @@ summary: strictness=standard ... findings=0 blocker=0 critical=0 major=0 minor=0
 
 ## Install
 
-dalbang has no release and no public repository yet, so it runs from a source checkout. You need:
+dalbang has no release yet, so it runs from a source checkout. To run your own instance, follow [docs/self-host.md](docs/self-host.md): host requirements, the desktop image, TLS, the first admin, invites, upgrades, backups and troubleshooting. To work on dalbang, you need:
 
 - Go 1.27.4 or newer, as `go.mod` says.
 - On Linux, a C compiler, gcc or clang: `go test -race` needs cgo there. macOS needs none.
+- `/usr/bin/python3`, 3.9 or newer: the Files tests run the guest program on the host.
 - git, curl, tar, and `sha256sum` or `shasum`. The gate script uses them to fetch and check sloplint.
 - Docker with buildx, only to build the desktop image.
 - Network access. Go modules and the sloplint release are fetched once, and govulncheck fetches the Go vulnerability database on every run.
@@ -70,23 +71,24 @@ What works now:
 | Sessions with rotating refresh tokens, and invites | `internal/app`, `internal/dal` |
 | Serving on loopback until TLS is set up, then behind a reverse proxy or with ACME | `internal/in/http` |
 | Each account's computer: wake, hibernate, reset and recover, settled at start and hibernated at stop | `internal/app` |
-| The computer backend: each desktop in a locked gvx worker of its own, which boots the desktop itself, with the account's volumes and checkpoints on disk. Checkpoints are stored unencrypted | `internal/out/gvx` |
+| The computer backend: each desktop in a locked gvx worker of its own, which boots the desktop itself, with the account's volumes and checkpoints on disk. Each checkpoint is sealed with its owner's vault key as it is written. A restore unpacks it to disk in plaintext, since gvx restores only from files, and removes it once the worker has read it | `internal/out/gvx` |
 | The live screen: tiles over a WebSocket, with a screen lease the server holds | `internal/app`, `internal/in/http`, `internal/out/rfb` |
+| Files: list, download and upload the computer's files under `/home/ubuntu` and `/workspace` with the desktop user's rights, never through a symbolic link; an upload replaces its file at once or not at all | `internal/app`, `internal/in/http` ([API](docs/api.md#files)) |
 | Browser driving over the Chrome DevTools Protocol, offered to bots whose computer runs | `internal/out/cdp` |
 | Bots: create, list, update and archive; chat, and each bot's events over a WebSocket | `internal/app`, `internal/in/http` ([API](docs/api.md)) |
 | The agent loop: one runner per task, at most 50 model calls, stop from any state, backoff while a provider is down, and open tasks resumed at start | `internal/app` |
 | Tools: computer (a function, Anthropic's computer toolset or OpenAI's computer tool), browser (opened on the desktop when the call needs it), shell and files, and image and video generation saved in the computer's `~/Downloads` (all with a computer), and fetch | `internal/app`, `internal/out/fetch`, `internal/out/media` |
-| Approval cards: a gated call runs only with a person's allow_once on a card that matches it, and a card lapses after 30 minutes | `internal/app`, `internal/app/approval` |
+| Approvals: every tool call runs only with a grant for its exact arguments. Built-in and account rules, Auto Review and the decision table in [the API](docs/api.md#approvals) decide which calls ask on a card; a gated call, such as a shell command that pushes, installs or deletes recursively, always asks. A card's allow_once or always_allow makes the grant, always_allow saves an Allow rule, and a card of background work lapses after 30 minutes, while a chat request's waits for its person | `internal/app`, `internal/app/approval` |
+| The credentials vault: values sealed with a key per account, filled into the browser or given to one command by reference after a card, masked in everything a model reads; Secure Forms ask the owner for a missing value | `internal/app`, `internal/out/cdp` |
 | Model adapters: xAI and OpenAI over the Responses API, Anthropic over the Messages API, with provider web and X search | `internal/out/responses`, `internal/out/anthropic` |
-| A monthly token budget per account | `internal/app` |
-| The Flutter client: sign-in, bots, chat, approval cards and the live view; only the web build is checked | [`app/`](app) |
+| A monthly token budget per account, and each account's usage this month against it | `internal/app` |
+| The server's status for clients: whether the instance is claimed, and a warning when the disk under `data_dir` is nearly full | `internal/app`, `internal/out/disk` |
+| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files and the live view; only the web build is checked | [`app/`](app) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
 
-- Egress control for the computers, and encryption of their checkpoints.
-- A tool that asks first: no Wave 3 tool is gated, so no card is raised until the approval rules arrive in Wave 4.
-- The credentials vault.
+- Egress control for the computers.
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Memory, routines, skills, MCP and Pages.
 - Voice.
@@ -180,12 +182,18 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /v1/computer` | bearer | none | 200 and the caller's computer: `state`, `since`, and `detail` or `failure` when they apply |
 | `POST /v1/computer/wake`, `/hibernate`, `/reset`, `/recover` | bearer | none | 200 and the computer once the change is done |
 | `GET /v1/computer/screen` | in the first message | WebSocket | The caller's screen, live, and control of it under a lease. The doc comment on `viewScreen` in [`internal/in/http/screen.go`](internal/in/http/screen.go) is its wire format |
+| `GET /v1/computer/files`, `GET` and `PUT /v1/computer/files/content` | bearer | | The caller's computer's files under `/home/ubuntu` and `/workspace`: list a folder, download a file and upload one; see [`docs/api.md`](docs/api.md#files) |
 | `GET /v1/version` | none | none | 200, with `server` (the build version) and `api` (the API version) |
 | `GET /healthz` | none | none | 200 while the server runs |
 | `GET /readyz` | none | none | 200 when the server can reach its storage |
 | `GET /` and any other path outside `/v1/` | none | none | The web client; see [The web client](#the-web-client) |
 | `/v1/models`, `/v1/bots`, `/v1/tasks`, `/v1/approvals`, `/v1/images` | bearer | | Bots, their chats and tasks, approval cards and images; [`docs/api.md`](docs/api.md) describes each route |
+| `/v1/rules` | bearer | | The built-in rules and the account's own Allow and Ask-first rules, which the account lists, creates, updates and deletes; see [`docs/api.md`](docs/api.md) |
+| `/v1/vault/items`, `/v1/secure-forms` | bearer | | The vault, whose values go in and never come out, and the Secure Forms bots ask with; see [`docs/api.md`](docs/api.md) |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
+| `GET /v1/usage` | bearer | none | 200 and the caller's tokens this calendar month in UTC, with the monthly budget and whether it is reached |
+| `GET /v1/server` | none | none | 200 and `setup_claimed`, so a client shows the first-run screen on an unclaimed instance |
+| `GET /v1/server/status` | bearer | none | 200, with `voice` (`unavailable`: this server takes no voice) and `disk` (`nearly_full` below 10 GiB or a tenth of the disk free under `data_dir`, else `ok`) |
 
 A client may send `Dalbang-Api: 1`; a `/v1/` request with any other value gets 400.
 
@@ -209,10 +217,13 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `providers.xai.base_url` | the provider's API | The endpoint, for a gateway in front of the provider |
 | `providers.xai.models` | none | The models offered, each a `[[providers.xai.models]]` table with `id` and what the model can do: `image_input`, `computer` (`functions`; `toolset` for Anthropic's computer toolset or `actions` for OpenAI's computer tool; or empty for none), `screenshot_long_edge` and `screenshot_pixels` (the largest screenshot it reads, needed with `image_input`), `web_search` and `x_search` (xAI only). A provider with a key needs at least one. The environment cannot set them |
 | `default_model` | the first model listed | The model clients offer first, as `provider/id` |
+| `auto_review_model` | each bot's own model | The model Auto Review asks, as `provider/id`. It must be listed under a provider with a key |
 | `monthly_token_budget` | `0`, none | The most tokens each account's bots may use in a calendar month (UTC) |
 | `media.image`, `media.video` | none | The image and video models of the media tools, as `provider/model`: `xai` or `openai` for images, `xai` for videos. Their provider's key pays for them |
 | `computers.image` | none | The desktop OCI archive. Without it the server runs no computers. Computers run on Linux only |
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
+| `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers need it; without it the vault routes answer 503. The config never holds the identity itself |
+| `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |
 
 The server listens only on loopback until TLS is configured. As an example, this `dalbang.toml` serves a public host name with ACME, reads the xAI key from `XAI_API_KEY`, offers one xAI model and makes images with xAI. The capabilities are the operator's to state; the values here are an example, not a provider's published limits:
 
@@ -260,9 +271,12 @@ The layout follows a hexagonal service: business decisions in `internal/app`, co
 | `internal/out/anthropic` | The model adapter for Anthropic over the Messages API |
 | `internal/out/media` | Image and video generation with xAI and OpenAI |
 | `internal/out/fetch` | The fetch tool's reader of public pages |
+| `internal/out/disk` | The free and total space of the disk under the data directory |
 | `internal/fake/model` | A scripted model for tests |
+| `internal/fake/disk` | A disk meter for tests that reports the space it is given |
 | `app` | The Flutter client; `scripts/client-gates.sh` is its gate |
 | `docs/api.md` | The HTTP and WebSocket API for clients |
+| `docs/self-host.md` | Running an instance: requirements, install, TLS, upgrades, backups and troubleshooting |
 | `internal/fake/rfbserver` | An in-process RFB server for tests |
 | `internal/fake/memrepo` | In-memory storage for tests |
 | `internal/fake/computer` | An in-process computer host for tests, whose computers serve `internal/fake/rfbserver` |

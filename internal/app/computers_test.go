@@ -12,11 +12,43 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/computer"
 	"gosuda.org/dalbang/internal/port"
 )
 
 var errInjected = errors.New("injected fault")
+
+// TestComputer_runsWhenTheVaultKeyIsLocked: a server whose vault identity
+// no longer opens an account's key, as after vault.key was replaced, still
+// runs that account's computer: it boots cold from its volumes, since its
+// checkpoint cannot open, rather than failing for good.
+func TestComputer_runsWhenTheVaultKeyIsLocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		ada := r.person("ada")
+		r.wake(ada)
+		r.hibernate(ada)
+
+		replaced := appWith(t, r.store, app.Computers{
+			Host: r.host, Screens: r.screens, Options: port.ComputerOptions{IdleTimeout: idleTimeout, LeaseTimeout: leaseTimeout},
+		}, app.Agent{})
+		t.Cleanup(func() { _ = replaced.Shutdown(context.Background()) })
+
+		s, err := replaced.WakeComputer(t.Context(), ada)
+		if err != nil || s.State != port.StateReady || s.Detail != port.DetailColdBootFallback {
+			t.Fatalf("WakeComputer with a replaced vault identity = %+v, %v; want Ready by a cold boot", s, err)
+		}
+
+		if s, err := replaced.HibernateComputer(t.Context(), ada); err != nil || s.State != port.StateHibernated {
+			t.Errorf("HibernateComputer with a replaced vault identity = %+v, %v; want it stopped", s, err)
+		}
+
+		if s, err := replaced.WakeComputer(t.Context(), ada); err != nil || s.State != port.StateReady {
+			t.Errorf("the next WakeComputer = %+v, %v; want Ready", s, err)
+		}
+	})
+}
 
 // TestWakeComputer_firstWakeProvisionsAndBoots: an account's first wake
 // passes through provisioning and boots cold, and a wake of a Ready

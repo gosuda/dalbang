@@ -66,11 +66,17 @@ func TestNew_botRoutes(t *testing.T) {
 	archived.Avatar = ""
 	archived.Status = port.BotArchived
 
+	ruleScope := map[string]any{"tool": "fetch", "target": map[string]any{"kind": "domain", "value": "example.com"}}
+	ruleJSON := map[string]any{"id": "rule-1", "kind": "allow", "scope": ruleScope}
+	ruleInput := port.RuleInput{Kind: port.RuleAllow, Scope: f.rule.Scope}
+	builtin := port.Rule{ID: "builtin-ask-gated", Kind: port.RuleAskFirst, Scope: port.RuleScope{Effect: port.EffectGated}, Builtin: true}
+
 	cases := []struct {
 		name         string
 		method, path string
 		body         map[string]any
 		bots         []port.Bot
+		rules        []port.Rule
 		wantStatus   int
 		wantBody     map[string]any
 		wantCall     any
@@ -135,6 +141,39 @@ func TestNew_botRoutes(t *testing.T) {
 			wantStatus: 204,
 			wantCall:   decideCall{p: p, id: "approval-1", d: port.ApprovalDecision{Verdict: port.VerdictAllowOnce}},
 		},
+		{
+			name: "always allow with an edited scope", method: "POST", path: "/v1/approvals/approval-1/decision",
+			body: map[string]any{"verdict": "always_allow", "scope": map[string]any{
+				"tool": "browser", "target": map[string]any{"kind": "domain", "value": "shop.example.com"},
+			}},
+			wantStatus: 204,
+			wantCall: decideCall{p: p, id: "approval-1", d: port.ApprovalDecision{
+				Verdict: port.VerdictAlwaysAllow,
+				Scope:   &port.RuleScope{Tool: "browser", Target: port.TargetPattern{Kind: port.TargetDomain, Value: "shop.example.com"}},
+			}},
+		},
+		{
+			name: "list rules", method: "GET", path: "/v1/rules", rules: []port.Rule{builtin, f.rule},
+			wantStatus: 200, wantBody: map[string]any{"rules": []any{
+				map[string]any{"id": "builtin-ask-gated", "kind": "ask_first", "scope": map[string]any{"effect": "gated"}, "builtin": true},
+				ruleJSON,
+			}},
+			wantCall: listRulesCall{p: p},
+		},
+		{
+			name: "create a rule", method: "POST", path: "/v1/rules", body: map[string]any{"kind": "allow", "scope": ruleScope},
+			wantStatus: 201, wantBody: ruleJSON,
+			wantCall: createRuleCall{p: p, in: ruleInput},
+		},
+		{
+			name: "update a rule", method: "PUT", path: "/v1/rules/rule-1", body: map[string]any{"kind": "allow", "scope": ruleScope},
+			wantStatus: 200, wantBody: ruleJSON,
+			wantCall: updateRuleCall{p: p, id: "rule-1", in: ruleInput},
+		},
+		{
+			name: "delete a rule", method: "DELETE", path: "/v1/rules/rule-1",
+			wantStatus: 204, wantCall: deleteRuleCall{p: p, id: "rule-1"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -142,7 +181,7 @@ func TestNew_botRoutes(t *testing.T) {
 			t.Parallel()
 
 			f := newFakeApp()
-			f.bots = tc.bots
+			f.bots, f.rules = tc.bots, tc.rules
 
 			body := ""
 			if tc.body != nil {
@@ -184,6 +223,10 @@ func TestNew_botErrors(t *testing.T) {
 		{"POST", "/v1/tasks/task-1/stop", ""},
 		{"POST", "/v1/approvals/approval-1/decision", `{"verdict":"deny"}`},
 		{"GET", "/v1/images/sha256-avatar", ""},
+		{"GET", "/v1/rules", ""},
+		{"POST", "/v1/rules", `{"kind":"allow","scope":{"tool":"fetch"}}`},
+		{"PUT", "/v1/rules/rule-1", `{"kind":"allow","scope":{"tool":"fetch"}}`},
+		{"DELETE", "/v1/rules/rule-1", ""},
 	}
 
 	failures := []struct {
@@ -193,6 +236,7 @@ func TestNew_botErrors(t *testing.T) {
 	}{
 		{port.ErrNotFound, 404, "not_found", ""},
 		{fmt.Errorf("archive: %w", port.ErrConflict), 409, "conflict", ""},
+		{fmt.Errorf("rule: %w", port.ErrForbidden), 403, "forbidden", ""},
 		{port.ErrExpired, 410, "expired", ""},
 		{&port.InvalidError{Field: "model", Reason: "must be offered"}, 400, "invalid", "model"},
 		{port.ErrUnavailable, 503, "unavailable", ""},
@@ -247,6 +291,8 @@ func TestNew_botRequestBodies(t *testing.T) {
 		{"model as a string", "/v1/bots", `{"name":"Scout","model":"grok-5"}`, "model"},
 		{"unknown message field", "/v1/bots/bot-1/messages", `{"text":"hi","images":[]}`, "body"},
 		{"verdict as a bool", "/v1/approvals/approval-1/decision", `{"verdict":true}`, "verdict"},
+		{"unknown rule field", "/v1/rules", `{"kind":"allow","scope":{"tool":"fetch"},"builtin":true}`, "body"},
+		{"scope as a string", "/v1/rules", `{"kind":"allow","scope":"fetch"}`, "scope"},
 	}
 
 	for _, tc := range cases {
@@ -278,6 +324,7 @@ func TestNew_botWrongMethod(t *testing.T) {
 		{"GET", "/v1/bots/bot-1", "PUT"},
 		{"GET", "/v1/bots/bot-1/messages", "POST"},
 		{"POST", "/v1/images/sha256-avatar", "GET"},
+		{"POST", "/v1/rules/rule-1", "PUT, DELETE"},
 	}
 
 	for _, tc := range cases {

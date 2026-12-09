@@ -55,12 +55,14 @@ func TestAgent_endToEnd(t *testing.T) {
 	const answer = "The heading is Example Domain."
 	m.Script(
 		model.Calls(computerCall("call-look", map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
+		allowReview,
 		model.Calls(computerCall("call-act", map[string]any{"actions": []map[string]any{
 			{"type": "move", "at": map[string]int{"x": 2, "y": 2}},
 			{"type": "click", "at": map[string]int{"x": 10, "y": 6}},
 			{"type": "type", "text": "ok"},
 			{"type": "key", "keys": []string{"ctrl", "a"}},
 		}})),
+		allowReview,
 		model.Calls(computerCall("call-refused", map[string]any{"actions": []map[string]any{
 			{"type": "type", "text": "no"},
 			{"type": "click", "button": "thumb"},
@@ -89,6 +91,27 @@ func TestAgent_endToEnd(t *testing.T) {
 	}
 
 	wantComputerRequests(t, m.Requests())
+	wantUsage(t, s, ada, len(m.Requests()))
+}
+
+// wantUsage checks that GET /v1/usage counts calls model answers of
+// model.Usage each, this calendar month in UTC, with no budget set.
+func wantUsage(t *testing.T, s *inProcess, session sessionBody, calls int) {
+	t.Helper()
+
+	usage := decodeAnswer[usageBody](t, s.expect(t, get("/v1/usage").as(session.AccessToken), nethttp.StatusOK))
+	n := int64(calls)
+	want := port.TokenUsage{Input: n * model.Usage.Input, CachedInput: n * model.Usage.CachedInput, Output: n * model.Usage.Output}
+
+	if usage.Tokens != want || usage.Budget != 0 || usage.Reached {
+		t.Errorf("GET /v1/usage: %+v, want %+v of %d calls and no budget", usage, want, calls)
+	}
+
+	now := time.Now()
+	if y, m, _ := usage.From.UTC().Date(); !usage.From.Equal(time.Date(y, m, 1, 0, 0, 0, 0, time.UTC)) ||
+		!usage.To.Equal(usage.From.AddDate(0, 1, 0)) || now.Before(usage.From) || !now.Before(usage.To) {
+		t.Errorf("GET /v1/usage spans [%v, %v), want the UTC calendar month that holds %v", usage.From, usage.To, now)
+	}
 }
 
 // wantComputerTask checks the events of the end-to-end task: its moves, both
@@ -117,12 +140,14 @@ func wantComputerTask(t *testing.T, seen []eventFrame, task port.TaskID, answer 
 }
 
 // wantComputerRequests checks that the task asked the scripted model four
-// times, with web search and the computer tool offered.
+// times, with web search and the computer tool offered, and for an Auto
+// Review of each of the two calls that ran, with nothing to call.
 func wantComputerRequests(t *testing.T, reqs []port.ModelRequest) {
 	t.Helper()
 
-	if len(reqs) != 4 || reqs[0].Model != scriptedModel || !reqs[0].Search.Web {
-		t.Fatalf("the model got %d requests, the first %+v; want 4 to the scripted model with web search", len(reqs), reqs[0])
+	reviews := slices.DeleteFunc(slices.Clone(reqs), func(r port.ModelRequest) bool { return len(r.Tools) > 0 })
+	if len(reqs) != 6 || len(reviews) != 2 || reqs[0].Model != scriptedModel || !reqs[0].Search.Web {
+		t.Fatalf("the model got %d requests, %d of them reviews, the first %+v; want 4 turns with web search and 2 reviews", len(reqs), len(reviews), reqs[0])
 	}
 
 	if !slices.ContainsFunc(reqs[0].Tools, func(s port.ToolSpec) bool { return s.Name == port.ComputerToolName }) {
@@ -226,8 +251,9 @@ func TestAgent_noProviderKey(t *testing.T) {
 }
 
 // TestConfig_agent: each provider with a key offers its models, the
-// default first and the rest in the config's order, and a provider without
-// a key offers nothing and is logged.
+// default first and the rest in the config's order, a provider without a
+// key offers nothing and is logged, and Auto Review asks the model
+// auto_review_model names.
 func TestConfig_agent(t *testing.T) {
 	key := rand.Text()
 	grok := modelConfig{ID: "grok-5", ImageInput: true, Computer: port.ComputerFunctions, ScreenshotLongEdge: 1280, ScreenshotPixels: 1 << 20, XSearch: true}
@@ -239,6 +265,7 @@ func TestConfig_agent(t *testing.T) {
 	c.Providers.OpenAI = provider{Models: []modelConfig{{ID: "gpt-6"}}}
 	c.Providers.Anthropic = provider{APIKey: key, Models: []modelConfig{claude}}
 	c.DefaultModel = "anthropic/claude-opus-5-5"
+	c.AutoReviewModel = "xai/grok-5-mini"
 	c.Media = mediaModels{Image: "openai/gpt-image-2", Video: "xai/grok-imagine-video"}
 
 	var logs logBuffer
@@ -255,6 +282,10 @@ func TestConfig_agent(t *testing.T) {
 	}
 	if got := ag.Model.Offered(); !slices.Equal(got, want) {
 		t.Errorf("Offered = %v, want %v", got, want)
+	}
+
+	if ag.ReviewModel != want[2] {
+		t.Errorf("ReviewModel = %v, want %v, as auto_review_model names it", ag.ReviewModel, want[2])
 	}
 
 	if caps, err := ag.Model.Capabilities(want[1]); err != nil || caps != grok.capabilities() {
@@ -310,6 +341,10 @@ func scripted() *model.Model {
 	}, scriptedModel)
 }
 
+// allowReview is Auto Review's allow, the answer the scripted model gives
+// to each review request, which comes right after the call it reviews.
+var allowReview = model.Text(`{"verdict":"allow","reason":"Ordinary work for the task."}`)
+
 // withModel builds the agent as serve does from a config with no provider,
 // with m as its model.
 func withModel(m port.Model) agentFor {
@@ -337,6 +372,13 @@ type (
 	}
 	postedBody struct {
 		Task port.TaskID `json:"task_id"`
+	}
+	usageBody struct {
+		From    time.Time        `json:"from"`
+		To      time.Time        `json:"to"`
+		Tokens  port.TokenUsage  `json:"tokens"`
+		Budget  port.TokenBudget `json:"budget"`
+		Reached bool             `json:"reached"`
 	}
 	modelsBody struct {
 		Models []struct {
@@ -528,4 +570,33 @@ func presses(inputs [][]byte) []string {
 	}
 
 	return got
+}
+
+// toolResults is the text of each tool result in req's transcript, and
+// whether it carries an image.
+func toolResults(req port.ModelRequest) (map[port.ToolCallID]string, map[port.ToolCallID]bool) {
+	texts, images := map[port.ToolCallID]string{}, map[port.ToolCallID]bool{}
+
+	for _, msg := range req.Transcript {
+		for _, r := range msg.Parts {
+			if r, ok := r.(port.ToolResultPart); ok {
+				texts[r.CallID], images[r.CallID] = resultParts(r)
+			}
+		}
+	}
+
+	return texts, images
+}
+
+func resultParts(r port.ToolResultPart) (text string, image bool) {
+	for _, p := range r.Parts {
+		switch p := p.(type) {
+		case port.TextPart:
+			text += p.Text
+		case port.ImagePart:
+			image = true
+		}
+	}
+
+	return text, image
 }

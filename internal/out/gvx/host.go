@@ -139,6 +139,7 @@ func (h *Host) config(spec port.ComputerSpec, restoreDir string) Config {
 	cfg.ControlSocket = filepath.Join(h.sockets, rand.Text()[:12]+".sock")
 	cfg.VNCPassword = spec.ScreenPassword
 	cfg.RestoreDir = restoreDir
+	cfg.Checkpoints = spec.Checkpoints
 	cfg.Log = h.log.With("owner", spec.Owner)
 
 	return cfg
@@ -165,8 +166,9 @@ func (h *Host) Boot(ctx context.Context, spec port.ComputerSpec) (port.Computer,
 // Restore resumes spec.Owner's computer from ref. The bundle file is gone
 // before anything can fail, which uses ref up as the port requires. A ref
 // that another owner's computer saved is not found, and its bundle stays.
+// The bundle opens only with the owner's key, spec.Checkpoints.
 func (h *Host) Restore(ctx context.Context, spec port.ComputerSpec, ref port.CheckpointRef) (port.Computer, error) {
-	dir, err := h.unpack(h.checkpointDir(spec.Owner), ref)
+	dir, err := h.unpack(h.checkpointDir(spec.Owner), ref, spec.Checkpoints)
 	if err != nil {
 		return nil, fmt.Errorf("gvx: restore: %w", err)
 	}
@@ -174,9 +176,11 @@ func (h *Host) Restore(ctx context.Context, spec port.ComputerSpec, ref port.Che
 	return h.start(ctx, spec, dir)
 }
 
-// unpack moves ref's bundle out of checkpoints into a fresh restore
-// directory and returns that directory.
-func (h *Host) unpack(checkpoints string, ref port.CheckpointRef) (string, error) {
+// unpack moves ref's bundle out of checkpoints, opens it with sealer, and
+// unpacks it into a fresh restore directory, which it returns. gvx restores
+// only from files, so the directory holds the bundle in plaintext until the
+// worker has read it; start removes it then.
+func (h *Host) unpack(checkpoints string, ref port.CheckpointRef, sealer port.CheckpointSealer) (string, error) {
 	name, err := bundleName(ref)
 	if err != nil {
 		return "", err
@@ -193,12 +197,21 @@ func (h *Host) unpack(checkpoints string, ref port.CheckpointRef) (string, error
 		return "", err
 	}
 
+	if sealer == nil {
+		return "", errors.New("no checkpoint sealer to open the bundle")
+	}
+
+	bundle, err := sealer.Open(f)
+	if err != nil {
+		return "", err
+	}
+
 	dir, err := os.MkdirTemp(h.restores, "r")
 	if err != nil {
 		return "", err
 	}
 
-	if err := UnpackBundle(f, dir); err != nil {
+	if err := UnpackBundle(bundle, dir); err != nil {
 		return "", errors.Join(err, os.RemoveAll(dir))
 	}
 
@@ -206,10 +219,11 @@ func (h *Host) unpack(checkpoints string, ref port.CheckpointRef) (string, error
 }
 
 // start runs spec's computer unless the owner's computer runs already. The
-// owner's slot and restoreDir are freed only once the worker has exited,
-// since until then it may still use the volumes and read the restore files.
-// A failed launch is no exception: a worker that outlives its kill holds
-// both, and launch runs onExit itself when it started no worker.
+// owner's slot is freed only once the worker has exited, since until then
+// it may still use the volumes. restoreDir goes once a started worker has
+// read it, and otherwise with the slot: a failed launch's worker that
+// outlives its kill may still read it, and launch runs onExit itself when
+// it started no worker.
 func (h *Host) start(ctx context.Context, spec port.ComputerSpec, restoreDir string) (port.Computer, error) {
 	free := sync.OnceFunc(func() {
 		h.mu.Lock()
@@ -236,6 +250,11 @@ func (h *Host) start(ctx context.Context, spec port.ComputerSpec, restoreDir str
 		return nil, fmt.Errorf("gvx: the computer of %s is running", spec.Owner)
 	}
 
+	if spec.Checkpoints == nil {
+		free()
+		return nil, fmt.Errorf("%w: the computer of %s has no checkpoint sealer", ErrInvalidConfig, spec.Owner)
+	}
+
 	cfg := h.config(spec, restoreDir)
 	cfg.onExit = free
 
@@ -247,6 +266,17 @@ func (h *Host) start(ctx context.Context, spec port.ComputerSpec, restoreDir str
 	c, err := h.launch(ctx, cfg)
 	if err != nil {
 		return nil, err
+	}
+
+	// Start returns a restored computer only once its worker answered a
+	// control call, which it serves after gvx's Restore has read the whole
+	// bundle and closed its files (pkg/gvx/restore.go at the pinned gvx).
+	// So the unpacked checkpoint, the guest's memory in plaintext, goes now
+	// rather than when the computer stops.
+	if restoreDir != "" {
+		if err := os.RemoveAll(restoreDir); err != nil {
+			return nil, errors.Join(fmt.Errorf("gvx: remove the restored checkpoint: %w", err), c.Stop(ctx))
+		}
 	}
 
 	return c, nil

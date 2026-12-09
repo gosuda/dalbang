@@ -50,6 +50,50 @@ func AddGatedTool(a *App) *atomic.Int32 {
 	return &ran
 }
 
+// probeArgs are the arguments of the tool AddProbeTool adds.
+type probeArgs struct {
+	URL string `json:"url"`
+}
+
+func (probeArgs) JSONSchema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}`)
+}
+
+func (probeArgs) Validate() error { return nil }
+
+// AddProbeTool gives a's tasks a tool named probe of effect, whose calls
+// act on the domain of their url, and returns the count of its calls that
+// ran.
+func AddProbeTool(a *App, effect port.EffectClass) *atomic.Int32 {
+	var ran atomic.Int32
+
+	probe := typedTool[probeArgs]{
+		Name:        "probe",
+		Description: "Probe a page.",
+		Effect:      effect,
+		run: func(context.Context, *taskEnv, probeArgs) (toolResult, error) {
+			ran.Add(1)
+
+			return textResult("probed"), nil
+		},
+		describe: func(a probeArgs) (string, string) { return "Probe a page", a.URL },
+		targets:  port.TargetDomain,
+		target:   func(a probeArgs) string { return a.URL },
+	}
+
+	a.agent.mu.Lock()
+	a.agent.extra = append(a.agent.extra, probe)
+	a.agent.mu.Unlock()
+
+	return &ran
+}
+
+// PostBackground posts text to p's bot as background work, such as a
+// routine, will: a task it starts is a background task.
+func PostBackground(a *App, p port.Principal, bot port.BotID, text string) (port.TaskID, error) {
+	return a.agent.send(context.Background(), p, post{bot: bot, text: text, actor: sessionStream(p.SessionID), origin: port.OriginBackground})
+}
+
 // GatedCallRuns reports whether a gated call frozen as digest runs once its
 // card, as storage keeps it, reads rec.
 func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
@@ -58,7 +102,7 @@ func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
 	p := prepared{
 		effect: port.EffectGated,
 		digest: digest,
-		run: func(context.Context, *taskEnv) (toolResult, error) {
+		run: func(context.Context, *taskEnv, granted) (toolResult, error) {
 			ran = true
 
 			return toolResult{}, nil
@@ -68,4 +112,54 @@ func GatedCallRuns(rec port.ApprovalRecord, digest port.CallDigest) bool {
 	_, err := p.execute(context.Background(), nil, g)
 
 	return ran && err == nil
+}
+
+// MaxPageText is the most of a page's text the browser and fetch tools show.
+const MaxPageText = maxPageText
+
+// FileStderrBytes is the most of a file command's stderr that a file tool's
+// error quotes.
+const FileStderrBytes = stderrBytes
+
+// ChangedWhere is how a late computer call tells the screen changed.
+var ChangedWhere = changedWhere
+
+// FileDiff is the diff a write's card shows.
+var FileDiff = fileDiff
+
+// ReviewInstructions is Auto Review's fixed prompt, by which a test model
+// tells a review from a turn.
+const ReviewInstructions = reviewInstructions
+
+// allTools returns every tool the app can offer a task, by name.
+func allTools() map[port.ToolName]tool {
+	tools := map[port.ToolName]tool{}
+	for _, t := range []tool{computerTool, shellTool, readFilesTool, writeFileTool, browserTool, fetchTool, vaultItemsTool, fillFormTool, secureFormTool} {
+		tools[t.info().spec.Name] = t
+	}
+
+	for _, m := range mediaTools {
+		tools[m.tool.info().spec.Name] = m.tool
+	}
+
+	return tools
+}
+
+// ToolTargets returns the kind of target the calls of the tool named name
+// carry, and whether the app offers such a tool.
+func ToolTargets(name port.ToolName) (port.TargetKind, bool) {
+	t, ok := allTools()[name]
+	if !ok {
+		return "", false
+	}
+
+	return t.info().targets, true
+}
+
+// ScopeOf decodes args for the tool named name and returns what rules know
+// of the call.
+func ScopeOf(name port.ToolName, args string) (port.CallScope, error) {
+	p, err := allTools()[name].prepare(json.RawMessage(args))
+
+	return p.scope, err
 }

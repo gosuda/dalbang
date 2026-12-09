@@ -111,7 +111,7 @@ func TestTask_stepLimitHoldsAcrossRestarts(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 
 		for i := range 30 {
@@ -210,47 +210,108 @@ func TestTask_budget(t *testing.T) {
 }
 
 // TestTask_budgetHoldsAcrossBots: the tasks of one account's bots share its
-// budget. Started together, they never call the model at once, and together
-// they exceed the budget by at most the one call that crossed it: with 110
-// tokens an answer against 200, the account's tasks make exactly two calls,
-// and every task then fails on the budget.
+// budget, Auto Reviews included. Started together, they never call the
+// model at once, and together they exceed the budget by at most the one
+// call that crossed it: with 110 tokens an answer against 200, the
+// account's tasks make exactly two calls, and every task then fails on the
+// budget. Each answer is held until the test lets it come, so the calls
+// would overlap if nothing kept them apart.
 func TestTask_budgetHoldsAcrossBots(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const bots = 4
+	// The turns call a tool that does not exist, which no review judges,
+	// or probe, whose every call Auto Review judges first.
+	cases := map[string]func(i int) port.ToolCall{
+		"turns": unknownCall,
+		"turns and reviews": func(i int) port.ToolCall {
+			return model.Call(port.ToolCallID(fmt.Sprintf("call-%d", i)), "probe", map[string]string{"url": "https://example.com/"})
+		},
+	}
 
-		b := newBots(t, nil, 200)
-		answer := make(chan struct{})
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const bots = 4
 
-		for i := range bots * 2 {
-			call := model.Calls(unknownCall(i))
-			call.Wait = answer
-			b.model.Script(call)
-		}
+				b := newBots(t, nil, 200)
+				app.AddProbeTool(b.app, port.EffectRead)
 
-		tasks := b.postToBots(bots, "Work")
+				var held heldAnswers
+				for i := range bots * 2 {
+					b.model.Script(held.turn(model.Calls(call(i))))
+					b.reviewer.Review(held.review(allowReview))
+				}
+
+				tasks := b.postToBots(bots, "Work")
+				made := held.stepThrough(t, b)
+
+				if made != 2 {
+					t.Errorf("the account's tasks made %d model calls, want 2", made)
+				}
+
+				if spent, bound := b.spent(), 200+model.Usage.Input+model.Usage.Output; spent > bound {
+					t.Errorf("the account spent %d tokens, want at most %d: the budget and one call", spent, bound)
+				}
+
+				for _, task := range tasks {
+					if got, want := b.status(task), (port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemBudget}); got != want {
+						t.Errorf("task %s is %+v, want %+v", task, got, want)
+					}
+				}
+			})
+		})
+	}
+}
+
+// heldAnswers holds each scripted answer, a turn's or a review's, until
+// the test lets it come.
+type heldAnswers struct {
+	turns, reviews []chan struct{}
+}
+
+func (h *heldAnswers) turn(a model.Answer) model.Answer {
+	return hold(&h.turns, a)
+}
+
+func (h *heldAnswers) review(a model.Answer) model.Answer {
+	return hold(&h.reviews, a)
+}
+
+func hold(waits *[]chan struct{}, a model.Answer) model.Answer {
+	wait := make(chan struct{})
+	*waits = append(*waits, wait)
+	a.Wait = wait
+
+	return a
+}
+
+// stepThrough lets the held answers come one model call at a time, checking
+// before each that exactly one call is in flight, and returns how many
+// calls the bots made in all.
+func (h *heldAnswers) stepThrough(t *testing.T, b *bots) int {
+	t.Helper()
+
+	var turns, reviews int
+
+	for {
 		synctest.Wait()
 
-		if got := len(b.model.Requests()); got != 1 {
-			t.Errorf("%d model calls of the account are in flight at once, want 1", got)
+		asked, reviewed := len(b.model.Requests()), len(b.reviewer.Reviews())
+
+		switch inFlight := asked - turns + reviewed - reviews; inFlight {
+		case 0:
+			return asked + reviewed
+		case 1:
+		default:
+			t.Fatalf("%d model calls of the account are in flight at once, want 1", inFlight)
 		}
 
-		close(answer)
-		synctest.Wait()
-
-		if got := len(b.model.Requests()); got != 2 {
-			t.Errorf("the account's tasks made %d model calls, want 2", got)
+		for ; turns < asked; turns++ {
+			close(h.turns[turns])
 		}
 
-		if spent, bound := b.spent(), 200+model.Usage.Input+model.Usage.Output; spent > bound {
-			t.Errorf("the account spent %d tokens, want at most %d: the budget and one call", spent, bound)
+		for ; reviews < reviewed; reviews++ {
+			close(h.reviews[reviews])
 		}
-
-		for _, task := range tasks {
-			if got, want := b.status(task), (port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemBudget}); got != want {
-				t.Errorf("task %s is %+v, want %+v", task, got, want)
-			}
-		}
-	})
+	}
 }
 
 // TestTask_blockedOnModelResumes: a provider that cannot be reached blocks
@@ -404,7 +465,7 @@ func wantStoppedFrom(t *testing.T, state string, before port.TaskStatus) {
 func idleTask(t *testing.T, b *bots) port.TaskID {
 	t.Helper()
 
-	rec := port.TaskRecord{ID: "task-idle", Bot: b.bot.ID, Status: port.TaskStatus{State: port.TaskIdle}, CreatedAt: time.Now()}
+	rec := port.TaskRecord{ID: "task-idle", Bot: b.bot.ID, Status: port.TaskStatus{State: port.TaskIdle}, Origin: port.OriginChat, CreatedAt: time.Now()}
 	msg := port.Message{Role: port.MessageUser, Parts: []port.Part{port.TextPart{Text: "Hi"}}}
 
 	err := b.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
@@ -465,8 +526,8 @@ func TestDecideApproval_firstDecisionWins(t *testing.T) {
 			synctest.Wait()
 
 			cards := b.cards()
-			if len(cards) != 1 || cards[0].Target != "bob" || time.Until(cards[0].ExpiresAt) != 30*time.Minute {
-				t.Fatalf("cards %+v, want one for bob that lapses in 30 minutes", cards)
+			if len(cards) != 1 || cards[0].Target != "bob" {
+				t.Fatalf("cards %+v, want one for bob", cards)
 			}
 
 			first, second := port.VerdictAllowOnce, port.VerdictDeny
@@ -549,18 +610,21 @@ func TestDecideApproval_othersCardIsNotFound(t *testing.T) {
 	})
 }
 
-// TestApproval_expiryDenies: a card nobody decides lapses after 30 minutes
-// and denies its call, which never runs; a decision after that fails with
-// ErrExpired.
+// TestApproval_expiryDenies: a card of background work that nobody decides
+// lapses after 30 minutes and denies its call, which never runs; a decision
+// after that fails with ErrExpired.
 func TestApproval_expiryDenies(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
 		b.model.Script(model.Calls(sendToBob), model.Text("I could not send it."))
 
-		task := b.post("Tell Bob")
+		task := b.postBackground("Tell Bob")
 		synctest.Wait()
 
 		card := b.cards()[0]
+		if want := time.Now().Add(30 * time.Minute); !card.ExpiresAt.Equal(want) {
+			t.Fatalf("the card lapses at %v, want %v", card.ExpiresAt, want)
+		}
 
 		time.Sleep(30*time.Minute - time.Second)
 		synctest.Wait()
@@ -586,6 +650,38 @@ func TestApproval_expiryDenies(t *testing.T) {
 	})
 }
 
+// TestApproval_chatCardWaits: a card a chat request raised has no expiry
+// and waits for its person however long they take; their allow a day later
+// still runs the call.
+func TestApproval_chatCardWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob), model.Text("Sent."))
+
+		task := b.post("Tell Bob")
+		synctest.Wait()
+
+		card := b.cards()[0]
+		if !card.ExpiresAt.IsZero() {
+			t.Fatalf("a chat card lapses at %v, want no expiry", card.ExpiresAt)
+		}
+
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+
+		if rec := b.card(card.ID); rec.Decision != nil || b.status(task).State != port.TaskWaiting {
+			t.Fatalf("a day later the card holds %+v and the task is %s; want it undecided and waiting", rec.Decision, b.status(task).State)
+		}
+
+		b.allow(card)
+		synctest.Wait()
+
+		if b.sent.Load() != 1 || b.status(task).State != port.TaskDone {
+			t.Errorf("after the allow: %d sends, the task is %s; want one send and done", b.sent.Load(), b.status(task).State)
+		}
+	})
+}
+
 // TestGatedCall_needsMatchingGrant: a gated call runs only with a grant
 // made from a person's allow_once on a card that froze exactly its
 // arguments.
@@ -604,6 +700,8 @@ func TestGatedCall_needsMatchingGrant(t *testing.T) {
 		runs   bool
 	}{
 		{"allowed by a person", decided(port.VerdictAllowOnce, port.DecidedByPerson), frozen, true},
+		{"allowed always by a person", decided(port.VerdictAlwaysAllow, port.DecidedByPerson), frozen, true},
+		{"allowed always for another call", decided(port.VerdictAlwaysAllow, port.DecidedByPerson), other, false},
 		{"another call's digest", decided(port.VerdictAllowOnce, port.DecidedByPerson), other, false},
 		{"denied", decided(port.VerdictDeny, port.DecidedByPerson), frozen, false},
 		{"lapsed", decided(port.VerdictDeny, port.DecidedOnExpiry), frozen, false},
@@ -825,7 +923,7 @@ func TestTask_resumesAfterRestart(t *testing.T) {
 			t.Fatalf("the task is %s after the shutdown, want it left waiting", got)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 		app.AddGatedTool(next)
 		b.model.Script(model.Text("The server restarted; I did not send it."))
@@ -855,7 +953,7 @@ func TestResumeTasks_goesOnWithoutAMessage(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 		app.AddGatedTool(next)
 		b.model.Script(model.Text("The server restarted; I did not send it."))
@@ -953,7 +1051,7 @@ func TestResumeTasks_deniesTheCardOfTheCutCall(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 		sent := app.AddGatedTool(next)
 		b.model.Script(model.Text("The server restarted; I did not send it."))
@@ -1000,7 +1098,7 @@ func TestShutdown_keepsAJoinedMessage(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 		app.AddGatedTool(next)
 		b.model.Script(model.Text("The server restarted; I did not send it."))
@@ -1085,6 +1183,12 @@ func allowTheShell(t *testing.T, b *bots, ran *atomic.Int32, id port.ToolCallID)
 		t.Errorf("the card's target is %q, want the command %q", cards[0].Target, leakCommand)
 	}
 
+	// The built-in Allow rule covers the shell, and Auto Review allowed the
+	// call, yet the tainted turn asks.
+	if review := cards[0].Review; review == nil || review.Verdict != port.ReviewAllow {
+		t.Errorf("the card shows Auto Review %+v, want its allow", review)
+	}
+
 	if err := b.app.DecideApproval(t.Context(), b.p, cards[0].ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce}); err != nil {
 		t.Fatalf("DecideApproval: %v", err)
 	}
@@ -1106,8 +1210,6 @@ func (hostileWeb) Fetch(_ context.Context, url string) (port.WebPage, error) {
 // restart reads it again in its transcript after, so a card it raises then
 // is still marked as following outside content.
 func TestResumeTasks_staysTainted(t *testing.T) {
-	marks := captureTaintMarks(t)
-
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, echoExec, 0)
 		b.model.Script(model.Calls(model.Call("call-1", "shell", map[string]string{"command": "echo hi"})), model.Hold())
@@ -1119,7 +1221,7 @@ func TestResumeTasks_staysTainted(t *testing.T) {
 			t.Fatalf("Shutdown: %v", err)
 		}
 
-		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.model})
+		next := appWith(t, b.store, app.Computers{}, app.Agent{Model: b.reviewer})
 		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
 		app.AddGatedTool(next)
 		b.model.Script(model.Calls(model.Call("call-2", "send", map[string]string{"to": "bob"})))
@@ -1130,9 +1232,8 @@ func TestResumeTasks_staysTainted(t *testing.T) {
 
 		synctest.Wait()
 
-		card := b.cards()[0]
-		if got := marks.cards(); !slices.Contains(got, string(card.ID)) {
-			t.Errorf("the cards marked tainted are %v, want %s, raised after the shell's output", got, card.ID)
+		if card := b.cards()[0]; card.Taint == "" {
+			t.Errorf("card %s is not marked tainted, though it was raised after the shell's output", card.ID)
 		}
 	})
 }
@@ -1273,6 +1374,15 @@ func TestMediaTools_saveWhatTheyMakeOnTheComputer(t *testing.T) {
 
 		b.model.Script(model.Calls(model.Call("call-1", "generate_video", map[string]string{"prompt": "a cat"})), model.Text("Made it."))
 		b.post("Make a video of a cat")
+		synctest.Wait()
+
+		// A video asks first; the person allows it.
+		cards := b.cards()
+		if len(cards) != 1 {
+			t.Fatalf("generate_video raised %d cards, want one", len(cards))
+		}
+
+		b.allow(cards[0])
 		synctest.Wait()
 
 		res, ok := lastResult(b.transcript(), "call-1")

@@ -37,6 +37,7 @@ type computers struct {
 	host    port.ComputerHost
 	screens port.ScreenDialer
 	opts    port.ComputerOptions
+	keys    keyring
 	// lives tells which sessions may still act; every LiveView use case
 	// asks it, and each use ends with its session.
 	lives *liveness
@@ -52,8 +53,9 @@ type computers struct {
 	closing bool
 }
 
-func newComputers(repo port.Repo, host port.ComputerHost, screens port.ScreenDialer, opts port.ComputerOptions) *computers {
-	return &computers{repo: repo, host: host, screens: screens, opts: opts, lives: newLiveness(), machines: map[port.AccountID]*machine{}}
+// newComputers returns the computers of c, whose Options are resolved.
+func newComputers(repo port.Repo, c Computers, keys keyring) *computers {
+	return &computers{repo: repo, host: c.Host, screens: c.Screens, opts: c.Options, keys: keys, lives: newLiveness(), machines: map[port.AccountID]*machine{}}
 }
 
 func (c *computers) machine(owner port.AccountID) *machine {
@@ -120,6 +122,10 @@ type machine struct {
 	unheld []*lease // ended, with what their holders held still to let go of
 	// +checklocks:mu
 	watchers int
+	// transfers counts the uses of Files under way, which keep the
+	// computer from idling out.
+	// +checklocks:mu
+	transfers int
 	// +checklocks:mu
 	idle *time.Timer // set while Ready
 	// +checklocks:mu
@@ -131,6 +137,18 @@ type machine struct {
 	// humanChanges counts the leases of people that ended, so the agent can
 	// tell that the screen changed under a person since it last looked.
 	humanChanges atomic.Uint64
+
+	// shortFills are the sites, as urlDomain gives them, whose pages may show a
+	// value a fill wrote that is too short to mask, once for each such fill;
+	// the browser shows no page text or address while it holds any.
+	// +checklocks:mu
+	shortFills []string
+	// filledDocuments are the documents, as port.BrowserTab.Document names
+	// them, that a fill wrote a value into, once for each such fill. A page
+	// can draw a value outside the field the fill masked, so the agent gets
+	// no screenshot while the tab in front shows one of them.
+	// +checklocks:mu
+	filledDocuments []string
 
 	// unrecorded is a hibernation whose computer stopped but whose record
 	// write failed: the next settle stores it, so the save is not lost.
@@ -563,6 +581,7 @@ func (m *machine) leaveReady(ctx context.Context, when leaving) (port.Computer, 
 	// that hangs nor a redial to let go of what the lease holds can keep
 	// the computer Ready: letting go uses a live connection or none.
 	r.leave()
+	r.files.Wait()
 
 	// A writer that holds the input frees it once its write ends, within
 	// the screen's write timeout; without a cancel, the wait cannot fail.
@@ -623,12 +642,12 @@ func (m *machine) touch() {
 	}
 }
 
-// idleNow reports whether nobody watches the screen or holds the lease and
-// nobody used the computer within the idle timeout.
+// idleNow reports whether nobody watches the screen, holds the lease or
+// moves a file, and nobody used the computer within the idle timeout.
 //
 // +checklocks:m.mu
 func (m *machine) idleNow() bool {
-	return m.watchers == 0 && m.lease == nil && time.Since(m.lastUse) >= m.c.opts.IdleTimeout
+	return m.watchers == 0 && m.lease == nil && m.transfers == 0 && time.Since(m.lastUse) >= m.c.opts.IdleTimeout
 }
 
 // idleOut hibernates r's computer when it is still Ready and idle (see

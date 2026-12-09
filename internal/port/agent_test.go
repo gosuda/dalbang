@@ -50,7 +50,7 @@ func TestValidate_rejectsTheBadAgentField(t *testing.T) {
 
 		{"allow once", port.ApprovalDecision{Verdict: port.VerdictAllowOnce}.Validate(), ""},
 		{"deny", port.ApprovalDecision{Verdict: port.VerdictDeny}.Validate(), ""},
-		{"always allow", port.ApprovalDecision{Verdict: "always_allow"}.Validate(), "verdict"},
+		{"always allow without a scope", port.ApprovalDecision{Verdict: port.VerdictAlwaysAllow}.Validate(), "scope"},
 		{"no verdict", port.ApprovalDecision{}.Validate(), "verdict"},
 
 		{"a person allows", port.CardDecision{Verdict: port.VerdictAllowOnce, Source: port.DecidedByPerson}.Validate(), ""},

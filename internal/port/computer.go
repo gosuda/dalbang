@@ -33,6 +33,10 @@ type ComputerSpec struct {
 	// since the protocol keys DES with the first eight. Only the screen
 	// relay uses it, so a fresh one per start leaves nothing to store.
 	ScreenPassword string
+	// Checkpoints seals the computer's checkpoints with the owner's key. A
+	// host refuses a start without it, so no checkpoint is ever written in
+	// plaintext.
+	Checkpoints CheckpointSealer
 }
 
 // ComputerHost starts computers, implemented by internal/out/gvx and the
@@ -121,8 +125,17 @@ type ExecSpec struct {
 	// among them.
 	User string
 	// Env holds KEY=VALUE pairs over the guest's environment.
-	Env     []string
+	Env []string
+	// Secrets are command variables the command gets in its environment
+	// after Env, as Environ joins them.
+	Secrets []SecretVar
 	WorkDir string
+	// Stdin is what the command reads on its standard input; nil gives it
+	// an empty one. Once the command has exited, or been killed, Exec
+	// closes Stdin, whose Close must end a Read of it under way, and
+	// returns once Stdin is no longer read, so what a command leaves unread
+	// stays in Stdin.
+	Stdin io.ReadCloser
 	// Stdout and Stderr receive the command's output; nil discards it.
 	Stdout, Stderr io.Writer
 }

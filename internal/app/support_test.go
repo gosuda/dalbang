@@ -11,7 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"filippo.io/age"
+
 	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/disk"
 	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -36,15 +39,32 @@ func appOn(t *testing.T, repo port.Repo, c app.Computers) *app.App {
 	return appWith(t, repo, c, app.Agent{})
 }
 
+// appWith returns an App on repo with c and ag, and a vault identity of its
+// own when ag has none. Its disk measures as empty.
 func appWith(t *testing.T, repo port.Repo, c app.Computers, ag app.Agent) *app.App {
 	t.Helper()
 
-	a, err := app.New(repo, c, ag)
+	if ag.VaultIdentity == nil {
+		ag.VaultIdentity = newVaultIdentity(t)
+	}
+
+	a, err := app.New(repo, c, ag, &disk.Meter{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
 	return a
+}
+
+func newVaultIdentity(t *testing.T) *age.HybridIdentity {
+	t.Helper()
+
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatalf("GenerateHybridIdentity: %v", err)
+	}
+
+	return id
 }
 
 // issue returns a fresh setup token.

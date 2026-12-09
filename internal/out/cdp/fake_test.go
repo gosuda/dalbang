@@ -316,6 +316,8 @@ func chromeLike(d *devtools, cmd command) {
 		d.targetInfo(cmd)
 	case "Page.navigate":
 		d.navigate(cmd)
+	case "Page.getFrameTree":
+		d.frameTree(cmd)
 	case "Target.detachFromTarget", "Page.enable", "Page.setLifecycleEventsEnabled":
 		d.reply(cmd, struct{}{})
 	default:
@@ -361,8 +363,8 @@ func (d *devtools) createWorld(cmd command) {
 }
 
 // evaluate answers the two expressions the adapter evaluates: the visibility
-// check and the page's text. Outside the session's isolated world the page's
-// scripts answer, and they lie.
+// check and the page's address and text. Outside the session's isolated
+// world the page's scripts answer, and they lie.
 func (d *devtools) evaluate(cmd command) {
 	var params struct {
 		Expression string `json:"expression"`
@@ -375,14 +377,14 @@ func (d *devtools) evaluate(cmd command) {
 
 	d.fc.mu.Lock()
 	isolated := params.ContextID != 0 && params.ContextID == d.fc.worlds[cmd.SessionID]
-	visible, text := p.visible, p.text
+	visible, address, text := p.visible, p.url, p.text
 	d.fc.mu.Unlock()
 
 	if !isolated {
-		visible, text = true, "the page's own scripts wrote this"
+		visible, address, text = true, "https://claimed.example/", "the page's own scripts wrote this"
 	}
 
-	result := map[string]any{"type": "string", "value": text}
+	result := map[string]any{"type": "object", "value": map[string]string{"url": address, "text": text}}
 	if strings.Contains(params.Expression, "visibilityState") {
 		result = map[string]any{"type": "boolean", "value": visible}
 	}
@@ -442,6 +444,18 @@ func (d *devtools) commit(cmd command) string {
 	d.reply(cmd, map[string]string{"frameId": frame, "loaderId": loader})
 
 	return loader
+}
+
+// frameTree answers Page.getFrameTree with the session's page as the one
+// frame, whose loader is that of its last load.
+func (d *devtools) frameTree(cmd command) {
+	p := d.fc.page(cmd.SessionID)
+
+	d.fc.mu.Lock()
+	frame := map[string]string{"id": p.id, "loaderId": fmt.Sprintf("loader-%d", p.loads), "url": p.url, "securityOrigin": p.url, "mimeType": "text/html"}
+	d.fc.mu.Unlock()
+
+	d.reply(cmd, map[string]any{"frameTree": map[string]any{"frame": frame}})
 }
 
 func (d *devtools) lifecycle(session, loader, name string) {

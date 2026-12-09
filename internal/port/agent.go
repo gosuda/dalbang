@@ -63,7 +63,11 @@ type Approvals interface {
 	// DecideApproval records d on p's card. The first decision logged wins:
 	// a card decided already fails with ErrConflict, and one that lapsed
 	// fails with ErrExpired, since its lapse denied the call. A card that is
-	// not p's fails with ErrNotFound.
+	// not p's fails with ErrNotFound. An always_allow saves d.Scope as an
+	// Allow rule of p's in the same transaction, replacing p's oldest Allow
+	// rule when p keeps MaxRulesPerKind of them; on a card that offers no
+	// always_allow, one without a Scope, it fails with an *InvalidError for
+	// verdict.
 	DecideApproval(ctx context.Context, p Principal, id ApprovalID, d ApprovalDecision) error
 }
 

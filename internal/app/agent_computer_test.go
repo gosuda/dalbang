@@ -6,6 +6,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"slices"
 	"strings"
@@ -13,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/model"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -46,6 +50,94 @@ func pointerEvents(msgs [][]byte) []pointerEvent {
 	}
 
 	return out
+}
+
+// TestComputer_lateAllowActsOnlyOnThePlannedScreen: a computer call that
+// asks first says on its card what it does and where; once allowed, it runs
+// only if the screen still shows where it acts what the call was planned
+// on. A screen that changed while the card waited gets a fresh screenshot
+// and no input, and the call planned again on it runs.
+func TestComputer_lateAllowActsOnlyOnThePlannedScreen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+
+		if _, err := b.app.CreateRule(t.Context(), b.p, port.RuleInput{Kind: port.RuleAskFirst, Scope: port.RuleScope{Tool: port.ComputerToolName}}); err != nil {
+			t.Fatal(err)
+		}
+
+		b.model.Script(
+			model.Calls(computerCall("call-1", look)),
+			model.Calls(click("call-2", 10, 10)),
+			model.Calls(click("call-3", 10, 10)),
+			model.Text("Done."),
+		)
+
+		b.post("Press the button")
+		time.Sleep(time.Minute)
+		b.allow(b.cards()[0])
+		time.Sleep(time.Minute)
+
+		cards := b.cards()
+		if len(cards) != 2 || cards[1].Target != "left click at (10, 10), 1 times" {
+			t.Fatalf("cards %+v, want the click's card to say where it clicks", cards)
+		}
+
+		if err := b.running(b.p).SetDesktop(picture(64, 48, 99)); err != nil {
+			t.Fatal(err)
+		}
+
+		b.allow(cards[1])
+		time.Sleep(time.Minute)
+
+		if got := pointerEvents(b.running(b.p).Inputs()); len(got) != 0 {
+			t.Fatalf("the click allowed on a screen that changed since sent %v", got)
+		}
+
+		if res, _ := lastResult(b.transcript(), "call-2"); !strings.Contains(resultText(res), "the screen changed") {
+			t.Errorf("call-2 answered %q, want it to say the screen changed", resultText(res))
+		}
+
+		b.allow(b.cards()[2])
+		time.Sleep(time.Minute)
+
+		if got := pointerEvents(b.running(b.p).Inputs()); len(got) == 0 {
+			t.Error("the click planned again on the screen as it is did not run")
+		}
+	})
+}
+
+// TestChangedWhere_tellsAClockFromADialog: on a screen of a real size, a
+// clock's tick far from the point does not stop a late call, but a sentence
+// that changed anywhere does, and so does a small change at the point.
+func TestChangedWhere_tellsAClockFromADialog(t *testing.T) {
+	planned := picture(1024, 640, 1)
+	point := []port.ScreenPoint{{X: 500, Y: 300}}
+	changed := func(r image.Rectangle) *image.RGBA {
+		now := picture(1024, 640, 1)
+		draw.Draw(now, r, image.NewUniform(color.Black), image.Point{}, draw.Src)
+
+		return now
+	}
+
+	for _, c := range []struct {
+		name string
+		r    image.Rectangle
+		want bool
+	}{
+		{"a clock's digits", image.Rect(980, 620, 1000, 634), false},
+		{"nothing", image.Rectangle{}, false},
+		{"a sentence away from the point", image.Rect(100, 100, 400, 116), true},
+		{"a label at the point", image.Rect(495, 295, 505, 305), true},
+	} {
+		if got := app.ChangedWhere(planned, changed(c.r), point); got != c.want {
+			t.Errorf("%s: changed %v, want %v", c.name, got, c.want)
+		}
+
+		if got := app.ChangedWhere(planned, changed(c.r), nil); c.name == "a sentence away from the point" && !got {
+			t.Errorf("%s: a call that only types ran", c.name)
+		}
+	}
 }
 
 // TestComputer_looksBeforeItActsAndYieldsToAPerson: the agent's first action
@@ -596,8 +688,6 @@ func TestComputer_builtinToolAnswersAStoppedCallWithTheScreen(t *testing.T) {
 // stopped is outside content too, so a gated call after it raises a card
 // marked as following outside content (Invariant 5).
 func TestComputer_screenOfAnUnrunCallTaints(t *testing.T) {
-	marks := captureTaintMarks(t)
-
 	wantMarked := func(t *testing.T, b *bots) {
 		t.Helper()
 
@@ -606,7 +696,7 @@ func TestComputer_screenOfAnUnrunCallTaints(t *testing.T) {
 			t.Fatalf("the cards are %v, want the gated call's", cards)
 		}
 
-		if !slices.Contains(marks.cards(), string(cards[0].ID)) {
+		if cards[0].Taint == "" {
 			t.Errorf("card %s is not marked as following the screen", cards[0].ID)
 		}
 	}

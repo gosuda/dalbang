@@ -42,6 +42,10 @@ func (h *handler) agentRoutes() []route {
 		{nethttp.MethodGet, "/v1/bots/{id}/events", h.watchBot},
 		{nethttp.MethodPost, "/v1/tasks/{id}/stop", h.authenticated(h.stopTask)},
 		{nethttp.MethodPost, "/v1/approvals/{id}/decision", h.authenticated(h.decideApproval)},
+		{nethttp.MethodGet, "/v1/rules", h.authenticated(h.listRules)},
+		{nethttp.MethodPost, "/v1/rules", h.authenticated(h.createRule)},
+		{nethttp.MethodPut, "/v1/rules/{id}", h.authenticated(h.updateRule)},
+		{nethttp.MethodDelete, "/v1/rules/{id}", h.authenticated(h.deleteRule)},
 		{nethttp.MethodGet, "/v1/images/{ref}", h.authenticated(h.image)},
 	}
 }

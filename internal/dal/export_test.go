@@ -1,6 +1,9 @@
 package dal
 
-import "slices"
+import (
+	"errors"
+	"slices"
+)
 
 // Step is a migration step a test adds after the binary's own, as a newer
 // dalbang would have it.
@@ -18,4 +21,15 @@ func OpenWithSteps(path string, extra ...Step) (*Repo, error) {
 	}
 
 	return open(path, steps)
+}
+
+// OpenBefore opens path as Open does, with the binary's steps up to the one
+// named before, as the dalbang released before that step would.
+func OpenBefore(path, before string) (*Repo, error) {
+	i := slices.IndexFunc(schema, func(s step) bool { return s.name == before })
+	if i < 0 {
+		return nil, errors.New("no step is named " + before)
+	}
+
+	return open(path, schema[:i])
 }

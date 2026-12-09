@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"filippo.io/age"
+
 	httpin "gosuda.org/dalbang/internal/in/http"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -20,6 +22,23 @@ func TestLoadConfig(t *testing.T) {
 	t.Chdir(t.TempDir())
 
 	key, inlineSecret := rand.Text(), "sk"+rand.Text()
+
+	vaultKey, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	identity := vaultKey.String()
+	brokenIdentity := identity[:len(identity)-8] + "QQQQQQQQ"
+
+	// Identity files as age-keygen writes them, comment lines included.
+	keyFile, brokenKeyFile := "vault.key", "broken.key"
+	for name, key := range map[string]string{keyFile: identity, brokenKeyFile: brokenIdentity} {
+		text := "# created: 2026-12-09T00:00:00Z\n# public key: age1pq1example\n" + key + "\n"
+		if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	cases := []struct {
 		name    string
@@ -236,11 +255,90 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "computers from the file, on kvm unless a platform is set",
 			file: "[computers]\nimage = \"/srv/desktop.oci.tar\"\n",
+			env:  map[string]string{"DALBANG_VAULT_IDENTITY_FILE": keyFile},
 			check: func(t *testing.T, c config) {
 				if c.Computers != (computers{Image: "/srv/desktop.oci.tar", Platform: "kvm"}) {
 					t.Errorf("computers %+v, want the file's image on kvm", c.Computers)
 				}
 			},
+		},
+		{
+			name:    "computers without the vault identity, which seals their checkpoints",
+			file:    "[computers]\nimage = \"/srv/desktop.oci.tar\"\n",
+			wantErr: []string{"vault.identity_file", "DALBANG_VAULT_IDENTITY_FILE", "vault.identity_env", "DALBANG_VAULT_IDENTITY_ENV", "age-keygen"},
+		},
+		{
+			name: "the vault identity from the file age-keygen wrote",
+			file: "[vault]\nidentity_file = \"" + keyFile + "\"\n",
+			check: func(t *testing.T, c config) {
+				if c.Vault.identity == nil || c.Vault.identity.String() != identity {
+					t.Errorf("the vault identity is not the one %s holds", keyFile)
+				}
+			},
+		},
+		{
+			name:    "a vault identity file that is not an age post-quantum key",
+			env:     map[string]string{"DALBANG_VAULT_IDENTITY_FILE": brokenKeyFile},
+			wantErr: []string{"vault.identity_file", "DALBANG_VAULT_IDENTITY_FILE", brokenKeyFile, "AGE-SECRET-KEY-PQ-1"},
+			hidden:  []string{brokenIdentity, brokenIdentity[20:40]},
+		},
+		{
+			name:    "a vault identity file that is missing",
+			env:     map[string]string{"DALBANG_VAULT_IDENTITY_FILE": "missing.key"},
+			wantErr: []string{"vault.identity_file", "missing.key", "cannot be read"},
+		},
+		{
+			name:    "both ways to give the vault identity",
+			file:    "[vault]\nidentity_file = \"" + keyFile + "\"\nidentity_env = \"VAULT_KEY\"\n",
+			env:     map[string]string{"VAULT_KEY": identity},
+			wantErr: []string{"identity_file", "identity_env", "keep one"},
+		},
+		{
+			name: "the vault identity from the variable the file names",
+			file: "[vault]\nidentity_env = \"VAULT_KEY\"\n",
+			env:  map[string]string{"VAULT_KEY": identity},
+			check: func(t *testing.T, c config) {
+				if c.Vault.identity == nil || c.Vault.identity.String() != identity {
+					t.Error("the vault identity is not the one VAULT_KEY holds")
+				}
+			},
+		},
+		{
+			name:    "a vault identity variable that holds no age key",
+			env:     map[string]string{"DALBANG_VAULT_IDENTITY_ENV": "VAULT_KEY", "VAULT_KEY": brokenIdentity},
+			wantErr: []string{"vault.identity_env", "VAULT_KEY", "AGE-SECRET-KEY-PQ-1"},
+			hidden:  []string{brokenIdentity, brokenIdentity[20:40]},
+		},
+		{
+			name:    "a vault identity variable that is not set",
+			file:    "[vault]\nidentity_env = \"VAULT_KEY\"\n",
+			wantErr: []string{"VAULT_KEY"},
+		},
+		{
+			name: "Auto Review's model, listed under a provider with a key",
+			file: "auto_review_model = \"xai/grok-5-mini\"\n[[providers.xai.models]]\nid = \"grok-5\"\n[[providers.xai.models]]\nid = \"grok-5-mini\"\n",
+			env:  map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key},
+			check: func(t *testing.T, c config) {
+				if c.AutoReviewModel != "xai/grok-5-mini" {
+					t.Errorf("auto_review_model %q, want xai/grok-5-mini", c.AutoReviewModel)
+				}
+			},
+		},
+		{
+			name:    "Auto Review's model not listed",
+			file:    "[[providers.xai.models]]\nid = \"grok-5\"\n",
+			env:     map[string]string{"DALBANG_PROVIDERS_XAI_API_KEY": key, "DALBANG_AUTO_REVIEW_MODEL": "xai/grok-5-mini"},
+			wantErr: []string{"auto_review_model", "DALBANG_AUTO_REVIEW_MODEL", "xai/grok-5-mini", "[[providers.xai.models]]"},
+		},
+		{
+			name:    "Auto Review's model under a provider without a key",
+			file:    "auto_review_model = \"openai/gpt-5\"\n[[providers.openai.models]]\nid = \"gpt-5\"\n",
+			wantErr: []string{"auto_review_model", "providers.openai has no API key"},
+		},
+		{
+			name:    "Auto Review's model without a provider",
+			env:     map[string]string{"DALBANG_AUTO_REVIEW_MODEL": "grok-5"},
+			wantErr: []string{"auto_review_model", "provider/id"},
 		},
 		{
 			name:    "a computer platform without an image",

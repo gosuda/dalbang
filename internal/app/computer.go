@@ -3,7 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -41,17 +40,10 @@ var computerTool = typedTool[port.ComputerArgs]{
 		"returns a fresh screenshot instead of acting.",
 	Effect:    port.EffectExternal,
 	Untrusted: true,
-	run: func(ctx context.Context, env *taskEnv, a port.ComputerArgs) (toolResult, error) {
-		return env.useComputer(ctx, a)
+	runGranted: func(ctx context.Context, env *taskEnv, a port.ComputerArgs, g granted) (toolResult, error) {
+		return env.useComputer(ctx, a, g.grant.ByPerson())
 	},
-	describe: func(a port.ComputerArgs) (string, string) {
-		actions, err := json.Marshal(a)
-		if err != nil {
-			return "Use the screen", ""
-		}
-
-		return "Use the screen", string(actions)
-	},
+	describe: func(a port.ComputerArgs) (string, string) { return "Use the computer", computerActions(a) },
 	// Input can drive the browser or a terminal to open a connection, and
 	// type out what the screen showed; a call that only looks cannot.
 	effect: func(a port.ComputerArgs) port.EffectClass {
@@ -68,11 +60,13 @@ var computerTool = typedTool[port.ComputerArgs]{
 }
 
 // view is what the agent last saw of the screen: the Ready computer it
-// looked at, nil when it must look again, the scale from desktop pixels to the
-// screenshot's, the count of people's leases that had ended by then, and
-// where the agent left the pointer, in desktop pixels. A reset, a recovery or
-// a wake makes a new Ready computer, whose screen the agent has not seen.
+// looked at, nil when it must look again, the screenshot itself, the scale
+// from desktop pixels to the screenshot's, the count of people's leases that
+// had ended by then, and where the agent left the pointer, in desktop pixels.
+// A reset, a recovery or a wake makes a new Ready computer, whose screen the
+// agent has not seen.
 type view struct {
+	frame   *image.RGBA
 	run     *running
 	scaleX  float64
 	scaleY  float64
@@ -101,7 +95,18 @@ type screenStep struct {
 // not run: a fresh screenshot answers instead. Nothing runs before every
 // action has resolved, so a call fails whole on an action the desktop cannot
 // perform.
-func (env *taskEnv) useComputer(ctx context.Context, a port.ComputerArgs) (toolResult, error) {
+//
+// A call a person allowed on a card waited while the screen went on
+// changing, so it runs only if the screen still shows, where the call acts,
+// what the screenshot it was planned on showed; otherwise a fresh
+// screenshot answers, for the model to plan again (Invariant 3).
+func (env *taskEnv) useComputer(ctx context.Context, a port.ComputerArgs, allowedLate bool) (toolResult, error) {
+	if allowedLate && acts(a) {
+		if res, changed, err := env.screenMoved(ctx, a); changed || err != nil {
+			return res, err
+		}
+	}
+
 	for {
 		res, again, err := env.tryComputer(ctx, a)
 		if !again {
@@ -114,7 +119,7 @@ func (env *taskEnv) useComputer(ctx context.Context, a port.ComputerArgs) (toolR
 // action changed anything, so the call starts over: on a screen it must look
 // at first, or once the computer is Ready again.
 func (env *taskEnv) tryComputer(ctx context.Context, a port.ComputerArgs) (toolResult, bool, error) {
-	m, r, err := env.computer(ctx)
+	m, r, err := env.shownComputer(ctx)
 	if err != nil {
 		return toolResult{}, false, err
 	}
@@ -148,6 +153,17 @@ func (env *taskEnv) tryComputer(ctx context.Context, a port.ComputerArgs) (toolR
 	res, err := env.stopped(ctx, steps, ran, cause)
 
 	return res, false, err
+}
+
+// shownComputer returns the computer for a computer call, which neither
+// shows nor acts while a fill holds the screen.
+func (env *taskEnv) shownComputer(ctx context.Context) (*machine, *running, error) {
+	m, r, err := env.computer(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return m, r, env.screenHeld(ctx, m, r)
 }
 
 // seesScreen reports whether the agent has seen the screen of r, m's Ready
@@ -645,9 +661,15 @@ func pressChord(keys []uint32) []port.ScreenInput {
 
 // screenshot waits for the screen to settle, scales it to what the model
 // reads, and stores it as a PNG blob. It remembers the scale, so the points
-// of the next action map back to the desktop.
+// of the next action map back to the desktop. While a fill holds the screen
+// it takes none: the hold is checked before the capture and again after it,
+// so a page a fill wrote into that came to the front during it is caught.
 func (env *taskEnv) screenshot(ctx context.Context, m *machine, r *running) (toolResult, error) {
 	seen := m.humanChanges.Load()
+
+	if err := env.screenHeld(ctx, m, r); err != nil {
+		return toolResult{}, err
+	}
 
 	screen, err := r.screenFor(ctx)
 	if err != nil {
@@ -656,6 +678,10 @@ func (env *taskEnv) screenshot(ctx context.Context, m *machine, r *running) (too
 
 	img, err := settle(ctx, screen)
 	if err != nil {
+		return toolResult{}, err
+	}
+
+	if err := env.screenHeld(ctx, m, r); err != nil {
 		return toolResult{}, err
 	}
 
@@ -676,6 +702,7 @@ func (env *taskEnv) screenshot(ctx context.Context, m *machine, r *running) (too
 	// moved the pointer, and another computer has a pointer of its own.
 	pointed := env.view.pointed && env.view.seen == seen && env.view.run == r
 	env.view = view{
+		frame:   scaled,
 		run:     r,
 		scaleX:  float64(src.X) / float64(dst.X),
 		scaleY:  float64(src.Y) / float64(dst.Y),

@@ -27,6 +27,7 @@ var agentChecks = []check{
 	{"ToolCallsKeyedByTask", checkToolCallsKeyedByTask},
 	{"ApprovalFirstDecisionWins", checkApprovalFirstDecisionWins},
 	{"ApprovalOnlyPersonAllows", checkApprovalOnlyPersonAllows},
+	{"ApprovalCardWhole", checkApprovalCardWhole},
 	{"UsageSumsHalfOpenRange", checkUsageSumsHalfOpenRange},
 	{"ImagesKeptPerAccount", checkImagesKeptPerAccount},
 	{"RaceToStartTask", checkRaceToStartTask},
@@ -73,7 +74,7 @@ func newTask(id port.TaskID, bot port.BotID, s port.TaskState) port.TaskRecord {
 		status.Problem = port.ProblemBudget
 	}
 
-	return port.TaskRecord{ID: id, Bot: bot, Status: status, CreatedAt: created}
+	return port.TaskRecord{ID: id, Bot: bot, Status: status, Origin: port.OriginChat, CreatedAt: created}
 }
 
 func createTask(rec port.TaskRecord) txFunc {
@@ -338,7 +339,8 @@ func checkBotUpdateKeepsOwner(t *testing.T, repo port.Repo) {
 }
 
 // checkTaskRoundTrip: a task and each status it is set to come back whole,
-// problem and stop mark included.
+// problem, stop mark and origin included, and a task of no known origin is
+// refused.
 func checkTaskRoundTrip(t *testing.T, repo port.Repo) {
 	rec := addTask(t, repo)
 	equalTask(t, "stored task", read(t, repo, taskOf(rec.ID)), rec)
@@ -356,6 +358,17 @@ func checkTaskRoundTrip(t *testing.T, repo port.Repo) {
 	failsWith(t, repo, port.ErrNotFound, setTaskStatus("task-missing", port.TaskStatus{State: port.TaskThinking}))
 	failsWith(t, repo, port.ErrConflict, createTask(newTask(rec.ID, rec.Bot, port.TaskDone)))
 	refused(t, repo, "CreateTask for a missing bot", createTask(newTask("task-2", "bot-missing", port.TaskIdle)))
+
+	background := newTask("task-background", rec.Bot, port.TaskDone)
+	background.Origin = port.OriginBackground
+	commit(t, repo, createTask(background))
+	equalTask(t, "background task", read(t, repo, taskOf(background.ID)), background)
+
+	for _, origin := range []port.TaskOrigin{"", "routine"} {
+		unknown := newTask(port.TaskID("task-origin-"+origin), rec.Bot, port.TaskDone)
+		unknown.Origin = origin
+		refused(t, repo, "CreateTask of origin "+string(origin), createTask(unknown))
+	}
 }
 
 // checkOneOpenTaskPerBot: a bot holds any number of ended tasks but one that
@@ -539,7 +552,10 @@ func checkApprovalOnlyPersonAllows(t *testing.T, repo port.Repo) {
 		{Verdict: port.VerdictAllowOnce, Source: port.DecidedOnExpiry, At: created},
 		{Verdict: port.VerdictAllowOnce, Source: port.DecidedByStop, At: created},
 		{Verdict: port.VerdictAllowOnce, Source: port.DecidedOnAbandon, At: created},
-		{Verdict: "always_allow", Source: port.DecidedByPerson, At: created},
+		{Verdict: port.VerdictAlwaysAllow, Source: port.DecidedOnExpiry, At: created, Rule: "rule-1"},
+		{Verdict: port.VerdictAlwaysAllow, Source: port.DecidedByPerson, At: created},
+		{Verdict: port.VerdictAllowOnce, Source: port.DecidedByPerson, At: created, Rule: "rule-1"},
+		{Verdict: "allow_always", Source: port.DecidedByPerson, At: created},
 		{Verdict: port.VerdictDeny, Source: "voice", At: created},
 	} {
 		refused(t, repo, fmt.Sprintf("%s by %s", d.Verdict, d.Source), decide(card.ID, d))
@@ -669,13 +685,24 @@ func equalApproval(t *testing.T, what string, got, want port.ApprovalRecord) {
 	t.Helper()
 
 	type flat struct {
-		card     port.ApprovalCard
-		decision port.CardDecision
-		decided  bool
+		card             port.ApprovalCard
+		review           port.AutoReview
+		scope            port.RuleScope
+		reviewed, scoped bool
+		decision         port.CardDecision
+		decided          bool
 	}
 	flatten := func(r port.ApprovalRecord) flat {
-		f := flat{card: r.Card}
+		f := flat{card: r.Card, reviewed: r.Card.Review != nil, scoped: r.Card.Scope != nil}
 		f.card.ExpiresAt = r.Card.ExpiresAt.UTC()
+		// The pointers are compared by what they point to.
+		f.card.Review, f.card.Scope = nil, nil
+		if f.reviewed {
+			f.review = *r.Card.Review
+		}
+		if f.scoped {
+			f.scope = *r.Card.Scope
+		}
 		if r.Decision != nil {
 			f.decision, f.decided = *r.Decision, true
 			f.decision.At = r.Decision.At.UTC()

@@ -41,8 +41,16 @@ final class TestServer {
       await answer(request, 404, {'code': 'not_found', 'message': 'not found'});
       return;
     }
-    final text = socket ? '' : await utf8.decodeStream(request);
-    await route(request, text.isEmpty ? null : jsonDecode(text));
+    final bytes = socket
+        ? const <int>[]
+        : await request.fold<List<int>>([], (all, chunk) => all..addAll(chunk));
+    // A JSON body arrives decoded; any other body as its bytes.
+    final Object? body = bytes.isEmpty
+        ? null
+        : request.headers.contentType?.mimeType == 'application/json'
+        ? jsonDecode(utf8.decode(bytes))
+        : bytes;
+    await route(request, body);
   }
 }
 
@@ -591,7 +599,7 @@ void main() {
         answer(r, 410, expired);
 
     await expectLater(
-      api.decide('ap-1', Verdict.allowOnce),
+      api.decide('ap-1', const AllowOnce()),
       throwsA(
         isA<ApiException>().having((e) => e.code, 'code', ErrorCode.expired),
       ),
@@ -655,5 +663,293 @@ void main() {
 
     final local = JsonObject({'at': '2026-12-08T09:30:15'});
     expect(() => local.time('at'), throwsA(isA<ProtocolException>()));
+  });
+
+  test('cards and decisions decode at version 2, a card without expiry', () {
+    final card =
+        decodeEventPayload(
+              'approval.requested',
+              2,
+              JsonObject({
+                'approval_id': 'ap-1',
+                'task_id': 'task-1',
+                'call_id': 'call-1',
+                'tool': 'browser',
+                'digest': 'd' * 64,
+                'action': 'Submit',
+                'target': 'shop.example',
+                'taint': 'this turn read outside content',
+              }),
+            )!
+            as ApprovalRequested;
+    expect(card.expiresAt, isNull);
+
+    final decided =
+        decodeEventPayload(
+              'approval.decided',
+              2,
+              JsonObject({
+                'approval_id': 'ap-1',
+                'digest': 'd' * 64,
+                'verdict': 'always_allow',
+                'source': 'person',
+                'rule_id': 'rule-1',
+              }),
+            )!
+            as ApprovalDecided;
+    expect(decided.verdict, Verdict.alwaysAllow);
+
+    expect(
+      decodeEventPayload('message.posted', 2, JsonObject({})),
+      isNull,
+      reason: 'a version the client does not know is skipped',
+    );
+  });
+
+  group('GET /v1/server', () {
+    for (final (answer_, claimed) in [
+      ({'setup_claimed': false}, false),
+      ({'setup_claimed': true}, true),
+    ]) {
+      test('reads setup_claimed $claimed without a session', () async {
+        server.routes['GET /v1/server'] = (r, _) => answer(r, 200, answer_);
+        expect(await const HttpGateway().setupClaimed(server.uri), claimed);
+        expect(server.seen, ['GET /v1/server -']);
+      });
+    }
+  });
+
+  test('always allow sends the verdict with its scope', () async {
+    final api = await signedIn(server);
+    Object? sent;
+    server.routes['POST /v1/approvals/ap%2F1/decision'] = (r, body) {
+      sent = body;
+      return answer(r, 204, null);
+    };
+    await api.decide(
+      'ap/1',
+      const AlwaysAllow(
+        RuleScope(
+          tool: 'browser',
+          effect: Effect.write,
+          target: TargetPattern(TargetKind.recipient, '@example.com'),
+        ),
+      ),
+    );
+    expect(sent, {
+      'verdict': 'always_allow',
+      'scope': {
+        'tool': 'browser',
+        'effect': 'write',
+        'target': {'kind': 'recipient', 'value': '@example.com'},
+      },
+    });
+  });
+
+  test('the computer, server status and usage decode as documented', () async {
+    final api = await signedIn(server);
+    server.routes['POST /v1/computer/wake'] = (r, _) => answer(r, 200, {
+      'state': 'ready',
+      'since': '2026-12-09T09:30:00Z',
+      'detail': 'cold_boot_fallback',
+    });
+    server.routes['POST /v1/computer/recover'] = (r, _) => answer(r, 200, {
+      'state': 'failed',
+      'since': '2026-12-09T09:30:00Z',
+      'failure': {'cause': 'running', 'fix': 'free disk'},
+    });
+    server.routes['GET /v1/server/status'] = (r, _) =>
+        answer(r, 200, {'voice': 'unavailable', 'disk': 'nearly_full'});
+    server.routes['GET /v1/usage'] = (r, _) => answer(r, 200, {
+      'from': '2026-12-01T00:00:00Z',
+      'to': '2027-01-01T00:00:00Z',
+      'tokens': {'input': 120450, 'cached_input': 110000, 'output': 8120},
+      'budget': 5000000,
+      'reached': true,
+    });
+
+    final woke = await api.wake();
+    expect((woke.state, woke.coldBootFallback), (ComputerState.ready, true));
+    final failed = await api.recover();
+    expect(failed.failure!.cause, FailureCause.running);
+    expect(failed.failure!.fix, 'free disk');
+    final status = await api.serverStatus();
+    expect((status.voice, status.diskNearlyFull), (false, true));
+    final usage = await api.usage();
+    expect(
+      (usage.input, usage.cachedInput, usage.output),
+      (120450, 110000, 8120),
+    );
+    expect((usage.budget, usage.reached), (5000000, true));
+  });
+
+  test('rules list, create, update and delete on their routes', () async {
+    final api = await signedIn(server);
+    final bodies = <String, Object?>{};
+    Map<String, Object?> rule(String id, Object? body) => {
+      'id': id,
+      ...(body! as Map<String, Object?>),
+    };
+    server.routes['GET /v1/rules'] = (r, _) => answer(r, 200, {
+      'rules': [
+        {
+          'id': 'b1',
+          'kind': 'ask_first',
+          'scope': {'effect': 'gated'},
+          'builtin': true,
+        },
+      ],
+    });
+    server.routes['POST /v1/rules'] = (r, body) {
+      bodies['create'] = body;
+      return answer(r, 201, rule('r1', body));
+    };
+    server.routes['PUT /v1/rules/r1'] = (r, body) {
+      bodies['update'] = body;
+      return answer(r, 200, rule('r1', body));
+    };
+    server.routes['DELETE /v1/rules/r1'] = (r, _) => answer(r, 204, null);
+
+    final builtin = (await api.rules()).single;
+    expect((builtin.builtin, builtin.kind), (true, RuleKind.askFirst));
+    expect(builtin.scope, const RuleScope(effect: Effect.gated));
+    final made = await api.createRule(
+      RuleKind.allow,
+      const RuleScope(target: TargetPattern(TargetKind.path, '/workspace')),
+    );
+    expect(made.builtin, isFalse);
+    await api.updateRule(
+      'r1',
+      RuleKind.askFirst,
+      const RuleScope(tool: 'shell'),
+    );
+    await api.deleteRule('r1');
+    expect(bodies, {
+      'create': {
+        'kind': 'allow',
+        'scope': {
+          'target': {'kind': 'path', 'value': '/workspace'},
+        },
+      },
+      'update': {
+        'kind': 'ask_first',
+        'scope': {'tool': 'shell'},
+      },
+    });
+  });
+
+  test(
+    'vault values go out on create, and items come back without them',
+    () async {
+      final api = await signedIn(server);
+      Object? sent;
+      server.routes['POST /v1/vault/items'] = (r, body) {
+        sent = body;
+        return answer(r, 201, {
+          'id': 'i1',
+          'name': 'Deploy key',
+          'kind': 'command_variable',
+          'env_name': 'DEPLOY_KEY',
+          'created_at': '2026-12-09T09:30:00Z',
+          'updated_at': '2026-12-09T09:30:00Z',
+        });
+      };
+      server.routes['POST /v1/secure-forms/f1/answer'] = (r, body) {
+        sent = body;
+        return answer(r, 201, {
+          'id': 'i2',
+          'name': 'Shop login',
+          'kind': 'login',
+          'origins': ['https://shop.example.com'],
+          'username': 'ada',
+          'created_at': '2026-12-09T09:30:00Z',
+          'updated_at': '2026-12-09T09:30:00Z',
+        });
+      };
+      server.routes['POST /v1/secure-forms/f2/decline'] = (r, _) =>
+          answer(r, 204, null);
+      final value = 'v${DateTime.now().microsecondsSinceEpoch}';
+
+      final item = await api.createVaultItem(
+        VaultItemInput(
+          name: 'Deploy key',
+          kind: VaultKind.commandVariable,
+          envName: 'DEPLOY_KEY',
+          values: {'value': Secret(value)},
+        ),
+      );
+      expect(sent, {
+        'name': 'Deploy key',
+        'kind': 'command_variable',
+        'env_name': 'DEPLOY_KEY',
+        'values': {'value': value},
+      });
+      expect(item.envName, 'DEPLOY_KEY');
+
+      final answered = await api.answerForm(
+        'f1',
+        FormAnswer(
+          username: 'ada',
+          values: {'password': Secret(value)},
+          save: true,
+        ),
+      );
+      expect(sent, {
+        'username': 'ada',
+        'values': {'password': value},
+        'save': true,
+      });
+      expect(answered.username, 'ada');
+      await api.declineForm('f2');
+    },
+  );
+
+  test('files list by path, and their content moves as bytes', () async {
+    final api = await signedIn(server);
+    final paths = <String?>[];
+    Object? uploaded;
+    String? uploadType;
+    server.routes['GET /v1/computer/files'] = (r, _) {
+      paths.add(r.uri.queryParameters['path']);
+      return answer(r, 200, {
+        'entries': [
+          {
+            'path': '/workspace/보고서.md',
+            'kind': 'file',
+            'size': 3,
+            'mod_time': '2026-12-09T09:30:00Z',
+          },
+        ],
+      });
+    };
+    server.routes['GET /v1/computer/files/content'] = (r, _) async {
+      paths.add(r.uri.queryParameters['path']);
+      r.response.headers.contentType = ContentType.binary;
+      r.response.add([0, 159, 255]);
+      await r.response.close();
+    };
+    server.routes['PUT /v1/computer/files/content'] = (r, body) {
+      paths.add(r.uri.queryParameters['path']);
+      uploaded = body;
+      uploadType = r.headers.contentType?.mimeType;
+      return answer(r, 200, {
+        'path': '/workspace/up.bin',
+        'kind': 'file',
+        'size': 2,
+        'mod_time': '2026-12-09T09:30:00Z',
+      });
+    };
+
+    final entries = await api.listFiles('/workspace');
+    expect(entries.single.name, '보고서.md');
+    expect(await api.download('/workspace/보고서.md'), [0, 159, 255]);
+    final put = await api.upload(
+      '/workspace/up.bin',
+      Uint8List.fromList([7, 0]),
+    );
+    expect(put.size, 2);
+    expect(uploaded, [7, 0]);
+    expect(uploadType, 'application/octet-stream');
+    expect(paths, ['/workspace', '/workspace/보고서.md', '/workspace/up.bin']);
   });
 }

@@ -26,6 +26,8 @@ require (
 require (
 	4d63.com/gocheckcompilerdirectives v1.4.0 // indirect
 	codeberg.org/polyfloyd/go-errorlint v1.9.1 // indirect
+	filippo.io/age v1.4.0 // indirect
+	filippo.io/hpke v0.4.0 // indirect
 	github.com/JohannesKaufmann/dom v0.3.1 // indirect
 	github.com/alecthomas/go-check-sumtype v0.5.0 // indirect
 	github.com/alingse/asasalint v0.0.11 // indirect

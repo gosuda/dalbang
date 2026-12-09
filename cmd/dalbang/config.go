@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"filippo.io/age"
 	"github.com/pelletier/go-toml/v2"
 
 	httpin "gosuda.org/dalbang/internal/in/http"
@@ -30,12 +31,28 @@ type config struct {
 	// DefaultModel is the model clients offer first, as provider/id; empty,
 	// the first model listed.
 	DefaultModel string `toml:"default_model"`
+	// AutoReviewModel is the model Auto Review asks, as provider/id; empty,
+	// each bot's own model.
+	AutoReviewModel string `toml:"auto_review_model"`
 	// MonthlyTokenBudget bounds each account's tokens a calendar month; 0
 	// means none.
 	MonthlyTokenBudget port.TokenBudget `toml:"monthly_token_budget"`
 	Providers          providers        `toml:"providers"`
 	Media              mediaModels      `toml:"media"`
 	Computers          computers        `toml:"computers"`
+	Vault              vault            `toml:"vault"`
+}
+
+// vault is the server's identity, which wraps every account's vault key: an
+// age post-quantum identity, AGE-SECRET-KEY-PQ-1..., as age-keygen
+// writes it. The config never holds it: it names the file that holds it, or
+// the environment variable. Without it the server keeps no vault and runs no
+// computers, whose checkpoints it seals.
+type vault struct {
+	IdentityFile string `toml:"identity_file"`
+	IdentityEnv  string `toml:"identity_env"`
+	// identity is what resolve read from IdentityFile or IdentityEnv.
+	identity *age.HybridIdentity
 }
 
 // computers turns on the gvx computer backend: without an image the server
@@ -141,6 +158,7 @@ func (c *config) settings() []setting {
 		text("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
 		text("listen.public_origin", &c.Listen.PublicOrigin),
 		text("default_model", &c.DefaultModel),
+		text("auto_review_model", &c.AutoReviewModel),
 		{"monthly_token_budget", func(v string) error {
 			budget, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {
@@ -154,6 +172,8 @@ func (c *config) settings() []setting {
 		text("media.video", &c.Media.Video),
 		text("computers.image", &c.Computers.Image),
 		text("computers.platform", &c.Computers.Platform),
+		{"vault.identity_file", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = v, ""; return nil }},
+		{"vault.identity_env", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = "", v; return nil }},
 	}
 
 	for _, n := range c.Providers.named() {
@@ -256,10 +276,8 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	for _, n := range c.Providers.named() {
-		if err := n.p.readKey(n.name, lookupEnv); err != nil {
-			return config{}, err
-		}
+	if err := c.Providers.readKeys(lookupEnv); err != nil {
+		return config{}, err
 	}
 
 	if err := c.Providers.checkModels(); err != nil {
@@ -274,7 +292,11 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	if err := c.checkDefaultModel(); err != nil {
+	if err := c.Vault.resolve(lookupEnv, c.Computers.Image != ""); err != nil {
+		return config{}, err
+	}
+
+	if err := errors.Join(c.checkListed("default_model", c.DefaultModel, false), c.checkListed("auto_review_model", c.AutoReviewModel, true)); err != nil {
 		return config{}, err
 	}
 
@@ -293,6 +315,77 @@ func (c *computers) resolve() error {
 	}
 
 	return nil
+}
+
+// resolve reads the identity from identity_file or from the variable
+// identity_env names. Its errors name where it looked but never quote what
+// it read, which is a secret. Computers need one.
+func (v *vault) resolve(lookupEnv func(string) (string, bool), computers bool) error {
+	source, text, err := v.read(lookupEnv)
+
+	switch {
+	case err != nil:
+		return err
+	case source == "" && computers:
+		return fmt.Errorf("computers need the vault identity, which seals their checkpoints: set vault.identity_file (%s) "+
+			"to a file that age-keygen wrote, or vault.identity_env (%s) to the variable that holds one",
+			envName("vault.identity_file"), envName("vault.identity_env"))
+	case source == "":
+		return nil
+	}
+
+	if v.identity, err = parseVaultIdentity(text); err != nil {
+		return fmt.Errorf("%s %w", source, err)
+	}
+
+	return nil
+}
+
+// read returns the text of the identity and where it came from, in words
+// for an error, or no source when the config gives none.
+func (v *vault) read(lookupEnv func(string) (string, bool)) (source string, text []byte, err error) {
+	switch {
+	case v.IdentityFile != "" && v.IdentityEnv != "":
+		return "", nil, errors.New("vault sets both identity_file and identity_env; keep one")
+	case v.IdentityFile != "":
+		source = fmt.Sprintf("vault.identity_file (%s) names %s, which", envName("vault.identity_file"), v.IdentityFile)
+
+		text, err = os.ReadFile(filepath.Clean(v.IdentityFile))
+		if err != nil {
+			return "", nil, fmt.Errorf("%s cannot be read: %w", source, err)
+		}
+
+		return source, text, nil
+	case v.IdentityEnv != "":
+		source = fmt.Sprintf("vault.identity_env names %s, which", v.IdentityEnv)
+
+		value, ok := lookupEnv(v.IdentityEnv)
+		if !ok || value == "" {
+			return "", nil, fmt.Errorf("%s is not set; set it to the vault identity", source)
+		}
+
+		return source, []byte(value), nil
+	default:
+		return "", nil, nil
+	}
+}
+
+// parseVaultIdentity reads text as age-keygen writes an identity: one
+// AGE-SECRET-KEY-PQ-1 key, with comment lines. Its errors never quote text.
+func parseVaultIdentity(text []byte) (*age.HybridIdentity, error) {
+	errNotOne := errors.New("must hold one AGE-SECRET-KEY-PQ-1 key, as age-keygen writes it")
+
+	ids, err := age.ParseIdentities(bytes.NewReader(text))
+	if err != nil || len(ids) != 1 {
+		return nil, errNotOne
+	}
+
+	identity, ok := ids[0].(*age.HybridIdentity)
+	if !ok {
+		return nil, errNotOne
+	}
+
+	return identity, nil
 }
 
 // resolve fills in the listen defaults and checks the listen config as far
@@ -350,6 +443,17 @@ func (l listen) explain(err error) error {
 		ip, name, envName("listen.mode"), httpin.ModeProxy, httpin.ModeACME)
 }
 
+// readKeys reads each provider's api_key_env.
+func (ps *providers) readKeys(lookupEnv func(string) (string, bool)) error {
+	for _, n := range ps.named() {
+		if err := n.p.readKey(n.name, lookupEnv); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 func (p *provider) readKey(name string, lookupEnv func(string) (string, bool)) error {
 	switch {
 	case p.APIKeyEnv == "":
@@ -367,20 +471,28 @@ func (p *provider) readKey(name string, lookupEnv func(string) (string, bool)) e
 	return nil
 }
 
-// checkDefaultModel checks that default_model names a model listed under its
-// provider.
-func (c config) checkDefaultModel() error {
-	if c.DefaultModel == "" {
+// checkListed checks that the model setting key, when set, names a model
+// listed under its provider, and one whose provider has an API key when
+// keyed, as auto_review_model must: a model the server cannot reach would
+// fail every Auto Review closed.
+func (c config) checkListed(key, model string, keyed bool) error {
+	if model == "" {
 		return nil
 	}
 
-	ref, err := parseModel(c.DefaultModel)
-	if err == nil && !slices.ContainsFunc(c.Providers.of(ref.Provider).Models, func(m modelConfig) bool { return m.ID == ref.ID }) {
-		err = fmt.Errorf("%s is not listed under [[providers.%s.models]]", c.DefaultModel, ref.Provider)
+	ref, err := parseModel(model)
+	p := c.Providers.of(ref.Provider)
+
+	switch {
+	case err != nil:
+	case !slices.ContainsFunc(p.Models, func(m modelConfig) bool { return m.ID == ref.ID }):
+		err = fmt.Errorf("%s is not listed under [[providers.%s.models]]", model, ref.Provider)
+	case keyed && p.APIKey == "":
+		err = fmt.Errorf("providers.%s has no API key, so %s cannot be asked", ref.Provider, model)
 	}
 
 	if err != nil {
-		return fmt.Errorf("default_model (%s): %w", envName("default_model"), err)
+		return fmt.Errorf("%s (%s): %w", key, envName(key), err)
 	}
 
 	return nil

@@ -67,7 +67,23 @@ type resumption struct {
 func (m *machine) boot(ctx context.Context, rec port.ComputerRecord, actor string, resume resumption) (port.ComputerStatus, error) {
 	spec := port.ComputerSpec{Owner: m.owner, ScreenPassword: newScreenPassword()}
 
-	comp, detail, err := m.start(ctx, spec, resume)
+	sealer, err := m.c.keys.checkpoints(ctx, m.c.repo, m.owner)
+	if errors.Is(err, errKeyLocked) {
+		slog.ErrorContext(ctx, "the computer runs without checkpoints: its restore and hibernation fail, and it boots cold", "owner", m.owner, "err", err)
+
+		sealer, err = lockedSealer{err}, nil
+	}
+
+	spec.Checkpoints = sealer
+
+	var (
+		comp   port.Computer
+		detail port.StatusDetail
+	)
+	if err == nil {
+		comp, detail, err = m.start(ctx, spec, resume)
+	}
+
 	if err != nil {
 		slog.ErrorContext(ctx, "the computer did not start", "owner", m.owner, "err", err)
 

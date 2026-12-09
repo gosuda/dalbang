@@ -5,6 +5,8 @@ library;
 
 import 'dart:convert';
 
+import 'safety_wire.dart';
+
 /// The error codes of the API's error contract.
 enum ErrorCode {
   invalid,
@@ -91,6 +93,9 @@ extension type const JsonObject(Map<String, Object?> _fields) {
     return value;
   }
 
+  /// has reports whether key is present and not null.
+  bool has(String key) => _fields[key] != null;
+
   String string(String key) => _read<String>(key);
   String? optString(String key) => _read<String?>(key);
   int integer(String key) => _read<int>(key);
@@ -104,6 +109,17 @@ extension type const JsonObject(Map<String, Object?> _fields) {
       else
         throw ProtocolException('$key holds a ${item.runtimeType}'),
   ];
+
+  List<String> strings(String key) => [
+    for (final item in _read<List<Object?>>(key))
+      if (item is String)
+        item
+      else
+        throw ProtocolException('$key holds a ${item.runtimeType}'),
+  ];
+
+  /// optTime reads a time as time does, or null when key is absent.
+  DateTime? optTime(String key) => _fields[key] == null ? null : time(key);
 
   DateTime time(String key) {
     final text = string(key);
@@ -206,15 +222,6 @@ final class BotSettings {
   };
 }
 
-enum Verdict {
-  allowOnce('allow_once'),
-  deny('deny');
-
-  const Verdict(this.wire);
-
-  final String wire;
-}
-
 enum DecisionSource { person, expiry, stop, abandoned }
 
 enum Speaker { user, assistant }
@@ -231,15 +238,34 @@ enum TaskState {
   bool get ended => this == done || this == failed;
 }
 
+/// Why a task is blocked or failed.
+enum TaskProblem {
+  model('model'),
+  computer('computer'),
+  stepLimit('step_limit'),
+  budget('budget'),
+  internal('internal');
+
+  const TaskProblem(this.wire);
+
+  final String wire;
+}
+
 /// One event of a bot's stream.
 final class BotEvent {
-  const BotEvent(this.seq, this.payload);
+  const BotEvent(this.seq, this.time, this.payload);
 
   final int seq;
+
+  /// When the event committed, by the server's clock.
+  final DateTime time;
   final EventPayload payload;
 }
 
-/// The payload of each event kind the client renders, at version 1.
+/// The payload of each event kind the client renders: the kinds at version
+/// 1, and approval.requested and approval.decided at versions 1 and 2. A
+/// version 1 card has no vault item, review, taint or scope, so it decodes
+/// as a version 2 card without them.
 sealed class EventPayload {
   const EventPayload();
 }
@@ -267,8 +293,8 @@ final class TaskStateChanged extends EventPayload {
   final String taskId;
   final TaskState to;
 
-  /// Why the task is blocked or failed, as the wire names it.
-  final String? problem;
+  /// Why the task is blocked or failed; null in every other state.
+  final TaskProblem? problem;
   final bool stopped;
 }
 
@@ -279,7 +305,11 @@ final class ApprovalRequested extends EventPayload {
     required this.tool,
     required this.action,
     required this.target,
-    required this.expiresAt,
+    this.vaultItem,
+    this.review,
+    this.taint,
+    this.scope,
+    this.expiresAt,
   });
 
   final String approvalId;
@@ -287,7 +317,19 @@ final class ApprovalRequested extends EventPayload {
   final String tool;
   final String action;
   final String target;
-  final DateTime expiresAt;
+
+  /// The name of the vault item the call would use.
+  final String? vaultItem;
+  final AutoReview? review;
+
+  /// Why the turn that planned the call is tainted.
+  final String? taint;
+
+  /// The scope an always allow would save; null when the card offers none.
+  final RuleScope? scope;
+
+  /// When the card lapses; null for a card that waits until it is decided.
+  final DateTime? expiresAt;
 }
 
 final class ApprovalDecided extends EventPayload {
@@ -302,38 +344,135 @@ final class ApprovalDecided extends EventPayload {
   final DecisionSource source;
 }
 
+/// A call Auto Review denied: it did not run and raised no card.
+final class ReviewDenied extends EventPayload {
+  const ReviewDenied({
+    required this.taskId,
+    required this.tool,
+    required this.action,
+    required this.target,
+    required this.reason,
+  });
+
+  final String taskId;
+  final String tool;
+  final String action;
+  final String target;
+
+  /// The review model's words on why the call must not run.
+  final String reason;
+}
+
+final class SecureFormRequested extends EventPayload {
+  const SecureFormRequested({
+    required this.formId,
+    required this.taskId,
+    required this.kind,
+    required this.name,
+    required this.reason,
+    this.origins = const [],
+    this.envName,
+    this.expiresAt,
+  });
+
+  final String formId;
+  final String taskId;
+  final VaultKind kind;
+
+  /// The name the values are saved under.
+  final String name;
+
+  /// The bot's words on why it asks.
+  final String reason;
+
+  /// Where the values will be filled.
+  final List<String> origins;
+  final String? envName;
+  final DateTime? expiresAt;
+}
+
+enum FormOutcome { submitted, declined, expired, stopped }
+
+final class SecureFormClosed extends EventPayload {
+  const SecureFormClosed({
+    required this.formId,
+    required this.taskId,
+    required this.outcome,
+  });
+
+  final String formId;
+  final String taskId;
+  final FormOutcome outcome;
+}
+
 /// decodeEventPayload decodes the payload of kind at version, or returns
 /// null for a kind or version the client does not render, which docs/api.md
 /// asks it to skip.
 EventPayload? decodeEventPayload(String kind, int version, JsonObject p) {
-  if (version != 1) {
-    return null;
-  }
-  return switch (kind) {
-    'message.posted' => MessagePosted(
+  return switch ((kind, version)) {
+    ('message.posted', 1) => MessagePosted(
       taskId: p.string('task_id'),
       from: p.oneOf('from', Speaker.values, (s) => s.name),
       text: p.string('text'),
     ),
-    'task.state_changed' => TaskStateChanged(
-      taskId: p.string('task_id'),
-      to: p.oneOf('to', TaskState.values, (s) => s.name),
-      problem: p.optString('problem'),
-      stopped: p.flag('stopped'),
-    ),
-    'approval.requested' => ApprovalRequested(
+    ('task.state_changed', 1) => _taskState(p),
+    ('approval.requested', 1 || 2) => ApprovalRequested(
       approvalId: p.string('approval_id'),
       taskId: p.string('task_id'),
       tool: p.string('tool'),
       action: p.string('action'),
       target: p.string('target'),
-      expiresAt: p.time('expires_at'),
+      vaultItem: p.optString('vault_item'),
+      review: p.has('review') ? AutoReview.decode(p.object('review')) : null,
+      taint: p.optString('taint'),
+      scope: p.has('scope') ? RuleScope.decode(p.object('scope')) : null,
+      expiresAt: p.optTime('expires_at'),
     ),
-    'approval.decided' => ApprovalDecided(
+    ('approval.decided', 1 || 2) => ApprovalDecided(
       approvalId: p.string('approval_id'),
       verdict: p.oneOf('verdict', Verdict.values, (v) => v.wire),
       source: p.oneOf('source', DecisionSource.values, (s) => s.name),
     ),
+    ('review.denied', 1) => ReviewDenied(
+      taskId: p.string('task_id'),
+      tool: p.string('tool'),
+      action: p.string('action'),
+      target: p.string('target'),
+      reason: p.string('reason'),
+    ),
+    ('secure_form.requested', 1) => SecureFormRequested(
+      formId: p.string('form_id'),
+      taskId: p.string('task_id'),
+      kind: p.oneOf('kind', VaultKind.values, (k) => k.wire),
+      name: p.string('name'),
+      reason: p.string('reason'),
+      origins: p.has('origins') ? p.strings('origins') : const [],
+      envName: p.optString('env_name'),
+      expiresAt: p.optTime('expires_at'),
+    ),
+    ('secure_form.closed', 1) => SecureFormClosed(
+      formId: p.string('form_id'),
+      taskId: p.string('task_id'),
+      outcome: p.oneOf('outcome', FormOutcome.values, (o) => o.name),
+    ),
     _ => null,
   };
+}
+
+/// _taskState reads task.state_changed, whose problem is present exactly
+/// when the task is blocked or failed.
+TaskStateChanged _taskState(JsonObject p) {
+  final to = p.oneOf('to', TaskState.values, (s) => s.name);
+  final needsProblem = to == TaskState.blocked || to == TaskState.failed;
+  if (needsProblem != p.has('problem')) {
+    throw ProtocolException('task.state_changed to ${to.name} and problem');
+  }
+  return TaskStateChanged(
+    taskId: p.string('task_id'),
+    to: to,
+    problem: needsProblem
+        ? p.oneOf('problem', TaskProblem.values, (v) => v.wire)
+        : null,
+    stopped: p.flag('stopped'),
+  );
 }

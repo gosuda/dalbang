@@ -2,10 +2,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
 
-enum _Mode { signIn, setUp, invite }
+enum _Mode { signIn, invite, setUp }
 
-/// SignInScreen asks for the server's address and signs in, claims a new
-/// instance with its setup token, or accepts an invite.
+/// SignInScreen asks for the server's address, then signs in or accepts an
+/// invite. A server that reports it is not set up gets the first-run
+/// screen instead, which claims it with the setup token.
 class SignInScreen extends StatefulWidget {
   const SignInScreen({
     super.key,
@@ -15,7 +16,7 @@ class SignInScreen extends StatefulWidget {
   });
 
   final Gateway gateway;
-  final void Function(Api api) onSignedIn;
+  final void Function(Api api, Uri server) onSignedIn;
   final String initialServer;
 
   @override
@@ -33,6 +34,19 @@ class _SignInScreenState extends State<SignInScreen> {
   String? _serverError;
   String? _error;
 
+  /// The server whose answer to GET /v1/server the screen holds, and that
+  /// answer.
+  Uri? _probed;
+  var _claimed = true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialServer.isNotEmpty) {
+      _probe();
+    }
+  }
+
   @override
   void dispose() {
     for (final c in [_server, _secret, _name, _email, _password]) {
@@ -41,7 +55,10 @@ class _SignInScreenState extends State<SignInScreen> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  bool get _firstRun => _probed != null && !_claimed;
+
+  /// _probe asks the server whether it is set up.
+  Future<void> _probe() async {
     final server = parseServerAddress(_server.text);
     setState(() {
       _serverError = server == null
@@ -53,6 +70,35 @@ class _SignInScreenState extends State<SignInScreen> {
       return;
     }
     setState(() => _busy = true);
+    try {
+      final claimed = await widget.gateway.setupClaimed(server);
+      if (mounted) {
+        setState(() {
+          _probed = server;
+          _claimed = claimed;
+          _mode = claimed ? _Mode.signIn : _Mode.setUp;
+        });
+      }
+    } on Exception catch (e) {
+      if (mounted) {
+        setState(() => _error = 'Cannot reach the server: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  Future<void> _submit() async {
+    final server = _probed;
+    if (server == null) {
+      return _probe();
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       final api = await switch (_mode) {
         _Mode.signIn => widget.gateway.signIn(
@@ -75,7 +121,9 @@ class _SignInScreenState extends State<SignInScreen> {
           password: _password.text,
         ),
       };
-      widget.onSignedIn(api);
+      _password.clear();
+      _secret.clear();
+      widget.onSignedIn(api, server);
     } on Exception catch (e) {
       if (mounted) {
         setState(
@@ -91,56 +139,91 @@ class _SignInScreenState extends State<SignInScreen> {
     }
   }
 
+  void _changeServer() => setState(() {
+    _probed = null;
+    _error = null;
+  });
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('dalbang')),
-    body: Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: ListView(
-          padding: const EdgeInsets.all(24),
-          children: [
-            SegmentedButton<_Mode>(
-              segments: const [
-                ButtonSegment(value: _Mode.signIn, label: Text('Sign in')),
-                ButtonSegment(value: _Mode.setUp, label: Text('Set up')),
-                ButtonSegment(value: _Mode.invite, label: Text('Invite')),
-              ],
-              selected: {_mode},
-              onSelectionChanged: (modes) => setState(() {
-                _mode = modes.single;
-                _secret.clear();
-                _error = null;
-              }),
-            ),
-            const SizedBox(height: 16),
-            _field(_server, 'Server address', error: _serverError, url: true),
-            if (_mode == _Mode.setUp) _field(_secret, 'Setup token'),
-            if (_mode == _Mode.invite) _field(_secret, 'Invite code'),
-            if (_mode != _Mode.signIn) _field(_name, 'Name'),
-            _field(_email, 'Email'),
-            _field(_password, 'Password', obscure: true),
-            if (_error case final error?)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  error,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+  Widget build(BuildContext context) {
+    final probed = _probed;
+    return Scaffold(
+      appBar: AppBar(title: Text(_firstRun ? 'Set up this server' : 'dalbang')),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: ListView(
+            padding: const EdgeInsets.all(24),
+            children: [
+              if (probed == null)
+                _field(
+                  _server,
+                  'Server address',
+                  error: _serverError,
+                  url: true,
+                )
+              else
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(probed.toString()),
+                  subtitle: _firstRun
+                      ? const Text(
+                          'This server is new. Claim it with the setup token '
+                          'from the operator log; you become its first admin.',
+                        )
+                      : null,
+                  trailing: TextButton(
+                    onPressed: _busy ? null : _changeServer,
+                    child: const Text('Change server'),
+                  ),
                 ),
+              if (probed != null && !_firstRun) ...[
+                SegmentedButton<_Mode>(
+                  segments: const [
+                    ButtonSegment(value: _Mode.signIn, label: Text('Sign in')),
+                    ButtonSegment(value: _Mode.invite, label: Text('Invite')),
+                  ],
+                  selected: {_mode},
+                  onSelectionChanged: (modes) => setState(() {
+                    _mode = modes.single;
+                    _secret.clear();
+                    _error = null;
+                  }),
+                ),
+                const SizedBox(height: 16),
+              ],
+              if (probed != null) ...[
+                if (_mode == _Mode.setUp) _field(_secret, 'Setup token'),
+                if (_mode == _Mode.invite) _field(_secret, 'Invite code'),
+                if (_mode != _Mode.signIn) _field(_name, 'Name'),
+                _field(_email, 'Email'),
+                _field(_password, 'Password', obscure: true),
+              ],
+              if (_error case final error?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    error,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              FilledButton(
+                onPressed: _busy ? null : _submit,
+                child: Text(switch ((probed, _mode)) {
+                  (null, _) => 'Continue',
+                  (_, _Mode.signIn) => 'Sign in',
+                  (_, _Mode.setUp) => 'Set up this server',
+                  (_, _Mode.invite) => 'Join',
+                }),
               ),
-            FilledButton(
-              onPressed: _busy ? null : _submit,
-              child: Text(switch (_mode) {
-                _Mode.signIn => 'Sign in',
-                _Mode.setUp => 'Set up this server',
-                _Mode.invite => 'Join',
-              }),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _field(
     TextEditingController controller,

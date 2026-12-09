@@ -1,6 +1,9 @@
-// Package approval holds the grant that lets a gated tool call run
-// (Invariant 3 of the design plan). Only this package makes one, and only
-// from a card's first decision, so no other code can let a gated call run.
+// Package approval decides which tool calls may run (Invariant 3 of the
+// design plan): it holds dalbang's built-in rules, the decision table and
+// the grant every call needs to run. Only this package makes a grant: from
+// the table's Run, which it never rules for a gated call, or from a person's
+// allow as a card's first decision. So no other code lets a call run, and a
+// gated call runs only on a person's allow.
 package approval
 
 import (
@@ -25,33 +28,32 @@ var (
 type Grant struct {
 	digest port.CallDigest
 	valid  bool
+	person bool
 }
 
 // FromDecision returns the grant that rec, a card as storage keeps it with
 // its first decision, gives the call frozen as digest: only a person's
-// allow_once on a card that holds that digest makes one.
+// allow_once or always_allow on a card that holds that digest makes one.
 func FromDecision(rec port.ApprovalRecord, digest port.CallDigest) (Grant, error) {
 	d := rec.Decision
 
 	switch {
 	case d == nil:
 		return Grant{}, ErrUndecided
-	case d.Verdict != port.VerdictAllowOnce || d.Source != port.DecidedByPerson:
+	case !d.Verdict.Allows() || d.Source != port.DecidedByPerson:
 		return Grant{}, ErrDenied
 	case subtle.ConstantTimeCompare(rec.Card.Digest[:], digest[:]) != 1:
 		return Grant{}, ErrDigestMismatch
 	default:
-		return Grant{digest: digest, valid: true}, nil
+		return Grant{digest: digest, valid: true, person: true}, nil
 	}
 }
 
-// Needed reports whether a call of effect runs only with a grant: a gated
-// call always does (Invariant 3), and so does an external one from a turn
-// that read outside content, which may have planned it to carry data out
-// (Invariant 5).
-func Needed(effect port.EffectClass, tainted bool) bool {
-	return effect == port.EffectGated || tainted && effect == port.EffectExternal
-}
+// ByPerson reports whether g is a person's allow on a card, which came
+// after the call waited, rather than the decision table's Run. A call that
+// acts on the screen checks the screen is still the one it was planned on
+// before it runs on such a grant (Invariant 3).
+func (g Grant) ByPerson() bool { return g.person }
 
 // Covers reports whether g lets the call frozen as digest run.
 func (g Grant) Covers(digest port.CallDigest) bool {

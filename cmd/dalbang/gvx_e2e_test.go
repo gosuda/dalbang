@@ -3,10 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
+	"io/fs"
 	"log/slog"
+	nethttp "net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,11 +23,16 @@ import (
 // built as serve builds it. Each tool's effect is checked through another
 // tool or through the page: the files tool writes a page, the shell serves
 // it and reads the file back, the browser opens the page (starting
-// Chromium, which nothing else has opened) and reads its text, and one
-// computer call of several actions clicks into the page's field, which
-// fills the window, and types, which the page shows in its title. The
-// scripted model reads screenshots 48 pixels wide, so (24, 15) is the middle
-// of the 1280x800 desktop.
+// Chromium, which nothing else has opened) and reads its text, and, after a
+// fresh screenshot, since a call a person allows runs only on the screen it
+// was planned on, one computer call of several actions clicks into the
+// page's field, which fills the window, and types, which the page shows in
+// its title. The
+// Files routes upload, list and download on the guest and refuse the link
+// to /etc the shell planted. Then the
+// computer hibernates to a checkpoint sealed with the owner's key and wakes
+// from it with the page still open. The scripted model reads screenshots 48
+// pixels wide, so (24, 15) is the middle of the 1280x800 desktop.
 func TestAgent_onGVX(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the tools on a real guest")
@@ -48,30 +57,88 @@ func TestAgent_onGVX(t *testing.T) {
 
 	m.Script(
 		model.Calls(computerCall("look", map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
+		allowReview,
 		model.Calls(model.Call("write", "write_file", map[string]string{"path": "/workspace/site/index.html", "content": page})),
+		allowReview,
 		model.Calls(model.Call("serve", "shell", map[string]string{
-			"command": "setsid -f python3 -m http.server 8000 --bind 127.0.0.1 --directory /workspace/site </dev/null >/dev/null 2>&1; sleep 2; cat /workspace/site/index.html",
+			"command": "ln -s /etc /workspace/etc-link; setsid -f python3 -m http.server 8000 --bind 127.0.0.1 --directory /workspace/site </dev/null >/dev/null 2>&1; sleep 2; cat /workspace/site/index.html",
 		})),
+		allowReview,
 		model.Calls(model.Call("open", "browser", map[string]string{"action": "navigate", "url": "http://127.0.0.1:8000/"})),
 		model.Calls(model.Call("read", "browser", map[string]string{"action": "read_page"})),
+		model.Calls(computerCall("see", map[string]any{"actions": []map[string]any{{"type": "screenshot"}}})),
+		allowReview,
 		model.Calls(computerCall("type", map[string]any{"actions": []map[string]any{
 			{"type": "click", "at": map[string]int{"x": 24, "y": 15}},
 			{"type": "type", "text": "dal"},
 			{"type": "key", "keys": []string{"End"}},
 			{"type": "wait", "seconds": 1},
 		}})),
+		allowReview,
 		model.Calls(model.Call("title", "browser", map[string]string{"action": "active_tab"})),
 		model.Calls(model.Call("list", "files", map[string]string{"action": "list", "path": "/workspace/site"})),
+		allowReview,
 		model.Text("Done."),
 	)
 
 	task := s.post(t, ada, bot, "check every tool on the computer")
-	seen := events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })
+
+	// A page addressed by IP has no canonical target, so opening it, reading
+	// it and showing its tab ask first, without Auto Review. The first
+	// screenshot is outside content, so the shell command and the typing,
+	// which can reach the network, ask too. Ada allows each card.
+	var asked []port.ToolCallID
+
+	allowCards := func(e eventFrame) bool {
+		if e.Kind == port.KindApprovalRequested {
+			card := decodePayload[port.ApprovalCard](t, e)
+			asked = append(asked, card.Call)
+			s.expect(t, post("/v1/approvals/"+string(card.ID)+"/decision", map[string]string{"verdict": "allow_once"}).as(ada.AccessToken), nethttp.StatusNoContent)
+		}
+
+		return isTaskEnd(t, e, task)
+	}
+
+	seen := events.until(t, allowCards)
+	if !slices.Equal(asked, []port.ToolCallID{"serve", "open", "read", "type", "title"}) {
+		t.Errorf("the task asked for %v, want serve, open, read, type and title", asked)
+	}
+
+	wantToolsWorked(t, seen, m.Requests(), token)
+
+	// The shell planted /workspace/etc-link, a link to the guest's /etc,
+	// whose password file names root.
+	wantFilesRoutes(t, s.api, ada.AccessToken, "root:x:0:0:")
+
+	// Hibernation seals the checkpoint, guest memory and all, with ada's key
+	// before it reaches the disk, and a wake restores it: the page and what
+	// was typed into it are still open.
+	s.expect(t, post("/v1/computer/hibernate", nil).as(ada.AccessToken), nethttp.StatusOK)
+	wantSealedCheckpoints(t, filepath.Join(dir, "computers", "checkpoints"), token)
+
+	woke := decodeAnswer[computerBody](t, s.expect(t, post("/v1/computer/wake", nil).as(ada.AccessToken), nethttp.StatusOK))
+	if woke.State != "ready" || woke.Detail == "cold_boot_fallback" {
+		t.Fatalf("the wake after hibernate answered %+v, want ready from the checkpoint", woke)
+	}
+
+	m.Script(model.Calls(model.Call("after", "browser", map[string]string{"action": "active_tab"})), model.Text("Still open."))
+	task = s.post(t, ada, bot, "is the page still open?")
+	events.until(t, allowCards)
 
 	reqs := m.Requests()
+	if results, _ := toolResults(reqs[len(reqs)-1]); !strings.Contains(results["after"], "Title: typed dal") {
+		t.Errorf("after the restore the browser shows %q, want the page typed into before the hibernate", results["after"])
+	}
+}
+
+// wantToolsWorked checks that every call of the first task succeeded and
+// had its effect, as the results in the last of reqs show.
+func wantToolsWorked(t *testing.T, seen []eventFrame, reqs []port.ModelRequest, token string) {
+	t.Helper()
+
 	results, images := toolResults(reqs[len(reqs)-1])
 
-	for _, call := range []port.ToolCallID{"look", "write", "serve", "open", "read", "type", "title", "list"} {
+	for _, call := range []port.ToolCallID{"look", "write", "serve", "open", "read", "see", "type", "title", "list"} {
 		if got := callStatus(t, seen, call); got != port.CallSucceeded {
 			t.Errorf("call %s ended %q, want succeeded: %q", call, got, results[call])
 		}
@@ -93,6 +160,36 @@ func TestAgent_onGVX(t *testing.T) {
 
 	if !images["type"] {
 		t.Error("the computer call's result has no screenshot")
+	}
+}
+
+// wantSealedCheckpoints checks that dir holds at least one checkpoint, and
+// that each is an age file in which the page token cannot be read.
+func wantSealedCheckpoints(t *testing.T, dir, token string) {
+	t.Helper()
+
+	var bundles int
+
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+
+		bundles++
+
+		if !bytes.HasPrefix(data, []byte("age-encryption.org/v1\n")) || bytes.Contains(data, []byte(token)) {
+			t.Errorf("checkpoint %s is not sealed: it is no age file, or the page token reads in it", path)
+		}
+
+		return nil
+	})
+	if err != nil || bundles == 0 {
+		t.Fatalf("read the checkpoints: %d found, %v", bundles, err)
 	}
 }
 
@@ -119,33 +216,4 @@ func gvxDataDir(t *testing.T) string {
 	}
 
 	return dir
-}
-
-// toolResults is the text of each tool result in req's transcript, and
-// whether it carries an image.
-func toolResults(req port.ModelRequest) (map[port.ToolCallID]string, map[port.ToolCallID]bool) {
-	texts, images := map[port.ToolCallID]string{}, map[port.ToolCallID]bool{}
-
-	for _, msg := range req.Transcript {
-		for _, r := range msg.Parts {
-			if r, ok := r.(port.ToolResultPart); ok {
-				texts[r.CallID], images[r.CallID] = resultParts(r)
-			}
-		}
-	}
-
-	return texts, images
-}
-
-func resultParts(r port.ToolResultPart) (text string, image bool) {
-	for _, p := range r.Parts {
-		switch p := p.(type) {
-		case port.TextPart:
-			text += p.Text
-		case port.ImagePart:
-			image = true
-		}
-	}
-
-	return text, image
 }

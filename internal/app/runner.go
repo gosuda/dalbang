@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// maxSteps bounds the model calls of one task, so a model that never
-	// finishes cannot spend without end.
+	// maxSteps bounds the model calls of one task, Auto Reviews included,
+	// so a model that never finishes cannot spend without end.
 	maxSteps = 50
 	// maxCutAnswers is how many answers in a row the output cap may cut
 	// before the task fails: the model keeps writing more than fits.
@@ -61,10 +61,15 @@ type runner struct {
 
 	// Only the runner's goroutine uses these.
 	status port.TaskStatus
-	// tainted is whether the next card follows a turn that read outside
+	// origin is what started the task, which sets when its cards lapse.
+	origin port.TaskOrigin
+	// tainted is whether the next call follows a turn that read outside
 	// content (Invariant 5).
 	tainted bool
-	env     *taskEnv
+	// steps counts the task's model calls that answered, its Auto Reviews
+	// included, as TaskModelCalls counts them, for maxSteps.
+	steps int
+	env   *taskEnv
 	// ran holds the results of the calls of the answer being acted on that
 	// have run, until runCalls stores them as one tool message. A task cut
 	// short in between answers those calls with them, so the transcript
@@ -265,15 +270,12 @@ func (r *runner) drive(ctx context.Context) error {
 		return err
 	}
 
-	r.env = &taskEnv{r: r, owner: b.Owner, caps: caps}
+	r.env = &taskEnv{r: r, owner: b.Owner, model: b.Model, caps: caps}
 	tools := r.a.toolsFor(caps)
 	r.env.screenAnswers = tools.builtinComputer && caps.Computer == port.ComputerActions
+	r.steps = taken
 
-	for steps, cut := taken, 0; ; steps++ {
-		if steps == maxSteps {
-			return failed(port.ProblemStepLimit)
-		}
-
+	for cut := 0; ; {
 		ans, err := r.turn(ctx, b, tools)
 		if err != nil {
 			return err
@@ -313,7 +315,7 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 
 	r.tainted = r.tainted || readsOutside(transcript)
 
-	return r.ask(ctx, b, port.ModelRequest{
+	return r.ask(ctx, port.ModelRequest{
 		Model:           b.Model,
 		Instructions:    b.Instructions,
 		Transcript:      transcript,
@@ -419,7 +421,7 @@ func (r *runner) resume(ctx context.Context) (port.Bot, int, error) {
 			return errTaskEnded
 		}
 
-		r.status = rec.Status
+		r.status, r.origin = rec.Status, rec.Origin
 
 		b, err = tx.Bot(ctx, r.bot)
 		if err != nil {
@@ -435,7 +437,11 @@ func (r *runner) resume(ctx context.Context) (port.Bot, int, error) {
 			return nil
 		}
 
-		return r.settleCalls(ctx, tx, unrunAnswer{why: serverStopped}, false)
+		if err := r.settleCalls(ctx, tx, unrunAnswer{why: serverStopped}, false); err != nil {
+			return err
+		}
+
+		return r.closeForms(ctx, tx, port.FormStopped)
 	})
 
 	return b, taken, err
@@ -479,52 +485,54 @@ func (r *runner) readTranscript(ctx context.Context) ([]port.Message, error) {
 	return transcript, nil
 }
 
-// reserve takes owner's spending slot, then fails the task once the owner's
-// tokens this month reached the budget; release gives the slot back. A
-// model call holds the slot from this check until its usage is stored, so
-// the calls of one account's tasks never overlap and each starts with every
-// earlier call counted: the month ends under the budget plus the tokens of
-// the one call that crossed it. Without a budget it takes nothing.
-func (r *runner) reserve(ctx context.Context, owner port.AccountID) (release func(), err error) {
+// reserve runs before each model call of the task, turn or Auto Review.
+// It fails the task once the task made maxSteps model calls; then it takes
+// the owner's spending slot, and fails the task once the owner's tokens this
+// month reached the budget. release gives the slot back. The call holds the
+// slot from this check until its usage is stored, so the calls of one
+// account's tasks never overlap and each starts with every earlier call
+// counted: the month ends under the budget plus the tokens of the one call
+// that crossed it. Without a budget it takes no slot.
+func (r *runner) reserve(ctx context.Context) (release func(), err error) {
+	if r.steps >= maxSteps {
+		return nil, failed(port.ProblemStepLimit)
+	}
+
 	if r.a.budget == 0 {
 		return func() {}, nil
 	}
 
-	slot := r.a.spendingSlot(owner)
+	slot := r.a.spendingSlot(r.env.owner)
 	if err := slot.Acquire(ctx, 1); err != nil {
 		return nil, context.Cause(ctx)
 	}
 
-	release = func() { slot.Release(1) }
-
-	if err := r.checkBudget(ctx, owner); err != nil {
-		release()
+	if err := r.checkBudget(ctx); err != nil {
+		slot.Release(1)
 
 		return nil, err
 	}
 
-	return release, nil
+	return func() { slot.Release(1) }, nil
 }
 
 // checkBudget fails the task once its owner's tokens this month reached the
 // budget.
-func (r *runner) checkBudget(ctx context.Context, owner port.AccountID) error {
-	from, to := port.UsageMonth(time.Now())
-
-	var used port.TokenUsage
+func (r *runner) checkBudget(ctx context.Context) error {
+	var month port.UsageSummary
 
 	err := r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
-		used, err = tx.AccountTokens(ctx, owner, from, to)
+		month, err = r.a.monthUsage(ctx, tx, r.env.owner, time.Now())
 
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("read the month's tokens: %w", err)
+		return err
 	}
 
-	if r.a.budget.Reached(used) {
+	if month.Reached {
 		return failed(port.ProblemBudget)
 	}
 
@@ -533,16 +541,14 @@ func (r *runner) checkBudget(ctx context.Context, owner port.AccountID) error {
 
 // keepAnswer stores the answer and its usage, and posts its text to the
 // chat.
-func (r *runner) keepAnswer(ctx context.Context, b port.Bot, ans answer) error {
-	usage := port.UsageRecord{Bot: r.bot, Account: b.Owner, Task: r.task, Model: b.Model, Tokens: ans.usage}
-	actor := botStream(r.bot)
-
-	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if err := tx.RecordUsage(ctx, time.Now(), usage); err != nil {
+func (r *runner) keepAnswer(ctx context.Context, ans answer) error {
+	return r.countModelCall(r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		usage, err := r.recordUsage(ctx, tx, r.env.model, ans.usage)
+		if err != nil {
 			return err
 		}
 
-		facts := []fact{{botStream(r.bot), usage}}
+		facts := []fact{usage}
 
 		if len(ans.parts) > 0 {
 			if err := tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageAssistant, Parts: ans.parts}); err != nil {
@@ -554,8 +560,39 @@ func (r *runner) keepAnswer(ctx context.Context, b port.Bot, ans answer) error {
 			facts = append(facts, posted(r.bot, r.task, port.MessageAssistant, text))
 		}
 
-		return appendEvents(ctx, tx, actor, facts...)
-	})
+		return appendEvents(ctx, tx, botStream(r.bot), facts...)
+	}))
+}
+
+// keepUsage stores the usage of a call to model whose answer the task keeps
+// nowhere else, as an Auto Review's.
+func (r *runner) keepUsage(ctx context.Context, model port.ModelRef, tokens port.TokenUsage) error {
+	return r.countModelCall(r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		usage, err := r.recordUsage(ctx, tx, model, tokens)
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), usage)
+	}))
+}
+
+// recordUsage stores tokens as the usage of a call to model of the task and
+// returns the fact to log.
+func (r *runner) recordUsage(ctx context.Context, tx port.RepoTx, model port.ModelRef, tokens port.TokenUsage) (fact, error) {
+	usage := port.UsageRecord{Bot: r.bot, Account: r.env.owner, Task: r.task, Model: model, Tokens: tokens}
+
+	return fact{botStream(r.bot), usage}, tx.RecordUsage(ctx, time.Now(), usage)
+}
+
+// countModelCall counts a model call toward maxSteps once stored is nil, its
+// usage stored, as TaskModelCalls counts it on a resume.
+func (r *runner) countModelCall(stored error) error {
+	if stored == nil {
+		r.steps++
+	}
+
+	return stored
 }
 
 // move makes s the task's status, as CheckTaskTransition allows, and logs
@@ -638,6 +675,10 @@ func (r *runner) finish(status port.TaskStatus, actor string) {
 		}
 
 		if err := r.settleCalls(ctx, tx, unrun, status.Stopped); err != nil {
+			return err
+		}
+
+		if err := r.endVaultUse(ctx, tx); err != nil {
 			return err
 		}
 

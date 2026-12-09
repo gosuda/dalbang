@@ -170,6 +170,25 @@ func TestNew_routes(t *testing.T) {
 			wantStatus: 201, wantBody: sessionJSON(f.session),
 			wantCall: port.InviteAcceptance{Code: "invite-code", Email: "bo@example.com", Name: "Bo", Password: password},
 		},
+		{
+			name: "usage", method: "GET", path: "/v1/usage", bearer: true,
+			wantStatus: 200, wantBody: map[string]any{
+				"from": "2026-12-01T00:00:00Z", "to": "2027-01-01T00:00:00Z",
+				"tokens": map[string]any{"input": float64(120450), "cached_input": float64(110000), "output": float64(8120)},
+				"budget": float64(5000000), "reached": true,
+			},
+			wantCall: usageCall{p: f.principal},
+		},
+		{
+			name: "server, without a session", method: "GET", path: "/v1/server",
+			wantStatus: 200, wantBody: map[string]any{"setup_claimed": true},
+			wantCall: setupClaimedCall{},
+		},
+		{
+			name: "server status", method: "GET", path: "/v1/server/status", bearer: true,
+			wantStatus: 200, wantBody: map[string]any{"voice": "unavailable", "disk": "nearly_full"},
+			wantCall: serverStatusCall{p: f.principal},
+		},
 	}
 
 	for _, tc := range cases {

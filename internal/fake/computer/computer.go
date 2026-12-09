@@ -2,10 +2,14 @@
 // computers serve internal/fake/rfbserver on port.GuestScreenPort, run Exec
 // through a script the test gives, and fail or stall on command, so a test
 // can drive a computer through every state of its life, failures included.
+// Like a real guest, a computer keeps in its memory the environment of each
+// command it ran, and a checkpoint saves that memory sealed with the
+// owner's key, so a test can look for what a stored checkpoint gives away.
 package computer
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -48,7 +52,7 @@ type Host struct {
 	// +checklocks:mu
 	running map[port.AccountID]*Computer
 	// +checklocks:mu
-	checkpoints map[port.CheckpointRef]port.AccountID
+	checkpoints map[port.CheckpointRef]saved
 	// +checklocks:mu
 	saves int
 	// +checklocks:mu
@@ -68,7 +72,7 @@ func NewHost(desktop *image.RGBA, exec Exec) *Host {
 		desktop:     desktop,
 		exec:        exec,
 		running:     map[port.AccountID]*Computer{},
-		checkpoints: map[port.CheckpointRef]port.AccountID{},
+		checkpoints: map[port.CheckpointRef]saved{},
 		failures:    map[Op][]error{},
 		delays:      map[Op][]time.Duration{},
 	}
@@ -111,6 +115,24 @@ func (h *Host) Refused() int {
 	return h.refused
 }
 
+// saved is a checkpoint as the host stores it: its owner and its memory,
+// sealed.
+type saved struct {
+	owner  port.AccountID
+	sealed []byte
+}
+
+// Stored returns the bytes the host keeps of checkpoint ref, as a disk
+// would hold them.
+func (h *Host) Stored(ref port.CheckpointRef) ([]byte, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	s, ok := h.checkpoints[ref]
+
+	return bytes.Clone(s.sealed), ok
+}
+
 // Checkpoints returns the saved states the host holds, in order.
 func (h *Host) Checkpoints() []port.CheckpointRef {
 	h.mu.Lock()
@@ -150,34 +172,46 @@ func (h *Host) step(ctx context.Context, op Op) error {
 }
 
 func (h *Host) Boot(ctx context.Context, spec port.ComputerSpec) (port.Computer, error) {
-	if err := errors.Join(checkPassword(spec.ScreenPassword), h.step(ctx, OpBoot)); err != nil {
+	if err := errors.Join(checkSpec(spec), h.step(ctx, OpBoot)); err != nil {
 		return nil, err
 	}
 
-	return h.start(spec, "")
+	return h.start(spec, "", nil)
 }
 
-// Restore uses ref up before it can fail, as the port says it does.
+// Restore uses ref up before it can fail, as the port says it does. The
+// memory it restores opens only with the owner's key.
 func (h *Host) Restore(ctx context.Context, spec port.ComputerSpec, ref port.CheckpointRef) (port.Computer, error) {
 	h.mu.Lock()
-	owner, saved := h.checkpoints[ref]
+	s, ok := h.checkpoints[ref]
 	delete(h.checkpoints, ref)
 	h.mu.Unlock()
 
-	if err := errors.Join(checkPassword(spec.ScreenPassword), h.step(ctx, OpRestore)); err != nil {
+	if err := errors.Join(checkSpec(spec), h.step(ctx, OpRestore)); err != nil {
 		return nil, err
 	}
 
-	if !saved || owner != spec.Owner {
+	if !ok || s.owner != spec.Owner {
 		return nil, fmt.Errorf("fake restore: no checkpoint %s of %s", ref, spec.Owner)
 	}
 
-	return h.start(spec, ref)
+	opened, err := spec.Checkpoints.Open(bytes.NewReader(s.sealed))
+	if err != nil {
+		return nil, fmt.Errorf("fake restore: open checkpoint %s: %w", ref, err)
+	}
+
+	memory, err := io.ReadAll(opened)
+	if err != nil {
+		return nil, fmt.Errorf("fake restore: open checkpoint %s: %w", ref, err)
+	}
+
+	return h.start(spec, ref, memory)
 }
 
-func (h *Host) start(spec port.ComputerSpec, from port.CheckpointRef) (*Computer, error) {
+func (h *Host) start(spec port.ComputerSpec, from port.CheckpointRef, memory []byte) (*Computer, error) {
 	life, end := context.WithCancel(context.Background())
 	c := &Computer{host: h, spec: spec, from: from, desktop: h.desktop, life: life, endLife: end, done: make(chan struct{})}
+	c.memory.Write(memory)
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -207,13 +241,13 @@ func (h *Host) DiscardCheckpoint(ctx context.Context, ref port.CheckpointRef) er
 	return nil
 }
 
-func (h *Host) save(owner port.AccountID) port.CheckpointRef {
+func (h *Host) save(owner port.AccountID, sealed []byte) port.CheckpointRef {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	h.saves++
 	ref := port.CheckpointRef(fmt.Sprintf("checkpoint-%d", h.saves))
-	h.checkpoints[ref] = owner
+	h.checkpoints[ref] = saved{owner: owner, sealed: sealed}
 
 	return ref
 }
@@ -225,6 +259,16 @@ func (h *Host) forget(c *Computer) {
 	if h.running[c.spec.Owner] == c {
 		delete(h.running, c.spec.Owner)
 	}
+}
+
+// checkSpec holds the app to the spec the port describes: a screen
+// password, and a sealer for the checkpoints.
+func checkSpec(spec port.ComputerSpec) error {
+	if spec.Checkpoints == nil {
+		return errors.New("fake start: no checkpoint sealer")
+	}
+
+	return checkPassword(spec.ScreenPassword)
 }
 
 // checkPassword holds the app to the screen password the port describes.
@@ -255,6 +299,10 @@ type Computer struct {
 	open int
 	// +checklocks:mu
 	execs int
+	// memory is what the guest holds: the environment of every command it
+	// ran, as a process's memory would.
+	// +checklocks:mu
+	memory bytes.Buffer
 	// +checklocks:mu
 	files []File
 	// +checklocks:mu
@@ -364,7 +412,16 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 		return 0, errors.New("fake exec: the computer has ended")
 	}
 	c.execs++
+
+	env, err := spec.Environ()
+	if err == nil {
+		c.memory.WriteString(strings.Join(env, "\n"))
+	}
 	c.mu.Unlock()
+
+	if err != nil {
+		return 0, fmt.Errorf("fake exec: %w", err)
+	}
 
 	defer func() {
 		c.mu.Lock()
@@ -438,6 +495,7 @@ func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	open, execs, ended := c.open, c.execs, c.ended
 	saving := !ended && open == 0 && execs == 0
 	c.ended = c.ended || saving
+	memory := bytes.Clone(c.memory.Bytes())
 	c.mu.Unlock()
 
 	switch {
@@ -447,10 +505,37 @@ func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 		return "", fmt.Errorf("fake checkpoint: %d guest connections open and %d commands running", open, execs)
 	}
 
-	ref := c.host.save(c.spec.Owner)
+	sealed, err := seal(c.spec.Checkpoints, memory)
+	if err != nil {
+		c.finish()
+
+		return "", fmt.Errorf("fake checkpoint: seal: %w", err)
+	}
+
+	ref := c.host.save(c.spec.Owner, sealed)
 	c.finish()
 
 	return ref, nil
+}
+
+// seal seals memory with s, as the real host writes a bundle.
+func seal(s port.CheckpointSealer, memory []byte) (sealed []byte, err error) {
+	var b bytes.Buffer
+
+	w, err := s.Seal(&b)
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() {
+		if err = errors.Join(err, w.Close()); err == nil {
+			sealed = b.Bytes()
+		}
+	}()
+
+	_, err = w.Write(memory)
+
+	return nil, err
 }
 
 // Stop ends the computer. One told to fail still ends it, as the kill after

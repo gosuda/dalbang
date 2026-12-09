@@ -1,83 +1,58 @@
 import 'package:dalbang/api/api.dart';
-import 'package:dalbang/ui/bot_list.dart';
+import 'package:dalbang/ui/sidebar.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../fakes.dart';
+import '../harness.dart';
 
-const grok = ModelRef('xai', 'grok-5');
 const opus = ModelRef('anthropic', 'claude-opus-5-5');
 
 void main() {
   late FakeApi api;
-  late List<Bot> opened;
+  late ShellHarness h;
 
   setUp(() {
-    api = FakeApi()..modelList = [grok, opus];
-    opened = [];
+    useMemoryPrefs();
+    api = FakeApi()..modelList = [scout.model, opus];
   });
-
-  Future<void> pump(WidgetTester tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: BotListScreen(
-          bots: api,
-          openBot: opened.add,
-          signOut: () async {},
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-  }
 
   testWidgets('lists the bots, marks the archived ones, and opens one', (
     tester,
   ) async {
     api.botList = [
+      scout,
       const Bot(
-        id: 'bot-1',
-        name: 'Scout',
-        model: grok,
-        status: BotStatus.active,
-      ),
-      const Bot(
-        id: 'bot-2',
+        id: 'bot-3',
         name: 'Old',
         model: opus,
         status: BotStatus.archived,
       ),
     ];
-    await pump(tester);
+    h = ShellHarness(tester, api, FakeNotifier());
+    await h.open();
 
-    expect(find.text('Scout'), findsOneWidget);
     expect(find.text('xai/grok-5'), findsOneWidget);
-    expect(find.widgetWithText(ListTile, 'Old'), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.widgetWithText(ListTile, 'Old'),
-        matching: find.text('Archived'),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
-        of: find.widgetWithText(ListTile, 'Scout'),
-        matching: find.text('Archived'),
-      ),
-      findsNothing,
-    );
-
-    await tester.tap(find.text('Scout'));
-    expect(opened.map((b) => b.id), ['bot-1']);
+    expect(find.text('anthropic/claude-opus-5-5 · Archived'), findsOneWidget);
+    expect(find.text('Choose a bot to chat with.'), findsOneWidget);
+    await h.select('Scout');
+    expect(find.widgetWithText(AppBar, 'Scout'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Message'), findsOneWidget);
+    await h.close();
   });
 
   testWidgets('says so when there are no bots', (tester) async {
-    await pump(tester);
+    h = ShellHarness(tester, api, FakeNotifier());
+    await h.open();
     expect(find.text('No bots yet. Create one to start.'), findsOneWidget);
+    await h.close();
   });
 
-  testWidgets('creates a bot with a model the server offers', (tester) async {
-    await pump(tester);
+  testWidgets('creates a bot with a model the server offers, and opens it', (
+    tester,
+  ) async {
+    h = ShellHarness(tester, api, FakeNotifier());
+    await h.open();
     await tester.tap(find.text('New bot'));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextField, 'Name'), 'Scout');
@@ -85,7 +60,7 @@ void main() {
       find.widgetWithText(TextField, 'Instructions'),
       'Answer in Korean.',
     );
-    await tester.tap(find.text('xai/grok-5'));
+    await tester.tap(find.text('xai/grok-5').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('anthropic/claude-opus-5-5').last);
     await tester.pumpAndSettle();
@@ -96,7 +71,9 @@ void main() {
       ('Scout', opus, 'Answer in Korean.'),
     ]);
     expect(find.byType(AlertDialog), findsNothing);
-    expect(find.widgetWithText(ListTile, 'Scout'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Scout'), findsOneWidget);
+    expect(api.watched, contains('bot-new'));
+    await h.close();
   });
 
   testWidgets(
@@ -107,7 +84,8 @@ void main() {
         'must not be blank',
         field: 'name',
       );
-      await pump(tester);
+      h = ShellHarness(tester, api, FakeNotifier());
+      await h.open();
       await tester.tap(find.text('New bot'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Create'));
@@ -115,6 +93,21 @@ void main() {
 
       expect(find.byType(AlertDialog), findsOneWidget);
       expect(find.text('name: must not be blank'), findsOneWidget);
+      await h.close();
     },
   );
+
+  testWidgets('a narrow window keeps the sidebar in a drawer', (tester) async {
+    api.botList = [scout];
+    h = ShellHarness(tester, api, FakeNotifier());
+    await h.open(width: 600);
+    expect(find.byType(Sidebar), findsNothing);
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await tester.pumpAndSettle();
+    await h.select('Scout');
+    await tester.pumpAndSettle();
+    expect(find.byType(Sidebar), findsNothing);
+    expect(find.widgetWithText(AppBar, 'Scout'), findsOneWidget);
+    await h.close();
+  });
 }

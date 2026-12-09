@@ -48,13 +48,35 @@ func TestBrowser_navigateWaitsForTheLoadOfItsDocument(t *testing.T) {
 					t.Fatalf("Navigate: %v", err)
 				}
 
-				want := port.BrowserTab{URL: nextURL, Title: "Loaded " + nextURL}
+				want := port.BrowserTab{URL: nextURL, Title: "Loaded " + nextURL, Document: "front/loader-1"}
 				if tab != want || took != tc.took {
 					t.Errorf("Navigate = %+v after %v, want %+v after %v", tab, took, want, tc.took)
 				}
 			})
 		})
 	}
+}
+
+// TestBrowser_documentNamesTheLoadInFront: the tab's document stays while
+// nothing loads, and a load of another document names a new one.
+func TestBrowser_documentNamesTheLoadInFront(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := dial(t, newFakeChrome(t, frontPage()))
+
+		first := activeTab(t, b).Document
+		if again := activeTab(t, b).Document; first == "" || again != first {
+			t.Fatalf("documents %q then %q without a load, want one and the same", first, again)
+		}
+
+		loaded, err := b.Navigate(t.Context(), nextURL)
+		if err != nil {
+			t.Fatalf("Navigate: %v", err)
+		}
+
+		if loaded.Document == first || activeTab(t, b).Document != loaded.Document {
+			t.Errorf("after a load the document is %q, and %q in front; want a new one, %q before", loaded.Document, activeTab(t, b).Document, first)
+		}
+	})
 }
 
 func loadBeforeReply(d *devtools, cmd command) {
@@ -178,7 +200,8 @@ func TestBrowser_navigateOutlivesAFloodOfEvents(t *testing.T) {
 }
 
 // TestBrowser_readPageCutsTheText: the text stops at MaxPageText bytes
-// without splitting a character, and comes from the isolated world.
+// without splitting a character, and it and the page's address come from the
+// isolated world.
 func TestBrowser_readPageCutsTheText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// 3-byte characters, so the cap falls inside one.
@@ -192,8 +215,8 @@ func TestBrowser_readPageCutsTheText(t *testing.T) {
 			t.Fatalf("ReadPage: %v", err)
 		}
 
-		if want := long[:cdp.MaxPageText/3*3]; string(got) != want {
-			t.Errorf("ReadPage returned %d bytes starting %.12q, want the first %d bytes of the page's text", len(got), got, len(want))
+		if want := long[:cdp.MaxPageText/3*3]; string(got.Text) != want || got.URL != page.url {
+			t.Errorf("ReadPage returned %d bytes starting %.12q at %q, want the first %d bytes of the page's text at %q", len(got.Text), got.Text, got.URL, len(want), page.url)
 		}
 	})
 }

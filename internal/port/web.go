@@ -18,6 +18,8 @@ type WebPage struct {
 	URL      string
 	Title    UntrustedText
 	Markdown UntrustedText
-	// Truncated marks a page cut at a size cap.
+	// Truncated marks a page whose body was cut at a size cap. The cut
+	// splits no text within the first MiB of Markdown: an HTML page is cut
+	// between tags, and a text page only past its first MiB.
 	Truncated bool
 }
