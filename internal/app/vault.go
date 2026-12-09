@@ -26,7 +26,7 @@ func (a *agent) ListVaultItems(ctx context.Context, p port.Principal) ([]port.Va
 		recs, err := tx.VaultItems(ctx, p.Account.ID)
 
 		for _, rec := range recs {
-			if rec.Item.Task == "" {
+			if rec.Task == "" {
 				items = append(items, rec.Item)
 			}
 		}
@@ -46,7 +46,7 @@ func (a *agent) CreateVaultItem(ctx context.Context, p port.Principal, in port.V
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
-		item, err = a.newItem(ctx, tx, port.VaultItem{Owner: p.Account.ID}, in)
+		item, err = a.newItem(ctx, tx, port.VaultRecord{Owner: p.Account.ID}, in)
 
 		return err
 	})
@@ -57,9 +57,9 @@ func (a *agent) CreateVaultItem(ctx context.Context, p port.Principal, in port.V
 	return item, nil
 }
 
-// newItem seals in's values to the owner's key and stores them as a new
-// item of whose Owner and Task, which serves only that task when it is set.
-func (a *agent) newItem(ctx context.Context, tx port.RepoTx, whose port.VaultItem, in port.VaultItemInput) (port.VaultItem, error) {
+// newItem seals in's values to the key of whose Owner and stores them as a
+// new item of that owner's, which serves only whose Task when it is set.
+func (a *agent) newItem(ctx context.Context, tx port.RepoTx, whose port.VaultRecord, in port.VaultItemInput) (port.VaultItem, error) {
 	if err := in.Validate(); err != nil {
 		return port.VaultItem{}, err
 	}
@@ -68,20 +68,21 @@ func (a *agent) newItem(ctx context.Context, tx port.RepoTx, whose port.VaultIte
 		return port.VaultItem{}, err
 	}
 
-	if err := nameFree(ctx, tx, port.VaultItem{Owner: whose.Owner, Name: in.Name}); err != nil {
-		return port.VaultItem{}, err
-	}
-
 	now := time.Now()
-	item := port.VaultItem{ID: port.VaultItemID(rand.Text()), Owner: whose.Owner, Kind: in.Kind, Task: whose.Task, CreatedAt: now}
-	describe(&item, in, now)
+	rec := whose
+	rec.Item = port.VaultItem{ID: port.VaultItemID(rand.Text()), Kind: in.Kind, CreatedAt: now}
+	describe(&rec.Item, in, now)
 
-	rec, err := a.seal(ctx, tx, item, in.Values)
-	if err != nil {
+	if err := nameFree(ctx, tx, rec); err != nil {
 		return port.VaultItem{}, err
 	}
 
-	return item, tx.CreateVaultItem(ctx, rec)
+	var err error
+	if rec.Values, err = a.seal(ctx, tx, rec.Owner, in.Values); err != nil {
+		return port.VaultItem{}, err
+	}
+
+	return rec.Item, tx.CreateVaultItem(ctx, rec)
 }
 
 // UpdateVaultItem replaces what in gives of p's saved item id.
@@ -102,10 +103,6 @@ func (a *agent) UpdateVaultItem(ctx context.Context, p port.Principal, id port.V
 			return &port.InvalidError{Field: "kind", Reason: fmt.Sprintf("must stay %s", stored.Item.Kind)}
 		}
 
-		if err := nameFree(ctx, tx, port.VaultItem{ID: id, Owner: p.Account.ID, Name: in.Name}); err != nil {
-			return err
-		}
-
 		key, err := a.keys.account(ctx, tx, p.Account.ID)
 		if err != nil {
 			return err
@@ -117,22 +114,26 @@ func (a *agent) UpdateVaultItem(ctx context.Context, p port.Principal, id port.V
 		}
 
 		if len(in.Values) > 0 {
-			if err := tx.RetireVaultValues(ctx, stored.Item.Owner, stored.Values); err != nil {
+			if err := tx.RetireVaultValues(ctx, stored.Owner, stored.Values); err != nil {
 				return err
 			}
 		}
 
 		maps.Copy(values, in.Values)
 
-		item = stored.Item
-		describe(&item, port.VaultItemInput{Name: in.Name, Origins: in.Origins, Username: in.Username, EnvName: in.EnvName, Values: values}, time.Now())
+		describe(&stored.Item, port.VaultItemInput{Name: in.Name, Origins: in.Origins, Username: in.Username, EnvName: in.EnvName, Values: values}, time.Now())
 
-		rec, err := a.seal(ctx, tx, item, values)
-		if err != nil {
+		if err := nameFree(ctx, tx, stored); err != nil {
 			return err
 		}
 
-		return tx.UpdateVaultItem(ctx, rec)
+		if stored.Values, err = a.seal(ctx, tx, stored.Owner, values); err != nil {
+			return err
+		}
+
+		item = stored.Item
+
+		return tx.UpdateVaultItem(ctx, stored)
 	})
 	if err != nil {
 		return port.VaultItem{}, fmt.Errorf("update vault item: %w", err)
@@ -162,30 +163,32 @@ func (a *agent) DeleteVaultItem(ctx context.Context, p port.Principal, id port.V
 // retireItem deletes rec's item and keeps its values for the scrubber
 // (Invariant 1): a guest file or process may still hold a copy.
 func retireItem(ctx context.Context, tx port.RepoTx, rec port.VaultRecord) error {
-	if err := tx.RetireVaultValues(ctx, rec.Item.Owner, rec.Values); err != nil {
+	if err := tx.RetireVaultValues(ctx, rec.Owner, rec.Values); err != nil {
 		return err
 	}
 
 	return tx.DeleteVaultItem(ctx, rec.Item.ID)
 }
 
-// nameFree fails with an *InvalidError when another item of item's owner
-// holds item's name. Names are unique across all of an account's
+// nameFree fails with an *InvalidError when another item of rec's owner
+// holds the name of rec's item. Names are unique across all of an account's
 // items, those that serve one running task included, which no list shows;
-// so the error says which kind holds it, and a name a task holds frees
-// when that task ends.
-func nameFree(ctx context.Context, tx port.RepoTx, item port.VaultItem) error {
-	recs, err := tx.VaultItems(ctx, item.Owner)
+// so the error says which kind holds it, and a name a task holds frees when
+// that task ends.
+func nameFree(ctx context.Context, tx port.RepoTx, rec port.VaultRecord) error {
+	recs, err := tx.VaultItems(ctx, rec.Owner)
 	if err != nil {
 		return err
 	}
 
-	i := slices.IndexFunc(recs, func(rec port.VaultRecord) bool { return rec.Item.Name == item.Name && rec.Item.ID != item.ID })
+	i := slices.IndexFunc(recs, func(other port.VaultRecord) bool {
+		return other.Item.Name == rec.Item.Name && other.Item.ID != rec.Item.ID
+	})
 
 	switch {
 	case i < 0:
 		return nil
-	case recs[i].Item.Task != "":
+	case recs[i].Task != "":
 		return &port.InvalidError{Field: "name", Reason: "is held by a value a running task was given, until that task ends"}
 	default:
 		return &port.InvalidError{Field: "name", Reason: "is the name of a saved vault item"}
@@ -198,24 +201,21 @@ func ownedItem(ctx context.Context, tx port.RepoTx, p port.Principal, id port.Va
 		return port.VaultRecord{}, err
 	}
 
-	if rec.Item.Owner != p.Account.ID || rec.Item.Task != "" {
+	if rec.Owner != p.Account.ID || rec.Task != "" {
 		return port.VaultRecord{}, fmt.Errorf("vault item %s: %w", id, port.ErrNotFound)
 	}
 
 	return rec, nil
 }
 
-// seal returns item as storage keeps it, with values sealed to the key of
-// item's owner.
-func (a *agent) seal(ctx context.Context, tx port.RepoTx, item port.VaultItem, values port.VaultValues) (port.VaultRecord, error) {
-	key, err := a.keys.account(ctx, tx, item.Owner)
+// seal returns values sealed to owner's key.
+func (a *agent) seal(ctx context.Context, tx port.RepoTx, owner port.AccountID, values port.VaultValues) (port.Sealed, error) {
+	key, err := a.keys.account(ctx, tx, owner)
 	if err != nil {
-		return port.VaultRecord{}, err
+		return nil, err
 	}
 
-	sealed, err := sealValues(values, key)
-
-	return port.VaultRecord{Item: item, Values: sealed}, err
+	return sealValues(values, key)
 }
 
 // describe sets what item shows of in, values whole: its names, origins,

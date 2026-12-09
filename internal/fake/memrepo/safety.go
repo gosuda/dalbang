@@ -129,10 +129,10 @@ func (t *tx) CreateVaultItem(_ context.Context, rec port.VaultRecord) error {
 	switch {
 	case err != nil:
 		return err
-	case hasKey(d.vault, rec.Item.ID), d.vaultNameTaken(rec.Item):
+	case hasKey(d.vault, rec.Item.ID), d.vaultNameTaken(rec):
 		return port.ErrConflict
-	case !hasKey(d.accounts, rec.Item.Owner), !d.taskStoredOrNone(rec.Item.Task):
-		return fmt.Errorf("memrepo: vault item %s names account %s or task %s, which is not stored", rec.Item.ID, rec.Item.Owner, rec.Item.Task)
+	case !hasKey(d.accounts, rec.Owner), !d.taskStoredOrNone(rec.Task):
+		return fmt.Errorf("memrepo: vault item %s names account %s or task %s, which is not stored", rec.Item.ID, rec.Owner, rec.Task)
 	case rec.Values.Validate() != nil:
 		return fmt.Errorf("memrepo: the values of vault item %s are not sealed", rec.Item.ID)
 	default:
@@ -160,7 +160,7 @@ func (t *tx) VaultItems(_ context.Context, owner port.AccountID) ([]port.VaultRe
 
 	var recs []port.VaultRecord
 	for _, rec := range d.vault {
-		if rec.Item.Owner == owner {
+		if rec.Owner == owner {
 			recs = append(recs, ownVaultRecord(rec))
 		}
 	}
@@ -181,13 +181,13 @@ func (t *tx) UpdateVaultItem(_ context.Context, rec port.VaultRecord) error {
 		return port.ErrNotFound
 	}
 
-	rec.Item.Owner, rec.Item.Kind, rec.Item.CreatedAt = stored.Item.Owner, stored.Item.Kind, stored.Item.CreatedAt
+	rec.Owner, rec.Item.Kind, rec.Item.CreatedAt = stored.Owner, stored.Item.Kind, stored.Item.CreatedAt
 
 	switch {
-	case d.vaultNameTaken(rec.Item):
+	case d.vaultNameTaken(rec):
 		return port.ErrConflict
-	case !d.taskStoredOrNone(rec.Item.Task):
-		return fmt.Errorf("memrepo: vault item %s names task %s, which is not stored", rec.Item.ID, rec.Item.Task)
+	case !d.taskStoredOrNone(rec.Task):
+		return fmt.Errorf("memrepo: vault item %s names task %s, which is not stored", rec.Item.ID, rec.Task)
 	case rec.Values.Validate() != nil:
 		return fmt.Errorf("memrepo: the values of vault item %s are not sealed", rec.Item.ID)
 	default:
@@ -243,10 +243,10 @@ func (t *tx) RetiredVaultValues(_ context.Context, owner port.AccountID) ([]port
 	return sealed, nil
 }
 
-// vaultNameTaken reports whether another item of item's owner has its name.
-func (d *data) vaultNameTaken(item port.VaultItem) bool {
+// vaultNameTaken reports whether another item of rec's owner has its name.
+func (d *data) vaultNameTaken(rec port.VaultRecord) bool {
 	for _, other := range d.vault {
-		if other.Item.ID != item.ID && other.Item.Owner == item.Owner && other.Item.Name == item.Name {
+		if other.Item.ID != rec.Item.ID && other.Owner == rec.Owner && other.Item.Name == rec.Item.Name {
 			return true
 		}
 	}

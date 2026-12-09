@@ -216,8 +216,9 @@ func checkAccountKeyOnce(t *testing.T, repo port.Repo) {
 
 func newItem(id port.VaultItemID, owner port.AccountID, name port.VaultItemName) port.VaultRecord {
 	return port.VaultRecord{
+		Owner: owner,
 		Item: port.VaultItem{
-			ID: id, Owner: owner, Name: name, Kind: port.VaultLogin,
+			ID: id, Name: name, Kind: port.VaultLogin,
 			Origins:   []port.Origin{"https://example.com", "https://login.example.com:8443"},
 			Username:  "ada@example.com",
 			CreatedAt: created, UpdatedAt: created,
@@ -266,8 +267,8 @@ func flatItem(rec port.VaultRecord) flatVaultRecord {
 	it := rec.Item
 
 	return flatVaultRecord{
-		id: it.ID, owner: it.Owner, name: it.Name, kind: it.Kind, origins: fmt.Sprint(it.Origins), username: it.Username,
-		last4: it.CardLast4, envName: it.EnvName, task: it.Task, created: it.CreatedAt.UTC(), updated: it.UpdatedAt.UTC(),
+		id: it.ID, owner: rec.Owner, name: it.Name, kind: it.Kind, origins: fmt.Sprint(it.Origins), username: it.Username,
+		last4: it.CardLast4, envName: it.EnvName, task: rec.Task, created: it.CreatedAt.UTC(), updated: it.UpdatedAt.UTC(),
 		values: string(rec.Values),
 	}
 }
@@ -331,13 +332,13 @@ func checkVaultUpdateKeepsOwnerKind(t *testing.T, repo port.Repo) {
 	commit(t, repo, createItem(rec))
 
 	update := rec
-	update.Item.Owner, update.Item.Kind, update.Item.CreatedAt = "acc-other", port.VaultCard, created.Add(time.Hour)
+	update.Owner, update.Item.Kind, update.Item.CreatedAt = "acc-other", port.VaultCard, created.Add(time.Hour)
 	update.Item.Name, update.Item.Origins, update.Item.Username = "Personal email", []port.Origin{"https://mail.example.org"}, "ada@example.org"
 	update.Item.UpdatedAt, update.Values = created.Add(2*time.Hour), sealed()
 	commit(t, repo, updateItem(update))
 
 	want := update
-	want.Item.Owner, want.Item.Kind, want.Item.CreatedAt = rec.Item.Owner, rec.Item.Kind, rec.Item.CreatedAt
+	want.Owner, want.Item.Kind, want.Item.CreatedAt = rec.Owner, rec.Item.Kind, rec.Item.CreatedAt
 	equalItem(t, "updated item", read(t, repo, itemOf(rec.Item.ID)), want)
 }
 
@@ -399,15 +400,15 @@ func checkVaultTaskMustBeStored(t *testing.T, repo port.Repo) {
 	owner := read(t, repo, botOf(task.Bot)).Owner
 
 	rec := newItem("item-1", owner, "Form value")
-	rec.Item.Task = task.ID
+	rec.Task = task.ID
 	commit(t, repo, createItem(rec))
 	equalItem(t, "item of a task", read(t, repo, itemOf(rec.Item.ID)), rec)
 
 	orphan := newItem("item-2", owner, "Other")
-	orphan.Item.Task = "task-missing"
+	orphan.Task = "task-missing"
 	refused(t, repo, "CreateVaultItem for a missing task", createItem(orphan))
 
-	rec.Item.Task = "task-missing"
+	rec.Task = "task-missing"
 	refused(t, repo, "UpdateVaultItem to a missing task", updateItem(rec))
 }
 

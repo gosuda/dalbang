@@ -2,12 +2,11 @@ package http
 
 import (
 	nethttp "net/http"
-	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
 
-// The vault's bodies. Values only come in: vaultItemBody, the one answer,
+// The vault's bodies. Values only come in: port.VaultItem, the one answer,
 // has no field that could hold one, and port.Secret refuses to be encoded.
 type (
 	vaultInputBody struct {
@@ -25,29 +24,10 @@ type (
 		Save     bool             `json:"save"`
 	}
 
-	vaultItemBody struct {
-		ID        port.VaultItemID   `json:"id"`
-		Name      port.VaultItemName `json:"name"`
-		Kind      port.VaultItemKind `json:"kind"`
-		Origins   []port.Origin      `json:"origins,omitempty"`
-		Username  string             `json:"username,omitempty"`
-		CardLast4 string             `json:"card_last4,omitempty"`
-		EnvName   string             `json:"env_name,omitempty"`
-		CreatedAt time.Time          `json:"created_at"`
-		UpdatedAt time.Time          `json:"updated_at"`
-	}
-
 	vaultItemsBody struct {
-		Items []vaultItemBody `json:"items"`
+		Items []port.VaultItem `json:"items"`
 	}
 )
-
-func itemBody(item port.VaultItem) vaultItemBody {
-	return vaultItemBody{
-		ID: item.ID, Name: item.Name, Kind: item.Kind, Origins: item.Origins, Username: item.Username,
-		CardLast4: item.CardLast4, EnvName: item.EnvName, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
-	}
-}
 
 func (h *handler) vaultRoutes() []route {
 	return []route{
@@ -68,12 +48,11 @@ func (h *handler) listVaultItems(w nethttp.ResponseWriter, r *nethttp.Request, p
 		return
 	}
 
-	body := vaultItemsBody{Items: make([]vaultItemBody, 0, len(items))}
-	for _, item := range items {
-		body.Items = append(body.Items, itemBody(item))
+	if items == nil {
+		items = []port.VaultItem{}
 	}
 
-	writeJSON(w, nethttp.StatusOK, body)
+	writeJSON(w, nethttp.StatusOK, vaultItemsBody{Items: items})
 }
 
 func (h *handler) createVaultItem(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
@@ -91,7 +70,7 @@ func (h *handler) createVaultItem(w nethttp.ResponseWriter, r *nethttp.Request, 
 		return
 	}
 
-	writeJSON(w, nethttp.StatusCreated, itemBody(item))
+	writeJSON(w, nethttp.StatusCreated, item)
 }
 
 func (h *handler) updateVaultItem(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
@@ -109,7 +88,7 @@ func (h *handler) updateVaultItem(w nethttp.ResponseWriter, r *nethttp.Request, 
 		return
 	}
 
-	writeJSON(w, nethttp.StatusOK, itemBody(item))
+	writeJSON(w, nethttp.StatusOK, item)
 }
 
 func (h *handler) deleteVaultItem(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
@@ -137,7 +116,7 @@ func (h *handler) answerSecureForm(w nethttp.ResponseWriter, r *nethttp.Request,
 		return
 	}
 
-	writeJSON(w, nethttp.StatusCreated, itemBody(item))
+	writeJSON(w, nethttp.StatusCreated, item)
 }
 
 func (h *handler) declineSecureForm(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {

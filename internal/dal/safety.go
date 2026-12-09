@@ -148,8 +148,8 @@ func (t *tx) CreateVaultItem(ctx context.Context, rec port.VaultRecord) error {
 	}
 
 	if _, err := t.exec(ctx, `INSERT INTO vault_items (`+vaultColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		string(it.ID), string(it.Owner), string(it.Name), string(it.Kind), origins, it.Username, it.CardLast4, it.EnvName,
-		nullText(string(it.Task)), timeText(it.CreatedAt), timeText(it.UpdatedAt), []byte(rec.Values)); err != nil {
+		string(it.ID), string(rec.Owner), string(it.Name), string(it.Kind), origins, it.Username, it.CardLast4, it.EnvName,
+		nullText(string(rec.Task)), timeText(it.CreatedAt), timeText(it.UpdatedAt), []byte(rec.Values)); err != nil {
 		return fmt.Errorf("create vault item %s: %w", it.ID, err)
 	}
 
@@ -164,12 +164,12 @@ func scanVault(row scanner) (port.VaultRecord, error) {
 	)
 
 	it := &rec.Item
-	if err := row.Scan(&it.ID, &it.Owner, &it.Name, &it.Kind, &origins, &it.Username, &it.CardLast4, &it.EnvName, &task,
+	if err := row.Scan(&it.ID, &rec.Owner, &it.Name, &it.Kind, &origins, &it.Username, &it.CardLast4, &it.EnvName, &task,
 		timeColumn(&it.CreatedAt), timeColumn(&it.UpdatedAt), &rec.Values); err != nil {
 		return port.VaultRecord{}, err
 	}
 
-	it.Task = port.TaskID(task.String)
+	rec.Task = port.TaskID(task.String)
 
 	return rec, json.Unmarshal([]byte(origins), &it.Origins)
 }
@@ -207,7 +207,7 @@ func (t *tx) UpdateVaultItem(ctx context.Context, rec port.VaultRecord) error {
 		UPDATE vault_items SET name = ?, origins = ?, username = ?, card_last4 = ?, env_name = ?, task = ?, updated_at = ?,
 			sealed = ?
 		WHERE id = ?`,
-		string(it.Name), origins, it.Username, it.CardLast4, it.EnvName, nullText(string(it.Task)), timeText(it.UpdatedAt),
+		string(it.Name), origins, it.Username, it.CardLast4, it.EnvName, nullText(string(rec.Task)), timeText(it.UpdatedAt),
 		[]byte(rec.Values), string(it.ID))
 	if err != nil {
 		return fmt.Errorf("update vault item %s: %w", it.ID, err)

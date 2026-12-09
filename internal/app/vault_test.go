@@ -644,8 +644,20 @@ func TestSecureForm_valuesServeOnlyTheTask(t *testing.T) {
 		item, err := b.app.AnswerSecureForm(t.Context(), b.p, forms[0].ID, port.SecureFormAnswer{
 			Username: "ada@example.com", Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte(password))},
 		})
-		if err != nil || item.Task != task {
-			t.Fatalf("AnswerSecureForm = %+v, %v; want an item of the task", item, err)
+		if err != nil {
+			t.Fatalf("AnswerSecureForm: %v", err)
+		}
+
+		var stored port.VaultRecord
+
+		b.read(func(ctx context.Context, tx port.RepoTx) error {
+			stored, err = tx.VaultItem(ctx, item.ID)
+
+			return err
+		})
+
+		if stored.Task != task {
+			t.Fatalf("AnswerSecureForm stored %+v; want an item of the task", stored)
 		}
 
 		_, err = b.app.AnswerSecureForm(t.Context(), b.p, forms[0].ID, port.SecureFormAnswer{Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte("x"))}})

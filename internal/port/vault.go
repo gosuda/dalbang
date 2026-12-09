@@ -143,30 +143,26 @@ func canonicalPort(port, implied string) bool {
 	return err == nil && n > 0 && strconv.FormatUint(n, 10) == port && port != implied
 }
 
-// VaultItem is a vault item as clients see it: everything but its values.
+// VaultItem is a vault item as its owner sees it, and the vault item answer
+// of the API: everything but its values, which no field can hold.
 type VaultItem struct {
-	ID    VaultItemID
-	Owner AccountID
-	Name  VaultItemName
-	Kind  VaultItemKind
+	ID   VaultItemID   `json:"id"`
+	Name VaultItemName `json:"name"`
+	Kind VaultItemKind `json:"kind"`
 	// Origins are the only origins a fillable item is filled at: the origin
 	// of the frame that holds the field, not that of the page around it.
 	// Every fillable item has at least one; a command variable has none.
-	Origins []Origin
+	Origins []Origin `json:"origins,omitempty"`
 	// Username is a login's user name or email, shown to tell logins apart.
-	Username string
+	Username string `json:"username,omitempty"`
 	// CardLast4 is the last four digits of a card's number, the only part
 	// of a card ever shown.
-	CardLast4 string
+	CardLast4 string `json:"card_last4,omitempty"`
 	// EnvName is the environment variable a command variable is injected
 	// as.
-	EnvName string
-	// Task, when set, is the one task a Secure Form value serves because the
-	// person did not save it to the vault. Such an item is listed nowhere
-	// and is deleted when its task ends.
-	Task      TaskID
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	EnvName   string    `json:"env_name,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // VaultItemInput is a vault item as a person writes it. On create, every
@@ -331,9 +327,15 @@ func (s Sealed) Validate() error {
 	return nil
 }
 
-// VaultRecord is a vault item as storage keeps it: the item and its values
-// sealed to its owner's key, in the encoding internal/app chooses.
+// VaultRecord is a vault item as storage keeps it: whose it is, the item
+// and its values sealed to its owner's key, in the encoding internal/app
+// chooses.
 type VaultRecord struct {
+	Owner AccountID
+	// Task, when set, is the one task a Secure Form value serves because the
+	// person did not save it to the vault. Such an item is listed nowhere
+	// and is deleted when its task ends.
+	Task   TaskID
 	Item   VaultItem
 	Values Sealed
 }

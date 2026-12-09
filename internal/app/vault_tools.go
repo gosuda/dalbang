@@ -316,6 +316,6 @@ func (env *taskEnv) usable(ctx context.Context, tx port.RepoTx) ([]port.VaultRec
 	recs, err := tx.VaultItems(ctx, env.owner)
 
 	return slices.DeleteFunc(recs, func(rec port.VaultRecord) bool {
-		return rec.Item.Task != "" && rec.Item.Task != env.r.task
+		return rec.Task != "" && rec.Task != env.r.task
 	}), err
 }
