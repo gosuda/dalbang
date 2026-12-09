@@ -196,9 +196,10 @@ func TestPageWatch_restartKeepsTheInterval(t *testing.T) {
 }
 
 // TestTrigger_failedCheckWaitsLonger: a page watch whose checks cannot store
-// what they found, as on a full disk, fetches the page again a minute after
-// the first failure and then after waits that double up to an hour, never at
-// once; the trigger is still due, since its cursor never moved.
+// what they found, as on a full disk, fetches the page again after waits
+// that double from a minute up to an hour, never sooner than its 15 minutes
+// and never at once, though the trigger is still due, since its cursor never
+// moved.
 func TestTrigger_failedCheckWaitsLonger(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		page := &watchedPage{}
@@ -220,7 +221,7 @@ func TestTrigger_failedCheckWaitsLonger(t *testing.T) {
 
 		want := []time.Duration{0}
 		for wait := time.Minute; want[len(want)-1] < 3*time.Hour; wait = min(2*wait, time.Hour) {
-			want = append(want, want[len(want)-1]+wait)
+			want = append(want, want[len(want)-1]+max(wait, 15*time.Minute))
 		}
 
 		want = want[:len(want)-1]

@@ -260,15 +260,28 @@ const (
 )
 
 // retryAt is when j, which failed for the failures-th time in a row, tries
-// again: a trigger whose act fails is still due, and would otherwise run at
-// once, again and again.
-func (j job) retryAt(now time.Time) time.Time {
+// again, never sooner than t checks its source: a trigger whose act fails
+// is still due, and would otherwise run at once, again and again.
+func (j job) retryAt(now time.Time, t port.Trigger) time.Time {
 	wait := retryAfter
 	for range j.failures - 1 {
 		wait = min(2*wait, maxRetryAfter)
 	}
 
-	return now.Add(wait)
+	return now.Add(max(wait, checkEvery(t)))
+}
+
+// checkEvery is how often t reads its source, a page or a mailbox; 0 for a
+// trigger that reads none, or one not read from storage.
+func checkEvery(t port.Trigger) time.Duration {
+	switch s := t.Spec.(type) {
+	case port.PageWatchTrigger:
+		return s.Every
+	case port.EmailTrigger:
+		return mailEvery
+	default:
+		return 0
+	}
 }
 
 // run acts on j's trigger and plans its next job unless the trigger was
@@ -295,7 +308,7 @@ func (w *triggerScheduler) run(ctx context.Context, j job) {
 	case err != nil:
 		j.failures++
 		slog.WarnContext(ctx, "a routine's trigger failed and is tried again", "routine", j.routine, "trigger", j.trigger, "failures", j.failures, "err", err)
-		w.planJobLocked(ctx, j, j.retryAt(time.Now()))
+		w.planJobLocked(ctx, j, j.retryAt(time.Now(), t))
 	default:
 		delete(w.jobs, j.trigger)
 		w.planLocked(ctx, r, t)
