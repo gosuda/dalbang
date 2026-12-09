@@ -163,8 +163,8 @@ func filesArgv(op string, path port.GuestPath) []string {
 	return append([]string{guestPython, "-I", "-c", guestFiles, op}, strings.Split(string(path)[1:], "/")...)
 }
 
-// filesUse is one use of a Ready computer by Files, which leaving Ready
-// waits for.
+// filesUse is one use of a Ready computer by Files: it keeps the computer
+// from idling out, and leaving Ready waits for it.
 type filesUse struct {
 	m         *machine
 	r         *running
@@ -186,6 +186,7 @@ func (c *computers) useFiles(ctx context.Context, p port.Principal) (context.Con
 	r := m.run
 	if r != nil {
 		r.files.Add(1)
+		m.transfers++
 		m.touch()
 	}
 	m.mu.Unlock()
@@ -203,7 +204,12 @@ func (c *computers) useFiles(ctx context.Context, p port.Principal) (context.Con
 func (u *filesUse) end() {
 	u.stopLeave()
 	u.cancel(nil)
-	u.m.used()
+
+	u.m.mu.Lock()
+	u.m.transfers--
+	u.m.touch()
+	u.m.mu.Unlock()
+
 	u.r.files.Done()
 }
 

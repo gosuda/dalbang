@@ -122,6 +122,10 @@ type machine struct {
 	unheld []*lease // ended, with what their holders held still to let go of
 	// +checklocks:mu
 	watchers int
+	// transfers counts the uses of Files under way, which keep the
+	// computer from idling out.
+	// +checklocks:mu
+	transfers int
 	// +checklocks:mu
 	idle *time.Timer // set while Ready
 	// +checklocks:mu
@@ -626,12 +630,12 @@ func (m *machine) touch() {
 	}
 }
 
-// idleNow reports whether nobody watches the screen or holds the lease and
-// nobody used the computer within the idle timeout.
+// idleNow reports whether nobody watches the screen, holds the lease or
+// moves a file, and nobody used the computer within the idle timeout.
 //
 // +checklocks:m.mu
 func (m *machine) idleNow() bool {
-	return m.watchers == 0 && m.lease == nil && time.Since(m.lastUse) >= m.c.opts.IdleTimeout
+	return m.watchers == 0 && m.lease == nil && m.transfers == 0 && time.Since(m.lastUse) >= m.c.opts.IdleTimeout
 }
 
 // idleOut hibernates r's computer when it is still Ready and idle (see

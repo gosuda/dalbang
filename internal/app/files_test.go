@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/computer"
@@ -307,6 +308,38 @@ func TestHibernate_waitsForAnOpenFile(t *testing.T) {
 
 		if _, err := io.ReadAll(rc); err == nil {
 			t.Error("the reader of a file whose computer hibernated read to its end")
+		}
+	})
+}
+
+// TestFiles_transferKeepsTheComputerAwake: a file being read keeps its
+// computer from idling out, however long the read takes.
+func TestFiles_transferKeepsTheComputerAwake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// A guest whose read prints the entry of a 5-byte file, then hangs
+		// until it is killed.
+		hang := func(ctx context.Context, spec port.ExecSpec) (int, error) {
+			_, _ = io.WriteString(spec.Stdout, "5 0\n")
+			<-ctx.Done()
+
+			return -1, context.Cause(ctx)
+		}
+
+		r := newRigWith(t, hang, app.Agent{})
+		ada := r.person("ada")
+		r.wake(ada)
+
+		_, rc, err := r.app.OpenFile(t.Context(), ada, "/workspace/slow.bin")
+		if err != nil {
+			t.Fatalf("OpenFile: %v", err)
+		}
+		defer rc.Close()
+
+		time.Sleep(3 * idleTimeout)
+		synctest.Wait()
+
+		if s, err := r.app.ComputerStatus(t.Context(), ada); err != nil || s.State != port.StateReady {
+			t.Errorf("after three idle timeouts of a read, the computer is %+v, %v; want Ready", s, err)
 		}
 	})
 }
