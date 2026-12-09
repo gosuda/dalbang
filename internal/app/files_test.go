@@ -598,6 +598,26 @@ func TestFiles_passesADirectoryTheUserMaySearchOnly(t *testing.T) {
 	})
 }
 
+// TestFiles_refusesANameNoFileCanHave: a path with a name over 255 bytes,
+// which no file on the guest's Linux can have, is the client's mistake and
+// answers invalid in every use case.
+func TestFiles_refusesANameNoFileCanHave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, ada := filesRig(t, newGuestTree(t))
+		long := port.GuestPath("/workspace/" + strings.Repeat("a", 256))
+
+		_, err := r.app.ListFiles(t.Context(), ada, long)
+		wantCode(t, "a listing of a name over 255 bytes", err, port.CodeInvalid)
+		_, _, err = r.app.OpenFile(t.Context(), ada, long)
+		wantCode(t, "a read of a name over 255 bytes", err, port.CodeInvalid)
+		_, err = r.app.UploadFile(t.Context(), ada, long, strings.NewReader("x"))
+		wantCode(t, "an upload to a name over 255 bytes", err, port.CodeInvalid)
+
+		_, err = r.app.ListFiles(t.Context(), ada, port.GuestPath("/workspace/"+strings.Repeat("a", 255)))
+		wantCode(t, "a listing of a name of 255 bytes", err, port.CodeNotFound)
+	})
+}
+
 // TestFiles_needsAComputerBackend: on a server without one, Files fails
 // with ErrNoComputerBackend.
 func TestFiles_needsAComputerBackend(t *testing.T) {

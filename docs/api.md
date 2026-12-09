@@ -671,7 +671,8 @@ and `/workspace`, the two directories that survive a reset, with the rights
 of the desktop user. Every route needs the computer `ready`, which it does
 not wake, and answers `conflict` otherwise. `path` is a query parameter,
 given once: an absolute, clean path that is one of the two directories or
-under them, else `invalid` with field `path`. No route follows a symbolic
+under them, each of its names at most 255 bytes, else `invalid` with field
+`path`. No route follows a symbolic
 link at any part of the path: a link where the path needs a directory, or a
 file to download, answers `conflict`. What the desktop user may not read or
 write answers `forbidden`. A transfer may run past the server's 30-second

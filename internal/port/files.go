@@ -3,6 +3,7 @@ package port
 import (
 	"context"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,11 +18,15 @@ const (
 // MaxUploadBytes caps one file a client uploads.
 const MaxUploadBytes = 100 << 20
 
+// maxNameBytes is the longest name a file can have on the guest's Linux,
+// NAME_MAX: a longer one names no file, so it is the client's mistake.
+const maxNameBytes = 255
+
 // ErrUploadTooLarge refuses an upload of more than MaxUploadBytes.
 var ErrUploadTooLarge error = &InvalidError{Field: "body", Reason: "must be at most 100 MiB"}
 
 // GuestPath is an absolute, clean path under HomeDir or WorkspaceDir, or
-// one of the two.
+// one of the two, each of whose names is at most maxNameBytes long.
 type GuestPath string
 
 // Validate rejects any other path, so no ".." or link in the path's text
@@ -30,12 +35,12 @@ func (p GuestPath) Validate() error {
 	s := string(p)
 
 	switch {
-	case !canonicalPath(s):
+	case !canonicalPath(s) || slices.ContainsFunc(strings.Split(s, "/"), func(name string) bool { return len(name) > maxNameBytes }):
 	case s == HomeDir || s == WorkspaceDir || strings.HasPrefix(s, HomeDir+"/") || strings.HasPrefix(s, WorkspaceDir+"/"):
 		return nil
 	}
 
-	return &InvalidError{Field: "path", Reason: "must be a clean absolute path under " + HomeDir + " or " + WorkspaceDir}
+	return &InvalidError{Field: "path", Reason: "must be a clean absolute path under " + HomeDir + " or " + WorkspaceDir + ", each name at most 255 bytes"}
 }
 
 // FileKind is what a directory entry is.
