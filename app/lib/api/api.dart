@@ -31,9 +31,8 @@ Uri? parseServerAddress(String text) {
 
 /// Signs in to a server, by one of the three ways docs/api.md offers.
 abstract interface class Gateway {
-  /// Whether the server's instance has been set up, from GET /v1/server;
-  /// null when the server does not say, as one that predates the route.
-  Future<bool?> setupClaimed(Uri server);
+  /// Whether the server's instance has been set up, from GET /v1/server.
+  Future<bool> setupClaimed(Uri server);
 
   Future<Api> signIn(
     Uri server, {

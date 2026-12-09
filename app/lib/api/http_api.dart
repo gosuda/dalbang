@@ -20,16 +20,11 @@ final class HttpGateway implements Gateway {
   const HttpGateway();
 
   @override
-  Future<bool?> setupClaimed(Uri server) async {
+  Future<bool> setupClaimed(Uri server) async {
     final client = http.Client();
     try {
       final answer = await _request(client, 'GET', server.resolve('v1/server'));
       return _object(answer).flag('setup_claimed');
-    } on ApiException catch (e) {
-      if (e.code == ErrorCode.notFound) {
-        return null;
-      }
-      rethrow;
     } finally {
       client.close();
     }

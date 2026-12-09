@@ -6,8 +6,7 @@ enum _Mode { signIn, invite, setUp }
 
 /// SignInScreen asks for the server's address, then signs in or accepts an
 /// invite. A server that reports it is not set up gets the first-run
-/// screen instead, which claims it with the setup token; a server that
-/// does not report offers setting up beside signing in.
+/// screen instead, which claims it with the setup token.
 class SignInScreen extends StatefulWidget {
   const SignInScreen({
     super.key,
@@ -35,9 +34,10 @@ class _SignInScreenState extends State<SignInScreen> {
   String? _serverError;
   String? _error;
 
-  /// The server whose answer to GET /v1/server the screen holds.
+  /// The server whose answer to GET /v1/server the screen holds, and that
+  /// answer.
   Uri? _probed;
-  bool? _claimed;
+  var _claimed = true;
 
   @override
   void initState() {
@@ -55,7 +55,7 @@ class _SignInScreenState extends State<SignInScreen> {
     super.dispose();
   }
 
-  bool get _firstRun => _probed != null && _claimed == false;
+  bool get _firstRun => _probed != null && !_claimed;
 
   /// _probe asks the server whether it is set up.
   Future<void> _probe() async {
@@ -76,7 +76,7 @@ class _SignInScreenState extends State<SignInScreen> {
         setState(() {
           _probed = server;
           _claimed = claimed;
-          _mode = claimed == false ? _Mode.setUp : _Mode.signIn;
+          _mode = claimed ? _Mode.signIn : _Mode.setUp;
         });
       }
     } on Exception catch (e) {
@@ -141,7 +141,6 @@ class _SignInScreenState extends State<SignInScreen> {
 
   void _changeServer() => setState(() {
     _probed = null;
-    _claimed = null;
     _error = null;
   });
 
@@ -180,20 +179,9 @@ class _SignInScreenState extends State<SignInScreen> {
                 ),
               if (probed != null && !_firstRun) ...[
                 SegmentedButton<_Mode>(
-                  segments: [
-                    const ButtonSegment(
-                      value: _Mode.signIn,
-                      label: Text('Sign in'),
-                    ),
-                    const ButtonSegment(
-                      value: _Mode.invite,
-                      label: Text('Invite'),
-                    ),
-                    if (_claimed == null)
-                      const ButtonSegment(
-                        value: _Mode.setUp,
-                        label: Text('Set up'),
-                      ),
+                  segments: const [
+                    ButtonSegment(value: _Mode.signIn, label: Text('Sign in')),
+                    ButtonSegment(value: _Mode.invite, label: Text('Invite')),
                   ],
                   selected: {_mode},
                   onSelectionChanged: (modes) => setState(() {

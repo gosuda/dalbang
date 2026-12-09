@@ -234,7 +234,8 @@ final class Workspace extends ChangeNotifier {
         notifyListeners();
       }
     } on Exception {
-      // A server that does not report its status shows no server banner.
+      // A failed read keeps the last status shown; the next poll reads it
+      // again.
     }
   }
 

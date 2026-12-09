@@ -717,10 +717,6 @@ void main() {
         expect(server.seen, ['GET /v1/server -']);
       });
     }
-
-    test('a server without the route does not say', () async {
-      expect(await const HttpGateway().setupClaimed(server.uri), isNull);
-    });
   });
 
   test('always allow sends the verdict with its scope', () async {

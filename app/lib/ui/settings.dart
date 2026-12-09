@@ -110,8 +110,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 children: [
                   Expanded(child: Text('Cannot load the usage: $error')),
                   TextButton(
-                    onPressed: () =>
-                        setState(() => _usage = widget.api.usage()),
+                    onPressed: () => setState(() {
+                      _usage = widget.api.usage();
+                    }),
                     child: const Text('Retry'),
                   ),
                 ],

@@ -69,13 +69,21 @@ void main() {
     expect(find.textContaining('used up'), findsNothing);
   });
 
-  testWidgets('a server without usage says so, and the rules still load', (
-    tester,
-  ) async {
-    api.usageAnswer = null;
+  testWidgets('a usage that cannot load says so, the rules still load, and '
+      'Retry loads it', (tester) async {
+    api.usageFailure = const ApiException(
+      ErrorCode.unavailable,
+      'storage down',
+    );
     await open(tester);
-    expect(find.text('Cannot load the usage: not found'), findsOneWidget);
+    expect(find.text('Cannot load the usage: storage down'), findsOneWidget);
     expect(find.text('any tool · gated effect · any target'), findsOneWidget);
+
+    api.usageFailure = null;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Cannot load the usage'), findsNothing);
+    expect(find.text('128570 of the 5000000 token budget.'), findsOneWidget);
   });
 
   testWidgets('a built-in rule is locked; an own rule edits and deletes', (
