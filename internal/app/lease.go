@@ -577,23 +577,28 @@ type screenHeld struct {
 
 func (e *screenHeld) Error() string { return "the screen is held by " + e.holder }
 
-// agentInput sends inputs to the screen of r, m's Ready computer, under
-// bot's lease, which it takes when nobody holds the lease and renews when bot
+// agentInput sends inputs to the screen of m's Ready computer under bot's
+// lease, which it takes when nobody holds the lease and renews when bot
 // holds it already. The agent never takes the screen from another holder:
-// it fails with a *screenHeld to wait on, and with errNotReady when r is no
-// longer Ready.
-func (m *machine) agentInput(ctx context.Context, r *running, bot port.BotID, inputs ...port.ScreenInput) error {
-	got, err := m.takeInput(ctx)
+// it fails with a *screenHeld to wait on.
+//
+// The agent acts only on the screen it saw, v: it fails with errNotReady when
+// v's computer is no longer the Ready one, and with errPersonUsed when a
+// person's lease has ended since v was taken. It compares under m.mu while
+// holding the computer's input, as every ending of a lease does, so no
+// person's lease can end between the comparison and the input.
+func (m *machine) agentInput(ctx context.Context, bot port.BotID, v view, inputs ...port.ScreenInput) error {
+	r, err := m.takeInput(ctx)
 	if err != nil {
 		return err
 	}
-	defer m.giveInput(ctx, got)
+	defer m.giveInput(ctx, r)
 
-	if got != r {
+	if r == nil || r != v.run {
 		return errNotReady
 	}
 
-	l, err := m.agentLease(ctx, r, bot)
+	l, err := m.agentLease(ctx, r, bot, v.seen)
 	if err != nil {
 		return err
 	}
@@ -612,9 +617,9 @@ func (m *machine) agentInput(ctx context.Context, r *running, bot port.BotID, in
 	return nil
 }
 
-// agentLease returns bot's lease of r's screen, renewed or new. The caller
-// holds r's input.
-func (m *machine) agentLease(ctx context.Context, r *running, bot port.BotID) (*lease, error) {
+// agentLease returns bot's lease of r's screen, renewed or new, when no
+// person's lease ended after the seen-th. The caller holds r's input.
+func (m *machine) agentLease(ctx context.Context, r *running, bot port.BotID, seen uint64) (*lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -624,15 +629,19 @@ func (m *machine) agentLease(ctx context.Context, r *running, bot port.BotID) (*
 
 	m.expireDue(ctx)
 
-	if l := m.lease; l != nil {
-		if l.bot != bot {
-			if m.freed == nil {
-				m.freed = make(chan struct{})
-			}
-
-			return nil, &screenHeld{holder: l.holder(), freed: m.freed}
+	if l := m.lease; l != nil && l.bot != bot {
+		if m.freed == nil {
+			m.freed = make(chan struct{})
 		}
 
+		return nil, &screenHeld{holder: l.holder(), freed: m.freed}
+	}
+
+	if m.humanChanges.Load() != seen {
+		return nil, errPersonUsed
+	}
+
+	if l := m.lease; l != nil {
 		l.expires = time.Now().Add(m.c.opts.LeaseTimeout)
 		l.timer.Reset(m.c.opts.LeaseTimeout)
 		m.touch()
