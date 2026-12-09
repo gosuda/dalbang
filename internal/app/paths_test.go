@@ -168,6 +168,8 @@ func TestFilePaths_rulesSeeWhereLinksLead(t *testing.T) {
 		{"a final link to the SSH key", "files", map[string]string{"action": "read", "path": "/workspace/key-link"}, "asks first", "/home/ubuntu/.ssh/id_ed25519", ""},
 		{"a step back out of a link", "write_file", map[string]string{"path": "/workspace/keys/../.bashrc", "content": "x"}, "asks first", "/home/ubuntu/.bashrc", ""},
 		{"a loop of links", "files", map[string]string{"action": "read", "path": "/workspace/loop/x"}, "asks first", "/workspace/loop/x", ""},
+		{"a link that loops", "files", map[string]string{"action": "read", "path": "/workspace/loop"}, "asks first", "/workspace/loop", ""},
+		{"a write through a loop of links", "write_file", map[string]string{"path": "/workspace/loop/x", "content": "x"}, "asks first", "/workspace/loop/x", ""},
 		{"a write to a link", "write_file", map[string]string{"path": "/workspace/rc-link", "content": "x"}, "fails", "", "symbolic link"},
 		{"a write to a link named with a slash", "write_file", map[string]string{"path": "/workspace/keys/", "content": "x"}, "fails", "", "which a write never follows"},
 		{"a link out of the roots", "files", map[string]string{"action": "read", "path": "/workspace/etc/hostname"}, "fails", "", "outside"},

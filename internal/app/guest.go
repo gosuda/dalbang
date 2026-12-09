@@ -495,11 +495,19 @@ func contentFrames(content string) io.ReadCloser {
 // component, as a write that replaces the file a path names needs, and
 // exits 3 when that component is a link, which a write never follows. The
 // link test reads the path as dirname and basename, as the printed path
-// does, since a trailing slash would have it follow the link.
-const resolveScript = `if [ "$2" != keep-last ]; then exec realpath -m -- "$1"; fi
-d=$(dirname -- "$1") b=$(basename -- "$1")
-[ -L "$d/$b" ] && exit 3
-d=$(realpath -m -- "$d") && printf '%s/%s\n' "${d%/}" "$b"`
+// does, since a trailing slash would have it follow the link. It exits 1
+// when a link is left on the resolved path's way: GNU realpath -m, the
+// guest's, keeps a loop of links as named and exits 0.
+const resolveScript = `d=$1 b=
+if [ "$2" = keep-last ]; then
+	d=$(dirname -- "$1") b=$(basename -- "$1")
+	[ -L "$d/$b" ] && exit 3
+fi
+d=$(realpath -m -- "$d") || exit 1
+case $d in /*) ;; *) exit 1 ;; esac
+p=$d
+while [ -n "$p" ]; do [ -L "$p" ] && exit 1; p=${p%/*}; done
+if [ -n "$b" ]; then printf '%s/%s\n' "${d%/}" "$b"; else printf '%s\n' "$d"; fi`
 
 // canonicalPath returns p as the guest resolves it, with no symbolic link
 // left on its way, or with its last component kept as named for keepLast.
