@@ -184,6 +184,14 @@ const (
 	maxEnvNameBytes  = 64
 )
 
+// MinMaskedBytes is the shortest value the scrubber masks in what a tool
+// returns. A mask on a value of a few bytes, such as a card's security code
+// or expiry, would itself tell the value: a command that prints every
+// three-digit number gets back exactly one line masked. A command variable,
+// the one kind of value a command gets, is at least this long, so whatever
+// a command prints of it is masked (Invariant 2).
+const MinMaskedBytes = 8
+
 // Validate checks the shape of every field, values included: only the
 // fields of Kind, each within its size and format.
 func (in VaultItemInput) Validate() error {
@@ -283,6 +291,8 @@ func checkValue(kind VaultItemKind, field VaultField, value Secret) error {
 			return &InvalidError{Field: name, Reason: "must not be empty"}
 		case len(v) > maxSecretBytes:
 			return &InvalidError{Field: name, Reason: fmt.Sprintf("must be at most %d bytes", maxSecretBytes)}
+		case kind == VaultCommandVariable && len(v) < MinMaskedBytes:
+			return &InvalidError{Field: name, Reason: fmt.Sprintf("must be at least %d bytes, so what a command prints of it can be masked", MinMaskedBytes)}
 		case field == FieldCardNumber && !digits(v, 12, 19):
 			return &InvalidError{Field: name, Reason: "must be 12 to 19 digits"}
 		case field == FieldCardExpiry && !cardExpiry(v):
