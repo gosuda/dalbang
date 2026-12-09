@@ -329,6 +329,43 @@ func TestFillForm_cardShowsWhereEachValueGoes(t *testing.T) {
 	})
 }
 
+// addressedBrowser is a fillingBrowser whose tab in front is at url.
+type addressedBrowser struct {
+	*fillingBrowser
+
+	url string
+}
+
+func (b addressedBrowser) DialBrowser(context.Context, port.GuestDialer) (port.Browser, error) {
+	return b, nil
+}
+
+func (b addressedBrowser) ActiveTab(context.Context) (port.BrowserTab, error) {
+	return port.BrowserTab{URL: b.url}, nil
+}
+
+// TestFillForm_cardMasksTheValuesInThePageAddress: a page that put a vault
+// value into its address, as a form that sends its fields in the query
+// does, shows the value on no fill's card nor in any event.
+func TestFillForm_cardMasksTheValuesInThePageAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		secret := rand.Text()
+		browser := addressedBrowser{&fillingBrowser{}, "https://shop.example.com/signin?password=" + secret}
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		b.addItem(login("Shop", secret))
+		b.model.Script(model.Calls(fillShop), model.Text("Not signed in."))
+
+		b.post("Sign in to the shop")
+		synctest.Wait()
+
+		if cards := b.cards(); len(cards) != 1 {
+			t.Fatalf("cards %+v, want the fill's one", cards)
+		}
+
+		wantNothingHolds(t, b, secret)
+	})
+}
+
 // TestFillForm_deniedFillsNothing: a fill its owner denies never reaches
 // the page.
 func TestFillForm_deniedFillsNothing(t *testing.T) {

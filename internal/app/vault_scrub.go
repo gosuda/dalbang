@@ -123,6 +123,32 @@ func (s scrubber) scrub(raw []byte, limit int) ([]byte, int) {
 	return append(out, raw[at:end]...), end
 }
 
+// text returns t with every value masked.
+func (s scrubber) text(t string) string {
+	out, _ := s.scrub([]byte(t), len(t))
+
+	return string(out)
+}
+
+// card returns c with every value masked in what it shows. A rule it offers
+// whose target holds a value is dropped rather than masked: the masked rule
+// would cover no call.
+func (s scrubber) card(c port.ApprovalCard) port.ApprovalCard {
+	c.Action, c.Target = s.text(c.Action), s.text(c.Target)
+
+	if c.Review != nil {
+		review := *c.Review
+		review.Reason = s.text(review.Reason)
+		c.Review = &review
+	}
+
+	if c.Scope != nil && s.text(c.Scope.Target.Value) != c.Scope.Target.Value {
+		c.Scope = nil
+	}
+
+	return c
+}
+
 // spans returns where the values stand in raw, as disjoint [start, end)
 // ranges in order: overlapping and touching matches merge into one.
 func (s scrubber) spans(raw []byte) [][2]int {

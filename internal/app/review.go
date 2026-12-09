@@ -102,12 +102,27 @@ func (r *runner) review(ctx context.Context, call port.ToolCall, p prepared) (*p
 		return nil, err
 	}
 
-	verdict, err := parseReview(ans.text())
+	return r.verdict(ctx, call, ans.text())
+}
+
+// verdict reads Auto Review's answer text on call, with every vault value
+// masked in its reason, and logs it: the review model reads the call's
+// arguments, so its reason can echo a value into the log, the card and
+// review.denied. An answer out of shape returns nil.
+func (r *runner) verdict(ctx context.Context, call port.ToolCall, text string) (*port.AutoReview, error) {
+	verdict, err := parseReview(text)
 	if err != nil {
 		slog.WarnContext(ctx, "Auto Review answered out of shape, so the call asks", "bot", r.bot, "task", r.task, "call", call.ID, "tool", call.Name, "err", err)
 
 		return nil, nil
 	}
+
+	s, err := r.env.scrubber(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	verdict.Reason = s.text(verdict.Reason)
 
 	slog.InfoContext(ctx, "Auto Review", "bot", r.bot, "task", r.task, "call", call.ID, "tool", call.Name,
 		"verdict", verdict.Verdict, "reason", verdict.Reason)

@@ -653,8 +653,8 @@ var readScript = fmt.Sprintf(`[ -e "$1" ] || exit 3; [ "$(stat -c %%s -- "$1")" 
 
 // writeTarget is the card's target of a write: the path, then the diff of
 // the file's text now against a's content, or the whole content when the
-// file is new or its text cannot be compared, with every vault value
-// masked. The person allows exactly the bytes the card shows.
+// file is new or its text cannot be compared. The person allows exactly the
+// bytes the card shows.
 func writeTarget(ctx context.Context, env *taskEnv, a writeFileArgs) (string, error) {
 	readCtx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
@@ -677,14 +677,7 @@ func writeTarget(ctx context.Context, env *taskEnv, a writeFileArgs) (string, er
 		shown = "Replaces a file whose text could not be read with:\n" + a.Content
 	}
 
-	s, err := env.scrubber(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	text, _ := s.scrub([]byte(a.Path+"\n"+shown), len(a.Path)+1+len(shown))
-
-	return string(text), nil
+	return a.Path + "\n" + shown, nil
 }
 
 // sharedEnds returns how many lines a and b share at the start, and then how
