@@ -45,6 +45,10 @@ const (
 	maxListing = 16 << 20
 	// stderrBytes is how much of guestFiles' error output an error keeps.
 	stderrBytes = 4 << 10
+	// cutShortWait bounds how long a computer leaving Ready waits for an
+	// upload it ended short to remove what it wrote, which takes a guest
+	// that is not stuck a moment.
+	cutShortWait = 5 * time.Second
 )
 
 func (c *computers) ListFiles(ctx context.Context, p port.Principal, dir port.GuestPath) ([]port.FileEntry, error) {
@@ -55,7 +59,7 @@ func (c *computers) ListFiles(ctx context.Context, p port.Principal, dir port.Gu
 	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 
-	ctx, use, err := c.useFiles(ctx, p)
+	ctx, use, err := c.useFiles(ctx, p, nil)
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", dir, err)
 	}
@@ -84,7 +88,7 @@ func (c *computers) OpenFile(ctx context.Context, p port.Principal, file port.Gu
 		return port.FileEntry{}, nil, err
 	}
 
-	ctx, use, err := c.useFiles(ctx, p)
+	ctx, use, err := c.useFiles(ctx, p, nil)
 	if err != nil {
 		return port.FileEntry{}, nil, fmt.Errorf("open %s: %w", file, err)
 	}
@@ -126,15 +130,16 @@ func (c *computers) UploadFile(ctx context.Context, p port.Principal, file port.
 		return port.FileEntry{}, err
 	}
 
+	in := &frames{r: r, left: port.MaxUploadBytes}
+
 	// A client that goes away ends r, which ends the frames short, and
 	// guestFiles then removes what it wrote, which a kill would leave.
-	ctx, use, err := c.useFiles(context.WithoutCancel(ctx), p)
+	ctx, use, err := c.useFiles(context.WithoutCancel(ctx), p, in)
 	if err != nil {
 		return port.FileEntry{}, fmt.Errorf("upload %s: %w", file, err)
 	}
 	defer use.end()
 
-	in := &frames{r: r, left: port.MaxUploadBytes}
 	out := &limitedBuffer{limit: stderrBytes}
 
 	err = use.run(ctx, port.ExecSpec{Argv: filesArgv("write", file), Stdin: in, Stdout: out}, port.ErrConflict, in)
@@ -174,8 +179,11 @@ type filesUse struct {
 
 // useFiles starts a use of p's computer, which must be Ready, and returns
 // the context of the use: ctx, which ends with errNotReady once the
-// computer leaves Ready.
-func (c *computers) useFiles(ctx context.Context, p port.Principal) (context.Context, *filesUse, error) {
+// computer leaves Ready. For an upload, whose command a kill would stop
+// with part of the file left in the user's folder, leaving Ready first ends
+// upload short with errNotReady, which has guestFiles remove what it
+// wrote, and ends ctx only if the command has not ended cutShortWait later.
+func (c *computers) useFiles(ctx context.Context, p port.Principal, upload *frames) (context.Context, *filesUse, error) {
 	if err := c.backend(); err != nil {
 		return nil, nil, err
 	}
@@ -197,7 +205,17 @@ func (c *computers) useFiles(ctx context.Context, p port.Principal) (context.Con
 
 	ctx, cancel := context.WithCancelCause(ctx)
 
-	return ctx, &filesUse{m: m, r: r, cancel: cancel, stopLeave: r.onLeave(func() { cancel(errNotReady) })}, nil
+	leave := func() { cancel(errNotReady) }
+	if upload != nil {
+		leave = func() {
+			upload.stop(errNotReady)
+
+			kill := time.AfterFunc(cutShortWait, func() { cancel(errNotReady) })
+			context.AfterFunc(ctx, func() { kill.Stop() })
+		}
+	}
+
+	return ctx, &filesUse{m: m, r: r, cancel: cancel, stopLeave: r.onLeave(leave)}, nil
 }
 
 // end ends the use once its command has returned.
@@ -348,7 +366,8 @@ func (f *fileReader) Close() error {
 // line with its length in decimal and then that many bytes, and a frame of
 // length 0 once r ends. More than left bytes, or a read of r that fails,
 // ends the frames without the last, so guestFiles writes nothing; err says
-// why. Closing the frames closes r.
+// why. Closing the frames closes r; stop closes it too, and ends the
+// frames without the last for cause.
 type frames struct {
 	r     io.ReadCloser
 	left  int64
@@ -357,6 +376,10 @@ type frames struct {
 	frame []byte // what is still to give of the current frame, in buf
 	ended bool
 	err   error
+
+	mu sync.Mutex
+	// +checklocks:mu
+	cause error
 }
 
 func (f *frames) Read(p []byte) (int, error) {
@@ -376,9 +399,31 @@ func (f *frames) Read(p []byte) (int, error) {
 
 func (f *frames) Close() error { return f.r.Close() }
 
+// stop ends the frames short for cause, from any goroutine: the read of r
+// under way, if any, ends, and no frame that comes after it.
+func (f *frames) stop(cause error) {
+	f.mu.Lock()
+	f.cause = cause
+	f.mu.Unlock()
+
+	_ = f.r.Close()
+}
+
+func (f *frames) stopped() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.cause
+}
+
 // next reads the next frame from r.
 func (f *frames) next() {
 	n, err := f.r.Read(f.chunk[:])
+	if cause := f.stopped(); cause != nil {
+		f.ended, f.err = true, cause
+
+		return
+	}
 
 	f.left -= int64(n)
 	if f.left < 0 {

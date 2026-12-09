@@ -341,6 +341,97 @@ func TestHibernate_waitsForAnOpenFile(t *testing.T) {
 	})
 }
 
+// TestHibernate_endsAnUploadWithNothingLeft: hibernating ends an upload
+// whose client stalled; the upload fails as the computer left Ready, and
+// neither the file nor any part of it is left in its folder, which the
+// volume keeps.
+func TestHibernate_endsAnUploadWithNothingLeft(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGuestTree(t)
+		g.mkdir(t, "workspace/up")
+
+		r, ada := filesRig(t, g)
+		body := &stalledBody{first: []byte(strings.Repeat("u", 64<<10)), read: make(chan struct{}), closed: make(chan struct{})}
+
+		var upload sync.WaitGroup
+		defer upload.Wait()
+
+		upload.Go(func() {
+			_, err := r.app.UploadFile(t.Context(), ada, "/workspace/up/big.bin", body)
+			wantCode(t, "an upload whose computer hibernated", err, port.CodeConflict)
+		})
+
+		<-body.read
+		wantState(t, "hibernate", r.hibernate(ada), to(port.StateHibernated))
+		upload.Wait()
+
+		if got := g.contents(t, "workspace/up"); len(got) != 1 {
+			t.Errorf("after the upload the folder holds %v, want nothing", slices.Sorted(maps.Keys(got)))
+		}
+	})
+}
+
+// TestHibernate_killsAnUploadThatDoesNotEnd: an upload whose guest command
+// does not end when its input is cut short is killed, so hibernating does
+// not wait on it for good.
+func TestHibernate_killsAnUploadThatDoesNotEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stuck := func(ctx context.Context, _ port.ExecSpec) (int, error) {
+			<-ctx.Done()
+
+			return -1, context.Cause(ctx)
+		}
+
+		r := newRigWith(t, stuck, app.Agent{})
+		ada := r.person("ada")
+		r.wake(ada)
+
+		body := &stalledBody{read: make(chan struct{}), closed: make(chan struct{})}
+
+		var upload sync.WaitGroup
+		defer upload.Wait()
+
+		upload.Go(func() {
+			_, err := r.app.UploadFile(t.Context(), ada, "/workspace/big.bin", body)
+			wantCode(t, "an upload whose computer hibernated", err, port.CodeConflict)
+		})
+
+		synctest.Wait()
+		wantState(t, "hibernate", r.hibernate(ada), to(port.StateHibernated))
+	})
+}
+
+// stalledBody is an upload's body whose client sends first, then nothing,
+// until the body is closed.
+type stalledBody struct {
+	first  []byte
+	read   chan struct{}
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (b *stalledBody) Read(p []byte) (int, error) {
+	if len(b.first) > 0 {
+		n := copy(p, b.first)
+		b.first = b.first[n:]
+
+		return n, nil
+	}
+
+	close(b.read)
+	<-b.closed
+
+	return 0, errStalledBodyClosed
+}
+
+func (b *stalledBody) Close() error {
+	b.once.Do(func() { close(b.closed) })
+
+	return nil
+}
+
+var errStalledBodyClosed = errors.New("the body was closed")
+
 // TestFiles_transferKeepsTheComputerAwake: a file being read keeps its
 // computer from idling out, however long the read takes.
 func TestFiles_transferKeepsTheComputerAwake(t *testing.T) {
