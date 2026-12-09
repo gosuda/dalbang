@@ -76,7 +76,7 @@ platform = "kvm"
 identity_file = "vault.key"
 ```
 
-Use `platform = "systrap"` on a host without KVM. Relative `image` and `identity_file` paths are read from the working directory. Keep `vault.key` outside the data directory, and never lose it: without it no vault item and no checkpoint can be opened. `vault.identity_env` can name an environment variable that holds the key instead of a file. The data goes to `./data`, and the API listens on `127.0.0.1:8080`. Keep the absolute path of the data directory within 68 bytes: each running computer has a control socket in `computers/run` under it, and a socket path may hold at most 100 bytes. [Configuration](../README.md#configuration) in the README lists every key and its environment variable.
+Use `platform = "systrap"` on a host without KVM. Relative `image` and `identity_file` paths are read from the working directory. Keep `vault.key` outside the data directory, and never lose it: without it no vault item and no checkpoint can be opened. A computer whose account key the current `vault.key` does not open still runs: it boots cold from its volumes, hibernates without a checkpoint, and the log says so for its account. `vault.identity_env` can name an environment variable that holds the key instead of a file. The data goes to `./data`, and the API listens on `127.0.0.1:8080`. Keep the absolute path of the data directory within 68 bytes: each running computer has a control socket in `computers/run` under it, and a socket path may hold at most 100 bytes. [Configuration](../README.md#configuration) in the README lists every key and its environment variable.
 
 ## Start and claim
 

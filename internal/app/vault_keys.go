@@ -44,7 +44,7 @@ func (k keyring) account(ctx context.Context, tx port.RepoTx, account port.Accou
 
 	plain, err := open(rec.Wrapped, k.server)
 	if err != nil {
-		return nil, fmt.Errorf("open the vault key of %s: %w", account, err)
+		return nil, fmt.Errorf("open the vault key of %s: %w: %w", account, errKeyLocked, err)
 	}
 	defer clear(plain)
 
@@ -69,6 +69,20 @@ func (k keyring) create(ctx context.Context, tx port.RepoTx, account port.Accoun
 
 	return id, nil
 }
+
+// errKeyLocked marks an account key the server's vault identity does not
+// open, as after the operator replaced vault.key.
+var errKeyLocked = errors.New("the server's vault identity does not open this account's key; " +
+	"restore the vault.key the account's data was made with")
+
+// lockedSealer is the sealer of a computer whose account key is locked: it
+// seals and opens nothing, so the computer boots cold from its volumes and
+// hibernates without a checkpoint rather than not running at all.
+type lockedSealer struct{ err error }
+
+func (s lockedSealer) Seal(io.Writer) (io.WriteCloser, error) { return nil, s.err }
+
+func (s lockedSealer) Open(io.Reader) (io.Reader, error) { return nil, s.err }
 
 // checkpoints returns the sealer of owner's checkpoints.
 func (k keyring) checkpoints(ctx context.Context, repo port.Repo, owner port.AccountID) (port.CheckpointSealer, error) {
