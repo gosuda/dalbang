@@ -168,22 +168,14 @@ type MCPToolHints struct {
 	OpenWorld   bool `json:"openWorldHint"`
 }
 
-// MCPToolEffect returns the effect class of a call of a tool with hints on
-// a server reached by t. A call to a remote server carries its arguments
-// over the network, which is what EffectExternal means, read-only or not, so
-// a tainted turn asks before it (Invariant 5). On the account's computer a
-// read-only tool reads, a tool whose world is closed writes, and any other
-// can reach the network.
-func MCPToolEffect(t MCPTransport, hints MCPToolHints) EffectClass {
-	switch {
-	case t.Remote() || !hints.ReadOnly && hints.OpenWorld:
-		return EffectExternal
-	case hints.ReadOnly:
-		return EffectRead
-	default:
-		return EffectWrite
-	}
-}
+// MCPToolEffect is the effect class of every MCP tool call, so a tainted
+// turn asks before each (Invariant 5). A call to a remote server carries its
+// arguments over the network. A stdio server's command is code from the
+// account's computer, which starts afresh for each call and reaches the
+// network as a shell command does, and the bot can change what it runs by
+// writing files there. A tool's hints are the server's word, not a promise,
+// so none of them lowers the class.
+const MCPToolEffect = EffectExternal
 
 // MCPTool is a tool an MCP server listed. Its description and schema come
 // from the server, outside content that a model reads as untrusted.
@@ -192,7 +184,7 @@ type MCPTool struct {
 	Description UntrustedText   `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`
 	Hints       MCPToolHints    `json:"hints"`
-	// Effect is MCPToolEffect of the server's transport and Hints.
+	// Effect is MCPToolEffect.
 	Effect EffectClass `json:"effect"`
 }
 
@@ -238,7 +230,7 @@ func (s MCPServer) Check() error {
 		return errors.New("an MCP server carries a problem exactly when it failed")
 	case len(s.Tools) > MaxMCPTools:
 		return fmt.Errorf("an MCP server lists at most %d tools", MaxMCPTools)
-	case slices.ContainsFunc(s.Tools, func(t MCPTool) bool { return t.Effect != MCPToolEffect(s.Transport, t.Hints) }):
+	case slices.ContainsFunc(s.Tools, func(t MCPTool) bool { return t.Effect != MCPToolEffect }):
 		return errors.New("an MCP tool's effect differs from MCPToolEffect")
 	}
 

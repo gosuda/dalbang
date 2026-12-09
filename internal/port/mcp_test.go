@@ -7,43 +7,6 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// TestMCPToolEffect_remoteCallsAreExternal: a call to a remote server sends
-// its arguments over the network, so it is external whatever its hints say,
-// and a tainted turn asks before it; on the computer, the read-only hint
-// reads, a closed world writes, and anything else is external.
-func TestMCPToolEffect_remoteCallsAreExternal(t *testing.T) {
-	http := port.MCPTransport{Kind: port.TransportStreamableHTTP}
-	sse := port.MCPTransport{Kind: port.TransportSSE}
-	stdio := port.MCPTransport{Kind: port.TransportStdio}
-	readOpen := port.MCPToolHints{ReadOnly: true, OpenWorld: true}
-	readClosed := port.MCPToolHints{ReadOnly: true}
-	writeOpen := port.MCPToolHints{OpenWorld: true, Destructive: true}
-	writeClosed := port.MCPToolHints{Destructive: true}
-
-	cases := []struct {
-		transport port.MCPTransport
-		hints     port.MCPToolHints
-		want      port.EffectClass
-	}{
-		{http, readOpen, port.EffectExternal},
-		{http, readClosed, port.EffectExternal},
-		{http, writeOpen, port.EffectExternal},
-		{http, writeClosed, port.EffectExternal},
-		{sse, readClosed, port.EffectExternal},
-		{sse, writeClosed, port.EffectExternal},
-		{stdio, readOpen, port.EffectRead},
-		{stdio, readClosed, port.EffectRead},
-		{stdio, writeOpen, port.EffectExternal},
-		{stdio, writeClosed, port.EffectWrite},
-	}
-
-	for _, tc := range cases {
-		if got := port.MCPToolEffect(tc.transport, tc.hints); got != tc.want {
-			t.Errorf("%s with %+v: %s, want %s", tc.transport.Kind, tc.hints, got, tc.want)
-		}
-	}
-}
-
 // TestMCPToolName_fitsAToolName: a model calls an MCP tool by a name that
 // carries its server, within the 64 bytes and the characters a tool name
 // may have.

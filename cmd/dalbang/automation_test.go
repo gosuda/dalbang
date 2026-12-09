@@ -80,16 +80,15 @@ func TestMemory_entryReachesTheNextTask(t *testing.T) {
 	}
 }
 
-// TestMCP_writeToolAsksAndReadToolRunsOnARule drives a stdio MCP server on
-// the account's computer through serve's MCP wiring. Its read-only tool is
-// read and its tool that says nothing of itself is external, as the spec's
-// defaults make it. Every turn offered an MCP server's tools is tainted, so
-// the external call raises a card though Auto Review allows it, and runs
-// only on the person's allow; the read call runs on the account's Allow
-// rule though Auto Review asks, so only the rule explains the run. The
-// external call comes first, before any MCP result is in the transcript,
-// so only the offer of the server's tools taints its turn.
-func TestMCP_writeToolAsksAndReadToolRunsOnARule(t *testing.T) {
+// TestMCP_stdioToolAsksOnATaintedTurn drives a stdio MCP server on the
+// account's computer through serve's MCP wiring. Both its tools are
+// external, the one that says it only reads included, since the command is
+// code on the computer with its network. Every turn offered an MCP server's
+// tools is tainted, so the read-only tool's call raises a card though Auto
+// Review allows it and the account has an Allow rule for it, and runs only
+// on the person's allow. The call comes before any MCP result is in the
+// transcript, so only the offer of the server's tools taints its turn.
+func TestMCP_stdioToolAsksOnATaintedTurn(t *testing.T) {
 	guest := &mcpGuest{}
 	m := untaintedModel()
 	s := startInProcess(t, t.TempDir(), app.Computers{Host: computer.NewHost(testDesktop(), guest.exec), Screens: rfb.Dialer{}}, withReviewed(m))
@@ -111,19 +110,17 @@ func TestMCP_writeToolAsksAndReadToolRunsOnARule(t *testing.T) {
 	}).as(ada.AccessToken), nethttp.StatusCreated))
 
 	slices.SortFunc(conn.Server.Tools, func(a, b toolBody) int { return strings.Compare(a.Name, b.Name) })
-	if want := []toolBody{{"lookup", "read"}, {"save", "external"}}; conn.Server.State != "ready" || !slices.Equal(conn.Server.Tools, want) {
+	if want := []toolBody{{"lookup", "external"}, {"save", "external"}}; conn.Server.State != "ready" || !slices.Equal(conn.Server.Tools, want) {
 		t.Fatalf("the server is %+v, want ready with tools %+v", conn.Server, want)
 	}
 
 	s.expect(t, post("/v1/rules", map[string]any{"kind": "allow", "scope": map[string]string{"tool": "mcp_notes_lookup"}}).as(ada.AccessToken), nethttp.StatusCreated)
 
-	m.Script(model.Calls(model.Call("call-save", "mcp_notes_save", map[string]any{})), allowReview,
-		model.Calls(model.Call("call-lookup", "mcp_notes_lookup", map[string]any{})), askReview, model.Text("Saved."))
+	m.Script(model.Calls(model.Call("call-lookup", "mcp_notes_lookup", map[string]any{})), allowReview, model.Text("Found."))
 
-	// decideOnly fails on a second card, so the lookup runs on its rule.
-	card := s.decideOnly(t, ada, "Save a note, then look my notes up", func(card port.ApprovalCard) decisionBody {
-		if card.Call != "call-save" || card.Taint == "" {
-			t.Errorf("the card %+v, want one for call-save that its tainted turn raised", card)
+	card := s.decideOnly(t, ada, "Look my notes up", func(card port.ApprovalCard) decisionBody {
+		if card.Call != "call-lookup" || card.Taint == "" {
+			t.Errorf("the card %+v, want one for call-lookup that its tainted turn raised", card)
 		}
 
 		if got := guest.called(); len(got) != 0 {
@@ -133,8 +130,8 @@ func TestMCP_writeToolAsksAndReadToolRunsOnARule(t *testing.T) {
 		return decisionBody{Verdict: port.VerdictAllowOnce}
 	})
 
-	if got := guest.called(); !slices.Equal(got, []string{"save", "lookup"}) {
-		t.Errorf("after the allow on card %s the server ran %v, want save, then lookup", card.ID, got)
+	if got := guest.called(); !slices.Equal(got, []string{"lookup"}) {
+		t.Errorf("after the allow on card %s the server ran %v, want lookup", card.ID, got)
 	}
 }
 

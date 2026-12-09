@@ -65,7 +65,8 @@ func (nopWriteCloser) Close() error { return nil }
 // account's computer, through exec as the desktop user in its home, never
 // on the host, with the client speaking MCP over its input and output; the
 // command ends with the connection, so none is left to block a checkpoint.
-// Its tool that says its world is closed writes. A computer that is not
+// Its tool is external, though it says its world is closed: the command is
+// code on the computer, with the computer's network. A computer that is not
 // Ready leaves a new server failed, and refuses a connection with
 // ErrConflict.
 func TestMCP_stdioServerRunsInTheGuest(t *testing.T) {
@@ -91,8 +92,8 @@ func TestMCP_stdioServerRunsInTheGuest(t *testing.T) {
 	r.wake(p)
 
 	conn, err = r.app.ConnectMCPServer(t.Context(), p, conn.Server.ID)
-	if err != nil || conn.Server.State != port.MCPReady || len(conn.Server.Tools) != 1 || conn.Server.Tools[0].Effect != port.EffectWrite {
-		t.Fatalf("ConnectMCPServer = %+v, %v; want a Ready server whose closed-world tool writes", conn.Server, err)
+	if err != nil || conn.Server.State != port.MCPReady || len(conn.Server.Tools) != 1 || conn.Server.Tools[0].Effect != port.EffectExternal {
+		t.Fatalf("ConnectMCPServer = %+v, %v; want a Ready server whose closed-world tool is external", conn.Server, err)
 	}
 
 	guest.wantRanOnce(t, in.Transport.Command)

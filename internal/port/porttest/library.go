@@ -115,7 +115,7 @@ func newMCPServer(id port.MCPServerID, owner port.AccountID, name port.MCPServer
 			ID: id, Name: name, Transport: transport, Auth: port.MCPAuth{Kind: port.AuthOAuth, Scopes: []string{"repo:read"}},
 			Enabled: true, State: port.MCPReady,
 			Tools: []port.MCPTool{{
-				Name: "search", Description: "Search issues.", InputSchema: mcpSchema, Hints: hints, Effect: port.MCPToolEffect(transport, hints),
+				Name: "search", Description: "Search issues.", InputSchema: mcpSchema, Hints: hints, Effect: port.MCPToolEffect,
 			}},
 			CreatedAt: created, UpdatedAt: created,
 		},

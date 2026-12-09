@@ -1157,11 +1157,12 @@ Every input error is `invalid`, and its `field` is `name`,
 ## MCP servers
 
 An account connects MCP servers, and its bots call their tools. Every call
-goes through approvals, as any tool call does. A tool's effect class decides
-how: a call to a server reached over HTTP sends its arguments off the
-server, so it is `external` whatever the tool says of itself; on the
-account's computer, a tool that says it only reads is `read`, one that says
-its world is closed is `write`, and any other is `external`. What a server
+goes through approvals, as any tool call does, and every call is
+`external` whatever the tool says of itself: a call to a server reached
+over HTTP sends its arguments off the server, and a stdio server's command
+is code on the account's computer, which reaches the network as a shell
+command does and runs afresh, from files the bot can write, on each call.
+What a server
 answers is outside content: a turn that reads it is tainted. So is what a
 server says of its tools, which the bot reads with them: every turn of a
 task offered an MCP server's tools is tainted, so each of its calls that

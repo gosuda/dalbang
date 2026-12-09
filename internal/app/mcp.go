@@ -248,7 +248,7 @@ func (a *agent) connect(ctx context.Context, rec port.MCPServerRecord) (port.MCP
 		conn.Server, err = a.record(ctx, rec, mcpOutcome{state: port.MCPFailed, problem: a.problem(ctx, rec.Owner, err), tools: rec.Server.Tools})
 	default:
 		for i := range tools {
-			tools[i].Effect = port.MCPToolEffect(rec.Server.Transport, tools[i].Hints)
+			tools[i].Effect = port.MCPToolEffect
 		}
 
 		conn.Server, err = a.record(ctx, rec, mcpOutcome{state: port.MCPReady, tools: tools})
