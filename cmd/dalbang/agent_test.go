@@ -32,9 +32,10 @@ var scriptedModel = port.ModelRef{Provider: port.ProviderXAI, ID: "grok-scripted
 // behind rfb.Dialer. Asked to open example.com, the bot wakes its owner's
 // computer, takes a screenshot scaled to the model's limit, then in one call
 // moves, clicks where the screenshot showed, types and presses a chord, and
-// answers. A call with an action the computer tool refuses fails and sends
-// nothing. The socket shows each step as it commits, and the task ends Done
-// with the answer.
+// answers. Web search taints every turn, so the call that acts waits on a
+// card until Ada allows it. A call with an action the computer tool refuses
+// fails and sends nothing. The socket shows each step as it commits, and the
+// task ends Done with the answer.
 func TestAgent_endToEnd(t *testing.T) {
 	desktop := testDesktop()
 	host := computer.NewHost(desktop, nil)
@@ -68,7 +69,15 @@ func TestAgent_endToEnd(t *testing.T) {
 	)
 
 	task := s.post(t, ada, bot, "open example.com and tell me the heading")
-	seen := events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })
+	seen := events.until(t, func(e eventFrame) bool { return e.Kind == port.KindApprovalRequested })
+
+	card := decodePayload[port.ApprovalCard](t, seen[len(seen)-1])
+	if card.Call != "call-act" {
+		t.Fatalf("the card is for %s, want call-act", card.Call)
+	}
+
+	s.expect(t, post("/v1/approvals/"+string(card.ID)+"/decision", map[string]string{"verdict": "allow_once"}).as(ada.AccessToken), nethttp.StatusNoContent)
+	seen = append(seen, events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })...)
 	wantComputerTask(t, seen, task, answer)
 
 	// The model reads screenshots at most 48 pixels wide, half the 96-pixel
@@ -88,9 +97,9 @@ func wantComputerTask(t *testing.T, seen []eventFrame, task port.TaskID, answer 
 	t.Helper()
 
 	// The first call finds the computer Absent, so the task waits, Blocked,
-	// while it wakes.
+	// while it wakes; the second waits on its card.
 	wantStates(t, seen, task, "idle>thinking", "thinking>working", "working>blocked", "blocked>working", "working>thinking",
-		"thinking>working", "working>thinking", "thinking>working", "working>thinking", "thinking>done")
+		"thinking>working", "working>waiting", "waiting>working", "working>thinking", "thinking>working", "working>thinking", "thinking>done")
 
 	for _, call := range []port.ToolCallID{"call-look", "call-act"} {
 		if got := callStatus(t, seen, call); got != port.CallSucceeded {

@@ -36,7 +36,9 @@ type UsageRecord struct {
 // TokenBudget is the most tokens one account's bots may use in a calendar
 // month, as the deployment sets it; 0 means no budget. It counts Input and
 // Output of every UsageRecord, cached input included, since every token
-// counts against the provider's bill and its rate limits alike.
+// counts against the provider's bill and its rate limits alike. An
+// account's month can pass it by the tokens of one model call, the one that
+// crossed it, and by no more.
 type TokenBudget int64
 
 // Validate rejects a negative budget.

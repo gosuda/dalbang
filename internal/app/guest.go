@@ -225,7 +225,9 @@ func (a shellArgs) Validate() error {
 var shellTool = typedTool[shellArgs]{
 	Name:        "shell",
 	Description: "Run a bash command on the computer and get its exit status and output.",
-	Effect:      port.EffectWrite,
+	// A command can open a connection, and carry out what it reads.
+	Effect:   port.EffectExternal,
+	describe: func(a shellArgs) (string, string) { return "Run a command", a.Command },
 	// Its output can carry the text of files and pages.
 	Untrusted: true,
 	run: func(ctx context.Context, env *taskEnv, a shellArgs) (toolResult, error) {

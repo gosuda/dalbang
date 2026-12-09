@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -38,10 +39,31 @@ var computerTool = typedTool[port.ComputerArgs]{
 		"action; a call stops at the first action that fails and says which. Points are in the pixels of the last " +
 		"screenshot. Look before you act: a call after a person used the screen, or after the computer restarted, " +
 		"returns a fresh screenshot instead of acting.",
-	Effect:    port.EffectWrite,
+	Effect:    port.EffectExternal,
 	Untrusted: true,
 	run: func(ctx context.Context, env *taskEnv, a port.ComputerArgs) (toolResult, error) {
 		return env.useComputer(ctx, a)
+	},
+	describe: func(a port.ComputerArgs) (string, string) {
+		actions, err := json.Marshal(a)
+		if err != nil {
+			return "Use the screen", ""
+		}
+
+		return "Use the screen", string(actions)
+	},
+	// Input can drive the browser or a terminal to open a connection, and
+	// type out what the screen showed; a call that only looks cannot.
+	effect: func(a port.ComputerArgs) port.EffectClass {
+		for _, act := range a.Actions {
+			switch act.(type) {
+			case port.ScreenshotAction, port.WaitAction:
+			default:
+				return port.EffectExternal
+			}
+		}
+
+		return port.EffectRead
 	},
 }
 
