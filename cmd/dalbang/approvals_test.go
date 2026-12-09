@@ -167,7 +167,12 @@ func TestApprovals_chatCardWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		web := &recordingWeb{}
 		m := scripted()
-		srv := openInBubble(t, m, web)
+		srv, _ := openInBubble(t, bubbleConfig(t), func(blobs port.BlobStore, logger *slog.Logger) (app.Agent, error) {
+			ag, err := config{}.agent(blobs, logger)
+			ag.Model, ag.Web = m, web
+
+			return ag, err
+		})
 
 		h := &recordingAPI{t: t, handler: srv.handler}
 		ada := h.claim(srv)
@@ -202,36 +207,41 @@ func TestApprovals_chatCardWaits(t *testing.T) {
 	})
 }
 
-// openInBubble opens serve's wiring with m as its model and web as the
-// fetch tool's web, without computers, and migrates it; the test's end
-// closes it.
-func openInBubble(t *testing.T, m *model.Model, web port.Web) *server {
+// bubbleConfig is the config of a server in a synctest bubble: a data
+// directory of the test's own and a vault identity.
+func bubbleConfig(t *testing.T) config {
 	t.Helper()
 
 	cfg := config{DataDir: t.TempDir()}
 	cfg.Vault.identity = testVaultIdentity(t)
 
-	srv, err := openServer(cfg, app.Computers{}, func(blobs port.BlobStore, logger *slog.Logger) (app.Agent, error) {
-		ag, err := config{}.agent(blobs, logger)
-		ag.Model, ag.Web = m, web
+	return cfg
+}
 
-		return ag, err
-	}, slog.New(slog.DiscardHandler))
+// openInBubble opens serve's wiring on cfg with the agent that agent
+// builds, without computers or sockets, and starts it as run does before
+// it serves. stop closes it as a server stop does; the test's end stops it
+// unless the test did.
+func openInBubble(t *testing.T, cfg config, agent agentFor) (srv *server, stop func()) {
+	t.Helper()
+
+	srv, err := openServer(cfg, app.Computers{}, agent, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() {
+	stop = sync.OnceFunc(func() {
 		if err := srv.close(context.Background()); err != nil {
 			t.Errorf("close: %v", err)
 		}
 	})
+	t.Cleanup(stop)
 
-	if err := srv.repo.Migrate(t.Context()); err != nil {
+	if err := srv.start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
-	return srv
+	return srv, stop
 }
 
 // claim claims srv's instance through the API and returns the admin's

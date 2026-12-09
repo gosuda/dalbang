@@ -89,12 +89,22 @@ func openServer(cfg config, computers app.Computers, agent agentFor, logger *slo
 	}, nil
 }
 
-// run migrates storage, settles the computers that ran when the server last
-// stopped, resumes the bots' tasks that had not ended, starts the routines'
-// scheduler with every stored routine, logs a setup token
-// while the instance is unclaimed, and serves on listeners until ctx ends. The listeners are bound already, so a logged
-// token belongs to a server that accepts connections.
+// run starts the server and serves on listeners until ctx ends. The
+// listeners are bound already, so a setup token start logs belongs to a
+// server that accepts connections.
 func (s *server) run(ctx context.Context, listeners *httpin.Listeners) error {
+	if err := s.start(ctx); err != nil {
+		return errors.Join(err, listeners.Close())
+	}
+
+	return httpin.Serve(ctx, listeners, s.handler, s.logger)
+}
+
+// start migrates storage, settles the computers that ran when the server
+// last stopped, resumes the bots' tasks that had not ended, starts the
+// routines' scheduler with every stored routine, and logs a setup token
+// while the instance is unclaimed.
+func (s *server) start(ctx context.Context) error {
 	err := s.repo.Migrate(ctx)
 	if err == nil {
 		err = s.app.ReconcileComputers(ctx)
@@ -112,11 +122,7 @@ func (s *server) run(ctx context.Context, listeners *httpin.Listeners) error {
 		err = s.announceSetup(ctx)
 	}
 
-	if err != nil {
-		return errors.Join(err, listeners.Close())
-	}
-
-	return httpin.Serve(ctx, listeners, s.handler, s.logger)
+	return err
 }
 
 // announceSetup issues a setup token and logs it, the only time it is
