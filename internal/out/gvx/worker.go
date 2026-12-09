@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -159,27 +160,9 @@ func readConfig(r io.Reader) (Config, error) {
 // openSandbox boots or restores the sandbox; gvx applies the host lockdown
 // inside New and Restore, after it has opened the image, volumes and listener.
 func openSandbox(ctx context.Context, cfg Config, ln net.Listener, out io.Writer) (*gvxsdk.Sandbox, error) {
-	sbCfg := gvxsdk.Config{
-		Platform:    gvxsdk.PlatformType(cfg.Platform),
-		NetworkMode: gvxsdk.NetModeNAT,
-		IsolateLAN:  true,
-		OCIImage:    cfg.Image,
-		OCICacheDir: cfg.LayerCacheDir,
-		VolumeDir:   cfg.VolumeDir,
-		Mounts: []gvxsdk.Mount{
-			{Kind: gvxsdk.MountVolume, VolumeName: homeVolume, GuestPath: homeDir},
-			{Kind: gvxsdk.MountVolume, VolumeName: workspaceVolume, GuestPath: workspaceDir},
-		},
-		Resources: gvxsdk.Resources{MemoryBytes: cfg.MemoryBytes},
-		Envv:      desktopEnv(),
-		// PID 1 only reaps the processes Start launches, so the image's
-		// entrypoint never runs.
-		Argv:   []string{"/usr/bin/tini", "--", "sleep", "infinity"},
-		Stdout: out,
-		Stderr: out,
-		// No token: on a Unix socket gvx admits only peers of the same uid.
-		ControlListener: ln,
-	}
+	// A checkpoint does not record the UDP egress filter, so Restore gets
+	// the same config as New.
+	sbCfg := sandboxConfig(cfg, ln, out)
 
 	if cfg.RestoreDir != "" {
 		sb, err := gvxsdk.Restore(ctx, sbCfg, gvxsdk.RestoreOptions{Dir: cfg.RestoreDir})
@@ -197,6 +180,38 @@ func openSandbox(ctx context.Context, cfg Config, ln net.Listener, out io.Writer
 
 	return sb, nil
 }
+
+// sandboxConfig is the gvx config of cfg's computer, serving control on ln.
+func sandboxConfig(cfg Config, ln net.Listener, out io.Writer) gvxsdk.Config {
+	return gvxsdk.Config{
+		Platform:        gvxsdk.PlatformType(cfg.Platform),
+		NetworkMode:     gvxsdk.NetModeNAT,
+		IsolateLAN:      true,
+		UDPEgressFilter: refuseUDPEgress,
+		OCIImage:        cfg.Image,
+		OCICacheDir:     cfg.LayerCacheDir,
+		VolumeDir:       cfg.VolumeDir,
+		Mounts: []gvxsdk.Mount{
+			{Kind: gvxsdk.MountVolume, VolumeName: homeVolume, GuestPath: homeDir},
+			{Kind: gvxsdk.MountVolume, VolumeName: workspaceVolume, GuestPath: workspaceDir},
+		},
+		Resources: gvxsdk.Resources{MemoryBytes: cfg.MemoryBytes},
+		Envv:      desktopEnv(),
+		// PID 1 only reaps the processes Start launches, so the image's
+		// entrypoint never runs.
+		Argv:   []string{"/usr/bin/tini", "--", "sleep", "infinity"},
+		Stdout: out,
+		Stderr: out,
+		// No token: on a Unix socket gvx admits only peers of the same uid.
+		ControlListener: ln,
+	}
+}
+
+// refuseUDPEgress drops every guest UDP flow that would leave the sandbox,
+// whatever its address. The guest needs none: gvx answers DNS queries to its
+// resolver at 10.0.2.3:53 without asking the filter, Chromium runs with QUIC
+// off, and WebRTC does not work under gVisor. Guest TCP is not filtered.
+func refuseUDPEgress(netip.AddrPort) bool { return false }
 
 // serve runs the guest and the control server until the guest ends. A guest
 // killed by ctx is not an error; any other non-zero status is, and a Stop

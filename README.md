@@ -84,7 +84,7 @@ What works now:
 
 What does not exist yet:
 
-- Egress control for the computers, and encryption of their checkpoints.
+- An egress allowlist for the computers' TCP, and encryption of their checkpoints. Guest UDP reaches only gvx's DNS resolver.
 - A tool that asks first: no Wave 3 tool is gated, so no card is raised until the approval rules arrive in Wave 4.
 - The credentials vault.
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.

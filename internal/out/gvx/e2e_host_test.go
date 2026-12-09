@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,9 @@ import (
 // TestHost_hibernateAndWake drives the host as the app does: a cold boot
 // that serves its screen with the start's password and refuses a second
 // computer for the owner, a checkpoint, and a restore with a new password
-// that uses the ref up. Each end the test asks for leaves Err nil.
+// that uses the ref up. Each end the test asks for leaves Err nil. Guest UDP
+// reaches gvx's resolver and nothing past it, on the cold boot and after the
+// restore.
 func TestHost_hibernateAndWake(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the host against a real guest")
@@ -44,6 +47,8 @@ func TestHost_hibernateAndWake(t *testing.T) {
 		t.Fatal("a second Boot for the owner succeeded beside the running computer")
 	}
 
+	udpStaysInside(ctx, t, comp, "on the cold boot")
+
 	ref, err := comp.Checkpoint(ctx)
 	if err != nil {
 		t.Fatalf("Checkpoint: %v", err)
@@ -63,10 +68,44 @@ func TestHost_hibernateAndWake(t *testing.T) {
 		t.Fatalf("no frame from the restored desktop with the new password: %v", err)
 	}
 
+	udpStaysInside(ctx, t, restored, "after the restore")
+
 	endsCleanly(ctx, t, restored)
 
 	if _, err := h.Restore(ctx, wake, ref); err == nil {
 		t.Error("a second Restore of the same ref succeeded")
+	}
+}
+
+// udpProbe sends one DNS query for example.com over UDP to $1 from the guest
+// and prints how many bytes of a reply arrive within 3 s.
+const udpProbe = `exec 3<>"/dev/udp/$1/53" &&
+printf '\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01' >&3 &&
+timeout 3 head -c 12 <&3 | wc -c`
+
+// udpStaysInside checks that a guest process gets an answer over UDP from
+// gvx's resolver, so lookups work, and none from a public resolver, whose
+// query must not leave the sandbox.
+func udpStaysInside(ctx context.Context, t *testing.T, comp port.Computer, when string) {
+	t.Helper()
+
+	replyBytes := func(resolver string) string {
+		var out, errOut strings.Builder
+
+		status, err := comp.Exec(ctx, port.ExecSpec{Argv: []string{"bash", "-c", udpProbe, "bash", resolver}, Stdout: &out, Stderr: &errOut})
+		if err != nil || status != 0 {
+			t.Fatalf("UDP probe of %s %s = %d, %v; stderr %q", resolver, when, status, err, errOut.String())
+		}
+
+		return strings.TrimSpace(out.String())
+	}
+
+	if got := replyBytes("10.0.2.3"); got != "12" {
+		t.Errorf("gvx's resolver answered %s bytes of a reply header %s, want 12", got, when)
+	}
+
+	if got := replyBytes("1.1.1.1"); got != "0" {
+		t.Errorf("a query to 1.1.1.1 over UDP got %s bytes of a reply %s, want none", got, when)
 	}
 }
 

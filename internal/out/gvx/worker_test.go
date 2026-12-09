@@ -5,7 +5,9 @@ package gvx_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,5 +119,29 @@ func TestRunWorker_refusesASocketALiveWorkerServes(t *testing.T) {
 
 	if _, err := os.Lstat(cfg.ControlSocket); err != nil {
 		t.Fatalf("the live socket was removed: %v", err)
+	}
+}
+
+// TestSandboxConfig_dropsEveryGuestUDPFlow: gvx asks the filter about every
+// guest UDP flow that would leave the sandbox, after its LAN isolation has
+// refused private and local addresses; the filter must drop the public ones
+// too, so no guest process can send UDP past the host. DNS queries to gvx's
+// resolver never reach the filter.
+func TestSandboxConfig_dropsEveryGuestUDPFlow(t *testing.T) {
+	filter := gvx.SandboxConfig(workerConfig(t), nil, io.Discard).UDPEgressFilter
+	if filter == nil {
+		t.Fatal("the sandbox config sets no UDP egress filter, so gvx relays guest UDP to any public address")
+	}
+
+	for _, dst := range []string{
+		"1.1.1.1:53",                // a public resolver, past gvx's own
+		"8.8.8.8:443",               // QUIC
+		"203.0.113.7:123",           // NTP
+		"[2606:4700:4700::1111]:53", // IPv6
+		"192.0.2.1:51820",           // a tunnel
+	} {
+		if filter(netip.MustParseAddrPort(dst)) {
+			t.Errorf("the UDP egress filter admits %s", dst)
+		}
 	}
 }
