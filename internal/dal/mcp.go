@@ -10,12 +10,13 @@ import (
 )
 
 const mcpColumns = `id, owner, name, transport, auth, enabled, state, problem, tools, oauth_issuer, oauth_client_id,
-	oauth_client_secret, oauth_tokens, created_at, updated_at`
+	oauth_redirect_uri, oauth_client_secret, oauth_tokens, created_at, updated_at`
 
 // mcpRow is the columns of an MCP server that hold JSON or may be NULL.
 type mcpRow struct {
 	transport, auth, tools string
 	issuer, clientID       sql.NullString
+	redirectURI            sql.NullString
 	secret, tokens         []byte
 }
 
@@ -38,6 +39,7 @@ func encodeMCP(rec port.MCPServerRecord) (mcpRow, error) {
 
 		row.issuer = sql.NullString{String: g.Issuer, Valid: true}
 		row.clientID = sql.NullString{String: g.ClientID, Valid: true}
+		row.redirectURI = sql.NullString{String: g.RedirectURI, Valid: true}
 		row.secret, row.tokens = nilIfEmpty(g.ClientSecret), nilIfEmpty(g.Tokens)
 	}
 
@@ -78,9 +80,9 @@ func (t *tx) CreateMCPServer(ctx context.Context, rec port.MCPServerRecord) erro
 	}
 
 	s := rec.Server
-	if _, err := t.exec(ctx, `INSERT INTO mcp_servers (`+mcpColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	if _, err := t.exec(ctx, `INSERT INTO mcp_servers (`+mcpColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(s.ID), string(rec.Owner), string(s.Name), row.transport, row.auth, s.Enabled, string(s.State), s.Problem, row.tools,
-		row.issuer, row.clientID, row.secret, row.tokens, timeText(s.CreatedAt), timeText(s.UpdatedAt)); err != nil {
+		row.issuer, row.clientID, row.redirectURI, row.secret, row.tokens, timeText(s.CreatedAt), timeText(s.UpdatedAt)); err != nil {
 		return fmt.Errorf("create MCP server %s: %w", s.ID, err)
 	}
 
@@ -95,12 +97,14 @@ func scanMCP(row scanner) (port.MCPServerRecord, error) {
 
 	s := &rec.Server
 	if err := row.Scan(&s.ID, &rec.Owner, &s.Name, &r.transport, &r.auth, &s.Enabled, &s.State, &s.Problem, &r.tools,
-		&r.issuer, &r.clientID, &r.secret, &r.tokens, timeColumn(&s.CreatedAt), timeColumn(&s.UpdatedAt)); err != nil {
+		&r.issuer, &r.clientID, &r.redirectURI, &r.secret, &r.tokens, timeColumn(&s.CreatedAt), timeColumn(&s.UpdatedAt)); err != nil {
 		return port.MCPServerRecord{}, err
 	}
 
 	if r.issuer.Valid {
-		rec.OAuth = &port.MCPOAuthGrant{Issuer: r.issuer.String, ClientID: r.clientID.String, ClientSecret: r.secret, Tokens: r.tokens}
+		rec.OAuth = &port.MCPOAuthGrant{
+			Issuer: r.issuer.String, ClientID: r.clientID.String, RedirectURI: r.redirectURI.String, ClientSecret: r.secret, Tokens: r.tokens,
+		}
 	}
 
 	for _, v := range []struct {
@@ -145,10 +149,10 @@ func (t *tx) UpdateMCPServer(ctx context.Context, rec port.MCPServerRecord) erro
 
 	n, err := t.exec(ctx, `
 		UPDATE mcp_servers SET name = ?, transport = ?, auth = ?, enabled = ?, state = ?, problem = ?, tools = ?,
-			oauth_issuer = ?, oauth_client_id = ?, oauth_client_secret = ?, oauth_tokens = ?, updated_at = ?
+			oauth_issuer = ?, oauth_client_id = ?, oauth_redirect_uri = ?, oauth_client_secret = ?, oauth_tokens = ?, updated_at = ?
 		WHERE id = ?`,
 		string(s.Name), row.transport, row.auth, s.Enabled, string(s.State), s.Problem, row.tools, row.issuer, row.clientID,
-		row.secret, row.tokens, timeText(s.UpdatedAt), string(s.ID))
+		row.redirectURI, row.secret, row.tokens, timeText(s.UpdatedAt), string(s.ID))
 
 	switch {
 	case err != nil:

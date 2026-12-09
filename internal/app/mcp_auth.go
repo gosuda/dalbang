@@ -267,15 +267,17 @@ func (a *agent) storeSignIn(ctx context.Context, rec port.MCPServerRecord, grant
 }
 
 // clientAt returns the grant rec's server signs in with at as, and its
-// client: the stored one when it was registered with as, or a new one
-// registered by dynamic client registration, whose grant holds no tokens.
+// client: the stored one when it was registered with as for the server's
+// redirect URI, or a new one registered by dynamic client registration,
+// whose grant holds no tokens. A client registered before the operator moved
+// the server's public origin would have every sign-in refused.
 func (a *agent) clientAt(ctx context.Context, rec port.MCPServerRecord, as port.MCPAuthServer) (*port.MCPOAuthGrant, port.MCPOAuthClient, error) {
 	key, err := a.ownerKey(ctx, rec.Owner)
 	if err != nil {
 		return nil, port.MCPOAuthClient{}, err
 	}
 
-	if g := rec.OAuth; g != nil && g.Issuer == as.Issuer {
+	if g := rec.OAuth; g != nil && g.Issuer == as.Issuer && g.RedirectURI == a.mcp.RedirectURI {
 		client, err := openClient(g, key)
 
 		return g, client, err
@@ -286,7 +288,7 @@ func (a *agent) clientAt(ctx context.Context, rec port.MCPServerRecord, as port.
 		return nil, port.MCPOAuthClient{}, err
 	}
 
-	grant := &port.MCPOAuthGrant{Issuer: as.Issuer, ClientID: client.ID}
+	grant := &port.MCPOAuthGrant{Issuer: as.Issuer, ClientID: client.ID, RedirectURI: a.mcp.RedirectURI}
 
 	err = client.Secret.Use(func(v []byte) error {
 		if len(v) == 0 {

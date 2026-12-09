@@ -399,12 +399,13 @@ var schema = []step{
 			tools TEXT NOT NULL CHECK (json_valid(tools)),
 			oauth_issuer TEXT,
 			oauth_client_id TEXT,
+			oauth_redirect_uri TEXT,
 			oauth_client_secret BLOB CHECK (substr(oauth_client_secret, 1, 22) = CAST('age-encryption.org/v1' || char(10) AS BLOB)),
 			oauth_tokens BLOB CHECK (substr(oauth_tokens, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
 			UNIQUE (owner, name),
-			CHECK ((oauth_issuer IS NULL) = (oauth_client_id IS NULL)),
+			CHECK ((oauth_issuer IS NULL) = (oauth_client_id IS NULL) AND (oauth_issuer IS NULL) = (oauth_redirect_uri IS NULL)),
 			CHECK (oauth_issuer IS NOT NULL OR (oauth_client_secret IS NULL AND oauth_tokens IS NULL))
 		) STRICT;
 		CREATE TABLE mcp_sign_ins (

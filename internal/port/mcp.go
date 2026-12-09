@@ -244,6 +244,9 @@ type MCPOAuthGrant struct {
 	// Issuer is the authorization server's issuer URL.
 	Issuer   string
 	ClientID string
+	// RedirectURI is the redirect URI the client was registered with; a
+	// sign-in that redirects elsewhere registers a new client.
+	RedirectURI string
 	// ClientSecret is empty for a public client, which PKCE alone protects.
 	ClientSecret Sealed
 	// Tokens hold the access token, refresh token and expiry, sealed as one;

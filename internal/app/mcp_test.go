@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/fake/model"
 	"gosuda.org/dalbang/internal/port"
@@ -185,6 +186,43 @@ func TestMCP_refusedRefreshNeedsSignIn(t *testing.T) {
 
 		if f.clients != 2 {
 			t.Errorf("%d clients registered, want a second for the new sign-in", f.clients)
+		}
+	})
+}
+
+// TestMCP_movedOriginRegistersANewClient: a sign-in started before the
+// operator moved the server's public origin, and never finished, left a
+// client registered with the old redirect URI. A sign-in after the move
+// registers a client with the new one, whose code the authorization server
+// exchanges, rather than send the old client to a redirect it was not
+// registered with, which the authorization server would refuse on every
+// try.
+func TestMCP_movedOriginRegistersANewClient(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeMCP(searchTool)
+		ag := f.agent()
+		ag.VaultIdentity = newVaultIdentity(t)
+		r := newRigWith(t, nil, ag)
+		p := r.person("ada")
+
+		conn, err := r.app.CreateMCPServer(t.Context(), p, oauthInput)
+		if err != nil || conn.SignInURL == "" {
+			t.Fatalf("CreateMCPServer = %+v, %v; want a sign-in", conn, err)
+		}
+
+		ag.MCP.RedirectURI = "https://moved.example.com/v1/mcp/oauth/callback"
+		moved := appWith(t, r.store, app.Computers{}, ag)
+		t.Cleanup(func() { _ = moved.Shutdown(context.Background()) })
+
+		conn, err = moved.ConnectMCPServer(t.Context(), p, conn.Server.ID)
+		if err != nil || conn.SignInURL == "" {
+			t.Fatalf("ConnectMCPServer after the move = %+v, %v; want a sign-in", conn, err)
+		}
+
+		state, code := f.approve(t, conn.SignInURL)
+
+		if server, err := moved.FinishMCPSignIn(t.Context(), state, code); err != nil || server.State != port.MCPReady {
+			t.Errorf("FinishMCPSignIn after the move = %+v, %v; want a Ready server", server, err)
 		}
 	})
 }

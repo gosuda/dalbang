@@ -24,7 +24,8 @@ const (
 // port.MCPClient and a port.MCPOAuth. The server admits only an access
 // token the authorization server issued and has not revoked, or the bearer
 // token set; the authorization server registers clients, gives a code for
-// an approved sign-in that only its verifier exchanges, and rotates
+// an approved sign-in that only its verifier exchanges for the redirect URI
+// its client was registered with, and rotates
 // refresh tokens, refusing one used twice. A refresh takes refreshTime, so
 // refreshes that overlap show in maxRefreshing.
 type fakeMCP struct {
@@ -47,6 +48,9 @@ type fakeMCP struct {
 	signIns map[string]port.MCPAuthorization
 	// +checklocks:mu
 	codes map[string]port.MCPAuthorization
+	// redirects holds the redirect URI each client was registered with.
+	// +checklocks:mu
+	redirects map[string]string
 	// +checklocks:mu
 	clients, refreshes, refreshing, maxRefreshing int
 	// +checklocks:mu
@@ -69,6 +73,7 @@ func newFakeMCP(tools ...port.MCPTool) *fakeMCP {
 	return &fakeMCP{
 		tools: tools, answer: func(port.MCPEndpoint) string { return "found it" },
 		access: map[string]bool{}, refreshTokens: map[string]bool{}, signIns: map[string]port.MCPAuthorization{}, codes: map[string]port.MCPAuthorization{},
+		redirects: map[string]string{},
 	}
 }
 
@@ -153,13 +158,15 @@ func (f *fakeMCP) DiscoverMCPAuth(_ context.Context, serverURL string) (port.MCP
 	}, nil
 }
 
-func (f *fakeMCP) RegisterMCPClient(context.Context, port.MCPAuthServer, string) (port.MCPOAuthClient, error) {
+func (f *fakeMCP) RegisterMCPClient(_ context.Context, _ port.MCPAuthServer, redirectURI string) (port.MCPOAuthClient, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.clients++
+	client := port.MCPOAuthClient{ID: rand.Text(), Secret: port.NewSecret([]byte(rand.Text()))}
+	f.redirects[client.ID] = redirectURI
 
-	return port.MCPOAuthClient{ID: rand.Text(), Secret: port.NewSecret([]byte(rand.Text()))}, nil
+	return client, nil
 }
 
 func (f *fakeMCP) MCPSignInURL(req port.MCPAuthorization) string {
@@ -198,7 +205,7 @@ func (f *fakeMCP) ExchangeMCPCode(_ context.Context, req port.MCPAuthorization, 
 	approved, ok := f.codes[code]
 	delete(f.codes, code)
 
-	if !ok || approved.Verifier != req.Verifier || approved.RedirectURI != req.RedirectURI {
+	if !ok || approved.Verifier != req.Verifier || approved.RedirectURI != req.RedirectURI || f.redirects[req.Client.ID] != req.RedirectURI {
 		return port.MCPTokens{}, port.ErrMCPGrantRefused
 	}
 
