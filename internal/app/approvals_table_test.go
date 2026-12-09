@@ -112,6 +112,10 @@ var referenceEffects = []toolEffect{
 	{"browser", `{"action":"navigate","url":"https://example.com/"}`, port.EffectExternal},
 	{"browser", `{"action":"read_page"}`, port.EffectWrite},
 	{"fetch", `{"url":"https://example.com/"}`, port.EffectExternal},
+	{"list_skills", `{}`, port.EffectRead},
+	{"load_skill", `{"name":"weekly-report"}`, port.EffectRead},
+	{"publish_page", `{"title":"Notes","format":"markdown","body":"Hi","access":"private"}`, port.EffectExternal},
+	{"publish_page", `{"title":"Notes","format":"html","body":"Hi","access":"link"}`, port.EffectExternal},
 }
 
 // toolEffect is the effect of a call of tool with args.

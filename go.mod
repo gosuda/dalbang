@@ -9,12 +9,14 @@ tool (
 
 require (
 	codeberg.org/readeck/go-readability/v2 v2.1.3
+	filippo.io/age v1.4.0
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
 	github.com/anthropics/anthropic-sdk-go/v2 v2.19.0
 	github.com/chromedp/cdproto v0.161.2
 	github.com/coder/websocket v1.8.15
 	github.com/openai/openai-go/v4 v4.3.0
 	github.com/pelletier/go-toml/v2 v2.4.3
+	github.com/yuin/goldmark v1.8.7
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
@@ -26,7 +28,6 @@ require (
 require (
 	4d63.com/gocheckcompilerdirectives v1.4.0 // indirect
 	codeberg.org/polyfloyd/go-errorlint v1.9.1 // indirect
-	filippo.io/age v1.4.0 // indirect
 	filippo.io/hpke v0.4.0 // indirect
 	github.com/JohannesKaufmann/dom v0.3.1 // indirect
 	github.com/alecthomas/go-check-sumtype v0.5.0 // indirect
