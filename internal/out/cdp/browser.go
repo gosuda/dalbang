@@ -33,10 +33,11 @@ const (
 	isolatedWorld = "dalbang"
 )
 
-// pageText is the rendered text of the document, which leaves out what CSS
-// hides, as a reader shows it. maxPageText UTF-16 units make at least as many
-// bytes of UTF-8, so the cut in Go decides the length.
-var pageText = fmt.Sprintf(`(document.body ?? document.documentElement)?.innerText?.slice(0, %d) ?? ""`, maxPageText)
+// pageText is the address of the document and its rendered text, which
+// leaves out what CSS hides, as a reader shows it, read in one evaluation so
+// the text is the document's at that address. maxPageText UTF-16 units make
+// at least as many bytes of UTF-8, so the cut in Go decides the length.
+var pageText = fmt.Sprintf(`({url: document.URL, text: (document.body ?? document.documentElement)?.innerText?.slice(0, %d) ?? ""})`, maxPageText)
 
 // browser is one DevTools connection to a computer's browser. It implements
 // port.Browser.
@@ -78,21 +79,25 @@ func (b *browser) Navigate(ctx context.Context, address string) (port.BrowserTab
 	return t.info(ctx)
 }
 
-// ReadPage returns the text of the page in front, cut to maxPageText bytes.
-func (b *browser) ReadPage(ctx context.Context) (port.UntrustedText, error) {
+// ReadPage returns the address and the text of the page in front, the text
+// cut to maxPageText bytes.
+func (b *browser) ReadPage(ctx context.Context) (port.BrowserPage, error) {
 	t, err := b.frontTab(ctx)
 	if err != nil {
-		return "", err
+		return port.BrowserPage{}, err
 	}
 
 	defer b.detach(ctx, t)
 
-	var text string
-	if err := t.evaluate(ctx, pageText, &text); err != nil {
-		return "", err
+	var page struct {
+		URL  string `json:"url"`
+		Text string `json:"text"`
+	}
+	if err := t.evaluate(ctx, pageText, &page); err != nil {
+		return port.BrowserPage{}, err
 	}
 
-	return port.UntrustedText(truncateUTF8(text, maxPageText)), nil
+	return port.BrowserPage{URL: page.URL, Text: port.UntrustedText(truncateUTF8(page.Text, maxPageText))}, nil
 }
 
 // Close ends the connection; the browser keeps running.

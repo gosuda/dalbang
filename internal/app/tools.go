@@ -55,9 +55,10 @@ type prepared struct {
 	// cardTarget, when set, says on a card where the call acts with what
 	// only the computer knows, in place of target.
 	cardTarget func(ctx context.Context, env *taskEnv) (string, error)
-	// resolve, set for a call that names a path, returns the call as it
-	// acts on the path the guest resolves it to. Until then the call's
-	// scope has a path target with no value, which is not canonical, so a
+	// resolve, set for a call whose target only the computer knows, returns
+	// the call as it acts on that target: the path the guest resolves its
+	// path to, or the page the browser's tab in front shows. Until then the
+	// call's scope has a target with no value, which is not canonical, so a
 	// call that is never resolved asks first.
 	resolve   func(ctx context.Context, env *taskEnv) (prepared, error)
 	vaultItem port.VaultItemName
@@ -108,10 +109,10 @@ func textResult(text string) toolResult {
 // the diff of a file a call writes. effect, when set, classes one call by
 // its arguments in place of the tool's Effect, as what the call can reach
 // decides. vaultItem makes a call that names the vault item it uses gated
-// whatever its effect. resolve,
-// for a tool whose target is a path, returns args acting on the path the
-// guest resolves theirs to, false when the guest cannot resolve it, or an
-// *InvalidError for a path the tool refuses once resolved.
+// whatever its effect. resolve, for a tool whose target only the computer
+// knows, returns args acting on the target the computer resolves theirs to,
+// false when it cannot resolve it, or an *InvalidError for a target the tool
+// refuses once resolved.
 type typedTool[A port.ToolArgs] struct {
 	port.Tool[A]
 	run        func(ctx context.Context, env *taskEnv, args A) (toolResult, error)

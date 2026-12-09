@@ -178,7 +178,8 @@ func TestBrowser_navigateOutlivesAFloodOfEvents(t *testing.T) {
 }
 
 // TestBrowser_readPageCutsTheText: the text stops at MaxPageText bytes
-// without splitting a character, and comes from the isolated world.
+// without splitting a character, and it and the page's address come from the
+// isolated world.
 func TestBrowser_readPageCutsTheText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// 3-byte characters, so the cap falls inside one.
@@ -192,8 +193,8 @@ func TestBrowser_readPageCutsTheText(t *testing.T) {
 			t.Fatalf("ReadPage: %v", err)
 		}
 
-		if want := long[:cdp.MaxPageText/3*3]; string(got) != want {
-			t.Errorf("ReadPage returned %d bytes starting %.12q, want the first %d bytes of the page's text", len(got), got, len(want))
+		if want := long[:cdp.MaxPageText/3*3]; string(got.Text) != want || got.URL != page.url {
+			t.Errorf("ReadPage returned %d bytes starting %.12q at %q, want the first %d bytes of the page's text at %q", len(got.Text), got.Text, got.URL, len(want), page.url)
 		}
 	})
 }

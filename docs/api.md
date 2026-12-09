@@ -426,6 +426,14 @@ joins it and does not change what started it.
 Rules compare a call's target in canonical form, below. A call whose target
 has no canonical form, such as a page addressed by IP, always asks.
 
+A `browser` call that navigates acts on the domain of its `url`. One that
+shows the active tab or reads the page acts on the page the tab in front
+shows when the call is ruled on: the domain of an `http` or `https` page,
+and for any other page, such as `about:blank` or a `file:` URL, a target
+with no canonical form, so it asks. Its card's `target` names that domain.
+Once allowed, the call runs only while the tab stays on that target; if the
+tab moved to another, the call fails and the bot sees nothing of the page.
+
 A **rule scope** names the calls a rule covers:
 
 ```json

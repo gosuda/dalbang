@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -31,7 +32,59 @@ const (
 type browserArgs struct {
 	Action browserAction `json:"action"`
 	URL    string        `json:"url,omitempty"`
+	// page is the address the tab in front showed when a call on the
+	// current page was admitted. Rules matched the call on its target, so
+	// the call runs only while the tab stays on that target.
+	page string
 }
+
+// onAdmittedPage refuses a call on the current page once the tab in front
+// shows url, at another target than the page the call was admitted on.
+func (a browserArgs) onAdmittedPage(url string) error {
+	if callTarget(port.TargetDomain, url) != callTarget(port.TargetDomain, a.page) {
+		return errLeftPage
+	}
+
+	return nil
+}
+
+// onCurrentPage runs a, an action on the current page, with b, and returns
+// what it read only while the tab in front stays on the page a was admitted
+// on.
+func (a browserArgs) onCurrentPage(ctx context.Context, env *taskEnv, b port.Browser) (toolResult, error) {
+	if a.Action == browserActiveTab {
+		tab, err := b.ActiveTab(ctx)
+		if err != nil {
+			return toolResult{}, err
+		}
+
+		if err := a.onAdmittedPage(tab.URL); err != nil {
+			return toolResult{}, err
+		}
+
+		return tabResult(tab), nil
+	}
+
+	page, err := b.ReadPage(ctx)
+	if err != nil {
+		return toolResult{}, err
+	}
+
+	if err := a.onAdmittedPage(page.URL); err != nil {
+		return toolResult{}, err
+	}
+
+	shown, err := env.pageText(ctx, page.Text, false)
+	if err != nil {
+		return toolResult{}, err
+	}
+
+	return textResult(shown), nil
+}
+
+// errLeftPage refuses a call on the current page whose tab moved to another
+// target after the call was admitted.
+var errLeftPage = errors.New("the tab in front left the page the call was allowed on, so the call did not run")
 
 func (browserArgs) JSONSchema() json.RawMessage {
 	return json.RawMessage(`{
@@ -90,36 +143,26 @@ var browserTool = typedTool[browserArgs]{
 		}
 		defer b.Close()
 
-		switch a.Action {
-		case browserNavigate:
-			tab, err := b.Navigate(ctx, a.URL)
-			if err != nil {
-				return toolResult{}, err
-			}
-
-			return tabResult(tab), nil
-		case browserActiveTab:
-			tab, err := b.ActiveTab(ctx)
-			if err != nil {
-				return toolResult{}, err
-			}
-
-			return tabResult(tab), nil
-		default:
-			text, err := b.ReadPage(ctx)
-			if err != nil {
-				return toolResult{}, err
-			}
-
-			shown, err := env.pageText(ctx, text, false)
-			if err != nil {
-				return toolResult{}, err
-			}
-
-			return textResult(shown), nil
+		if a.Action != browserNavigate {
+			return a.onCurrentPage(ctx, env, b)
 		}
+
+		tab, err := b.Navigate(ctx, a.URL)
+		if err != nil {
+			return toolResult{}, err
+		}
+
+		return tabResult(tab), nil
 	},
-	describe: func(a browserArgs) (string, string) { return "Use the browser", a.URL },
+	// A card names the page in front by the target rules matched, not by
+	// its whole address, which the page writes.
+	describe: func(a browserArgs) (string, string) {
+		if a.Action == browserNavigate {
+			return "Use the browser", a.URL
+		}
+
+		return "Use the browser on the page in front", callTarget(port.TargetDomain, a.page).Value
+	},
 	// A page load reaches its address, and its URL can carry data out.
 	effect: func(a browserArgs) port.EffectClass {
 		if a.Action == browserNavigate {
@@ -129,7 +172,24 @@ var browserTool = typedTool[browserArgs]{
 		return port.EffectWrite
 	},
 	targets: port.TargetDomain,
-	target:  func(a browserArgs) string { return a.URL },
+	// A call on the current page acts on the page the tab in front shows.
+	target: func(a browserArgs) string {
+		if a.Action == browserNavigate {
+			return a.URL
+		}
+
+		return a.page
+	},
+	resolve: func(ctx context.Context, env *taskEnv, a browserArgs) (browserArgs, bool, error) {
+		if a.Action == browserNavigate {
+			return a, true, nil
+		}
+
+		var err error
+		a.page, err = env.frontURL(ctx)
+
+		return a, err == nil, err
+	},
 }
 
 // browser connects to comp's browser. Nothing opens the browser at boot,

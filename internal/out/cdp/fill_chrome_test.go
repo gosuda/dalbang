@@ -316,9 +316,9 @@ func TestFillForm_chromeNeverReadsBack(t *testing.T) {
 		t.Fatalf("FillForm: %v", err)
 	}
 
-	text, err := b.ReadPage(ctx)
-	if err != nil || !strings.Contains(string(text), "held page") || strings.Contains(string(text), secret) {
-		t.Errorf("ReadPage after the fill = %q, %v; want the page without the value", text, err)
+	page, err := b.ReadPage(ctx)
+	if err != nil || !strings.Contains(string(page.Text), "held page") || strings.Contains(string(page.Text+port.UntrustedText(page.URL)), secret) {
+		t.Errorf("ReadPage after the fill = %+v, %v; want the page without the value", page, err)
 	}
 
 	tab, err := b.ActiveTab(ctx)

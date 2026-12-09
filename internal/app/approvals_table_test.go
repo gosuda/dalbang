@@ -206,9 +206,19 @@ func wantRuling(t *testing.T, c approval.Call, review *port.AutoReview) {
 	}
 }
 
-// probeTargets are the URLs the property test's calls act on, the last
-// one by IP, with no canonical form.
-var probeTargets = []string{"https://example.com/a", "https://mail.example.com/", "https://evil.org/", "http://10.0.0.1/"}
+// probeTargets are the URLs the property test's calls act on, each with the
+// target rules compare: its domain, or for the last one, by IP, its host,
+// which has no canonical form.
+var probeTargets = []struct {
+	url    string
+	target port.CallTarget
+}{
+	{"https://example.com/a", port.CallTarget{Kind: port.TargetDomain, Value: "example.com"}},
+	{"https://mail.example.com/", port.CallTarget{Kind: port.TargetDomain, Value: "mail.example.com"}},
+	{"https://evil.org/", port.CallTarget{Kind: port.TargetDomain, Value: "evil.org"}},
+	{"https://accounts.google.com/signin", port.CallTarget{Kind: port.TargetDomain, Value: "accounts.google.com"}},
+	{"http://10.0.0.1/", port.CallTarget{Kind: port.TargetDomain, Value: "10.0.0.1"}},
+}
 
 var rulePatterns = []port.TargetPattern{
 	{},
@@ -234,14 +244,17 @@ func countCommands(n *atomic.Int32) func(context.Context, port.ExecSpec) (int, e
 }
 
 // tableCase is one random draw of the property test. The call is probe's,
-// of effect, or when shell holds arguments, a shell call of the effect
-// referenceEffects gives them.
+// of effect, on url; when shell holds arguments, a shell call of the effect
+// referenceEffects gives them; or when page holds, a browser read_page of
+// the page the tab in front shows at url.
 type tableCase struct {
 	origin  port.TaskOrigin
 	effect  port.EffectClass
 	shell   string
+	page    bool
 	tainted bool
 	url     string
+	target  port.CallTarget
 	rules   []port.RuleRecord
 	review  string
 	// decision is what the person answers, "" for nothing, after delay.
@@ -250,24 +263,29 @@ type tableCase struct {
 }
 
 func drawTableCase(rng *rand.Rand, owner port.AccountID) tableCase {
+	probe := probeTargets[rng.IntN(len(probeTargets))]
 	c := tableCase{
 		origin:   []port.TaskOrigin{port.OriginChat, port.OriginBackground}[rng.IntN(2)],
 		effect:   effects[rng.IntN(len(effects))],
 		tainted:  rng.IntN(2) == 0,
-		url:      probeTargets[rng.IntN(len(probeTargets))],
+		url:      probe.url,
+		target:   probe.target,
 		review:   []string{"allow", "ask", "deny", "malformed", "unavailable"}[rng.IntN(5)],
 		decision: []port.Verdict{"", port.VerdictAllowOnce, port.VerdictAlwaysAllow, port.VerdictDeny}[rng.IntN(4)],
 		delay:    time.Duration(rng.IntN(41)) * time.Minute,
 	}
 
-	if rng.IntN(3) == 0 {
+	switch rng.IntN(4) {
+	case 0:
 		shell := shellEffects[rng.IntN(len(shellEffects))]
 		c.shell, c.effect = shell.args, shell.effect
+	case 1:
+		c.page, c.effect = true, port.EffectWrite
 	}
 
 	for i := range rng.IntN(5) {
 		scope := port.RuleScope{
-			Tool:   []port.ToolName{"", "probe", "fetch", "shell"}[rng.IntN(4)],
+			Tool:   []port.ToolName{"", "probe", "fetch", "shell", "browser"}[rng.IntN(5)],
 			Target: rulePatterns[rng.IntN(len(rulePatterns))],
 		}
 		if rng.IntN(2) == 0 {
@@ -312,12 +330,17 @@ func TestDecisionTable_property(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var commands atomic.Int32
 
-			b := newBots(t, countCommands(&commands), 0)
+			page := &pageInFront{}
+			b := newBotsOn(t, countCommands(&commands), port.ComputerFunctions, app.Agent{Browsers: page})
 			c := drawTableCase(rng, b.p.Account.ID)
+			page.moveTo(c.url)
 
 			ran := app.AddProbeTool(b.app, c.effect)
-			if c.shell != "" {
+			switch {
+			case c.shell != "":
 				ran = &commands
+			case c.page:
+				ran = &page.reads
 			}
 
 			run := tableRun{t: t, b: b, c: c, ran: ran}
@@ -413,8 +436,11 @@ func (tr *tableRun) store() {
 	}
 
 	call := model.Call("call-probe", "probe", map[string]string{"url": tr.c.url})
-	if tr.c.shell != "" {
+	switch {
+	case tr.c.shell != "":
 		call = port.ToolCall{ID: "call-probe", Name: "shell", Args: json.RawMessage(tr.c.shell)}
+	case tr.c.page:
+		call = model.Call("call-probe", "browser", map[string]string{"action": "read_page"})
 	}
 
 	tr.b.model.Script(model.Calls(call), model.Text("Done."))
@@ -422,17 +448,17 @@ func (tr *tableRun) store() {
 }
 
 // expected is the case as the reference table reads it, with the match the
-// reference derives from the built-in rules and the case's.
+// reference derives from the built-in rules and the case's. A probe acts on
+// its url and a read_page on the page in front, so both on the case's
+// target; a shell call on none.
 func (tr *tableRun) expected() tableInput {
-	// probe takes its target as fetch does.
-	scope, err := app.ScopeOf("fetch", `{"url":"`+tr.c.url+`"}`)
-	if err != nil {
-		tr.t.Fatalf("ScopeOf: %v", err)
-	}
+	scope := port.CallScope{Tool: "probe", Effect: tr.c.effect, Target: tr.c.target}
 
-	scope.Tool, scope.Effect = "probe", tr.c.effect
-	if tr.c.shell != "" {
+	switch {
+	case tr.c.shell != "":
 		scope = port.CallScope{Tool: "shell", Effect: tr.c.effect}
+	case tr.c.page:
+		scope.Tool = "browser"
 	}
 
 	rules := slices.Clone(approval.Builtin)

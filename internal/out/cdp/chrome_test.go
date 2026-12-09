@@ -79,9 +79,10 @@ func readsCapped(t *testing.T, b port.Browser, address string) {
 		t.Fatalf("Navigate to a long page: %v", err)
 	}
 
-	text, err := b.ReadPage(bounded(t))
-	if err != nil || len(text) > cdp.MaxPageText || !utf8.ValidString(string(text)) || !strings.HasPrefix(string(text), longText[:30]) {
-		t.Fatalf("ReadPage of a long page: %d bytes, valid UTF-8 %v, %v", len(text), utf8.ValidString(string(text)), err)
+	page, err := b.ReadPage(bounded(t))
+	text := string(page.Text)
+	if err != nil || len(text) > cdp.MaxPageText || !utf8.ValidString(text) || !strings.HasPrefix(text, longText[:30]) || page.URL != address {
+		t.Fatalf("ReadPage of a long page: %d bytes at %q, valid UTF-8 %v, %v", len(text), page.URL, utf8.ValidString(text), err)
 	}
 
 	if tab := activeTabWithin(t, b); tab.URL != address {
@@ -141,9 +142,9 @@ Object.defineProperty(Document.prototype, "visibilityState", {get: () => "visibl
 func readsAs(t *testing.T, b port.Browser, want, hidden string) {
 	t.Helper()
 
-	text, err := b.ReadPage(bounded(t))
-	if err != nil || !strings.Contains(string(text), want) || strings.Contains(string(text), hidden) {
-		t.Fatalf("ReadPage = %q, %v; want %q without %q", text, err, want, hidden)
+	page, err := b.ReadPage(bounded(t))
+	if err != nil || !strings.Contains(string(page.Text), want) || strings.Contains(string(page.Text), hidden) {
+		t.Fatalf("ReadPage = %+v, %v; want %q without %q", page, err, want, hidden)
 	}
 }
 

@@ -63,7 +63,7 @@ func (f *fillingBrowser) FillForm(_ context.Context, req port.FillRequest) error
 	return nil
 }
 
-func (f *fillingBrowser) ReadPage(context.Context) (port.UntrustedText, error) {
+func (f *fillingBrowser) ReadPage(context.Context) (port.BrowserPage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -74,7 +74,7 @@ func (f *fillingBrowser) ReadPage(context.Context) (port.UntrustedText, error) {
 		}
 	}
 
-	return port.UntrustedText(b.String()), nil
+	return port.BrowserPage{URL: shownTab.URL, Text: port.UntrustedText(b.String())}, nil
 }
 
 func (f *fillingBrowser) recorded() []filled {
@@ -704,7 +704,9 @@ func (p *cutPages) next() port.UntrustedText {
 	return port.UntrustedText(page)
 }
 
-func (p *cutPages) ReadPage(context.Context) (port.UntrustedText, error) { return p.next(), nil }
+func (p *cutPages) ReadPage(context.Context) (port.BrowserPage, error) {
+	return port.BrowserPage{URL: shownTab.URL, Text: p.next()}, nil
+}
 
 func (p *cutPages) Fetch(_ context.Context, url string) (port.WebPage, error) {
 	return port.WebPage{URL: url, Markdown: p.next()}, nil
