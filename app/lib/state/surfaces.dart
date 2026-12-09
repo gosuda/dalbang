@@ -15,6 +15,7 @@ enum BotBadge {
   needsAttention('Needs attention'),
   failed('Failed'),
   blocked('Blocked'),
+  routinePaused('Routine paused'),
   unread('Unread');
 
   const BotBadge(this.label);
@@ -23,13 +24,19 @@ enum BotBadge {
 }
 
 /// botBadge picks the badge of the most pressing of the bot's states: a
-/// card or form that waits for the person, then an ended or stuck task,
-/// then an unread answer.
+/// card, form or memory entry that waits for the person, then a failed task
+/// or routine run, then a stuck task, then a routine a limit paused, then
+/// an unread answer.
 BotBadge? botBadge(BotFeed feed) => switch (feed) {
-  _ when feed.openCards.isNotEmpty || feed.openForms.isNotEmpty =>
+  _
+      when feed.openCards.isNotEmpty ||
+          feed.openForms.isNotEmpty ||
+          feed.pendingMemory.isNotEmpty =>
     BotBadge.needsAttention,
   BotFeed(task: TaskStateChanged(to: TaskState.failed)) => BotBadge.failed,
+  _ when feed.failedRuns.isNotEmpty => BotBadge.failed,
   BotFeed(task: TaskStateChanged(to: TaskState.blocked)) => BotBadge.blocked,
+  _ when feed.limitPaused.isNotEmpty => BotBadge.routinePaused,
   _ when feed.unread => BotBadge.unread,
   _ => null,
 };
@@ -52,13 +59,44 @@ ComputerChip computerChip(ComputerStatus? computer, ServerStatus? server) =>
       _ => null,
     }, diskWarning: server?.diskNearlyFull ?? false);
 
-/// What a banner's button does.
-enum BannerAction { wake, recover, dismissColdBoot }
+/// What a banner's buttons do.
+sealed class BannerAction {
+  const BannerAction();
+}
+
+final class WakeComputer extends BannerAction {
+  const WakeComputer();
+}
+
+final class RecoverComputer extends BannerAction {
+  const RecoverComputer();
+}
+
+final class DismissColdBoot extends BannerAction {
+  const DismissColdBoot();
+}
+
+/// Sign in to the MCP server serverId.
+final class SignInMcp extends BannerAction {
+  const SignInMcp(this.serverId);
+
+  final String serverId;
+}
+
+/// Approve or reject a pending memory entry.
+final class DecideMemory extends BannerAction {
+  const DecideMemory(this.entry);
+
+  final MemoryEntry entry;
+}
 
 final class ChatBanner {
-  const ChatBanner(this.text, {this.action, this.error = false});
+  const ChatBanner(this.text, {this.detail, this.action, this.error = false});
 
   final String text;
+
+  /// A second line, such as when a failed run started.
+  final String? detail;
   final BannerAction? action;
 
   /// Whether the banner reports a failure rather than a passing state.
@@ -96,13 +134,13 @@ List<ChatBanner> computerBanners(
     const ChatBanner(
       'Your computer restarted instead of resuming. Your files are safe; '
       'windows that were open are closed.',
-      action: BannerAction.dismissColdBoot,
+      action: DismissColdBoot(),
     ),
   if (computer?.failure case final failure?)
     ChatBanner(
       'Your computer failed while ${causeWords(failure.cause)}. '
       'Fix: ${failure.fix}',
-      action: BannerAction.recover,
+      action: const RecoverComputer(),
       error: true,
     ),
   if (server?.diskNearlyFull ?? false)
@@ -128,7 +166,7 @@ ChatBanner? taskBanner(TaskStateChanged? task) => switch (task) {
     TaskProblem.computer => const ChatBanner(
       'The task waits for your computer. Fix: wake it, or recover it if it '
       'failed.',
-      action: BannerAction.wake,
+      action: WakeComputer(),
     ),
     TaskProblem.budget => const ChatBanner(_budgetText),
     TaskProblem.stepLimit || TaskProblem.internal => _failedBanner(problem),
@@ -154,6 +192,77 @@ ChatBanner _failedBanner(TaskProblem problem) => ChatBanner(switch (problem) {
     'Something went wrong on the server. Fix: ask again; if it repeats, '
         'give the operator the time it happened.',
 }, error: true);
+
+/// mcpBanners are the banners every bot's chat shows for the account's MCP
+/// servers that need a person to sign in.
+List<ChatBanner> mcpBanners(List<McpServer>? servers) => [
+  for (final server in servers ?? const <McpServer>[])
+    if (server.state == McpState.needsSignIn)
+      ChatBanner(
+        '${server.name} needs you to sign in before your bots can use its '
+        'tools.',
+        action: SignInMcp(server.id),
+      ),
+];
+
+/// routineBanners are the banners of a bot's chat for its routines: each
+/// one a limit paused, and each whose last run failed.
+List<ChatBanner> routineBanners(BotFeed feed) => [
+  for (final (routine, cause) in feed.limitPaused)
+    ChatBanner(switch (cause) {
+      PauseCause.budget =>
+        "${routine.name} is paused: this month's token budget is used up. "
+            'It runs again when the month turns in UTC, or when the operator '
+            'raises the budget.',
+      _ =>
+        '${routine.name} is paused: your routines started $maxRunsPerHour '
+            "runs in the last hour. It runs again by itself when the hour's "
+            'runs fall below that.',
+    }),
+  for (final (routine, failure, started) in feed.failedRuns)
+    ChatBanner(
+      '${routine.name} failed: ${runCauseWords(failure.cause)}. '
+      'Fix: ${failure.fix}',
+      detail: started == null ? null : 'The run started ${timeText(started)}.',
+      error: true,
+    ),
+];
+
+/// The words of row 23 for each cause of a failed run.
+String runCauseWords(RunCause cause) => switch (cause) {
+  RunCause.model => 'the model refused or kept cutting its answer short',
+  RunCause.computer => 'the computer was not there',
+  RunCause.stepLimit => 'it used every step a task may take',
+  RunCause.budget => "this month's token budget is used up",
+  RunCause.internal => 'something went wrong on the server',
+  RunCause.source => 'the watched page or mailbox could not be read',
+  RunCause.credentials => 'the mailbox would not sign in',
+};
+
+/// memoryBanners are the banners of a bot's chat for its memory entries
+/// that wait for the owner's decision.
+List<ChatBanner> memoryBanners(BotFeed feed) => [
+  for (final entry in feed.pendingMemory)
+    ChatBanner(
+      "${entry.proposedBy} proposed a ${memoryKindWords(entry.kind)} for "
+      "${feed.bot.name}'s memory: ${entry.text}",
+      action: DecideMemory(entry),
+    ),
+];
+
+String memoryKindWords(MemoryKind kind) => switch (kind) {
+  MemoryKind.preference => 'preference',
+  MemoryKind.rule => 'rule',
+  MemoryKind.fact => 'fact',
+  MemoryKind.workLog => 'work log',
+};
+
+/// timeText writes t in the device's time zone, to the minute.
+String timeText(DateTime t) {
+  final l = t.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${l.year}-${two(l.month)}-${two(l.day)} ${two(l.hour)}:${two(l.minute)}';
+}
 
 /// What covers the live view.
 sealed class LiveOverlay {
@@ -257,33 +366,75 @@ String cardNoticeId(String approvalId) => 'card:$approvalId';
 String formNoticeId(String formId) => 'form:$formId';
 String unreadNoticeId(String botId) => 'unread:$botId';
 String taskNoticeId(String taskId) => 'task:$taskId';
+String pauseNoticeId(String routineId) => 'routine:$routineId';
+String runNoticeId(String runId) => 'run:$runId';
+String memoryNoticeId(String entryId) => 'memory:$entryId';
 const computerNoticeId = 'computer';
 
-/// noticeFor is what payload, from bot, does to the notifications.
-NoticeChange? noticeFor(Bot bot, EventPayload payload) => switch (payload) {
-  ApprovalRequested(:final approvalId, :final action) => ShowNotice(
-    Notice(cardNoticeId(approvalId), '${bot.name} needs your approval', action),
-  ),
-  ApprovalDecided(:final approvalId) => DismissNotice(cardNoticeId(approvalId)),
-  SecureFormRequested(:final formId, :final name, :final reason) => ShowNotice(
-    Notice(formNoticeId(formId), '${bot.name} asks for $name', reason),
-  ),
-  SecureFormClosed(:final formId) => DismissNotice(formNoticeId(formId)),
-  TaskStateChanged(:final taskId, to: TaskState.failed, :final problem) =>
-    ShowNotice(
+/// noticeFor is what payload, from feed's bot, does to the notifications.
+/// A routine the bot no longer has gets no notice.
+NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
+  final bot = feed.bot;
+  return switch (payload) {
+    ApprovalRequested(:final approvalId, :final action) => ShowNotice(
       Notice(
-        taskNoticeId(taskId),
-        problem == TaskProblem.budget
-            ? '${bot.name} stopped: the monthly budget is used up'
-            : '${bot.name} could not finish',
+        cardNoticeId(approvalId),
+        '${bot.name} needs your approval',
+        action,
+      ),
+    ),
+    ApprovalDecided(:final approvalId) => DismissNotice(
+      cardNoticeId(approvalId),
+    ),
+    SecureFormRequested(:final formId, :final name, :final reason) =>
+      ShowNotice(
+        Notice(formNoticeId(formId), '${bot.name} asks for $name', reason),
+      ),
+    SecureFormClosed(:final formId) => DismissNotice(formNoticeId(formId)),
+    TaskStateChanged(:final taskId, to: TaskState.failed, :final problem) =>
+      ShowNotice(
+        Notice(
+          taskNoticeId(taskId),
+          problem == TaskProblem.budget
+              ? '${bot.name} stopped: the monthly budget is used up'
+              : '${bot.name} could not finish',
+          '',
+        ),
+      ),
+    MessagePosted(from: Speaker.assistant, :final text) => ShowNotice(
+      Notice(unreadNoticeId(bot.id), bot.name, text.split('\n').first),
+    ),
+    RoutinePauseChanged(
+      :final routineId,
+      pausedBy: PauseCause.runLimit || PauseCause.budget,
+    ) =>
+      switch (feed.routineName(routineId)) {
+        final name? => ShowNotice(
+          Notice(pauseNoticeId(routineId), bot.name, '$name is paused'),
+        ),
+        null => null,
+      },
+    RoutinePauseChanged(:final routineId) => DismissNotice(
+      pauseNoticeId(routineId),
+    ),
+    RoutineRunFinished(:final routineId, :final runId, outcome: RunFailed()) =>
+      switch (feed.routineName(routineId)) {
+        final name? => ShowNotice(
+          Notice(runNoticeId(runId), bot.name, '$name failed'),
+        ),
+        null => null,
+      },
+    MemoryProposed(:final entryId) => ShowNotice(
+      Notice(
+        memoryNoticeId(entryId),
+        '${bot.name} has a memory entry to approve',
         '',
       ),
     ),
-  MessagePosted(from: Speaker.assistant, :final text) => ShowNotice(
-    Notice(unreadNoticeId(bot.id), bot.name, text.split('\n').first),
-  ),
-  _ => null,
-};
+    MemoryDecided(:final entryId) => DismissNotice(memoryNoticeId(entryId)),
+    _ => null,
+  };
+}
 
 /// The time left on a card or form that lapses at expiresAt.
 Duration? timeLeft(DateTime? expiresAt) => expiresAt?.difference(clock.now());

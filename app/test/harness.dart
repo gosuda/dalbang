@@ -27,6 +27,7 @@ final class ShellHarness {
   final FakeApi api;
   final FakeNotifier notifier;
   final local = FakeLocalFiles();
+  final browser = FakeBrowser();
 
   /// open shows the shell at width, with Other's chat in front when Other
   /// is a bot, so Scout's events notify.
@@ -41,6 +42,7 @@ final class ShellHarness {
           marks: memoryMarks(),
           notifier: notifier,
           local: local,
+          browser: browser,
           signOut: () async {},
         ),
       ),

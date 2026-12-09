@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
+import 'act.dart';
+import 'loaded.dart';
 import 'secret_fields.dart';
 
 /// VaultScreen lists the vault's items and writes new values into them. No
@@ -15,31 +19,18 @@ class VaultScreen extends StatefulWidget {
 }
 
 class _VaultScreenState extends State<VaultScreen> {
-  List<VaultItem>? _items;
-  String? _error;
+  final _items = Loaded<List<VaultItem>>();
 
   @override
   void initState() {
     super.initState();
-    _load();
+    unawaited(_load());
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _items = null;
-      _error = null;
-    });
-    try {
-      final items = await widget.vault.vaultItems();
-      if (mounted) {
-        setState(() => _items = items);
-      }
-    } on Exception catch (e) {
-      if (mounted) {
-        setState(() => _error = e.toString());
-      }
-    }
-  }
+  Future<void> _load() => _items.read(
+    widget.vault.vaultItems,
+    () => mounted ? setState(() {}) : null,
+  );
 
   Future<void> _edit([VaultItem? item]) async {
     final saved = await showDialog<bool>(
@@ -52,35 +43,13 @@ class _VaultScreenState extends State<VaultScreen> {
   }
 
   Future<void> _delete(VaultItem item) async {
-    final sure = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Delete ${item.name}?'),
-        content: const Text('The item and its values are gone for good.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (!(sure ?? false)) {
-      return;
-    }
-    try {
-      await widget.vault.deleteVaultItem(item.id);
+    if (await confirmDelete(context, item.name) && mounted) {
+      await act(
+        context,
+        () => widget.vault.deleteVaultItem(item.id),
+        'Could not delete ${item.name}',
+      );
       await _load();
-    } on Exception catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not delete ${item.name}: $e')),
-        );
-      }
     }
   }
 
@@ -88,40 +57,31 @@ class _VaultScreenState extends State<VaultScreen> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Vault')),
     floatingActionButton: FloatingActionButton.extended(
-      onPressed: _items == null ? null : _edit,
+      onPressed: _items.data == null ? null : _edit,
       icon: const Icon(Icons.add),
       label: const Text('New item'),
     ),
-    body: switch ((_items, _error)) {
-      (_, final String error) => Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(padding: const EdgeInsets.all(12), child: Text(error)),
-            TextButton(onPressed: _load, child: const Text('Retry')),
-          ],
-        ),
-      ),
-      (null, _) => const Center(child: CircularProgressIndicator()),
-      (final List<VaultItem> items, _) when items.isEmpty => const Center(
-        child: Text('The vault is empty.'),
-      ),
-      (final List<VaultItem> items, _) => ListView(
-        children: [
-          for (final item in items)
-            ListTile(
-              title: Text(item.name),
-              subtitle: Text(_describe(item)),
-              onTap: () => _edit(item),
-              trailing: IconButton(
-                tooltip: 'Delete ${item.name}',
-                icon: const Icon(Icons.delete_outline),
-                onPressed: () => _delete(item),
-              ),
+    body: LoadedView(
+      loaded: _items,
+      retry: _load,
+      builder: (items) => items.isEmpty
+          ? const Center(child: Text('The vault is empty.'))
+          : ListView(
+              children: [
+                for (final item in items)
+                  ListTile(
+                    title: Text(item.name),
+                    subtitle: Text(_describe(item)),
+                    onTap: () => _edit(item),
+                    trailing: IconButton(
+                      tooltip: 'Delete ${item.name}',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => _delete(item),
+                    ),
+                  ),
+              ],
             ),
-        ],
-      ),
-    },
+    ),
   );
 
   static String _describe(VaultItem item) => [

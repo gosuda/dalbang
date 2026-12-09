@@ -5,11 +5,15 @@ library;
 import 'dart:typed_data';
 
 import 'account_wire.dart';
+import 'automation_wire.dart';
+import 'library_wire.dart';
 import 'safety_wire.dart';
 import 'screen_wire.dart';
 import 'wire.dart';
 
 export 'account_wire.dart';
+export 'automation_wire.dart';
+export 'library_wire.dart';
 export 'safety_wire.dart';
 export 'screen_wire.dart';
 export 'wire.dart';
@@ -135,6 +139,80 @@ abstract interface class FilesApi {
   Future<FileEntry> upload(String path, Uint8List bytes);
 }
 
+abstract interface class MemoryApi {
+  /// The bot's memory entries in every state, oldest first.
+  Future<List<MemoryEntry>> memory(String botId);
+
+  /// Replaces an entry's kind and text, which clears its untrusted mark.
+  Future<MemoryEntry> updateMemory(String id, MemoryInput input);
+
+  /// Approves or rejects a pending entry; only the first decision stands.
+  Future<MemoryEntry> decideMemory(String id, MemoryVerdict verdict);
+
+  Future<void> deleteMemory(String id);
+}
+
+abstract interface class RoutinesApi {
+  /// The bot's routines, oldest first.
+  Future<List<Routine>> routines(String botId);
+
+  Future<RoutineSaved> createRoutine(String botId, RoutineInput input);
+
+  Future<RoutineSaved> updateRoutine(String id, RoutineInput input);
+
+  Future<void> deleteRoutine(String id);
+
+  /// Runs the routine now as a Test, which counts against its limits.
+  Future<RoutineRun> testRoutine(String id);
+
+  /// The routine's runs, newest first, at most limit of them.
+  Future<List<RoutineRun>> runs(String routineId, {int limit = 20});
+}
+
+abstract interface class SkillsApi {
+  /// The caller's skills, by name, without their files' content.
+  Future<List<Skill>> skills();
+
+  /// One skill, each file with its content.
+  Future<Skill> skill(String id);
+
+  Future<Skill> createSkill(SkillInput input);
+
+  /// Replaces the skill, every file included.
+  Future<Skill> updateSkill(String id, SkillInput input);
+
+  Future<void> deleteSkill(String id);
+}
+
+abstract interface class McpApi {
+  /// The caller's MCP servers, by name.
+  Future<List<McpServer>> mcpServers();
+
+  /// Adds a server and connects it; a failed connection comes back failed.
+  Future<McpConnection> createMcpServer(McpServerInput input);
+
+  Future<McpConnection> updateMcpServer(String id, McpServerInput input);
+
+  Future<void> deleteMcpServer(String id);
+
+  /// Connects the server again, and starts a sign-in when it needs one.
+  Future<McpConnection> connectMcpServer(String id);
+}
+
+abstract interface class PagesApi {
+  /// The pages of the caller's bots, oldest first.
+  Future<List<PublishedPage>> pages();
+
+  Future<void> deletePage(String id);
+
+  /// The page as the HTML document the server serves, read with the
+  /// session's token in its header, never in its address.
+  Future<String> pageDocument(String id);
+
+  /// The address a browser opens a link page at.
+  Uri pageAddress(String id);
+}
+
 abstract interface class ScreenApi {
   /// Opens the screen socket of the caller's computer.
   ScreenLink openScreen();
@@ -162,6 +240,11 @@ abstract interface class Api
         RulesApi,
         VaultApi,
         FilesApi,
+        MemoryApi,
+        RoutinesApi,
+        SkillsApi,
+        McpApi,
+        PagesApi,
         ScreenApi {
   /// Ends the session on the server; a session that has ended already
   /// counts as signed out. On any other failure the session stays usable.

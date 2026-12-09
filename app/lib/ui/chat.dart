@@ -73,7 +73,10 @@ class _ChatViewState extends State<ChatView> {
             workspace.server,
             coldBootSeen: workspace.coldBootSeen,
           ),
+          ...mcpBanners(workspace.mcpServers),
           ?taskBanner(task),
+          ...routineBanners(feed),
+          ...memoryBanners(feed),
         ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -81,7 +84,7 @@ class _ChatViewState extends State<ChatView> {
             if (feed.ended case final ended?)
               _BannerView(ChatBanner(_endText(ended), error: true)),
             for (final banner in banners)
-              _BannerView(banner, act: () => _banner(banner.action!)),
+              _BannerView(banner, buttons: _buttons(banner.action)),
             if (task != null)
               ListTile(
                 dense: true,
@@ -115,21 +118,48 @@ class _ChatViewState extends State<ChatView> {
     );
   }
 
-  Future<void> _banner(BannerAction action) => switch (action) {
-    BannerAction.wake => act(
-      context,
-      widget.workspace.wake,
-      'Could not wake the computer',
-    ),
-    BannerAction.recover => act(
-      context,
-      widget.workspace.recover,
-      'Could not recover the computer',
-    ),
-    BannerAction.dismissColdBoot => Future.sync(
-      widget.workspace.dismissColdBoot,
-    ),
-  };
+  /// _buttons are the buttons of a banner with action: each its label and
+  /// what it does.
+  List<(String, VoidCallback)> _buttons(BannerAction? action) {
+    final workspace = widget.workspace;
+    void run(Future<void> Function() call, String failure) =>
+        unawaited(act(context, call, failure));
+    return switch (action) {
+      null => const [],
+      WakeComputer() => [
+        ('Wake', () => run(workspace.wake, 'Could not wake the computer')),
+      ],
+      RecoverComputer() => [
+        (
+          'Recover',
+          () => run(workspace.recover, 'Could not recover the computer'),
+        ),
+      ],
+      DismissColdBoot() => [('Dismiss', workspace.dismissColdBoot)],
+      SignInMcp(:final serverId) => [
+        (
+          'Sign in',
+          () => run(
+            () => workspace.signInMcp(serverId),
+            'Could not start the sign-in',
+          ),
+        ),
+      ],
+      DecideMemory(:final entry) => [
+        for (final (label, verdict) in [
+          ('Approve', MemoryVerdict.approve),
+          ('Reject', MemoryVerdict.reject),
+        ])
+          (
+            label,
+            () => run(
+              () => widget.feed.decideMemory(entry, verdict),
+              'Could not decide the memory entry',
+            ),
+          ),
+      ],
+    };
+  }
 
   Widget _composer(ServerStatus? server) => Padding(
     padding: const EdgeInsets.all(12),
@@ -242,10 +272,12 @@ class _ChatViewState extends State<ChatView> {
 }
 
 class _BannerView extends StatelessWidget {
-  const _BannerView(this.banner, {this.act});
+  const _BannerView(this.banner, {this.buttons = const []});
 
   final ChatBanner banner;
-  final VoidCallback? act;
+
+  /// Each button's label and what it does.
+  final List<(String, VoidCallback)> buttons;
 
   @override
   Widget build(BuildContext context) {
@@ -259,23 +291,24 @@ class _BannerView extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           child: Row(
             children: [
-              Expanded(child: Text(banner.text)),
-              ...switch (banner.action) {
-                null => const <Widget>[],
-                BannerAction.dismissColdBoot => [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(banner.text),
+                    if (banner.detail case final detail?) Text(detail),
+                  ],
+                ),
+              ),
+              for (final (label, onPressed) in buttons)
+                if (banner.action is DismissColdBoot)
                   IconButton(
-                    tooltip: 'Dismiss',
+                    tooltip: label,
                     icon: const Icon(Icons.close),
-                    onPressed: act,
-                  ),
-                ],
-                BannerAction.wake => [
-                  TextButton(onPressed: act, child: const Text('Wake')),
-                ],
-                BannerAction.recover => [
-                  TextButton(onPressed: act, child: const Text('Recover')),
-                ],
-              },
+                    onPressed: onPressed,
+                  )
+                else
+                  TextButton(onPressed: onPressed, child: Text(label)),
             ],
           ),
         ),

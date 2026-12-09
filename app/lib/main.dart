@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'api/api.dart';
 import 'api/http_api.dart';
+import 'state/browser.dart';
 import 'state/notifier.dart';
 import 'state/device_marks.dart';
 import 'ui/local_files.dart';
@@ -15,6 +16,7 @@ void main() => runApp(
     notifier: platformNotifier(),
     marks: DeviceMarks.new,
     local: const DeviceFiles(),
+    browser: platformBrowser(),
   ),
 );
 
@@ -26,6 +28,7 @@ class DalbangApp extends StatelessWidget {
     required this.notifier,
     required this.marks,
     required this.local,
+    required this.browser,
   });
 
   final Gateway gateway;
@@ -34,6 +37,9 @@ class DalbangApp extends StatelessWidget {
   /// The read marks of a server's bots on this device.
   final DeviceMarks Function(Uri server) marks;
   final LocalFiles local;
+
+  /// Where sign-ins and link pages open.
+  final Browser browser;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -61,6 +67,7 @@ class DalbangApp extends StatelessWidget {
       marks: marks(server),
       notifier: notifier,
       local: local,
+      browser: browser,
       signOut: () async {
         await api.signOut();
         if (context.mounted) {
