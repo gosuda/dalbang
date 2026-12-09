@@ -34,6 +34,8 @@ type App interface {
 	Usage
 	Deployment
 	Memory
+	Routines
+	RoutineRuns
 
 	// Ready returns nil when the application can serve, which takes storage
 	// that is reachable and migrated, and fails with ErrUnavailable otherwise.

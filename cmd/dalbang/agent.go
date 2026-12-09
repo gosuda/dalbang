@@ -12,6 +12,7 @@ import (
 	"gosuda.org/dalbang/internal/out/anthropic"
 	"gosuda.org/dalbang/internal/out/cdp"
 	"gosuda.org/dalbang/internal/out/fetch"
+	"gosuda.org/dalbang/internal/out/imap"
 	"gosuda.org/dalbang/internal/out/media"
 	"gosuda.org/dalbang/internal/out/responses"
 	"gosuda.org/dalbang/internal/port"
@@ -30,7 +31,7 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 		return app.Agent{}, err
 	}
 
-	ag := app.Agent{Model: models, Web: fetch.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget}
+	ag := app.Agent{Model: models, Web: fetch.New(), Mail: imap.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget}
 
 	// checkAutoReviewModel has parsed it; empty leaves each bot's own model.
 	if ref, err := parseModel(c.AutoReviewModel); err == nil {

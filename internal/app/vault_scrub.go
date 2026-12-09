@@ -384,50 +384,62 @@ func percentEscape(s []byte) ([]byte, int) {
 }
 
 // scrubber returns the scrubber of the values of every vault item of the
-// task's owner, and of every value that left the owner's vault, since a
-// guest file or process may still hold a copy. An account without either,
-// or a server without a vault, has nothing to scrub.
+// task's owner, and of every value that left the owner's vault, as
+// ownerScrubber does.
 func (env *taskEnv) scrubber(ctx context.Context) (scrubber, error) {
-	keys := env.r.a.keys
-	if keys.server == nil {
+	var s scrubber
+
+	err := env.r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		s, err = env.r.a.keys.ownerScrubber(ctx, tx, env.owner)
+
+		return err
+	})
+
+	return s, err
+}
+
+// ownerScrubber returns the scrubber of the values of every vault item of
+// owner, and of every value that left owner's vault, since a guest file or
+// process may still hold a copy. An account without either, or a server
+// without a vault, has nothing to scrub.
+func (k keyring) ownerScrubber(ctx context.Context, tx port.RepoTx, owner port.AccountID) (scrubber, error) {
+	if k.server == nil {
 		return scrubber{}, nil
+	}
+
+	recs, err := tx.VaultItems(ctx, owner)
+	if err != nil {
+		return scrubber{}, err
+	}
+
+	sealed, err := tx.RetiredVaultValues(ctx, owner)
+	if err != nil || len(recs)+len(sealed) == 0 {
+		return scrubber{}, err
+	}
+
+	for _, rec := range recs {
+		sealed = append(sealed, rec.Values)
+	}
+
+	key, err := k.account(ctx, tx, owner)
+	if err != nil {
+		return scrubber{}, err
 	}
 
 	var values []port.Secret
 
-	err := env.r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		recs, err := tx.VaultItems(ctx, env.owner)
+	for _, s := range sealed {
+		opened, err := openValues(s, key)
 		if err != nil {
-			return err
+			return scrubber{}, err
 		}
 
-		sealed, err := tx.RetiredVaultValues(ctx, env.owner)
-		if err != nil || len(recs)+len(sealed) == 0 {
-			return err
-		}
+		values = slices.AppendSeq(values, maps.Values(opened))
+	}
 
-		for _, rec := range recs {
-			sealed = append(sealed, rec.Values)
-		}
-
-		key, err := keys.account(ctx, tx, env.owner)
-		if err != nil {
-			return err
-		}
-
-		for _, s := range sealed {
-			opened, err := openValues(s, key)
-			if err != nil {
-				return err
-			}
-
-			values = slices.AppendSeq(values, maps.Values(opened))
-		}
-
-		return nil
-	})
-
-	return newScrubber(values), err
+	return newScrubber(values), nil
 }
 
 // scrubResult returns what a call that ran returns to the model, res or,
