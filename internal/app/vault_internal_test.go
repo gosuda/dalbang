@@ -5,14 +5,18 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math/big"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"filippo.io/age"
 
@@ -37,6 +41,22 @@ func randomBytes(t *testing.T, n int) []byte {
 	_, _ = rand.Read(b)
 
 	return b
+}
+
+// escapableText returns random text of at least n bytes that the vault
+// accepts, of letters and digits and of the characters that JSON, string
+// literals, shell quoting and URLs escape, past ASCII and past the BMP too.
+func escapableText(t *testing.T, n int) []byte {
+	t.Helper()
+
+	pool := []rune("abcdefghijklmnopqrstuvwxyz0123456789\"\\\n\t' <>&/+%$é한😀")
+
+	var text []byte
+	for len(text) < n {
+		text = utf8.AppendRune(text, pool[randomInt(t, len(pool))])
+	}
+
+	return text
 }
 
 func randomInt(t *testing.T, n int) int {
@@ -200,7 +220,7 @@ func wrapLines(s string, seed int) string {
 // them, and text that holds no value passes unchanged.
 func TestScrubber_masksEveryEncoding(t *testing.T) {
 	for i := range 2000 {
-		secret := []byte(rand.Text()[:8+randomInt(t, 18)])
+		secret := escapableText(t, 8+randomInt(t, 18))
 		s := newScrubber([]port.Secret{port.NewSecret(secret)})
 
 		lead, trail := randomBytes(t, randomInt(t, 5)), []byte("\n")[:randomInt(t, 2)]
@@ -242,7 +262,7 @@ func TestScrubber_leavesShortValuesAlone(t *testing.T) {
 // gets a value its output would show (Invariant 2).
 func TestCommandVariable_isAlwaysMasked(t *testing.T) {
 	for i := range 400 {
-		value := []byte(rand.Text()[:1+randomInt(t, 16)])
+		value := escapableText(t, 1+randomInt(t, 16))
 		in := port.VaultItemInput{
 			Name: "API key", Kind: port.VaultCommandVariable, EnvName: "API_KEY",
 			Values: port.VaultValues{port.FieldValue: port.NewSecret(value)},
@@ -261,6 +281,127 @@ func TestCommandVariable_isAlwaysMasked(t *testing.T) {
 
 		if out, _ := s.scrub([]byte(printed), len(printed)); leaks(string(out), value) {
 			t.Fatalf("the vault accepted %q, and a command that printed %q shows it as %q", value, printed, out)
+		}
+
+		for _, escape := range escapings {
+			if out := s.text(escape(string(value))); out != scrubMask {
+				t.Fatalf("the vault accepted %q, and a command that printed it as %q shows %q", value, escape(string(value)), out)
+			}
+		}
+	}
+}
+
+// escapings are the ways a serializer or a shell spells a value it prints,
+// each without the quotes around it: JSON as Go writes it, with and without
+// its HTML escapes, and as Python's json.dumps writes it; a Go string literal
+// in ASCII; bash's printf %q in a UTF-8 locale and in the C locale; and URL
+// escaping as Go's QueryEscape and
+// PathEscape and Python's quote write it.
+var escapings = []func(v string) string{
+	func(v string) string { b, _ := json.Marshal(v); return unquote(string(b)) },
+	func(v string) string {
+		var b strings.Builder
+		e := json.NewEncoder(&b)
+		e.SetEscapeHTML(false)
+		_ = e.Encode(v)
+
+		return unquote(strings.TrimSuffix(b.String(), "\n"))
+	},
+	pythonJSON,
+	func(v string) string { return unquote(strconv.QuoteToASCII(v)) },
+	func(v string) string { return shellQuote(v, false) },
+	func(v string) string { return shellQuote(v, true) },
+	url.QueryEscape,
+	url.PathEscape,
+	func(v string) string { return strings.ReplaceAll(url.QueryEscape(v), "+", "%20") },
+}
+
+func unquote(quoted string) string { return quoted[1 : len(quoted)-1] }
+
+// pythonJSON is v as Python's json.dumps writes it, without the quotes: JSON
+// with every character past ASCII escaped as \uXXXX, past the BMP as a
+// surrogate pair, and <, > and & as they are.
+func pythonJSON(v string) string {
+	var b strings.Builder
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	_ = e.Encode(v)
+
+	var out strings.Builder
+	for _, r := range unquote(strings.TrimSuffix(b.String(), "\n")) {
+		if r < utf8.RuneSelf {
+			out.WriteRune(r)
+
+			continue
+		}
+
+		for _, u := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&out, "\\u%04x", u)
+		}
+	}
+
+	return out.String()
+}
+
+// shellQuote is v as bash's printf %q writes it, without the quotes, in a
+// UTF-8 locale or, when cLocale, in the C locale, which prints no byte past
+// ASCII: C escapes inside $'...' when v holds a byte bash does not print,
+// else a backslash before each space and each character the shell would
+// read.
+func shellQuote(v string, cLocale bool) string {
+	if strings.ContainsFunc(v, func(r rune) bool { return r == '\n' || r == '\t' || cLocale && r >= utf8.RuneSelf }) {
+		return cQuote(v, cLocale)
+	}
+
+	var b strings.Builder
+	for _, r := range v {
+		if strings.ContainsRune(" \"'\\|&;()<>!{}*[]?^$`~#", r) {
+			b.WriteByte('\\')
+		}
+
+		b.WriteRune(r)
+	}
+
+	return b.String()
+}
+
+// cQuote is v as bash writes it inside $'...': a backslash before a
+// backslash or a quote, \n and \t, and, when cLocale, each byte past ASCII
+// in octal.
+func cQuote(v string, cLocale bool) string {
+	var b strings.Builder
+
+	for _, c := range []byte(v) {
+		switch {
+		case cLocale && c >= utf8.RuneSelf:
+			fmt.Fprintf(&b, "\\%03o", c)
+		case c == '\n':
+			b.WriteString("\\n")
+		case c == '\t':
+			b.WriteString("\\t")
+		case c == '\\' || c == '\'':
+			b.WriteString("\\" + string(c))
+		default:
+			b.WriteByte(c)
+		}
+	}
+
+	return b.String()
+}
+
+// TestScrubber_masksEveryEscaping: whichever way a serializer or a shell
+// escapes a value it prints, the value is masked whole, escapes and all, and
+// nothing around it changes.
+func TestScrubber_masksEveryEscaping(t *testing.T) {
+	for range 500 {
+		secret := escapableText(t, 8+randomInt(t, 40))
+		s := newScrubber([]port.Secret{port.NewSecret(secret)})
+
+		for i, escape := range escapings {
+			text := "OUTPUT=" + escape(string(secret)) + ";DONE"
+			if out := s.text(text); out != "OUTPUT="+scrubMask+";DONE" {
+				t.Fatalf("escaping %d: %q scrubbed to %q, want only the value masked", i, text, out)
+			}
 		}
 	}
 }
@@ -293,28 +434,35 @@ func TestCappedBuffer_cutNeverSplitsAValue(t *testing.T) {
 	}
 }
 
-// TestCappedBuffer_keepsTheLongestFormWhole: the longest form a value takes,
-// one of the most bytes the vault holds printed in hex with each character
-// on a line of its own, is masked whole when it starts before the cap, so
-// the output shows nothing but the filler around it and the mask.
+// TestCappedBuffer_keepsTheLongestFormWhole: the longest forms a value
+// takes, one of the most bytes the vault holds printed in hex with each
+// character on a line of its own, or with each byte as a \u escape, are
+// masked whole when they start before the cap, so the output shows nothing
+// but the filler around them and the mask.
 func TestCappedBuffer_keepsTheLongestFormWhole(t *testing.T) {
 	secret := []byte(strings.Repeat(rand.Text(), 4096/26+1)[:4096])
 	s := newScrubber([]port.Secret{port.NewSecret(secret)})
 
-	var printed strings.Builder
+	var wrapped, escaped strings.Builder
 	for _, c := range hex.EncodeToString(secret) {
-		printed.WriteString(string(c) + "\r\n")
+		wrapped.WriteString(string(c) + "\r\n")
 	}
 
-	for _, before := range []int{1, 2, 3, 24, printed.Len() / 2} {
-		b := &cappedBuffer{limit: maxGuestOutput}
-		_, _ = b.Write(bytes.Repeat([]byte("."), maxGuestOutput-before))
-		_, _ = b.Write([]byte(printed.String()))
-		_, _ = b.Write(bytes.Repeat([]byte("."), 4096))
+	for _, c := range secret {
+		fmt.Fprintf(&escaped, "\\u%04x", c)
+	}
 
-		shown, _, _ := strings.Cut(b.text(s), "\n[")
-		if rest := strings.Trim(strings.ReplaceAll(shown, scrubMask, ""), "."); rest != "" {
-			t.Fatalf("value %d bytes before the cap: the output shows %q of it", before, rest)
+	for _, printed := range []string{wrapped.String(), escaped.String()} {
+		for _, before := range []int{1, 2, 3, 24, len(printed) / 2} {
+			b := &cappedBuffer{limit: maxGuestOutput}
+			_, _ = b.Write(bytes.Repeat([]byte("."), maxGuestOutput-before))
+			_, _ = b.Write([]byte(printed))
+			_, _ = b.Write(bytes.Repeat([]byte("."), 4096))
+
+			shown, _, _ := strings.Cut(b.text(s), "\n[")
+			if rest := strings.Trim(strings.ReplaceAll(shown, scrubMask, ""), "."); rest != "" {
+				t.Fatalf("value %d bytes before the cap: the output shows %q of it", before, rest)
+			}
 		}
 	}
 }

@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"maps"
-	"net/url"
 	"slices"
+	"strconv"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/port"
@@ -17,15 +19,18 @@ import (
 // scrubMask stands where a vault value was.
 const scrubMask = "[secret]"
 
-// scrubMargin is the longest form a vault value of 4 KiB takes: hex wrapped
-// after every character with CRLF line ends, each byte as six bytes. A
-// capture keeps this much past its cap, so a value that starts before the
-// cap is whole when the scrub looks for it.
+// scrubMargin is the longest form a vault value of 4 KiB takes, each byte as
+// six bytes: hex wrapped after every character with CRLF line ends, or each
+// byte as a \u escape. A capture keeps this much past its cap, so a value
+// that starts before the cap is whole when the scrub looks for it.
 const scrubMargin = 6 * 4096
 
 // scrubber masks the account's vault values in what a tool returns to the
-// model (Invariant 1): each value as it is, reversed and URL-escaped, the
-// literal forms; and in hex of either case and in standard and URL-safe
+// model (Invariant 1): each value as it is, reversed, or with its spaces as
+// plus signs, the literal forms, spelled as they are or with escapes, the
+// backslash escapes of JSON, string literals and shell quoting or the
+// percent escapes of URLs, each in whatever case and for whichever
+// characters the writer chose; and in hex of either case and in standard and URL-safe
 // base64 at each of the three byte alignments it can take inside a longer
 // encoded text, the encoded forms. Of a base64 form it masks the characters
 // the value alone decides, so the value followed or led by other bytes, such
@@ -68,7 +73,7 @@ func encodings(v []byte) (literal, encoded [][]byte) {
 	reversed := slices.Clone(v)
 	slices.Reverse(reversed)
 
-	literal = [][]byte{slices.Clone(v), reversed, []byte(url.QueryEscape(string(v))), []byte(url.PathEscape(string(v)))}
+	literal = [][]byte{slices.Clone(v), reversed, bytes.ReplaceAll(v, []byte(" "), []byte("+"))}
 	encoded = [][]byte{[]byte(hex.EncodeToString(v)), bytes.ToUpper([]byte(hex.EncodeToString(v)))}
 
 	for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
@@ -169,13 +174,19 @@ func (s scrubber) card(c port.ApprovalCard) port.ApprovalCard {
 }
 
 // spans returns where the values stand in raw, as disjoint [start, end)
-// ranges in order: overlapping and touching matches merge into one. An
-// encoded form wrapped into lines spans its line breaks.
+// ranges in order: overlapping and touching matches merge into one. A
+// literal form spelled with escapes spans them whole, and an encoded form
+// wrapped into lines spans its line breaks.
 func (s scrubber) spans(raw []byte) [][2]int {
-	spans := appendSpans(nil, raw, func(i int) int { return i }, s.literal)
+	spans := appendSpans(nil, raw, func(first, last int) [2]int { return [2]int{first, last + 1} }, s.literal)
+
+	for _, escape := range []func([]byte) ([]byte, int){backslashEscape, percentEscape} {
+		text, from := unescape(raw, escape)
+		spans = appendSpans(spans, text, func(first, last int) [2]int { return [2]int{from[first][0], from[last][1]} }, s.literal)
+	}
 
 	unwrapped, at := unwrap(raw)
-	spans = appendSpans(spans, unwrapped, func(i int) int { return at[i] }, s.encoded)
+	spans = appendSpans(spans, unwrapped, func(first, last int) [2]int { return [2]int{at[first], at[last] + 1} }, s.encoded)
 
 	slices.SortFunc(spans, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
 
@@ -194,8 +205,9 @@ func (s scrubber) spans(raw []byte) [][2]int {
 }
 
 // appendSpans appends to spans where each needle stands in text, as ranges
-// of raw, where the byte i of text stands at rawAt(i).
-func appendSpans(spans [][2]int, text []byte, rawAt func(int) int, needles [][]byte) [][2]int {
+// of raw, where the bytes first to last of text stand at rawSpan(first,
+// last).
+func appendSpans(spans [][2]int, text []byte, rawSpan func(first, last int) [2]int, needles [][]byte) [][2]int {
 	for _, n := range needles {
 		for from := 0; ; {
 			i := bytes.Index(text[from:], n)
@@ -204,7 +216,7 @@ func appendSpans(spans [][2]int, text []byte, rawAt func(int) int, needles [][]b
 			}
 
 			first := from + i
-			spans = append(spans, [2]int{rawAt(first), rawAt(first+len(n)-1) + 1})
+			spans = append(spans, rawSpan(first, first+len(n)-1))
 			from = first + 1
 		}
 	}
@@ -235,6 +247,139 @@ func unwrap(raw []byte) ([]byte, []int) {
 	}
 
 	return text, at
+}
+
+// unescape returns raw with each escape that escape reads at its start
+// decoded, and the range of raw each byte it returns comes from: an escape
+// that stands for several bytes gives each of them its whole range.
+func unescape(raw []byte, escape func([]byte) ([]byte, int)) ([]byte, [][2]int) {
+	text, from := make([]byte, 0, len(raw)), make([][2]int, 0, len(raw))
+
+	for i := 0; i < len(raw); {
+		decoded, n := escape(raw[i:])
+		for _, b := range decoded {
+			text, from = append(text, b), append(from, [2]int{i, i + n})
+		}
+
+		i += n
+	}
+
+	return text, from
+}
+
+// backslashEscape returns what the backslash escape at the start of s stands
+// for and its length: \b, \f, \n, \r or \t; \uXXXX, or two for a surrogate
+// pair; \UXXXXXXXX of a character past the BMP; \NNN in octal, of one byte,
+// as bash's printf %q writes a byte past ASCII in the C locale; or a
+// backslash before an ASCII space, punctuation or symbol, which stands for
+// that character, as JSON, string literals and shell quoting write them. A
+// byte that starts no escape stands for itself. No escape is longer than six
+// bytes for each byte it stands for, which scrubMargin counts on.
+func backslashEscape(s []byte) ([]byte, int) {
+	if len(s) < 2 || s[0] != '\\' {
+		return s[:1], 1
+	}
+
+	if r, n := escapedRune(s); n > 0 {
+		return utf8.AppendRune(nil, r), n
+	}
+
+	if i := bytes.IndexByte([]byte("bfnrt"), s[1]); i >= 0 {
+		return []byte{"\b\f\n\r\t"[i]}, 2
+	}
+
+	if b, ok := octalByte(s[1:]); ok {
+		return []byte{b}, 4
+	}
+
+	if quotable(s[1]) {
+		return s[1:2], 2
+	}
+
+	return s[:1], 1
+}
+
+// octalByte reads the three octal digits at the start of s as a byte.
+func octalByte(s []byte) (byte, bool) {
+	if len(s) < 3 {
+		return 0, false
+	}
+
+	b, err := strconv.ParseUint(string(s[:3]), 8, 8)
+
+	return byte(b), err == nil
+}
+
+// quotable reports whether a backslash before c stands for c: c is an ASCII
+// space, punctuation or symbol.
+func quotable(c byte) bool {
+	return c == ' ' || c < utf8.RuneSelf && (unicode.IsPunct(rune(c)) || unicode.IsSymbol(rune(c)))
+}
+
+// escapedRune returns the character that the \u or \U escape at the start of
+// s stands for and the escape's length, or a length of 0 when it is no such
+// escape. A \U escape spells only a character no \u escape can.
+func escapedRune(s []byte) (rune, int) {
+	switch s[1] {
+	case 'u':
+		return utf16Escape(s)
+	case 'U':
+		if r, ok := hexRune(s[2:], 8); ok && r > 0xFFFF {
+			return r, 10
+		}
+	}
+
+	return 0, 0
+}
+
+// utf16Escape returns the character that \uXXXX at the start of s stands
+// for, or a surrogate pair of two, and the escape's length, or a length of 0
+// for a lone surrogate.
+func utf16Escape(s []byte) (rune, int) {
+	r, ok := hexRune(s[2:], 4)
+
+	switch {
+	case !ok:
+		return 0, 0
+	case !utf16.IsSurrogate(r):
+		return r, 6
+	case !bytes.HasPrefix(s[6:], []byte("\\u")):
+		return 0, 0
+	}
+
+	low, ok := hexRune(s[8:], 4)
+	if pair := utf16.DecodeRune(r, low); ok && pair != unicode.ReplacementChar {
+		return pair, 12
+	}
+
+	return 0, 0
+}
+
+// hexRune reads the n hex digits at the start of s as a character.
+func hexRune(s []byte, n int) (rune, bool) {
+	if len(s) < n {
+		return 0, false
+	}
+
+	v, err := strconv.ParseUint(string(s[:n]), 16, 32)
+	if err != nil || v > unicode.MaxRune {
+		return 0, false
+	}
+
+	return rune(v), true
+}
+
+// percentEscape returns the byte the percent escape %XX at the start of s
+// stands for, in either case, and its length. A byte that starts no escape
+// stands for itself.
+func percentEscape(s []byte) ([]byte, int) {
+	if len(s) >= 3 && s[0] == '%' {
+		if b, err := hex.DecodeString(string(s[1:3])); err == nil {
+			return b, 3
+		}
+	}
+
+	return s[:1], 1
 }
 
 // scrubber returns the scrubber of the values of every vault item of the

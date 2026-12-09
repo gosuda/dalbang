@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -59,7 +61,7 @@ type leakValues struct {
 func (v leakValues) all() []string { return []string{v.shop, v.card, v.apiKey, v.forum} }
 
 func leakRun(t *testing.T) {
-	values := leakValues{shop: rand.Text(), card: cardNumber(t), apiKey: rand.Text(), forum: rand.Text()}
+	values := leakValues{shop: rand.Text(), card: cardNumber(t), apiKey: escapableKey(t), forum: rand.Text()}
 	guest := &echoingGuest{print: pick(t, printings), file: values.apiKey}
 	browser := &echoingPage{}
 	m := scripted()
@@ -334,6 +336,8 @@ func (c *leakClient) answer(e eventFrame, forum string) {
 // printings are the ways a command prints the key it got.
 var printings = []func(key string) string{
 	func(key string) string { return key },
+	func(key string) string { b, _ := json.Marshal(key); return string(b) },
+	func(key string) string { return `{"key": "` + pythonJSON(key) + `"}` },
 	func(key string) string { return base64.StdEncoding.EncodeToString([]byte(key + "\n")) },
 	func(key string) string { return base64.RawURLEncoding.EncodeToString([]byte("token:" + key)) },
 	func(key string) string { return hex.EncodeToString([]byte(key)) },
@@ -346,6 +350,63 @@ var printings = []func(key string) string{
 		return wrapLines(base64.RawURLEncoding.EncodeToString([]byte(key)), 4, "\r\n")
 	},
 	func(key string) string { return wrapLines(hex.EncodeToString([]byte(key)), 1, "\r\n") },
+}
+
+// escapableKey is a random API key the vault accepts, of letters and of the
+// characters that JSON escapes, past ASCII and past the BMP too.
+func escapableKey(t *testing.T) string {
+	t.Helper()
+
+	pool := []rune("abcdefghijklmnopqrstuvwxyz\"\\\n\t<&é한😀")
+
+	var key []byte
+	for len(key) < 26 {
+		key = utf8.AppendRune(key, pool[randomBelow(t, len(pool))])
+	}
+
+	return string(key)
+}
+
+// jsonSpellings are s as a JSON string spells it, without the quotes: as Go
+// writes it, with and without its HTML escapes, and as Python's json.dumps
+// writes it.
+func jsonSpellings(s string) []string {
+	html, _ := json.Marshal(s)
+
+	return []string{string(html[1 : len(html)-1]), plainJSON(s), pythonJSON(s)}
+}
+
+// plainJSON is s as Go writes a JSON string without its HTML escapes, and
+// without the quotes.
+func plainJSON(s string) string {
+	var b strings.Builder
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	_ = e.Encode(s)
+
+	quoted := strings.TrimSuffix(b.String(), "\n")
+
+	return quoted[1 : len(quoted)-1]
+}
+
+// pythonJSON is s as Python's json.dumps writes it, without the quotes:
+// every character past ASCII escaped as \uXXXX, past the BMP as a surrogate
+// pair.
+func pythonJSON(s string) string {
+	var out strings.Builder
+	for _, r := range plainJSON(s) {
+		if r < utf8.RuneSelf {
+			out.WriteRune(r)
+
+			continue
+		}
+
+		for _, u := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&out, "\\u%04x", u)
+		}
+	}
+
+	return out.String()
 }
 
 // wrapLines breaks s into lines of column characters ending in end, as
@@ -553,16 +614,30 @@ func storedEventBytes(t *testing.T, s *inProcess) []byte {
 }
 
 // leakIn returns the form in which data gives secret away: as it is,
-// reversed or URL-escaped, or inside hex or base64 that decodes, from any
-// offset, to bytes holding it. It joins lines first, those of the text and
-// those a JSON string escapes, so a wrapped encoding decodes whole.
+// reversed or URL-escaped, each also spelled as a JSON string or as a JSON
+// string inside another, as a JSON value printed into a JSON sink is, or
+// inside hex or base64 that decodes, from any offset, to bytes holding it.
+// It joins lines first, those of the text and those a JSON string escapes,
+// so a wrapped encoding decodes whole.
 func leakIn(data, secret []byte) (string, bool) {
 	reversed := slices.Clone(secret)
 	slices.Reverse(reversed)
 
-	for _, form := range [][]byte{secret, reversed, []byte(url.QueryEscape(string(secret))), []byte(url.PathEscape(string(secret)))} {
-		if bytes.Contains(data, form) {
-			return string(form), true
+	forms := []string{string(secret), string(reversed), url.QueryEscape(string(secret)), url.PathEscape(string(secret))}
+
+	spelled := forms
+	for range 2 {
+		var next []string
+		for _, form := range spelled {
+			next = append(next, jsonSpellings(form)...)
+		}
+
+		forms, spelled = append(forms, next...), next
+	}
+
+	for _, form := range forms {
+		if bytes.Contains(data, []byte(form)) {
+			return form, true
 		}
 	}
 
