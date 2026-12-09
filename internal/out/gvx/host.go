@@ -219,10 +219,11 @@ func (h *Host) unpack(checkpoints string, ref port.CheckpointRef, sealer port.Ch
 }
 
 // start runs spec's computer unless the owner's computer runs already. The
-// owner's slot and restoreDir are freed only once the worker has exited,
-// since until then it may still use the volumes and read the restore files.
-// A failed launch is no exception: a worker that outlives its kill holds
-// both, and launch runs onExit itself when it started no worker.
+// owner's slot is freed only once the worker has exited, since until then
+// it may still use the volumes. restoreDir goes once a started worker has
+// read it, and otherwise with the slot: a failed launch's worker that
+// outlives its kill may still read it, and launch runs onExit itself when
+// it started no worker.
 func (h *Host) start(ctx context.Context, spec port.ComputerSpec, restoreDir string) (port.Computer, error) {
 	free := sync.OnceFunc(func() {
 		h.mu.Lock()
