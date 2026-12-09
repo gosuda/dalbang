@@ -70,7 +70,7 @@ What works now:
 | Sessions with rotating refresh tokens, and invites | `internal/app`, `internal/dal` |
 | Serving on loopback until TLS is set up, then behind a reverse proxy or with ACME | `internal/in/http` |
 | Each account's computer: wake, hibernate, reset and recover, settled at start and hibernated at stop | `internal/app` |
-| The computer backend: each desktop in a locked gvx worker of its own, which boots the desktop itself, with the account's volumes and checkpoints on disk. Each checkpoint is sealed with its owner's vault key as it is written. A restore writes it to disk in plaintext until the worker exits, since gvx restores only from files | `internal/out/gvx` |
+| The computer backend: each desktop in a locked gvx worker of its own, which boots the desktop itself, with the account's volumes and checkpoints on disk. Each checkpoint is sealed with its owner's vault key as it is written. A restore unpacks it to disk in plaintext, since gvx restores only from files, and removes it once the worker has read it | `internal/out/gvx` |
 | The live screen: tiles over a WebSocket, with a screen lease the server holds | `internal/app`, `internal/in/http`, `internal/out/rfb` |
 | Browser driving over the Chrome DevTools Protocol, offered to bots whose computer runs | `internal/out/cdp` |
 | Bots: create, list, update and archive; chat, and each bot's events over a WebSocket | `internal/app`, `internal/in/http` ([API](docs/api.md)) |
