@@ -143,6 +143,12 @@ type machine struct {
 	// the browser shows no page text or address while it holds any.
 	// +checklocks:mu
 	shortFills []string
+	// filledDocuments are the documents, as port.BrowserTab.Document names
+	// them, that a fill wrote a value into, once for each such fill. A page
+	// can draw a value outside the field the fill masked, so the agent gets
+	// no screenshot while the tab in front shows one of them.
+	// +checklocks:mu
+	filledDocuments []string
 
 	// unrecorded is a hibernation whose computer stopped but whose record
 	// write failed: the next settle stores it, so the save is not lost.

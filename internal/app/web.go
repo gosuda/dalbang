@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -230,6 +231,61 @@ func (m *machine) unholdPages(sites []string) {
 			m.shortFills = slices.Delete(m.shortFills, i, i+1)
 		}
 	}
+}
+
+// errScreenHeld refuses the computer while the tab in front may show a
+// page a fill wrote vault values into. It quotes nothing of the page.
+var errScreenHeld = errors.New("a fill wrote vault values into the page the browser shows in front, and a page can draw them outside " +
+	"the fields the fill masked, so the computer shows and does nothing while that page is in front; " +
+	"open another page with the browser tool's navigate, or ask the person to take over the screen")
+
+// holdScreen holds back every screenshot while the tab in front shows doc.
+func (m *machine) holdScreen(doc string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.filledDocuments = append(m.filledDocuments, doc)
+}
+
+// unholdScreen takes back what holdScreen(doc) held, for a fill that wrote
+// nothing.
+func (m *machine) unholdScreen(doc string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if i := slices.Index(m.filledDocuments, doc); i >= 0 {
+		m.filledDocuments = slices.Delete(m.filledDocuments, i, i+1)
+	}
+}
+
+// screenHeld returns errScreenHeld while the tab in front of r's browser
+// shows a document a fill wrote into, and while a fill holds the screen and
+// the tab in front cannot be read.
+func (env *taskEnv) screenHeld(ctx context.Context, m *machine, r *running) error {
+	m.mu.Lock()
+	docs := slices.Clone(m.filledDocuments)
+	m.mu.Unlock()
+
+	if len(docs) == 0 {
+		return nil
+	}
+
+	b, err := env.r.a.browsers.DialBrowser(ctx, r.comp)
+	if err != nil {
+		return cmp.Or(context.Cause(ctx), errScreenHeld)
+	}
+	defer b.Close()
+
+	tab, err := b.ActiveTab(ctx)
+	if err != nil {
+		return cmp.Or(context.Cause(ctx), errScreenHeld)
+	}
+
+	if slices.Contains(docs, tab.Document) {
+		return errScreenHeld
+	}
+
+	return nil
 }
 
 // pageHeld reports whether a value too short to mask may be on a page the

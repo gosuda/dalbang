@@ -38,7 +38,7 @@ const (
 )
 
 // FillForm fills req's values into the page in front and submits it, as
-// port.FormFiller says. It finds every frame of the tab, the frames other
+// port.FormFiller says, when the tab shows req.Document. It finds every frame of the tab, the frames other
 // processes render included, reads the origin of each element's own
 // document, and binds each value to the element the check found, so a value
 // never goes to an element of another document. A navigation of a
@@ -57,6 +57,10 @@ func (b *browser) FillForm(ctx context.Context, req port.FillRequest) error {
 
 	if err := fr.survey(ctx, t.session); err != nil {
 		return err
+	}
+
+	if documentID(fr.main, fr.loaders[fr.main].loader) != req.Document {
+		return fmt.Errorf("%w: the tab in front shows another document than the one the fill was asked to write into", port.ErrFillNavigated)
 	}
 
 	fields, err := fr.fields(ctx, req.Fields)

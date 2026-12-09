@@ -158,14 +158,13 @@ var fillFormTool = typedTool[fillFormArgs]{
 		}
 		defer b.Close()
 
-		sites := heldSites(ctx, b, req)
-		m.holdPages(sites)
+		tab, err := b.ActiveTab(ctx)
+		if err != nil {
+			return toolResult{}, fmt.Errorf("read the tab in front: %w", err)
+		}
 
-		if err := b.FillForm(ctx, req); err != nil {
-			if errors.Is(err, port.ErrFillTarget) || errors.Is(err, port.ErrFillOrigin) {
-				m.unholdPages(sites)
-			}
-
+		req.Document = tab.Document
+		if err := m.fillHeld(ctx, b, req, tab); err != nil {
 			return toolResult{}, fmt.Errorf("fill %q: %w", a.Item, err)
 		}
 
@@ -192,13 +191,46 @@ var fillFormTool = typedTool[fillFormArgs]{
 	vaultItem: func(a fillFormArgs) port.VaultItemName { return a.Item },
 }
 
+// fillHeld fills req into tab, the tab in front, through b, holding back
+// first what the fill may show: the pages of heldSites, and the screen
+// while tab's document is in front when req writes a sealed value. A fill
+// that wrote nothing holds nothing.
+func (m *machine) fillHeld(ctx context.Context, b port.Browser, req port.FillRequest, tab port.BrowserTab) error {
+	sites, sealed := heldSites(req, tab), writesSealed(req)
+
+	m.holdPages(sites)
+
+	if sealed {
+		m.holdScreen(req.Document)
+	}
+
+	err := b.FillForm(ctx, req)
+	if !errors.Is(err, port.ErrFillTarget) && !errors.Is(err, port.ErrFillOrigin) {
+		return err
+	}
+
+	m.unholdPages(sites)
+
+	if sealed {
+		m.unholdScreen(req.Document)
+	}
+
+	return err
+}
+
+// writesSealed reports whether req fills a value the model must not see:
+// any but the login's username, which it sees anyway.
+func writesSealed(req port.FillRequest) bool {
+	return slices.ContainsFunc(req.Fields, func(f port.FillField) bool { return f.Field != usernameField })
+}
+
 // heldSites returns the sites whose pages may show a value of req that is
 // too short to mask once it is filled (port.MinMaskedBytes): the item's
-// origins, where the frame of each field is, and the tab's in front; or none
-// when req fills no such value but the login's username, which the model
-// sees anyway. The hold does not wait for the tab to leave those sites: the
-// submit can carry the value to another one.
-func heldSites(ctx context.Context, b port.Browser, req port.FillRequest) []string {
+// origins, where the frame of each field is, and that of tab, the tab in
+// front; or none when req fills no such value but the login's username,
+// which the model sees anyway. The hold does not wait for the tab to leave
+// those sites: the submit can carry the value to another one.
+func heldSites(req port.FillRequest, tab port.BrowserTab) []string {
 	short := slices.ContainsFunc(req.Fields, func(f port.FillField) bool {
 		n := 0
 		_ = f.Value.Use(func(v []byte) error {
@@ -218,11 +250,7 @@ func heldSites(ctx context.Context, b port.Browser, req port.FillRequest) []stri
 		sites = append(sites, urlDomain(string(o)))
 	}
 
-	if tab, err := b.ActiveTab(ctx); err == nil {
-		sites = append(sites, urlDomain(tab.URL))
-	}
-
-	return sites
+	return append(sites, urlDomain(tab.URL))
 }
 
 // fillPlaces says where a's fill puts each value and what it clicks, as

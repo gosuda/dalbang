@@ -504,8 +504,8 @@ func wantModelNeverSaw(t *testing.T, b *bots, secret string) {
 }
 
 // TestFillForm_unwrittenFillHoldsNothing: a fill whose selector names no
-// field writes nothing, so the page stays readable for the model to find
-// the right field.
+// field writes nothing, so the page stays readable, and the screen visible,
+// for the model to find the right field.
 func TestFillForm_unwrittenFillHoldsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: &guestBrowser{serving: true}})
@@ -513,13 +513,129 @@ func TestFillForm_unwrittenFillHoldsNothing(t *testing.T) {
 
 		fill := model.Call("call-fill", "fill_form", fillVisa)
 		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
-		b.model.Script(model.Calls(fill), model.Calls(read), model.Text("No such field."))
+		shot := computerCall("call-look", look)
+		b.model.Script(model.Calls(fill), model.Calls(read, shot), model.Text("No such field."))
 
+		b.wake(b.p)
 		b.post("Pay with the Visa")
-		b.allowAsAsked()
+		b.allowAsAskedOverTime()
 
 		wantResult(t, b, fill.ID, port.ErrFillTarget.Error())
 		wantResult(t, b, read.ID, "Example Domain")
+
+		if res, _ := lastResult(b.transcript(), shot.ID); !hasImage(res) {
+			t.Errorf("after a fill that wrote nothing the computer answered %+v, want a screenshot", res)
+		}
+	})
+}
+
+// loadingTab is a fillingBrowser whose tab loads a new document at every
+// navigate, as Chrome does, and whose fill writes only into the document
+// in front.
+type loadingTab struct {
+	*fillingBrowser
+
+	mu sync.Mutex
+	// +checklocks:mu
+	loads int
+}
+
+func (l *loadingTab) DialBrowser(context.Context, port.GuestDialer) (port.Browser, error) {
+	return l, nil
+}
+
+func (l *loadingTab) ActiveTab(context.Context) (port.BrowserTab, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	tab := shownTab
+	tab.Document = fmt.Sprintf("document-%d", l.loads)
+
+	return tab, nil
+}
+
+func (l *loadingTab) Navigate(ctx context.Context, url string) (port.BrowserTab, error) {
+	l.mu.Lock()
+	l.loads++
+	l.mu.Unlock()
+
+	tab, err := l.ActiveTab(ctx)
+	tab.URL = url
+
+	return tab, err
+}
+
+func (l *loadingTab) FillForm(ctx context.Context, req port.FillRequest) error {
+	if tab, _ := l.ActiveTab(ctx); req.Document != tab.Document {
+		return port.ErrFillNavigated
+	}
+
+	return l.fillingBrowser.FillForm(ctx, req)
+}
+
+// allowAsAskedOverTime allows each card the task raises, letting a minute
+// pass between looks, as a task that screenshots waits for the screen to
+// settle, until no card is new.
+func (b *bots) allowAsAskedOverTime() {
+	for allowed := 0; ; {
+		time.Sleep(time.Minute)
+
+		cards := b.cards()
+		if len(cards) == allowed {
+			return
+		}
+
+		for _, card := range cards[allowed:] {
+			b.allow(card)
+		}
+
+		allowed = len(cards)
+	}
+}
+
+// hasImage reports whether res holds a screenshot.
+func hasImage(res port.ToolResultPart) bool {
+	return slices.ContainsFunc(res.Parts, func(p port.Part) bool { _, ok := p.(port.ImagePart); return ok })
+}
+
+// TestFillForm_screenHeldWhileTheFilledPageIsInFront: a page can draw a
+// filled value outside the field the fill masked, so once a fill writes a
+// password, the computer shows and does nothing while the tab in front
+// shows the document it wrote into; once navigate loads another document,
+// the screen shows again.
+func TestFillForm_screenHeldWhileTheFilledPageIsInFront(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser := &loadingTab{fillingBrowser: &fillingBrowser{}}
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		b.addItem(login("Shop", rand.Text()))
+
+		before := computerCall("call-before", look)
+		held := computerCall("call-held", clickAt(10, 10))
+		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
+		after := computerCall("call-after", look)
+		b.model.Script(model.Calls(before), model.Calls(fillShop), model.Calls(held), model.Calls(away), model.Calls(after), model.Text("Signed in."))
+
+		b.wake(b.p)
+		b.post("Sign in to the shop")
+		b.allowAsAskedOverTime()
+
+		if got := browser.recorded(); len(got) != 1 {
+			t.Fatalf("the page received %d fills, want 1", len(got))
+		}
+
+		if res, _ := lastResult(b.transcript(), held.ID); !res.Failed || hasImage(res) || !strings.Contains(resultText(res), "shows and does nothing") {
+			t.Errorf("the computer call on the filled page answered %+v, want a refusal without a screenshot", res)
+		}
+
+		if got := pointerEvents(b.running(b.p).Inputs()); len(got) != 0 {
+			t.Errorf("the computer call on the filled page sent %v", got)
+		}
+
+		for _, id := range []port.ToolCallID{before.ID, after.ID} {
+			if res, _ := lastResult(b.transcript(), id); res.Failed || !hasImage(res) {
+				t.Errorf("call %s answered %+v, want a screenshot", id, res)
+			}
+		}
 	})
 }
 

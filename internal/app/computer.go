@@ -119,7 +119,7 @@ func (env *taskEnv) useComputer(ctx context.Context, a port.ComputerArgs, allowe
 // action changed anything, so the call starts over: on a screen it must look
 // at first, or once the computer is Ready again.
 func (env *taskEnv) tryComputer(ctx context.Context, a port.ComputerArgs) (toolResult, bool, error) {
-	m, r, err := env.computer(ctx)
+	m, r, err := env.shownComputer(ctx)
 	if err != nil {
 		return toolResult{}, false, err
 	}
@@ -153,6 +153,17 @@ func (env *taskEnv) tryComputer(ctx context.Context, a port.ComputerArgs) (toolR
 	res, err := env.stopped(ctx, steps, ran, cause)
 
 	return res, false, err
+}
+
+// shownComputer returns the computer for a computer call, which neither
+// shows nor acts while a fill holds the screen.
+func (env *taskEnv) shownComputer(ctx context.Context) (*machine, *running, error) {
+	m, r, err := env.computer(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return m, r, env.screenHeld(ctx, m, r)
 }
 
 // seesScreen reports whether the agent has seen the screen of r, m's Ready
@@ -650,9 +661,15 @@ func pressChord(keys []uint32) []port.ScreenInput {
 
 // screenshot waits for the screen to settle, scales it to what the model
 // reads, and stores it as a PNG blob. It remembers the scale, so the points
-// of the next action map back to the desktop.
+// of the next action map back to the desktop. While a fill holds the screen
+// it takes none: the hold is checked before the capture and again after it,
+// so a page a fill wrote into that came to the front during it is caught.
 func (env *taskEnv) screenshot(ctx context.Context, m *machine, r *running) (toolResult, error) {
 	seen := m.humanChanges.Load()
+
+	if err := env.screenHeld(ctx, m, r); err != nil {
+		return toolResult{}, err
+	}
 
 	screen, err := r.screenFor(ctx)
 	if err != nil {
@@ -661,6 +678,10 @@ func (env *taskEnv) screenshot(ctx context.Context, m *machine, r *running) (too
 
 	img, err := settle(ctx, screen)
 	if err != nil {
+		return toolResult{}, err
+	}
+
+	if err := env.screenHeld(ctx, m, r); err != nil {
 		return toolResult{}, err
 	}
 

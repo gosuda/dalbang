@@ -182,7 +182,10 @@ func TestFillForm_chrome(t *testing.T) {
 				t.Fatalf("Navigate(%s): %v", tt.page, err)
 			}
 
-			if err := b.FillForm(bounded(t), tt.req(password)); !errors.Is(err, tt.want) {
+			req := tt.req(password)
+			req.Document = frontDocument(t, b)
+
+			if err := b.FillForm(bounded(t), req); !errors.Is(err, tt.want) {
 				t.Errorf("FillForm = %v, want %v", err, tt.want)
 			}
 
@@ -218,7 +221,7 @@ func TestFillForm_chromeClearsWhatAFailedClickLeft(t *testing.T) {
 
 	password := rand.Text()
 	err = b.FillForm(bounded(t), port.FillRequest{
-		Origins: []port.Origin{port.Origin(local)}, Submit: "#go",
+		Origins: []port.Origin{port.Origin(local)}, Submit: "#go", Document: frontDocument(t, b),
 		Fields: []port.FillField{{Field: port.FieldPassword, Selector: "#pw", Value: port.NewSecret([]byte(password))}},
 	})
 	if err == nil {
@@ -254,7 +257,7 @@ func TestFillForm_chromeScreenshotShowsNoValue(t *testing.T) {
 		}
 
 		if err := b.FillForm(bounded(t), port.FillRequest{
-			Origins: []port.Origin{port.Origin(local)}, Submit: "#go",
+			Origins: []port.Origin{port.Origin(local)}, Submit: "#go", Document: frontDocument(t, b),
 			Fields: []port.FillField{{Field: port.FieldCardNumber, Selector: "#num", Value: port.NewSecret([]byte(number))}},
 		}); err != nil {
 			t.Fatalf("FillForm: %v", err)
@@ -265,6 +268,66 @@ func TestFillForm_chromeScreenshotShowsNoValue(t *testing.T) {
 
 	if !bytes.Equal(shot("4111111111111111"), shot("5500005555555559")) {
 		t.Error("the screenshots of two filled card numbers differ, so the screen shows the value")
+	}
+}
+
+// frontDocument returns the document of b's tab in front, which a fill
+// must name.
+func frontDocument(t *testing.T, b port.Browser) string {
+	t.Helper()
+
+	tab, err := b.ActiveTab(bounded(t))
+	if err != nil || tab.Document == "" {
+		t.Fatalf("ActiveTab = %+v, %v; want its document", tab, err)
+	}
+
+	return tab.Document
+}
+
+// TestFillForm_chromeWritesOnlyIntoTheDocumentAsked: a fill names the
+// document it may write into; once the tab loaded another, even of the same
+// address, the fill writes nothing and posts nothing, so the document whose
+// screenshots the caller holds back is the only one a value reaches.
+func TestFillForm_chromeWritesOnlyIntoTheDocumentAsked(t *testing.T) {
+	chrome := startChrome(t)
+	site := newFillSite(t)
+	local := site.at("127.0.0.1")
+
+	b, err := cdp.Dialer{}.DialBrowser(bounded(t), chrome)
+	if err != nil {
+		t.Fatalf("DialBrowser: %v", err)
+	}
+
+	defer func() { _ = b.Close() }()
+
+	if _, err := b.Navigate(bounded(t), local+"/form"); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+
+	asked := frontDocument(t, b)
+	if again := frontDocument(t, b); again != asked {
+		t.Fatalf("the document in front changed from %q to %q without a load", asked, again)
+	}
+
+	if _, err := b.Navigate(bounded(t), local+"/form"); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+
+	if now := frontDocument(t, b); now == asked {
+		t.Fatalf("a load of the page kept its document %q", asked)
+	}
+
+	password := rand.Text()
+	err = b.FillForm(bounded(t), port.FillRequest{
+		Origins: []port.Origin{port.Origin(local)}, Submit: "#go", Document: asked,
+		Fields: []port.FillField{{Field: port.FieldPassword, Selector: "#pw", Value: port.NewSecret([]byte(password))}},
+	})
+	if !errors.Is(err, port.ErrFillNavigated) {
+		t.Errorf("FillForm into a document the tab no longer shows = %v, want %v", err, port.ErrFillNavigated)
+	}
+
+	if awaitPost(site, password, false) {
+		t.Error("the fill into a document the tab no longer shows posted the password")
 	}
 }
 
@@ -308,7 +371,7 @@ func TestFillForm_chromeNeverReadsBack(t *testing.T) {
 		t.Fatalf("Navigate: %v", err)
 	}
 
-	err = b.FillForm(ctx, port.FillRequest{Origins: []port.Origin{port.Origin(local)}, Submit: "#go", Fields: []port.FillField{
+	err = b.FillForm(ctx, port.FillRequest{Origins: []port.Origin{port.Origin(local)}, Submit: "#go", Document: frontDocument(t, b), Fields: []port.FillField{
 		{Field: port.FieldPassword, Selector: "#pw", Value: port.NewSecret([]byte(secret))},
 		{Field: port.FieldAddress, Selector: "#note", Value: port.NewSecret([]byte(secret))},
 	}})

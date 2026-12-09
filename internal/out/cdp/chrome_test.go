@@ -39,9 +39,9 @@ func TestBrowser_drivesChrome(t *testing.T) {
 
 	defer func() { _ = b.Close() }()
 
-	beta := port.BrowserTab{URL: site.URL + "/beta", Title: "Beta"}
-	if tab, err := b.Navigate(ctx, site.URL+"/redirect"); err != nil || tab != beta {
-		t.Fatalf("Navigate through a redirect = %+v, %v; want %+v", tab, err, beta)
+	beta, err := b.Navigate(ctx, site.URL+"/redirect")
+	if want := (port.BrowserTab{URL: site.URL + "/beta", Title: "Beta", Document: beta.Document}); err != nil || beta != want {
+		t.Fatalf("Navigate through a redirect = %+v, %v; want %+v", beta, err, want)
 	}
 
 	readsAs(t, b, "beta body", "hidden text")

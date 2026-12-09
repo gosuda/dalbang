@@ -210,7 +210,34 @@ func (t *tab) info(ctx context.Context) (port.BrowserTab, error) {
 		return port.BrowserTab{}, fmt.Errorf("%w: Target.getTargetInfo has no targetInfo", ErrProtocol)
 	}
 
-	return port.BrowserTab{URL: res.TargetInfo.URL, Title: port.UntrustedText(res.TargetInfo.Title)}, nil
+	doc, err := t.document(ctx)
+	if err != nil {
+		return port.BrowserTab{}, err
+	}
+
+	return port.BrowserTab{URL: res.TargetInfo.URL, Title: port.UntrustedText(res.TargetInfo.Title), Document: doc}, nil
+}
+
+// document names the tab's top-level document by its frame and loader. A
+// load of another document gets a new loader; a same-document navigation,
+// such as history.pushState, keeps it.
+func (t *tab) document(ctx context.Context) (string, error) {
+	tree, err := cdproto.Call(ctx, t.session, page.GetFrameTree, cdproto.Empty{})
+	if err != nil {
+		return "", err
+	}
+
+	if tree.FrameTree == nil || tree.FrameTree.Frame == nil {
+		return "", fmt.Errorf("%w: Page.getFrameTree has no frame", ErrProtocol)
+	}
+
+	return documentID(tree.FrameTree.Frame.ID, tree.FrameTree.Frame.LoaderID), nil
+}
+
+// documentID is port.BrowserTab.Document of the document loader loaded in
+// frame.
+func documentID(frame cdproto.FrameID, loader cdproto.LoaderID) string {
+	return string(frame) + "/" + string(loader)
 }
 
 func (t *tab) visible(ctx context.Context) (bool, error) {

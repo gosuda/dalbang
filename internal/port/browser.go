@@ -41,6 +41,10 @@ type BrowserTab struct {
 	// URL is the address of the tab's page, which origin checks compare.
 	URL   string
 	Title UntrustedText
+	// Document names the tab's top-level document. It changes when the tab
+	// loads another document and stays while the page changes its own
+	// address, so it tells whether the page a fill wrote into is in front.
+	Document string
 }
 
 // BrowserPage is the text of one page and the address it was read at.

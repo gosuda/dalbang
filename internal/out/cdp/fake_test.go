@@ -316,6 +316,8 @@ func chromeLike(d *devtools, cmd command) {
 		d.targetInfo(cmd)
 	case "Page.navigate":
 		d.navigate(cmd)
+	case "Page.getFrameTree":
+		d.frameTree(cmd)
 	case "Target.detachFromTarget", "Page.enable", "Page.setLifecycleEventsEnabled":
 		d.reply(cmd, struct{}{})
 	default:
@@ -442,6 +444,18 @@ func (d *devtools) commit(cmd command) string {
 	d.reply(cmd, map[string]string{"frameId": frame, "loaderId": loader})
 
 	return loader
+}
+
+// frameTree answers Page.getFrameTree with the session's page as the one
+// frame, whose loader is that of its last load.
+func (d *devtools) frameTree(cmd command) {
+	p := d.fc.page(cmd.SessionID)
+
+	d.fc.mu.Lock()
+	frame := map[string]string{"id": p.id, "loaderId": fmt.Sprintf("loader-%d", p.loads), "url": p.url, "securityOrigin": p.url, "mimeType": "text/html"}
+	d.fc.mu.Unlock()
+
+	d.reply(cmd, map[string]any{"frameTree": map[string]any{"frame": frame}})
 }
 
 func (d *devtools) lifecycle(session, loader, name string) {

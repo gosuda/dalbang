@@ -48,13 +48,35 @@ func TestBrowser_navigateWaitsForTheLoadOfItsDocument(t *testing.T) {
 					t.Fatalf("Navigate: %v", err)
 				}
 
-				want := port.BrowserTab{URL: nextURL, Title: "Loaded " + nextURL}
+				want := port.BrowserTab{URL: nextURL, Title: "Loaded " + nextURL, Document: "front/loader-1"}
 				if tab != want || took != tc.took {
 					t.Errorf("Navigate = %+v after %v, want %+v after %v", tab, took, want, tc.took)
 				}
 			})
 		})
 	}
+}
+
+// TestBrowser_documentNamesTheLoadInFront: the tab's document stays while
+// nothing loads, and a load of another document names a new one.
+func TestBrowser_documentNamesTheLoadInFront(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := dial(t, newFakeChrome(t, frontPage()))
+
+		first := activeTab(t, b).Document
+		if again := activeTab(t, b).Document; first == "" || again != first {
+			t.Fatalf("documents %q then %q without a load, want one and the same", first, again)
+		}
+
+		loaded, err := b.Navigate(t.Context(), nextURL)
+		if err != nil {
+			t.Fatalf("Navigate: %v", err)
+		}
+
+		if loaded.Document == first || activeTab(t, b).Document != loaded.Document {
+			t.Errorf("after a load the document is %q, and %q in front; want a new one, %q before", loaded.Document, activeTab(t, b).Document, first)
+		}
+	})
 }
 
 func loadBeforeReply(d *devtools, cmd command) {

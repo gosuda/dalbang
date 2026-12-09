@@ -512,6 +512,11 @@ type FillRequest struct {
 	// Submit is the CSS selector of the element whose click submits the
 	// form.
 	Submit string
+	// Document is the top-level document, as BrowserTab.Document names it,
+	// that the fill writes into. A fill that finds the tab in front showing
+	// another document aborts with ErrFillNavigated, so a value reaches only
+	// the document whose screenshots the caller holds back.
+	Document string
 }
 
 // FillField is one value to fill and the CSS selector of its input field.
