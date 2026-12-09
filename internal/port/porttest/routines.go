@@ -25,6 +25,7 @@ var routineChecks = []check{
 	{"RoutineRunsNewestFirst", checkRoutineRunsNewestFirst},
 	{"RunLedgerCountsWindow", checkRunLedgerCountsWindow},
 	{"RaceToStartRoutineRun", checkRaceToStartRoutineRun},
+	{"RaceToTakeLastRunOfHour", checkRaceToTakeLastRunOfHour},
 }
 
 // keyHash returns a fresh webhook key hash.
@@ -398,7 +399,7 @@ func ledgerOf(routine port.RoutineID, now time.Time) func(ctx context.Context, t
 
 // checkRunLedgerCountsWindow: the ledger's last start is the routine's
 // latest run that started a task; its count is the runs that started a task
-// in [now-RunWindow, now) of every routine of the owner's, a deleted one's
+// in [now-RunWindow, now] of every routine of the owner's, a deleted one's
 // too, and of no other account's.
 func checkRunLedgerCountsWindow(t *testing.T, repo port.Repo) {
 	r := addRoutine(t, repo)
@@ -438,10 +439,10 @@ func checkRunLedgerCountsWindow(t *testing.T, repo port.Repo) {
 	}
 
 	before := read(t, repo, ledgerOf(r.ID, now))
-	deepEqual(t, "ledger", before, port.RunLedger{LastStart: now, RunsInHour: 3})
+	deepEqual(t, "ledger", before, port.RunLedger{LastStart: now, RunsInHour: 4})
 
 	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.DeleteRoutine(ctx, sibling.ID) })
-	equal(t, "runs after the sibling routine was deleted", read(t, repo, ledgerOf(r.ID, now)).RunsInHour, 3)
+	equal(t, "runs after the sibling routine was deleted", read(t, repo, ledgerOf(r.ID, now)).RunsInHour, 4)
 	equal(t, "runs of a routine with none", read(t, repo, ledgerOf(foreign.ID, created)).RunsInHour, 0)
 	failsWith(t, repo, port.ErrNotFound, onlyErr(ledgerOf("rtn-missing", now)))
 }
@@ -475,4 +476,66 @@ func checkRaceToStartRoutineRun(t *testing.T, repo port.Repo) {
 
 	winner := oneWins(t, errs, port.ErrRateLimited)
 	deepEqual(t, "runs", read(t, repo, runsOf(r.ID, racers)), []port.RoutineRun{runningRun(port.RoutineRunID(fmt.Sprintf("run-%d", winner)), r, tasks[winner], now)})
+}
+
+// checkRaceToTakeLastRunOfHour: when an account's routines have one run
+// left in the hour, of different routines racing at one instant to start
+// one, exactly one passes AdmitRun, so the account never passes
+// MaxRunsPerHour.
+func checkRaceToTakeLastRunOfHour(t *testing.T, repo port.Repo) {
+	bot := addBot(t, repo)
+	now := created.Add(time.Hour)
+	spent := newRoutine("rtn-spent", bot.ID, created)
+
+	racing := make([]port.Routine, racers)
+	for i := range racing {
+		racing[i] = newRoutine(port.RoutineID(fmt.Sprintf("rtn-%d", i)), bot.ID, created)
+	}
+
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		for _, r := range append([]port.Routine{spent}, racing...) {
+			if err := tx.CreateRoutine(ctx, r); err != nil {
+				return err
+			}
+		}
+
+		for i := range port.MaxRunsPerHour - 1 {
+			task := newTask(port.TaskID(fmt.Sprintf("task-spent-%d", i)), bot.ID, port.TaskDone)
+			task.Origin = port.OriginBackground
+			run := runningRun(port.RoutineRunID(fmt.Sprintf("run-spent-%d", i)), spent, task.ID, now.Add(-time.Duration(i)*time.Second))
+
+			if err := errors.Join(tx.CreateTask(ctx, task), tx.CreateRoutineRun(ctx, run)); err != nil {
+				return err
+			}
+		}
+
+		for i := range racing {
+			task := newTask(port.TaskID(fmt.Sprintf("task-%d", i)), bot.ID, port.TaskDone)
+			task.Origin = port.OriginBackground
+
+			if err := tx.CreateTask(ctx, task); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+
+	errs := race(t, repo, func(i int) txFunc {
+		return func(ctx context.Context, tx port.RepoTx) error {
+			l, err := tx.RunLedger(ctx, racing[i].ID, now)
+			if err != nil {
+				return err
+			}
+
+			if err := port.AdmitRun(l, now); err != nil {
+				return err
+			}
+
+			return tx.CreateRoutineRun(ctx, runningRun(port.RoutineRunID(fmt.Sprintf("run-%d", i)), racing[i], port.TaskID(fmt.Sprintf("task-%d", i)), now))
+		}
+	})
+
+	oneWins(t, errs, port.ErrRateLimited)
+	equal(t, "runs in the hour", read(t, repo, ledgerOf(spent.ID, now)).RunsInHour, port.MaxRunsPerHour)
 }

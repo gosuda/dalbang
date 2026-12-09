@@ -119,7 +119,7 @@ func newMCPServer(id port.MCPServerID, owner port.AccountID, name port.MCPServer
 			}},
 			CreatedAt: created, UpdatedAt: created,
 		},
-		OAuth: &port.MCPOAuthGrant{Issuer: "https://auth.example.com", ClientID: "client-1", Tokens: sealed()},
+		OAuth: &port.MCPOAuthGrant{Issuer: "https://auth.example.com", ClientID: "client-1", ClientSecret: sealed(), Tokens: sealed()},
 	}
 }
 

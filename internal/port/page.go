@@ -57,16 +57,12 @@ const (
 	AccessLink PageAccess = "link"
 )
 
-// Effect returns the effect class of publishing a page with access a: a
-// private page stays on the server, and any other one carries what the bot
-// wrote to other people, which a tainted turn asks before (Invariant 5).
-func (a PageAccess) Effect() EffectClass {
-	if a == AccessPrivate {
-		return EffectWrite
-	}
-
-	return EffectExternal
-}
+// PagePublishEffect is the effect class of publishing or changing a page,
+// whatever its access: a page loads images and media from the web when it is
+// opened, and their addresses can carry what the bot wrote, so even a private
+// page reaches the world outside. A tainted turn asks before it (Invariant
+// 5).
+const PagePublishEffect = EffectExternal
 
 // Page is a page a bot published. Its body is the bot's words, which a
 // tainted turn may have taken from outside content, so a turn that reads a

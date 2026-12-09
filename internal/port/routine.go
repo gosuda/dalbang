@@ -8,6 +8,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	// Embedding the zone database makes ScheduleTrigger.Validate, and the
+	// stores that apply it, judge a time zone alike on every host, with or
+	// without zoneinfo files.
+	_ "time/tzdata"
 )
 
 // RoutineID identifies a routine; like every ID here it is opaque.
@@ -475,7 +479,7 @@ func CheckRoutineCount(existing int) error {
 
 // RunLedger is what AdmitRun weighs: the start of the routine's last run
 // that started a task, zero for none, and how many runs its account's
-// routines started within the RunWindow before now. Skipped runs count in
+// routines started within the RunWindow up to now. Skipped runs count in
 // neither; Test runs count in both.
 type RunLedger struct {
 	LastStart  time.Time
@@ -724,9 +728,10 @@ type RoutineRunStore interface {
 	// RunLedger returns the RunLedger of routine at now: its last run that
 	// started a task, and the runs that started a task of every routine of
 	// its bot's owner, deleted routines' included, in the RunWindow up to
-	// now, its start included and now excluded. Read in the transaction
-	// that creates the next run, it keeps two runs from both passing
-	// AdmitRun on one ledger.
+	// now, both ends included, so a run that starts at now counts for the
+	// next one at the same instant. Read in the transaction that creates
+	// the next run, it keeps two runs from both passing AdmitRun on one
+	// ledger.
 	RunLedger(ctx context.Context, routine RoutineID, now time.Time) (RunLedger, error)
 }
 

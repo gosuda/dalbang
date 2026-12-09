@@ -1069,6 +1069,8 @@ A **skill** answer:
 - `name` is lowercase letters and digits in words joined by single
   hyphens, at most 64 bytes, unique in the caller's library.
 - `description` has 1 to 1024 characters, `instructions` 1 to 65536.
+- The skill routes take a request body of up to 8 MiB, which holds the
+  largest skill input; every other route keeps the 1 MiB cap.
 - `files` holds at most 16 text files. `path` is a clean relative path of
   letters, digits, `.`, `_`, `-` and `/`, at most 255 bytes, with no
   `.` or `..` part; each path once. `content` is at most 256 KiB, with
@@ -1241,8 +1243,10 @@ A page's `access` says who reads it:
 - `link`: anyone who has the address. The ID is 26 random base32 letters,
   130 bits, so the address cannot be guessed.
 
-A bot asks before it publishes a page that others can read, `account` or
-`link`, when its turn read outside content.
+Publishing or changing a page is an `external` effect at every access: a
+page loads images and media from the web when it is opened, and their
+addresses can carry what the bot wrote. So a bot asks before it publishes
+any page when its turn read outside content.
 
 A **page** answer:
 

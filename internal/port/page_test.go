@@ -33,23 +33,6 @@ func TestPageID_ValidateRefusesOtherShapes(t *testing.T) {
 	}
 }
 
-// TestPageAccess_Effect: only a private page stays on the server; any
-// other access carries the bot's words to other people, an external effect
-// a tainted turn asks before.
-func TestPageAccess_Effect(t *testing.T) {
-	want := map[port.PageAccess]port.EffectClass{
-		port.AccessPrivate: port.EffectWrite,
-		port.AccessAccount: port.EffectExternal,
-		port.AccessLink:    port.EffectExternal,
-	}
-
-	for access, effect := range want {
-		if got := access.Effect(); got != effect {
-			t.Errorf("%s.Effect() = %s, want %s", access, got, effect)
-		}
-	}
-}
-
 // TestPageInput_Validate: a page has a one-line title, a known format and
 // access, and a UTF-8 body of at most 1 MiB.
 func TestPageInput_Validate(t *testing.T) {

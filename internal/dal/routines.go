@@ -405,7 +405,7 @@ func (t *tx) RunLedger(ctx context.Context, routine port.RoutineID, now time.Tim
 		SELECT
 			(SELECT max(started_at) FROM routine_runs WHERE routine = r.id AND task IS NOT NULL),
 			(SELECT count(*) FROM routine_runs
-				WHERE account = b.owner AND task IS NOT NULL AND started_at >= ? AND started_at < ?)
+				WHERE account = b.owner AND task IS NOT NULL AND started_at >= ? AND started_at <= ?)
 		FROM routines AS r JOIN bots AS b ON b.id = r.bot WHERE r.id = ?`,
 		now.Add(-port.RunWindow).UnixNano(), now.UnixNano(), string(routine)).Scan(&last, &l.RunsInHour)
 	if err != nil {
