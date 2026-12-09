@@ -38,6 +38,10 @@ const (
 	maxMessageBytes = 1 << 20
 	// maxTextBytes caps the text of a message a run gets.
 	maxTextBytes = 64 << 10
+	// readHeadroom is what a read may take from the server beyond the
+	// messages it fetches: TLS, the greeting and the answers to the
+	// sign-in, the select, the search and each message's envelope.
+	readHeadroom = 1 << 20
 )
 
 // Client reads mailboxes, connecting to public addresses only.
@@ -71,6 +75,10 @@ func (c *Client) ReadMail(ctx context.Context, q port.MailQuery) (port.MailBatch
 		return port.MailBatch{}, fmt.Errorf("%w: connect to %s:%d: %w", port.ErrUnavailable, q.Host, q.Port, err)
 	}
 
+	// go-imap reads every literal whole and keeps every FETCH answer, so
+	// a server that ignores the partial fetch, or answers for UIDs it was
+	// not asked about, would otherwise fill the heap.
+	conn = &cappedConn{Conn: conn, left: int64(max(q.Max, 1))*maxMessageBytes + readHeadroom}
 	tlsConn := tls.Client(conn, &tls.Config{ServerName: q.Host, RootCAs: c.roots, MinVersion: tls.VersionTLS12})
 	defer context.AfterFunc(ctx, func() { _ = tlsConn.Close() })()
 
@@ -237,6 +245,27 @@ func readText(body io.Reader) string {
 	}
 
 	return strings.ToValidUTF8(string(text), string(utf8.RuneError)) + note
+}
+
+// errTooMuch fails a read whose server sent more than it may.
+var errTooMuch = errors.New("the server sent more than the read fetches")
+
+// cappedConn is a connection that reads at most left more bytes, and then
+// fails every read with errTooMuch.
+type cappedConn struct {
+	net.Conn
+	left int64
+}
+
+func (c *cappedConn) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errTooMuch
+	}
+
+	n, err := c.Conn.Read(p[:min(int64(len(p)), c.left)])
+	c.left -= int64(n)
+
+	return n, err
 }
 
 // dialPublic connects to host only when every address it resolves to is

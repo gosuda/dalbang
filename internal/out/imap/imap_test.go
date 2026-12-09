@@ -1,6 +1,7 @@
 package imap_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -10,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -299,5 +301,128 @@ func TestReadMail_refusals(t *testing.T) {
 	before := s.dials.Load()
 	if _, err := s.client(s.roots, netip.MustParseAddr("127.0.0.1")).ReadMail(t.Context(), s.query(port.MailMark{}, 10)); !errors.Is(err, port.ErrUnavailable) || s.dials.Load() != before {
 		t.Errorf("a host on loopback: %v after %d dials, want ErrUnavailable and none", err, s.dials.Load()-before)
+	}
+}
+
+// floodBytes is what floodingServer sends as the one message's body.
+const floodBytes = 256 << 20
+
+// floodingServer is an IMAP server behind implicit TLS that answers a
+// FETCH with a body of floodBytes, whatever part of it was asked for, and
+// counts what it got to send.
+type floodingServer struct {
+	addr  string
+	roots *x509.CertPool
+	sent  atomic.Int64
+}
+
+func newFloodingServer(t *testing.T) *floodingServer {
+	t.Helper()
+
+	cert, roots := selfSigned(t)
+	s := &floodingServer{roots: roots}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	s.addr = ln.Addr().String()
+
+	var serving sync.WaitGroup
+
+	serving.Go(func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		s.serve(conn)
+	})
+	t.Cleanup(func() {
+		_ = ln.Close()
+		serving.Wait()
+	})
+
+	return s
+}
+
+func (s *floodingServer) serve(conn net.Conn) {
+	lines := bufio.NewReader(conn)
+	_, _ = io.WriteString(conn, "* OK [CAPABILITY IMAP4rev1] ready\r\n")
+
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			return
+		}
+
+		tag, command, _ := strings.Cut(strings.TrimSpace(line), " ")
+
+		answer, ok := s.answer(conn, strings.ToUpper(command))
+		if !ok {
+			return
+		}
+
+		if _, err := io.WriteString(conn, answer+tag+" OK done\r\n"); err != nil {
+			return
+		}
+	}
+}
+
+// answer writes, or returns, the untagged answers to command, and reports
+// whether the connection still serves.
+func (s *floodingServer) answer(conn net.Conn, command string) (string, bool) {
+	switch {
+	case strings.HasPrefix(command, "SELECT"), strings.HasPrefix(command, "EXAMINE"):
+		return "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT 2] ok\r\n", true
+	case strings.HasPrefix(command, "UID SEARCH"):
+		return "* SEARCH 1\r\n", true
+	case strings.HasPrefix(command, "UID FETCH"):
+		return "", s.flood(conn)
+	default:
+		return "", true
+	}
+}
+
+// flood sends the one message, and reports whether all of it went.
+func (s *floodingServer) flood(conn net.Conn) bool {
+	if _, err := fmt.Fprintf(conn, "* 1 FETCH (UID 1 BODY[] {%d}\r\n", floodBytes); err != nil {
+		return false
+	}
+
+	chunk := bytes.Repeat([]byte("a"), 64<<10)
+	for s.sent.Load() < floodBytes {
+		n, err := conn.Write(chunk)
+		s.sent.Add(int64(n))
+
+		if err != nil {
+			return false
+		}
+	}
+
+	_, err := io.WriteString(conn, ")\r\n")
+
+	return err == nil
+}
+
+// TestReadMail_boundsWhatTheServerSends: a server that answers a fetch of
+// one message with far more than the part asked for fails the read before
+// the client has taken more than the messages it fetches, plus headroom.
+func TestReadMail_boundsWhatTheServerSends(t *testing.T) {
+	s := newFloodingServer(t)
+	// A mailServer of the flood's address dials it and makes the query.
+	via := &mailServer{addr: s.addr, roots: s.roots, password: rand.Text()}
+
+	_, err := via.client(s.roots, publicAddr).ReadMail(t.Context(), via.query(port.MailMark{Validity: 7}, 1))
+	if !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("a flood: %v, want ErrUnavailable", err)
+	}
+
+	// What the server got to send bounds what the client read, past what
+	// the connection's buffers held.
+	if sent := s.sent.Load(); sent > 16<<20 {
+		t.Errorf("the client took %d bytes of a %d-byte flood, want at most 16 MiB", sent, floodBytes)
 	}
 }
