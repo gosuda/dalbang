@@ -135,25 +135,37 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
         Wrap(
           spacing: 8,
           children: [
-            TextButton(
-              onPressed: () => _test(routine),
-              child: const Text('Test'),
-            ),
-            TextButton(
-              onPressed: () => showDialog<void>(
-                context: context,
-                builder: (_) =>
-                    RunHistory(routines: widget.routines, routine: routine),
+            Tooltip(
+              message: 'Test ${routine.name}',
+              child: TextButton(
+                onPressed: () => _test(routine),
+                child: const Text('Test'),
               ),
-              child: const Text('Runs'),
             ),
-            TextButton(
-              onPressed: () => _edit(routine),
-              child: const Text('Edit'),
+            Tooltip(
+              message: 'Runs of ${routine.name}',
+              child: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) =>
+                      RunHistory(routines: widget.routines, routine: routine),
+                ),
+                child: const Text('Runs'),
+              ),
             ),
-            TextButton(
-              onPressed: () => _delete(routine),
-              child: const Text('Delete'),
+            Tooltip(
+              message: 'Edit ${routine.name}',
+              child: TextButton(
+                onPressed: () => _edit(routine),
+                child: const Text('Edit'),
+              ),
+            ),
+            Tooltip(
+              message: 'Delete ${routine.name}',
+              child: TextButton(
+                onPressed: () => _delete(routine),
+                child: const Text('Delete'),
+              ),
             ),
           ],
         ),

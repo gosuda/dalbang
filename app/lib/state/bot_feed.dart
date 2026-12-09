@@ -109,12 +109,13 @@ final class BotFeed extends ChangeNotifier {
   var _routines = <String, Routine>{};
   final _routineRead = _Reread();
 
-  /// Why each routine is paused, by the stream: every change of a pause
-  /// is an event, so the last one the stream gave is the pause now.
+  /// Why each routine is paused: as the list last said, then as each
+  /// pause event since says.
   final _pauses = <String, PauseCause?>{};
 
-  /// The last run each routine finished, and the start of each failed
-  /// one, read from the routine's history.
+  /// The last run each routine finished that was not skipped, and the
+  /// start of each failed one, read from the routine's history. A skipped
+  /// run did nothing, so it leaves a failure before it standing.
   final _lastRuns = <String, RoutineRunFinished>{};
   final _runStarts = <String, DateTime>{};
 
@@ -195,7 +196,7 @@ final class BotFeed extends ChangeNotifier {
     final list = await _routinesApi.routines(bot.id);
     _routines = {for (final r in list) r.id: r};
     for (final r in list) {
-      _pauses.putIfAbsent(r.id, () => r.pausedBy);
+      _pauses[r.id] = r.pausedBy;
     }
     _notifyUnlessDisposed();
   });
@@ -271,6 +272,8 @@ final class BotFeed extends ChangeNotifier {
         }
       case RoutinePauseChanged(:final routineId, :final pausedBy):
         _pauses[routineId] = pausedBy;
+      case RoutineRunFinished(outcome: RunSkipped()):
+        break;
       case RoutineRunFinished(:final routineId, :final runId, :final outcome):
         _lastRuns[routineId] = payload;
         if (outcome is RunFailed) {

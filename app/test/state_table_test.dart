@@ -889,7 +889,16 @@ void main() {
       findsOneWidget,
     );
 
-    // A later run that succeeds ends the failure.
+    // A skipped run did nothing, so the failure stands; one that succeeds
+    // ends it.
+    await h.emit(
+      RoutineRunFinished(
+        routineId: brief.id,
+        runId: 'run-skipped',
+        outcome: const RunSkipped(RunSkip.botBusy),
+      ),
+    );
+    expect(find.text(banner), findsOneWidget);
     await h.emit(
       RoutineRunFinished(
         routineId: brief.id,
@@ -1038,6 +1047,32 @@ void main() {
     );
     await tester.pump();
     expect(h.badge('Scout'), 'Needs attention');
+    await h.close();
+  });
+
+  testWidgets('25 a decision the stream gives outlasts a read of the memory '
+      'begun before it', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.select('Scout');
+    api
+      ..memoryEntries = {
+        'bot-1': [proposal],
+      }
+      ..memoryGate = Completer();
+    await h.emit(
+      const MemoryProposed(
+        entryId: 'entry-1',
+        kind: MemoryKind.fact,
+        proposedBy: 'acc-2',
+      ),
+    );
+    await h.emit(const MemoryDecided(entryId: 'entry-1', approved: true));
+    api.memoryGate!.complete();
+    await tester.pump();
+
+    expect(find.textContaining('proposed a fact'), findsNothing);
+    expect(h.badge('Scout'), isNull);
     await h.close();
   });
 

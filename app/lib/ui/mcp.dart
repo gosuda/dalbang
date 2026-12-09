@@ -173,13 +173,19 @@ class _McpScreenState extends State<McpScreen> {
                         : 'Connect again',
                   ),
                 ),
-                TextButton(
-                  onPressed: () => _edit(server),
-                  child: const Text('Edit'),
+                Tooltip(
+                  message: 'Edit ${server.name}',
+                  child: TextButton(
+                    onPressed: () => _edit(server),
+                    child: const Text('Edit'),
+                  ),
                 ),
-                TextButton(
-                  onPressed: () => _delete(server),
-                  child: const Text('Delete'),
+                Tooltip(
+                  message: 'Delete ${server.name}',
+                  child: TextButton(
+                    onPressed: () => _delete(server),
+                    child: const Text('Delete'),
+                  ),
                 ),
               ],
             ),

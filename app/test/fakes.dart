@@ -125,6 +125,10 @@ final class FakeApi implements Api {
 
   /// Each bot's memory entries, by bot id.
   var memoryEntries = <String, List<MemoryEntry>>{};
+
+  /// While set, a memory read answers what it read only once the gate
+  /// completes, as a slow server would.
+  Completer<void>? memoryGate;
   final memoryCalls = <String>[];
 
   /// Each bot's routines, by bot id, and each routine's runs.
@@ -371,8 +375,11 @@ final class FakeApi implements Api {
   }
 
   @override
-  Future<List<MemoryEntry>> memory(String botId) async =>
-      memoryEntries[botId] ?? const [];
+  Future<List<MemoryEntry>> memory(String botId) async {
+    final read = memoryEntries[botId] ?? const [];
+    await memoryGate?.future;
+    return read;
+  }
 
   MemoryEntry _replaceEntry(String id, MemoryEntry Function(MemoryEntry) f) {
     for (final MapEntry(key: bot, value: entries) in memoryEntries.entries) {
