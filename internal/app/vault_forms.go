@@ -174,7 +174,7 @@ var secureFormTool = typedTool[secureFormArgs]{
 		c, err := env.r.askSecureForm(ctx, port.SecureFormRequest{
 			ID: port.SecureFormID(rand.Text()), Task: env.r.task, Kind: a.Kind, Name: a.Name,
 			Origins: a.Origins, EnvName: a.EnvName, Reason: a.Reason,
-			ExpiresAt: time.Now().Add(approvalLifetime),
+			ExpiresAt: env.r.origin.CardExpiry(time.Now()),
 		})
 		if err != nil {
 			return toolResult{}, err

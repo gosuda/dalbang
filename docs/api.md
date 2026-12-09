@@ -408,11 +408,12 @@ the screen still shows what that screenshot showed where the call acts, and
 anywhere else but for a change as small as a clock's tick; otherwise it answers with a fresh screenshot and runs nothing, and the bot
 plans again.
 
-A card raised by a chat request waits until it is decided or its task stops.
-A card raised by background work, such as a routine or an incoming message,
-carries `expires_at`, 30 minutes after it was raised; when it lapses, it
-denies the call. The server does not yet tell a chat request from background
-work, so today every card carries `expires_at`. A client handles both.
+A card raised by a task that a chat message started waits until it is
+decided or its task stops, and carries no `expires_at`. A card raised by a
+task that background work started, such as a routine or an incoming
+message, carries `expires_at`, 30 minutes after it was raised; when it
+lapses, it denies the call. A message posted to a task that has not ended
+joins it and does not change what started it.
 
 Rules compare a call's target in canonical form, below. A call whose target
 has no canonical form, such as a page addressed by IP, always asks.

@@ -88,6 +88,19 @@ func (b *bots) post(text string) port.TaskID {
 	return task
 }
 
+// postBackground posts text as background work does, so the task it starts
+// is a background task, whose cards lapse.
+func (b *bots) postBackground(text string) port.TaskID {
+	b.t.Helper()
+
+	task, err := app.PostBackground(b.app, b.p, b.bot.ID, text)
+	if err != nil {
+		b.t.Fatalf("PostBackground %q: %v", text, err)
+	}
+
+	return task
+}
+
 func (b *bots) stop(task port.TaskID) {
 	b.t.Helper()
 

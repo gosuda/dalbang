@@ -294,14 +294,17 @@ type BotStore interface {
 
 // TaskRecord is a task as storage keeps it.
 type TaskRecord struct {
-	ID        TaskID
-	Bot       BotID
-	Status    TaskStatus
+	ID     TaskID
+	Bot    BotID
+	Status TaskStatus
+	// Origin is what started the task; it never changes.
+	Origin    TaskOrigin
 	CreatedAt time.Time
 }
 
-// TaskStore keeps tasks. Each names a stored bot, and CreateTask refuses a
-// task of a missing one with a storage failure. A bot has at most one task
+// TaskStore keeps tasks. Each names a stored bot and a valid origin, and
+// CreateTask refuses a task of a missing bot or an unknown origin with a
+// storage failure. A bot has at most one task
 // that has not ended (TaskState.Ended), which storage enforces, so two
 // messages posted at once cannot start two tasks. Storage keeps a status as
 // given: CheckTaskTransition is the app's to apply.

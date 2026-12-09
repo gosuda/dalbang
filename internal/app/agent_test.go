@@ -358,7 +358,7 @@ func wantStoppedFrom(t *testing.T, state string, before port.TaskStatus) {
 func idleTask(t *testing.T, b *bots) port.TaskID {
 	t.Helper()
 
-	rec := port.TaskRecord{ID: "task-idle", Bot: b.bot.ID, Status: port.TaskStatus{State: port.TaskIdle}, CreatedAt: time.Now()}
+	rec := port.TaskRecord{ID: "task-idle", Bot: b.bot.ID, Status: port.TaskStatus{State: port.TaskIdle}, Origin: port.OriginChat, CreatedAt: time.Now()}
 	msg := port.Message{Role: port.MessageUser, Parts: []port.Part{port.TextPart{Text: "Hi"}}}
 
 	err := b.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
@@ -419,8 +419,8 @@ func TestDecideApproval_firstDecisionWins(t *testing.T) {
 			synctest.Wait()
 
 			cards := b.cards()
-			if len(cards) != 1 || cards[0].Target != "bob" || time.Until(cards[0].ExpiresAt) != 30*time.Minute {
-				t.Fatalf("cards %+v, want one for bob that lapses in 30 minutes", cards)
+			if len(cards) != 1 || cards[0].Target != "bob" {
+				t.Fatalf("cards %+v, want one for bob", cards)
 			}
 
 			first, second := port.VerdictAllowOnce, port.VerdictDeny
@@ -503,18 +503,21 @@ func TestDecideApproval_othersCardIsNotFound(t *testing.T) {
 	})
 }
 
-// TestApproval_expiryDenies: a card nobody decides lapses after 30 minutes
-// and denies its call, which never runs; a decision after that fails with
-// ErrExpired.
+// TestApproval_expiryDenies: a card of background work that nobody decides
+// lapses after 30 minutes and denies its call, which never runs; a decision
+// after that fails with ErrExpired.
 func TestApproval_expiryDenies(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
 		b.model.Script(model.Calls(sendToBob), model.Text("I could not send it."))
 
-		task := b.post("Tell Bob")
+		task := b.postBackground("Tell Bob")
 		synctest.Wait()
 
 		card := b.cards()[0]
+		if want := time.Now().Add(30 * time.Minute); !card.ExpiresAt.Equal(want) {
+			t.Fatalf("the card lapses at %v, want %v", card.ExpiresAt, want)
+		}
 
 		time.Sleep(30*time.Minute - time.Second)
 		synctest.Wait()
@@ -536,6 +539,38 @@ func TestApproval_expiryDenies(t *testing.T) {
 		err := b.app.DecideApproval(t.Context(), b.p, card.ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce})
 		if !errors.Is(err, port.ErrExpired) {
 			t.Errorf("an allow after the lapse: %v, want ErrExpired", err)
+		}
+	})
+}
+
+// TestApproval_chatCardWaits: a card a chat request raised has no expiry
+// and waits for its person however long they take; their allow a day later
+// still runs the call.
+func TestApproval_chatCardWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.model.Script(model.Calls(sendToBob), model.Text("Sent."))
+
+		task := b.post("Tell Bob")
+		synctest.Wait()
+
+		card := b.cards()[0]
+		if !card.ExpiresAt.IsZero() {
+			t.Fatalf("a chat card lapses at %v, want no expiry", card.ExpiresAt)
+		}
+
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+
+		if rec := b.card(card.ID); rec.Decision != nil || b.status(task).State != port.TaskWaiting {
+			t.Fatalf("a day later the card holds %+v and the task is %s; want it undecided and waiting", rec.Decision, b.status(task).State)
+		}
+
+		b.allow(card)
+		synctest.Wait()
+
+		if b.sent.Load() != 1 || b.status(task).State != port.TaskDone {
+			t.Errorf("after the allow: %d sends, the task is %s; want one send and done", b.sent.Load(), b.status(task).State)
 		}
 	})
 }

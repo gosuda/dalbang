@@ -158,11 +158,12 @@ func wantReviewsOn(t *testing.T, reqs []port.ModelRequest, model port.ModelRef, 
 	}
 }
 
-// TestApprovals_lapsedCardDenies: a card nobody decides lapses and denies
-// its call, which never runs; the model learns it did not run, and an
-// allow_once after the lapse is refused. It runs serve's wiring in a
-// synctest bubble, without sockets, so the lapse takes no real time.
-func TestApprovals_lapsedCardDenies(t *testing.T) {
+// TestApprovals_chatCardWaits: a card a chat message raised carries no
+// expires_at and waits for its person: past the 30 minutes a background
+// card lapses in, it is undecided and its call has not run, and the person's allow_once then runs it. It runs
+// serve's wiring in a synctest bubble, without sockets, so the wait takes no
+// real time.
+func TestApprovals_chatCardWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		web := &recordingWeb{}
 		m := scripted()
@@ -172,20 +173,32 @@ func TestApprovals_lapsedCardDenies(t *testing.T) {
 		ada := h.claim(srv)
 		bot := decodeAnswer[botBody](t, h.send(post("/v1/bots", botSettingsBody{Name: "Dal", Model: scriptedModel, Instructions: "Help Ada."}).as(ada.AccessToken), nethttp.StatusCreated)).ID
 
-		m.Script(fetchCall("call-cart", "https://shop.example.com/cart"), askReview, model.Text("I could not check the cart."))
+		m.Script(fetchCall("call-cart", "https://shop.example.com/cart"), askReview, model.Text("Checked the cart."))
 		h.send(post("/v1/bots/"+string(bot)+"/messages", map[string]string{"text": "Check my cart"}).as(ada.AccessToken), nethttp.StatusCreated)
 		synctest.Wait()
 
 		cards := storedPayloads[port.ApprovalCard](t, srv, port.KindApprovalRequested)
-		if len(cards) != 1 || cards[0].ExpiresAt.IsZero() {
-			t.Fatalf("cards %+v, want one that lapses", cards)
+		if len(cards) != 1 || !cards[0].ExpiresAt.IsZero() {
+			t.Fatalf("cards %+v, want one without an expiry", cards)
 		}
 
-		time.Sleep(time.Until(cards[0].ExpiresAt) + time.Second)
+		time.Sleep(45 * time.Minute)
 		synctest.Wait()
 
-		wantLapsed(t, srv, web, "I could not check the cart.")
-		h.send(post("/v1/approvals/"+string(cards[0].ID)+"/decision", decisionBody{Verdict: port.VerdictAllowOnce}).as(ada.AccessToken), nethttp.StatusGone)
+		if decided := storedPayloads[port.ApprovalDecided](t, srv, port.KindApprovalDecided); len(decided) != 0 || len(web.fetched()) != 0 {
+			t.Fatalf("45 minutes later: decisions %+v, fetched %v; want the card undecided and nothing fetched", decided, web.fetched())
+		}
+
+		h.send(post("/v1/approvals/"+string(cards[0].ID)+"/decision", decisionBody{Verdict: port.VerdictAllowOnce}).as(ada.AccessToken), nethttp.StatusNoContent)
+		synctest.Wait()
+
+		if fetched := web.fetched(); len(fetched) != 1 {
+			t.Errorf("after the allow the web fetched %v, want the cart", fetched)
+		}
+
+		if said := storedPayloads[port.MessagePosted](t, srv, port.KindMessagePosted); said[len(said)-1].Text != "Checked the cart." {
+			t.Errorf("the bot said %+v last, want its answer after the fetch", said[len(said)-1])
+		}
 	})
 }
 
@@ -219,27 +232,6 @@ func openInBubble(t *testing.T, m *model.Model, web port.Web) *server {
 	}
 
 	return srv
-}
-
-// wantLapsed checks that the one card in srv's log lapsed into a deny, that
-// its call was denied without reaching web, and that the bot then said
-// last.
-func wantLapsed(t *testing.T, srv *server, web *recordingWeb, last string) {
-	t.Helper()
-
-	decided := storedPayloads[port.ApprovalDecided](t, srv, port.KindApprovalDecided)
-	if len(decided) != 1 || decided[0].Verdict != port.VerdictDeny || decided[0].Source != port.DecidedOnExpiry {
-		t.Errorf("decisions %+v, want one deny on expiry", decided)
-	}
-
-	finished := storedPayloads[port.ToolFinished](t, srv, port.KindToolFinished)
-	if len(finished) != 1 || finished[0].Status != port.CallDenied || len(web.fetched()) != 0 {
-		t.Errorf("calls ended %+v and the web fetched %v, want the call denied and nothing fetched", finished, web.fetched())
-	}
-
-	if said := storedPayloads[port.MessagePosted](t, srv, port.KindMessagePosted); said[len(said)-1].Text != last {
-		t.Errorf("the bot said %+v last, want %q after the denial", said[len(said)-1], last)
-	}
 }
 
 // claim claims srv's instance through the API and returns the admin's

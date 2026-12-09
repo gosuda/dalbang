@@ -177,8 +177,14 @@ var rulePatterns = []port.TargetPattern{
 	{Kind: port.TargetDomain, Value: "evil.org"},
 }
 
+// cardLifetime is the reference for how long a card waits before it lapses
+// and denies its call, by what started its task: background work's card
+// lapses after 30 minutes, and a chat request's never does, so it is absent.
+var cardLifetime = map[port.TaskOrigin]time.Duration{port.OriginBackground: 30 * time.Minute}
+
 // tableCase is one random draw of the property test.
 type tableCase struct {
+	origin  port.TaskOrigin
 	effect  port.EffectClass
 	tainted bool
 	url     string
@@ -191,6 +197,7 @@ type tableCase struct {
 
 func drawTableCase(rng *rand.Rand, owner port.AccountID) tableCase {
 	c := tableCase{
+		origin:   []port.TaskOrigin{port.OriginChat, port.OriginBackground}[rng.IntN(2)],
 		effect:   effects[rng.IntN(len(effects))],
 		tainted:  rng.IntN(2) == 0,
 		url:      probeTargets[rng.IntN(len(probeTargets))],
@@ -229,13 +236,14 @@ var reviewAnswers = map[string]model.Answer{
 	"unavailable": model.Unavailable(),
 }
 
-// TestDecisionTable_property: on random rules, taints, Auto Review answers,
-// decisions and decision times, a call through the agent loop runs, asks
-// or is denied exactly as the reference table and rule match say, its card
-// offers always_allow and shows Auto Review's verdict exactly when they
-// say, and an asked call runs only on a person's allow given before its
-// card lapsed. Whatever the reference says, a tainted turn never runs an
-// external or gated call without a person's allow.
+// TestDecisionTable_property: on random origins, rules, taints, Auto
+// Review answers, decisions and decision times, a call through the agent
+// loop runs, asks or is denied exactly as the reference table and rule
+// match say, its card offers always_allow and shows Auto Review's verdict
+// exactly when they say, it lapses exactly when cardLifetime says, and an
+// asked call runs only on a person's allow given before its card lapsed.
+// Whatever the reference says, a tainted turn never runs an external or
+// gated call without a person's allow.
 func TestDecisionTable_property(t *testing.T) {
 	seed := rand.Uint64()
 	rng := rand.New(rand.NewPCG(seed, 0))
@@ -269,7 +277,10 @@ func (tr *tableRun) check() {
 	tr.t.Helper()
 
 	tr.store()
-	tr.b.post("Probe it")
+
+	post := map[port.TaskOrigin]func(string) port.TaskID{port.OriginChat: tr.b.post, port.OriginBackground: tr.b.postBackground}[tr.c.origin]
+	raised := time.Now()
+	post("Probe it")
 	synctest.Wait()
 
 	in := tr.expected()
@@ -282,7 +293,7 @@ func (tr *tableRun) check() {
 	}
 
 	if ruling == "ask" {
-		tr.wantCard(in.verdict != "none", offer)
+		tr.wantCard(in.verdict != "none", offer, raised)
 		tr.wantRunAfterCard(offer)
 
 		return
@@ -342,8 +353,9 @@ func (tr *tableRun) expected() tableInput {
 	return in
 }
 
-// wantCard checks the one card the call raised before anyone decided.
-func (tr *tableRun) wantCard(reviewed, offer bool) {
+// wantCard checks the one card the call raised, at raised or after it,
+// before anyone decided.
+func (tr *tableRun) wantCard(reviewed, offer bool, raised time.Time) {
 	tr.t.Helper()
 
 	cards := tr.b.cards()
@@ -354,10 +366,24 @@ func (tr *tableRun) wantCard(reviewed, offer bool) {
 	if card := cards[0]; (card.Scope != nil) != offer || (card.Review != nil) != reviewed || (card.Taint != "") != tr.c.tainted {
 		tr.t.Fatalf("%s: card %+v, want always_allow offered %v, a review %v, a taint %v", tr.what, card, offer, reviewed, tr.c.tainted)
 	}
+
+	tr.wantExpiry(cards[0].ExpiresAt, raised)
+}
+
+// wantExpiry checks that a card raised at raised or after it lapses at
+// expires exactly when cardLifetime says, never for a chat request.
+func (tr *tableRun) wantExpiry(expires, raised time.Time) {
+	tr.t.Helper()
+
+	lifetime, lapses := cardLifetime[tr.c.origin]
+	if expires.IsZero() == lapses || lapses && (expires.Before(raised.Add(lifetime)) || expires.After(time.Now().Add(lifetime))) {
+		tr.t.Fatalf("%s: the card lapses at %v, want a lapse %v after it was raised at %v: %v", tr.what, expires, lifetime, raised, lapses)
+	}
 }
 
 // wantRunAfterCard decides the card as the case says and checks that the
-// call ran exactly when the person allowed it before the card lapsed.
+// call ran exactly when the person allowed it before the card lapsed, and
+// that a card nobody decided is still undecided when it cannot lapse.
 func (tr *tableRun) wantRunAfterCard(offer bool) {
 	tr.t.Helper()
 
@@ -366,17 +392,19 @@ func (tr *tableRun) wantRunAfterCard(offer bool) {
 	time.Sleep(tr.c.delay)
 	synctest.Wait()
 
-	lapsed := tr.c.delay >= port.BackgroundCardLifetime
+	lifetime, lapses := cardLifetime[tr.c.origin]
+	lapsed := lapses && tr.c.delay >= lifetime
 	allowed := tr.decide(card, offer, lapsed)
 
-	time.Sleep(port.BackgroundCardLifetime)
+	time.Sleep(time.Hour)
 	synctest.Wait()
 
 	wantRun := allowed && !lapsed
+	wantDecided := tr.c.decision != "" || lapses
 	rec := tr.b.card(card.ID)
 
-	if (tr.ran.Load() == 1) != wantRun || rec.Decision == nil || rec.Decision.Verdict.Allows() != wantRun {
-		tr.t.Fatalf("%s: %d runs, the card holds %+v; want a run %v", tr.what, tr.ran.Load(), rec.Decision, wantRun)
+	if (tr.ran.Load() == 1) != wantRun || (rec.Decision != nil) != wantDecided || wantDecided && rec.Decision.Verdict.Allows() != wantRun {
+		tr.t.Fatalf("%s: %d runs, the card holds %+v; want a run %v, decided %v", tr.what, tr.ran.Load(), rec.Decision, wantRun, wantDecided)
 	}
 }
 

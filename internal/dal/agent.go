@@ -134,12 +134,12 @@ func scanBot(row scanner) (port.Bot, error) {
 	return b, err
 }
 
-const taskColumns = `id, bot, state, problem, stopped, created_at`
+const taskColumns = `id, bot, state, problem, stopped, origin, created_at`
 
 func (t *tx) CreateTask(ctx context.Context, rec port.TaskRecord) error {
-	_, err := t.exec(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES (?, ?, ?, ?, ?, ?)`,
+	_, err := t.exec(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		string(rec.ID), string(rec.Bot), string(rec.Status.State), string(rec.Status.Problem), rec.Status.Stopped,
-		timeText(rec.CreatedAt))
+		string(rec.Origin), timeText(rec.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("create task %s: %w", rec.ID, err)
 	}
@@ -192,7 +192,7 @@ func (t *tx) OpenTasks(ctx context.Context) ([]port.TaskRecord, error) {
 
 func scanTask(row scanner) (port.TaskRecord, error) {
 	var rec port.TaskRecord
-	err := row.Scan(&rec.ID, &rec.Bot, &rec.Status.State, &rec.Status.Problem, &rec.Status.Stopped,
+	err := row.Scan(&rec.ID, &rec.Bot, &rec.Status.State, &rec.Status.Problem, &rec.Status.Stopped, &rec.Origin,
 		timeColumn(&rec.CreatedAt))
 
 	return rec, err

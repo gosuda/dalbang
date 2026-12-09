@@ -14,14 +14,6 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// approvalLifetime is how long a card waits for a decision before it lapses
-// and denies its call.
-//
-// shortcut: every card lapses after port.BackgroundCardLifetime, since a task
-// does not yet know whether a chat request or background work started it;
-// the contract gives a chat card no expiry.
-const approvalLifetime = port.BackgroundCardLifetime
-
 // taintReason is the card's taint for a turn that read outside content.
 const taintReason = "this turn read outside content, such as a page, a file or a search result"
 
@@ -448,7 +440,7 @@ func (r *runner) cardFor(ctx context.Context, rec port.ToolCallRecord, p prepare
 		Action:    p.action,
 		Target:    p.target,
 		VaultItem: p.vaultItem,
-		ExpiresAt: time.Now().Add(approvalLifetime),
+		ExpiresAt: r.origin.CardExpiry(time.Now()),
 	}
 	if r.tainted {
 		card.Taint = taintReason
