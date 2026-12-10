@@ -21,9 +21,11 @@ type TokenUsage struct {
 
 // UsageRecord is the tokens of one model call, with the bot, the account and
 // the model they count against. It is the payload of usage.recorded. The
-// call is a turn of the bot's task Task or a reply of the realtime
-// conversation Session, which spends tokens before it hands any task over;
-// a record names exactly one of them.
+// call is a turn of the bot's task Task or a call of the voice
+// conversation Session: a reply of a realtime conversation, which spends
+// tokens before it hands any task over, or a pipeline conversation's check
+// of whether the person's words stop the task or deny its card. A record
+// names exactly one of them.
 //
 // It holds no money. Spend is Tokens priced by a table keyed by Model, kept
 // apart from the record because prices change; the record keeps the model

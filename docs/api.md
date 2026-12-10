@@ -1460,7 +1460,11 @@ of the screen socket.
 - `pipeline`: the speech endpoint transcribes each utterance, which is
   posted to the bot as a message, so it joins or starts the bot's task.
   Each answer of the bot is spoken sentence by sentence as it is posted.
-  The chat shows both as `message.posted`.
+  The chat shows both as `message.posted`. While the bot's task is under
+  way, the bot's model first checks whether the words say to stop the task
+  or to deny the card it waits on; words that do are not posted. Its tokens
+  are logged as `usage.recorded` with the conversation's `session_id`,
+  and count toward the monthly budget but not toward the task's steps.
 - `realtime`: the realtime model talks with the person, starting from the
   bot's instructions and memory. It hands every task to the bot as a message
   of the person's, and speaks the bot's answers. Each line it or the person
@@ -1576,7 +1580,7 @@ client must not rely on any one kind arriving.
 | `review.denied` | `{"task_id","call_id","tool","digest","action","target","reason"}`. See the table below. |
 | `secure_form.requested` | See [Secure Forms](#secure-forms). |
 | `secure_form.closed` | See [Secure Forms](#secure-forms). |
-| `usage.recorded` | `{"bot_id","account_id","task_id"?,"session_id"?,"model":{"provider","id"},"tokens":{"input","cached_input","output"}}`. `input` includes `cached_input`. Exactly one of `task_id` and `session_id` is present: `session_id` names the `realtime` [voice](#voice) conversation that spent the tokens before it handed any task over, as `voice.transcript` names it. |
+| `usage.recorded` | `{"bot_id","account_id","task_id"?,"session_id"?,"model":{"provider","id"},"tokens":{"input","cached_input","output"}}`. `input` includes `cached_input`. Exactly one of `task_id` and `session_id` is present: `session_id` names the [voice](#voice) conversation that spent the tokens: a `realtime` conversation's replies, or a `pipeline` conversation's check of whether the words stop the task or deny its card. `voice.transcript` names it the same way. |
 | `routine.run_started` | `{"routine_id","run_id","trigger_id"?,"test"?,"task_id"}`: a run started its task. `trigger_id` is absent and `test` true for a Test. |
 | `routine.run_finished` | `{"routine_id","run_id","outcome","failure"?,"skip"?}`, once for each run, as the run answer of [Routines](#routines) has them. A skipped run, or one that failed before its task, has no `routine.run_started`. |
 | `routine.pause_changed` | `{"routine_id","paused_by"?}`: `paused_by` is `owner`, `run_limit` or `budget`, and absent when the routine runs again. |
