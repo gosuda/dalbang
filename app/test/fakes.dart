@@ -844,9 +844,6 @@ final class FakePlayer implements ReplyPlayer {
     replies.add(reply);
     return reply;
   }
-
-  @override
-  Future<void> dispose() async {}
 }
 
 /// FakeReply is a reply whose player's position a test sets.

@@ -82,6 +82,65 @@ void main() {
     await h.close();
   });
 
+  testWidgets('a reply answered as played out no longer plays: Talk and '
+      'speech after it stop nothing', (tester) async {
+    final link = await talk(tester);
+    final reply = await speak(link, 'r-1', 1);
+    await h.say(link, {'type': 'reply_end', 'reply_id': 'r-1'});
+    reply.playOut();
+    await tester.pump();
+
+    await tester.tap(find.text('Talk'));
+    await tester.pump();
+    h.voice.microphones.last.say(tone(400, 0.5));
+    await tester.pump();
+    expect(link.sentTypes, ['played']);
+    await h.close();
+  });
+
+  testWidgets('a reply waits for the one before it, and Stop speaking stops '
+      'both', (tester) async {
+    final link = await talk(tester);
+    final first = await speak(link, 'r-1', 1);
+    await h.say(link, {'type': 'reply_end', 'reply_id': 'r-1'});
+    await h.say(link, {'type': 'reply', 'reply_id': 'r-2'});
+    await h.say(link, Uint8List(Pcm.bytesPerSecond));
+    final player = h.voice.players.last;
+    expect(player.replies, hasLength(1), reason: 'r-2 waits for r-1');
+
+    first.at = const Duration(milliseconds: 600);
+    await tester.tap(find.text('Stop speaking'));
+    await tester.pump();
+    expect(player.replies, hasLength(1), reason: 'r-2 never plays');
+    expect(link.sent, [
+      {'type': 'barge_in', 'reply_id': 'r-1', 'played_ms': 600},
+      {'type': 'barge_in', 'reply_id': 'r-2', 'played_ms': 0},
+    ]);
+    await h.close();
+  });
+
+  testWidgets('a reply that waited plays all it was given once the one '
+      'before it played out', (tester) async {
+    final link = await talk(tester);
+    final first = await speak(link, 'r-1', 1);
+    await h.say(link, {'type': 'reply_end', 'reply_id': 'r-1'});
+    await h.say(link, {'type': 'reply', 'reply_id': 'r-2'});
+    await h.say(link, Uint8List(Pcm.bytesPerSecond * 2));
+    await h.say(link, {'type': 'reply_end', 'reply_id': 'r-2'});
+    first.playOut();
+    await tester.pump();
+
+    final second = h.voice.players.last.replies.last;
+    expect((second.bytes, second.ended), (Pcm.bytesPerSecond * 2, true));
+    second.playOut();
+    await tester.pump();
+    expect(link.sent, [
+      {'type': 'played', 'reply_id': 'r-1', 'played_ms': 1000},
+      {'type': 'played', 'reply_id': 'r-2', 'played_ms': 2000},
+    ]);
+    await h.close();
+  });
+
   testWidgets('a silence stops the reply and answers played where it '
       'stopped', (tester) async {
     final link = await talk(tester);

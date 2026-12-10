@@ -42,8 +42,6 @@ abstract interface class ReplyPlayer {
 
   /// open starts playing a reply, which plays its audio as it is added.
   Future<PlayingReply> open();
-
-  Future<void> dispose();
 }
 
 /// One reply being played.
@@ -144,6 +142,9 @@ final class RecordMicrophone implements Microphone {
 }
 
 /// SoloudPlayer plays each reply as a flutter_soloud buffer stream of Pcm.
+/// The engine is the process's one SoLoud instance, kept for the next
+/// conversation: a deinit when one ends could land after the next one's
+/// init, as switching to realtime does.
 final class SoloudPlayer implements ReplyPlayer {
   SoloudPlayer();
 
@@ -170,13 +171,6 @@ final class SoloudPlayer implements ReplyPlayer {
     final reply = _SoloudReply(_soloud, source);
     reply._handle = _soloud.play(source);
     return reply;
-  }
-
-  @override
-  Future<void> dispose() async {
-    if (_soloud.isInitialized) {
-      _soloud.deinit();
-    }
   }
 }
 

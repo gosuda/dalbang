@@ -7,12 +7,17 @@ import '../voice/devices.dart';
 import '../voice/pcm.dart';
 import 'bot_feed.dart';
 
-/// One reply as it plays.
+/// One reply, from its start until the client has said how much of it
+/// played.
 final class _Reply {
-  _Reply(this.meter, this.player);
+  _Reply(this.meter);
 
   final ReplyMeter meter;
-  final PlayingReply player;
+
+  /// Its player, opened once the reply before it finished playing, so
+  /// replies play one after the other; null for a reply stopped before
+  /// then.
+  late final Future<PlayingReply?> player;
 
   /// Whether it stopped, by a barge-in or a silence.
   var stopped = false;
@@ -20,8 +25,15 @@ final class _Reply {
   /// Where it was when it stopped.
   var stoppedAt = Duration.zero;
 
-  /// Whether the client answered played for it.
+  /// Whether the client sent barge_in or played for it.
   var answered = false;
+
+  /// The player, or null when it did not open: _open reports that failure.
+  Future<PlayingReply?> get opened =>
+      player.then((p) => p, onError: (Object _) => null);
+
+  /// finished completes once the reply played to its end or stopped.
+  Future<void> get finished async => (await opened)?.done;
 }
 
 /// VoiceSession is one spoken conversation with a bot, as the chat shows
@@ -57,16 +69,15 @@ final class VoiceSession extends ChangeNotifier {
   /// its release.
   var pushing = false;
 
-  /// The cards the person denied by voice in this conversation.
-  final denied = <String>{};
-
   VoiceLink? _link;
   Microphone? _microphone;
-  ReplyPlayer? _player;
   StreamSubscription<Uint8List>? _audio;
   final _framer = PcmFramer();
   final _detector = SpeechDetector();
-  _Reply? _reply;
+
+  /// The replies not yet answered, oldest first: the one playing, then
+  /// those waiting for it.
+  final _replies = <_Reply>[];
   var _disposed = false;
 
   /// start opens the conversation. It is called from the person's tap,
@@ -77,7 +88,7 @@ final class VoiceSession extends ChangeNotifier {
     ended = null;
     closed = false;
     pushing = false;
-    final player = _player = _devices.player();
+    final player = _devices.player();
     final microphone = _microphone = _devices.microphone();
     final link = _link = _api.openVoice(feed.bot.id, mode);
     _notify();
@@ -112,10 +123,8 @@ final class VoiceSession extends ChangeNotifier {
       }
       // The person speaking over a reply stops it, as a tap on Stop
       // speaking does.
-      if (_reply case final reply? when !reply.stopped) {
-        if (_detector.add(frame)) {
-          unawaited(stopSpeaking());
-        }
+      if (_replies.isNotEmpty && _detector.add(frame)) {
+        unawaited(stopSpeaking());
       }
     }
   }
@@ -136,17 +145,21 @@ final class VoiceSession extends ChangeNotifier {
     _notify();
   }
 
-  /// stopSpeaking stops the reply playing and tells the server how much of
-  /// it played. The task goes on.
+  /// stopSpeaking stops the reply playing, and those waiting for it, and
+  /// tells the server how much of each played. The task goes on.
   Future<void> stopSpeaking() async {
-    final reply = _reply;
-    if (reply == null || reply.stopped) {
-      return;
+    final link = _link;
+    final replies = [..._replies];
+    _replies.clear();
+    for (final reply in replies) {
+      reply.answered = true;
     }
-    await _stop(reply);
-    _link?.send(
-      BargeIn(reply.meter.replyId, reply.meter.played(reply.stoppedAt)),
-    );
+    await _stop(replies);
+    for (final reply in replies) {
+      link?.send(
+        BargeIn(reply.meter.replyId, reply.meter.played(reply.stoppedAt)),
+      );
+    }
   }
 
   /// stopTask stops the task the conversation follows, as Stop does.
@@ -156,11 +169,19 @@ final class VoiceSession extends ChangeNotifier {
     }
   }
 
-  Future<void> _stop(_Reply reply) async {
-    reply.stopped = true;
-    reply.stoppedAt = reply.player.position;
+  /// _stop stops replies, oldest first. Each is marked first, so one that
+  /// waits for an earlier one never opens its player.
+  Future<void> _stop(List<_Reply> replies) async {
+    for (final reply in replies) {
+      reply.stopped = true;
+    }
     _detector.reset();
-    await reply.player.stop();
+    for (final reply in replies) {
+      if (await reply.opened case final player?) {
+        reply.stoppedAt = player.position;
+        await player.stop();
+      }
+    }
   }
 
   Future<void> _follow(VoiceLink link, ReplyPlayer player) async {
@@ -188,28 +209,28 @@ final class VoiceSession extends ChangeNotifier {
         this.taskId = taskId;
       case ReplyStarted(:final replyId):
         _detector.reset();
-        _reply = _Reply(ReplyMeter(replyId), await player.open());
-      // The frame reader lets audio, an end and a silence come only for
-      // the reply that started last.
+        _replies.add(_open(player, ReplyMeter(replyId), _replies.lastOrNull));
+      // The frame reader lets audio and an end come only for the reply that
+      // started last, and a silence only name it.
       case ReplyAudio(:final audio):
-        if (_reply case final reply? when !reply.stopped) {
+        if (_replies.lastOrNull case final reply? when !reply.stopped) {
           reply.meter.received(audio);
-          reply.player.add(audio);
+          unawaited(reply.opened.then((p) => _play(reply, p, audio)));
         }
       case ReplyEnded():
-        if (_reply case final reply? when !reply.stopped) {
-          reply.player.end();
-          unawaited(reply.player.done.then((_) => _answer(link, reply)));
+        if (_replies.lastOrNull case final reply? when !reply.stopped) {
+          unawaited(reply.opened.then((p) => _end(reply, p)));
+          unawaited(reply.finished.then((_) => _answer(link, reply)));
         }
       case ReplySilenced():
-        if (_reply case final reply?) {
-          if (!reply.stopped) {
-            await _stop(reply);
-          }
+        // The person spoke over what plays: every reply still to be heard
+        // stops, each answered as it stopped.
+        final replies = [..._replies];
+        await _stop(replies);
+        for (final reply in replies) {
           _answer(link, reply);
         }
       case VoiceDenied(:final approvalId):
-        denied.add(approvalId);
         feed.deniedByVoice(approvalId);
       case VoiceError(:final error):
         ended = error;
@@ -217,14 +238,40 @@ final class VoiceSession extends ChangeNotifier {
     _notify();
   }
 
+  /// _open starts reply meter's playback once the reply before it, if any,
+  /// finished playing.
+  _Reply _open(ReplyPlayer player, ReplyMeter meter, _Reply? before) {
+    final reply = _Reply(meter);
+    reply.player = () async {
+      await before?.finished;
+      return reply.stopped ? null : await player.open();
+    }();
+    unawaited(reply.player.then((_) {}, onError: _fail));
+    return reply;
+  }
+
+  static void _play(_Reply reply, PlayingReply? player, Uint8List audio) {
+    if (player != null && !reply.stopped) {
+      player.add(audio);
+    }
+  }
+
+  static void _end(_Reply reply, PlayingReply? player) {
+    if (player != null && !reply.stopped) {
+      player.end();
+    }
+  }
+
   /// _answer says how much of reply played, once: all it received when it
-  /// played to its end, or where it stopped.
+  /// played to its end, or where it stopped. An answered reply no longer
+  /// plays, so speech or a tap does not stop it again.
   void _answer(VoiceLink link, _Reply reply) {
     if (reply.answered) {
       return;
     }
     reply.answered = true;
-    final played = reply.stopped ? reply.stoppedAt : reply.player.position;
+    _replies.remove(reply);
+    final played = reply.stopped ? reply.stoppedAt : reply.meter.receivedTime;
     link.send(PlayedReply(reply.meter.replyId, reply.meter.played(played)));
   }
 
@@ -233,25 +280,20 @@ final class VoiceSession extends ChangeNotifier {
     unawaited(_close().then((_) => _notify()));
   }
 
-  /// _close ends the socket, the microphone and the players.
+  /// _close ends the socket, the microphone and the replies.
   Future<void> _close() async {
     final link = _link;
     final microphone = _microphone;
-    final player = _player;
-    final reply = _reply;
+    final replies = [..._replies];
     _link = null;
     _microphone = null;
-    _player = null;
-    _reply = null;
+    _replies.clear();
     unawaited(_audio?.cancel());
     _audio = null;
-    if (reply != null && !reply.stopped) {
-      await reply.player.stop();
-    }
+    await _stop(replies);
     await link?.close();
     await microphone?.stop();
     await microphone?.dispose();
-    await player?.dispose();
   }
 
   void _notify() {
