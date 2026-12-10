@@ -148,7 +148,8 @@ type SMTPLogin struct {
 }
 
 // OutgoingMail is a plain-text reply. The adapter refuses a header field
-// that is not one line.
+// that is not one line, and folds a subject of any length into header
+// lines that fit.
 type OutgoingMail struct {
 	From      string
 	To        string

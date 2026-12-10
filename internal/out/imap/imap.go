@@ -62,8 +62,8 @@ func New(dialer egress.Dialer, roots *x509.CertPool) *Client {
 
 // ReadMail signs in to q's server, opens its folder read-only, and returns
 // the messages after q.After as the port says. A connection that cannot be
-// made, or a folder that cannot be opened, fails with ErrUnavailable; a
-// refused login with ErrMailSignIn. No error carries the password.
+// made, a folder that cannot be opened, or a login the server cannot sign
+// in now fails with ErrUnavailable; a refused login with ErrMailSignIn. No error carries the password.
 func (c *Client) ReadMail(ctx context.Context, q port.MailQuery) (port.MailBatch, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
@@ -98,6 +98,16 @@ func (c *Client) ReadMail(ctx context.Context, q port.MailQuery) (port.MailBatch
 	return batch, nil
 }
 
+// passingRefusals are the RFC 5530 codes of a NO to LOGIN that says the
+// server cannot sign the login in now, not that the login is wrong: a read
+// later can work with the same login.
+var passingRefusals = map[imap.ResponseCode]bool{
+	imap.ResponseCodeUnavailable: true,
+	imap.ResponseCodeInUse:       true,
+	imap.ResponseCodeLimit:       true,
+	imap.ResponseCodeServerBug:   true,
+}
+
 func signIn(client *imapclient.Client, q port.MailQuery) error {
 	err := q.Password.Use(func(password []byte) error {
 		return client.Login(q.Username, string(password)).Wait()
@@ -106,12 +116,12 @@ func signIn(client *imapclient.Client, q port.MailQuery) error {
 	var refused *imap.Error
 
 	switch {
-	case errors.As(err, &refused) && refused.Type == imap.StatusResponseTypeNo:
+	case errors.As(err, &refused) && refused.Type == imap.StatusResponseTypeNo && !passingRefusals[refused.Code]:
 		return fmt.Errorf("%w: %s", port.ErrMailSignIn, q.Host)
 	case err != nil:
 		// Say only that the exchange failed, so nothing the server echoed
 		// of the login can reach a log or a run's failure.
-		return fmt.Errorf("%w: sign in to %s: the connection failed", port.ErrUnavailable, q.Host)
+		return fmt.Errorf("%w: sign in to %s: the sign-in did not complete", port.ErrUnavailable, q.Host)
 	default:
 		return nil
 	}

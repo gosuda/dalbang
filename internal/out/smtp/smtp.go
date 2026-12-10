@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -272,10 +273,32 @@ func replySubject(subject string) string {
 	return strings.TrimSpace("Re: " + subject)
 }
 
-// encodeSubject encodes a subject that is not ASCII as RFC 2047 words, one
-// per folded line, so no line passes RFC 5322's cap.
+// subjectChunk is how many bytes of an ASCII subject go in one RFC 2047
+// word, whose base64 then keeps the word within RFC 2047's 75 characters.
+const subjectChunk = 45
+
+// encodeSubject encodes subject as its header's value, every line within
+// RFC 5322's cap: a subject that is not ASCII as RFC 2047 words, one per
+// folded line; an ASCII one as it is while it fits one line, and past that
+// as base64 words, one per folded line, since an ASCII run may hold no
+// space to fold at.
 func encodeSubject(subject string) string {
-	return strings.ReplaceAll(mime.QEncoding.Encode("utf-8", subject), "?= =?", "?=\r\n =?")
+	if q := mime.QEncoding.Encode("utf-8", subject); q != subject {
+		return strings.ReplaceAll(q, "?= =?", "?=\r\n =?")
+	}
+
+	if fitsLines("Subject: " + subject) {
+		return subject
+	}
+
+	words := make([]string, 0, len(subject)/subjectChunk+1)
+	for rest := subject; rest != ""; {
+		n := min(len(rest), subjectChunk)
+		words = append(words, "=?utf-8?b?"+base64.StdEncoding.EncodeToString([]byte(rest[:n]))+"?=")
+		rest = rest[n:]
+	}
+
+	return strings.Join(words, "\r\n ")
 }
 
 // errTooMuch fails a session whose server sent more than its answers take.

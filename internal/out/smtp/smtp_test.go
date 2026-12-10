@@ -143,6 +143,50 @@ func TestSendMail_keepsAReplySubject(t *testing.T) {
 	}
 }
 
+// TestSendMail_foldsAnySubject: a one-line subject of any length that the
+// app can hand over, ASCII with or without a space to fold at or not
+// ASCII, is sent with every line within RFC 5322's cap, and reads back,
+// through net/mail and mime's decoder, as the reply's subject.
+func TestSendMail_foldsAnySubject(t *testing.T) {
+	for name, subject := range map[string]string{
+		"short":                "Invoice 7",
+		"ASCII with no space":  strings.Repeat("a", 994),
+		"ASCII with spaces":    strings.Repeat("word ", 198)[:989],
+		"a reply's, no space":  "Re: " + strings.Repeat("b", 994),
+		"not ASCII":            strings.Repeat("가", 994),
+		"ASCII then not ASCII": strings.Repeat("c", 900) + "é",
+		"just within one line": strings.Repeat("d", 985),
+		"just past one line":   strings.Repeat("e", 986),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSender(t)
+			m := reply()
+			m.Subject = subject
+
+			if err := s.good().SendMail(t.Context(), s.login(), m); err != nil {
+				t.Fatalf("SendMail: %v", err)
+			}
+
+			head, _, _ := strings.Cut(s.Sent()[0].Data, "\r\n\r\n")
+			for line := range strings.SplitSeq(head, "\r\n") {
+				if len(line) > 998 {
+					t.Errorf("a header line of %d bytes", len(line))
+				}
+			}
+
+			want := subject
+			if !strings.HasPrefix(strings.ToLower(subject), "re:") {
+				want = "Re: " + subject
+			}
+
+			got, err := new(mime.WordDecoder).DecodeHeader(s.only(t, m).Header.Get("Subject"))
+			if err != nil || got != want {
+				t.Errorf("the subject reads back %q (%v), want %q", got, err, want)
+			}
+		})
+	}
+}
+
 // TestSendMail_refusesAFieldOfMoreThanOneLine: a header field with a CR, an
 // LF or a smuggled header fails with an *InvalidError for that field before
 // the client connects, so the server reads no command at all, DATA
@@ -154,7 +198,6 @@ func TestSendMail_refusesAFieldOfMoreThanOneLine(t *testing.T) {
 		"subject":        func(m *port.OutgoingMail) { m.Subject = "Hi\r\nBcc: everyone@example.com" },
 		"subject.lf":     func(m *port.OutgoingMail) { m.Subject = "Hi\nBcc: everyone@example.com" },
 		"subject.cr":     func(m *port.OutgoingMail) { m.Subject = "Hi\rBcc: everyone@example.com" },
-		"subject.long":   func(m *port.OutgoingMail) { m.Subject = strings.Repeat("a", 990) },
 		"in_reply_to":    func(m *port.OutgoingMail) { m.InReplyTo = "<a@b>\r\nBcc: everyone@example.com" },
 		"in_reply_to.lf": func(m *port.OutgoingMail) { m.InReplyTo = "<a@b>\nX: y" },
 		"to":             func(m *port.OutgoingMail) { m.To = "ada@example.com\r\nBcc: everyone@example.com" },

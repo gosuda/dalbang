@@ -208,6 +208,74 @@ func TestReadMail_refusals(t *testing.T) {
 	}
 }
 
+// TestReadMail_passingRefusalIsUnavailable: a NO to LOGIN whose RFC 5530
+// code says the server cannot sign anyone in now is unavailable, so the
+// read is tried again; one that says the login is wrong, or names no
+// code, is a refused sign-in.
+func TestReadMail_passingRefusalIsUnavailable(t *testing.T) {
+	for answer, want := range map[string]error{
+		"NO [UNAVAILABLE] Temporary authentication failure": port.ErrUnavailable,
+		"NO [INUSE] Mailbox in use":                         port.ErrUnavailable,
+		"NO [LIMIT] Too many simultaneous connections":      port.ErrUnavailable,
+		"NO [SERVERBUG] Try again later":                    port.ErrUnavailable,
+		"NO [AUTHENTICATIONFAILED] Authentication failed":   port.ErrMailSignIn,
+		"NO [EXPIRED] Change your password":                 port.ErrMailSignIn,
+		"NO Login failed":                                   port.ErrMailSignIn,
+	} {
+		t.Run(answer, func(t *testing.T) {
+			s := newMailServer(t)
+			ln := s.Listen(t)
+			s.addr = ln.Addr().String()
+
+			var serving sync.WaitGroup
+
+			serving.Go(func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+
+				refuseLogin(conn, answer)
+			})
+			t.Cleanup(func() {
+				_ = ln.Close()
+				serving.Wait()
+			})
+
+			_, err := s.client(s.Roots, publicAddr).ReadMail(t.Context(), s.query(port.MailMark{}, 10))
+			if !errors.Is(err, want) {
+				t.Errorf("a LOGIN answered %q: %v, want %v", answer, err, want)
+			}
+		})
+	}
+}
+
+// refuseLogin serves IMAP on conn, answering LOGIN with answer and every
+// other command OK.
+func refuseLogin(conn net.Conn, answer string) {
+	lines := bufio.NewReader(conn)
+	_, _ = io.WriteString(conn, "* OK [CAPABILITY IMAP4rev1] ready\r\n")
+
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			return
+		}
+
+		tag, command, _ := strings.Cut(strings.TrimSpace(line), " ")
+
+		reply := tag + " OK done\r\n"
+		if strings.HasPrefix(strings.ToUpper(command), "LOGIN") {
+			reply = tag + " " + answer + "\r\n"
+		}
+
+		if _, err := io.WriteString(conn, reply); err != nil {
+			return
+		}
+	}
+}
+
 // floodBytes is what floodingServer sends as the one message's body.
 const floodBytes = 256 << 20
 
