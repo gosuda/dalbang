@@ -287,12 +287,16 @@ type MeetingDialer interface {
 // until the join gave up, or refused it.
 var ErrMeetingNotAdmitted = errors.New("the meeting did not let the bot in")
 
+// MaxMeetingNameRunes caps the name a meeting is joined as.
+const MaxMeetingNameRunes = 64
+
 // Meeting is the one meeting the computer's browser is in. Meetings run
 // captions-only: the guest has no WebRTC, so the bot neither hears nor
 // speaks, and reads what the platform's captions show.
 type Meeting interface {
 	// JoinMeeting opens url, a URL MeetingPlatformOf accepts, in a tab of
-	// its own, joins as name with camera and microphone off, and turns the
+	// its own, joins as name, one line of 1 to MaxMeetingNameRunes
+	// characters, with camera and microphone off, and turns the
 	// platform's captions on. It returns once the meeting let the browser
 	// in, and fails with ErrMeetingNotAdmitted when it did not.
 	JoinMeeting(ctx context.Context, url, name string) error

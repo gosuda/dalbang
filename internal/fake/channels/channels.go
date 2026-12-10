@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -674,6 +675,10 @@ type meeting struct{ m *Meetings }
 // only once the page has loaded, so two joins that both look first both
 // join.
 func (c *meeting) JoinMeeting(ctx context.Context, rawURL, name string) error {
+	if utf8.RuneCountInString(name) > port.MaxMeetingNameRunes {
+		return &port.InvalidError{Field: "name", Reason: fmt.Sprintf("must be at most %d characters", port.MaxMeetingNameRunes)}
+	}
+
 	c.m.mu.Lock()
 	held, in := c.m.held, c.m.in
 	c.m.mu.Unlock()

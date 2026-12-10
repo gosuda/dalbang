@@ -2,9 +2,11 @@ package app_test
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/channels"
@@ -138,4 +140,31 @@ func TestReadCaptions_heldPageKeepsAShortValue(t *testing.T) {
 
 		wantModelNeverSaw(t, b, code)
 	})
+}
+
+// TestJoinMeeting_fitsTheBotName: a bot name may run past the
+// MaxMeetingNameRunes a meeting takes, so the bot joins as the name cut to
+// fit, and a name that fits joins whole.
+func TestJoinMeeting_fitsTheBotName(t *testing.T) {
+	for _, tc := range []struct{ name, joinsAs string }{
+		{strings.Repeat("달", port.MaxMeetingNameRunes+1), strings.Repeat("달", port.MaxMeetingNameRunes)},
+		{strings.Repeat("방", port.MaxMeetingNameRunes), strings.Repeat("방", port.MaxMeetingNameRunes)},
+	} {
+		t.Run(strconv.Itoa(utf8.RuneCountInString(tc.name)), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newChans(t)
+				if _, err := c.app.UpdateBot(t.Context(), c.p, c.bot.ID, port.BotSettings{Name: tc.name, Model: testModel}); err != nil {
+					t.Fatalf("UpdateBot: %v", err)
+				}
+
+				c.model.Script(model.Calls(model.Call("call-join", "join_meeting", map[string]string{"url": "https://meet.google.com/abc-defg-hij"})), model.Text("Joined."))
+				c.post("Join the standup")
+				c.allowAsAsked()
+
+				if joined := c.meetings.Joined(); len(joined) != 1 || joined[0].Name != tc.joinsAs {
+					t.Errorf("joins %+v, want one as %q", joined, tc.joinsAs)
+				}
+			})
+		})
+	}
 }
