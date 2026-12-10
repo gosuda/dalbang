@@ -11,6 +11,7 @@ import 'state/browser.dart';
 import 'state/device_marks.dart';
 import 'state/last_server.dart';
 import 'state/notifier.dart';
+import 'state/sso.dart';
 import 'ui/app_sign_in.dart';
 import 'ui/email_confirmation.dart';
 import 'ui/local_files.dart';
@@ -28,6 +29,23 @@ Future<void> main() async {
   final restoring = device.sessions == null
       ? null
       : (gateway.restore()..ignore());
+  final ssoReturns = platformSsoReturns();
+  // Read before the first frame, so a sign-in return leaves the address
+  // before anything else can see it. A platform that cannot say how the
+  // app was opened still starts it: the sign-in is started again.
+  SsoResult? opened;
+  try {
+    opened = await ssoReturns.opened();
+  } on Exception catch (e, stack) {
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: e,
+        stack: stack,
+        library: 'dalbang',
+        context: ErrorDescription('while reading how the app was opened'),
+      ),
+    );
+  }
   runApp(
     DalbangApp(
       gateway: gateway,
@@ -36,6 +54,8 @@ Future<void> main() async {
       marks: DeviceMarks.new,
       local: const DeviceFiles(),
       browser: platformBrowser(),
+      ssoReturns: ssoReturns,
+      opened: opened,
       links: device.links,
       appSignIn: device.appSignIn,
       page: device.page,
@@ -46,8 +66,8 @@ Future<void> main() async {
 
 /// DalbangApp is the client: first run or sign in, then the shell. A web
 /// build opened at /app-sign-in instead asks whether to sign in an app
-/// (row 29), one opened at /confirm-email asks whether to confirm an email
-/// address (row 33), and a native build follows dalbang:// links (row 31).
+/// (row 34), one opened at /confirm-email asks whether to confirm an email
+/// address (row 38), and a native build follows dalbang:// links (row 36).
 class DalbangApp extends StatefulWidget {
   const DalbangApp({
     super.key,
@@ -61,6 +81,8 @@ class DalbangApp extends StatefulWidget {
     this.page,
     this.lastServer,
     this.restoring,
+    required this.ssoReturns,
+    this.opened,
   });
 
   final Gateway gateway;
@@ -90,6 +112,12 @@ class DalbangApp extends StatefulWidget {
   /// before its first frame; null when nothing restores, as on the web. The
   /// app shows no sign-in until it ends.
   final Future<(Uri, Api)?>? restoring;
+
+  /// How an organisation's sign-in comes back.
+  final SsoReturns ssoReturns;
+
+  /// The sign-in return the client opened on, if any.
+  final SsoResult? opened;
 
   @override
   State<DalbangApp> createState() => _DalbangAppState();
@@ -163,9 +191,11 @@ class _DalbangAppState extends State<DalbangApp> {
         leave: widget.page!.leave,
       ),
       null when _restoring != null => const _Splash(),
-      null => _signIn(_serverToAsk),
+      null => _signIn(_serverToAsk, opened: widget.opened),
       AppSignInRequest request => SignInScreen(
         gateway: widget.gateway,
+        browser: widget.browser,
+        ssoReturns: widget.ssoReturns,
         initialServer: widget.page!.address.origin,
         onSignedIn: (api, _) => _navigator.currentState!.pushReplacement(
           MaterialPageRoute<void>(
@@ -184,9 +214,14 @@ class _DalbangAppState extends State<DalbangApp> {
     },
   );
 
-  Widget _signIn(String server) => SignInScreen(
+  /// _signIn is the sign-in screen of server; the first one shows the return
+  /// the client opened on, and one after a sign-out or a link none.
+  Widget _signIn(String server, {SsoResult? opened}) => SignInScreen(
     key: ValueKey(server),
     gateway: widget.gateway,
+    browser: widget.browser,
+    ssoReturns: widget.ssoReturns,
+    opened: opened,
     initialServer: server,
     appSignIn: widget.appSignIn,
     onSignedIn: (api, server) => _enter(api, server),
@@ -212,7 +247,7 @@ class _DalbangAppState extends State<DalbangApp> {
     if (kept case (final server, final api)) {
       _enter(api, server);
     } else {
-      _showSignIn(_serverToAsk);
+      _showSignIn(_serverToAsk, opened: widget.opened);
     }
   }
 
@@ -240,6 +275,7 @@ class _DalbangAppState extends State<DalbangApp> {
     notifier: widget.notifier,
     local: widget.local,
     browser: widget.browser,
+    ssoReturns: widget.ssoReturns,
     signOut: () async {
       await api.signOut();
       _session = null;
@@ -252,9 +288,9 @@ class _DalbangAppState extends State<DalbangApp> {
   String get _serverToAsk =>
       widget.page?.address.origin ?? widget.lastServer?.address ?? '';
 
-  void _showSignIn(String server) => unawaited(
+  void _showSignIn(String server, {SsoResult? opened}) => unawaited(
     _navigator.currentState!.pushAndRemoveUntil(
-      MaterialPageRoute<void>(builder: (_) => _signIn(server)),
+      MaterialPageRoute<void>(builder: (_) => _signIn(server, opened: opened)),
       (_) => false,
     ),
   );
@@ -291,7 +327,7 @@ class _DalbangAppState extends State<DalbangApp> {
     }
   }
 
-  /// _askToSwitch is row 31: a link to another server asks first. Switch
+  /// _askToSwitch is row 36: a link to another server asks first. Switch
   /// signs out of this server and shows the other's sign-in.
   Future<void> _askToSwitch(OpenLink link, Uri server, Api api) async {
     final context = _navigator.currentContext!;

@@ -112,6 +112,7 @@ func newWave0(t *testing.T) *wave0 {
 			VolumeDir:     filepath.Join(tmp, "volumes"),
 			ControlSocket: filepath.Join(sockDir, "c.sock"),
 			MemoryBytes:   6 << 30,
+			Network:       port.DefaultTeamPolicy.Network,
 			VNCPassword:   rand.Text()[:8],
 			CheckpointDir: checkpoints,
 			Checkpoints:   gvx.NewSealer(t),
@@ -196,7 +197,7 @@ func awaitFrame(ctx context.Context, comp *gvx.Computer, password string) error 
 }
 
 // firstFrame runs one handshake and waits for the first update after it,
-// then hangs up, since an open tunnel blocks Checkpoint.
+// then hangs up.
 func firstFrame(ctx context.Context, comp *gvx.Computer, password string) error {
 	var (
 		frame = make(chan struct{})

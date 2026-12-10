@@ -55,7 +55,7 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"RaceToClaimSetup", checkRaceToClaimSetup},
 		{"RaceToAcceptInvite", checkRaceToAcceptInvite},
 		{"SerializableReadThenWrite", checkSerializableReadThenWrite},
-	}, agentChecks, blobChecks, safetyChecks, memoryChecks, routineChecks, libraryChecks, nativeChecks, emailChecks)
+	}, agentChecks, blobChecks, safetyChecks, memoryChecks, routineChecks, libraryChecks, teamChecks, retentionChecks, nativeChecks, emailChecks)
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

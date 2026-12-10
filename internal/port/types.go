@@ -66,6 +66,18 @@ type Principal struct {
 	SessionID SessionID
 }
 
+// InstanceAdmin fails with ErrForbidden unless p is the instance admin. A
+// use case that is the admin's alone asks it first, and so does its route,
+// before it reads the request, so another caller is forbidden whatever it
+// sends.
+func (p Principal) InstanceAdmin() error {
+	if p.Account.Role != RoleAdmin {
+		return fmt.Errorf("only the instance admin may: %w", ErrForbidden)
+	}
+
+	return nil
+}
+
 // Session is what a client holds after signing in: an access token for
 // requests and a refresh token that rotates on every use. The tokens are raw
 // secrets that leave the server once, here; storage keeps only their hashes.
@@ -107,21 +119,34 @@ func (c SetupClaim) Validate() error {
 	)
 }
 
-// InviteRequest is what an admin asks for: the role of the account to be
-// created, and optionally the one email address that may accept.
+// InviteRequest is what an admin, or a team's owner or manager, asks for:
+// the role of the account to be created, optionally the one email address
+// that may accept, and the role in the asker's team the holder takes.
 type InviteRequest struct {
 	Email string // empty: whoever holds the code may accept
 	Role  Role
+	// TeamRole places the holder into the asker's team, as a manager or a
+	// member; empty, the invite is onto the server alone. A team invite
+	// makes an instance member, never an admin and never a team owner.
+	TeamRole TeamRole
 }
 
 // Validate reports every invalid field; Classify shows the first.
 func (r InviteRequest) Validate() error {
-	var email error
+	var email, team error
 	if r.Email != "" {
 		email = checkEmail(r.Email)
 	}
 
-	return errors.Join(email, r.Role.Validate())
+	switch {
+	case r.TeamRole == "":
+	case r.TeamRole != TeamManager && r.TeamRole != TeamMember:
+		team = &InvalidError{Field: "team_role", Reason: "must be manager or member"}
+	case r.Role != RoleMember:
+		team = &InvalidError{Field: "role", Reason: "must be member for an invite into a team"}
+	}
+
+	return errors.Join(email, r.Role.Validate(), team)
 }
 
 // Invite lets one person create an account. CreateInvite returns it with
@@ -134,6 +159,10 @@ type Invite struct {
 	Role      Role
 	ExpiresAt time.Time
 	CreatedBy AccountID
+	// Team and TeamRole place the holder into a team; both are empty for an
+	// invite onto the server alone.
+	Team     TeamID
+	TeamRole TeamRole
 }
 
 // InviteAcceptance creates an account with an invite code.

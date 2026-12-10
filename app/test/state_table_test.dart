@@ -17,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes.dart';
+import 'team_fakes.dart';
 import 'harness.dart';
 import 'secrets.dart';
 
@@ -47,6 +48,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        ssoReturns: FakeSsoReturns(),
       ),
     );
     await tester.enterText(
@@ -1332,7 +1334,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('29 app sign-in to approve: after sign-in the approval '
+  testWidgets('34 app sign-in to approve: after sign-in the approval '
       'replaces the app, naming the redirect; Allow sends the code back', (
     tester,
   ) async {
@@ -1358,6 +1360,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        ssoReturns: FakeSsoReturns(),
         page: LaunchPage(page, left.add),
       ),
     );
@@ -1387,7 +1390,7 @@ void main() {
     ]);
   });
 
-  testWidgets('30 attention ended elsewhere: the notice goes, and the card '
+  testWidgets('35 attention ended elsewhere: the notice goes, and the card '
       'still waits', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
@@ -1413,7 +1416,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('31 link to another server: a dialog over the app, Cancel '
+  testWidgets('36 link to another server: a dialog over the app, Cancel '
       'keeps it, Switch signs out and shows the other sign-in', (tester) async {
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1;
@@ -1428,6 +1431,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        ssoReturns: FakeSsoReturns(),
         links: links.stream,
       ),
     );
@@ -1475,7 +1479,7 @@ void main() {
     expect(gateway.calls.where((c) => c.startsWith('signIn')), hasLength(1));
   });
 
-  testWidgets('31 a link without a session shows its server\'s sign-in, '
+  testWidgets('36 a link without a session shows its server\'s sign-in, '
       'and opens the bot only once the person signs in', (tester) async {
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1;
@@ -1490,6 +1494,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        ssoReturns: FakeSsoReturns(),
         links: links.stream,
       ),
     );
@@ -1507,7 +1512,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('31 a link that is not one opens nothing', (tester) async {
+  testWidgets('36 a link that is not one opens nothing', (tester) async {
     final links = StreamController<Uri>();
     addTearDown(links.close);
     final gateway = FakeGateway(api);
@@ -1518,6 +1523,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        ssoReturns: FakeSsoReturns(),
         links: links.stream,
       ),
     );
@@ -1527,7 +1533,7 @@ void main() {
     expect(find.widgetWithText(TextField, 'Server address'), findsOneWidget);
   });
 
-  testWidgets('32 email address unconfirmed: Settings says so and offers the '
+  testWidgets('37 email address unconfirmed: Settings says so and offers the '
       'link; no other surface shows anything', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.status = const ServerStatus(
@@ -1567,7 +1573,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('32 an address that is confirmed shows no offer to confirm', (
+  testWidgets('37 an address that is confirmed shows no offer to confirm', (
     tester,
   ) async {
     final h = ShellHarness(tester, api, notifier);
@@ -1585,7 +1591,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('33 email confirmation link: the page asks, only Confirm '
+  testWidgets('38 email confirmation link: the page asks, only Confirm '
       'confirms, and the refusals read by their code', (tester) async {
     DalbangApp appAt(Object key, FakeGateway gateway, List<Uri> left) =>
         DalbangApp(
@@ -1595,6 +1601,7 @@ void main() {
           marks: (_) => memoryMarks(),
           local: FakeLocalFiles(),
           browser: FakeBrowser(),
+          ssoReturns: FakeSsoReturns(),
           page: LaunchPage(
             Uri.parse('https://dalbang.test/confirm-email#tok-1'),
             left.add,
@@ -1659,6 +1666,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        ssoReturns: FakeSsoReturns(),
         page: LaunchPage(Uri.parse('https://dalbang.test/?bot=bot-1'), (_) {}),
       ),
     );

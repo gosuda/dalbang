@@ -249,22 +249,35 @@ func (tb toolbox) specs() []port.ToolSpec {
 	return specs
 }
 
-// toolsFor returns the tools a task of owner's on a model with caps gets:
+// toolsFor returns the tools a task of b's on a model with caps gets:
 // those whose backend the server has, the computer only for a model that
-// can see the screen, and those of owner's MCP servers.
-func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.ModelCapabilities) (toolbox, error) {
+// can see the screen, the shell that runs commands as root only when
+// b's owner's team allows them, the team's skills for a member of a team,
+// and those of b's owner's MCP servers. A chat with a Team Bot only
+// proposes to the Team Bot's memory, so it gets remember alone of the
+// memory tools.
+func (a *agent) toolsFor(ctx context.Context, b port.Bot, caps port.ModelCapabilities) (toolbox, error) {
 	tb := toolbox{tools: map[port.ToolName]tool{}}
 
 	if a.computers.backend() == nil {
-		a.addComputerTools(&tb, caps)
+		policy, err := a.computers.policy(ctx, b.Owner)
+		if err != nil {
+			return toolbox{}, err
+		}
+
+		a.addComputerTools(&tb, caps, policy.RootCommands)
 	}
 
 	if a.web != nil {
 		tb.add(fetchTool)
 	}
 
-	for _, t := range memoryTools {
-		tb.add(t)
+	if b.TeamBot != "" {
+		tb.add(proposeTool)
+	} else {
+		for _, t := range memoryTools {
+			tb.add(t)
+		}
 	}
 
 	if a.keys.server != nil {
@@ -272,8 +285,10 @@ func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.Mo
 		tb.add(secureFormTool)
 	}
 
-	tb.add(listSkillsTool)
-	tb.add(loadSkillTool)
+	if err := a.addSkillTools(ctx, &tb, b.Owner); err != nil {
+		return toolbox{}, err
+	}
+
 	tb.add(publishPageTool)
 	a.mu.Lock()
 	for _, t := range a.extra {
@@ -281,19 +296,38 @@ func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.Mo
 	}
 	a.mu.Unlock()
 
-	return tb, a.addMCPTools(ctx, &tb, owner)
+	return tb, a.addMCPTools(ctx, &tb, b.Owner)
+}
+
+// addSkillTools adds the tools of owner's skills, and of its team's when
+// owner is in a team.
+func (a *agent) addSkillTools(ctx context.Context, tb *toolbox, owner port.AccountID) error {
+	tb.add(listSkillsTool)
+	tb.add(loadSkillTool)
+
+	inTeam, err := a.inTeam(ctx, owner)
+	if err != nil {
+		return err
+	}
+
+	if inTeam {
+		tb.add(listTeamSkillsTool)
+		tb.add(loadTeamSkillTool)
+	}
+
+	return nil
 }
 
 // addComputerTools adds the tools that use the computer. A media tool is
 // one: what it makes is saved on the computer, the one place both the
 // person and the agent reach.
-func (a *agent) addComputerTools(tb *toolbox, caps port.ModelCapabilities) {
+func (a *agent) addComputerTools(tb *toolbox, caps port.ModelCapabilities, rootCommands bool) {
 	if caps.ImageInput && caps.Computer != "" {
 		tb.add(computerTool)
 		tb.builtinComputer = caps.Computer != port.ComputerFunctions
 	}
 
-	tb.add(shellTool)
+	tb.add(shellFor(rootCommands))
 	tb.add(readFilesTool)
 	tb.add(writeFileTool)
 
@@ -392,7 +426,9 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 
 	rec.Status, rec.ResultBytes = out.status(), out.bytes
 
-	return port.ToolResultPart{CallID: call.ID, Parts: out.parts, Untrusted: info.untrusted, Failed: out.failed}, r.finishCall(ctx, rec)
+	res := port.ToolResultPart{CallID: call.ID, Parts: out.parts, Untrusted: info.untrusted, Failed: out.failed}
+
+	return res, r.finishCall(ctx, rec, imagesOf(res))
 }
 
 // prepare decodes args for t into a call ready to run, acting on the path
@@ -514,10 +550,17 @@ func (r *runner) storeCall(ctx context.Context, rec port.ToolCallRecord, after .
 	})
 }
 
-// finishCall stores how a call ended and logs tool.finished.
-func (r *runner) finishCall(ctx context.Context, rec port.ToolCallRecord) error {
+// finishCall stores how a call ended and logs tool.finished. The images the
+// call's result shows are held for the task: the transcript names them only
+// once every call of the step has ended, and a call that waits on a card
+// can take 30 days.
+func (r *runner) finishCall(ctx context.Context, rec port.ToolCallRecord, images []port.BlobRef) error {
 	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		if err := tx.UpdateToolCall(ctx, rec); err != nil {
+			return err
+		}
+
+		if err := tx.HoldBlobs(ctx, r.task, images...); err != nil {
 			return err
 		}
 
@@ -629,14 +672,8 @@ func (r *runner) awaitDecision(ctx context.Context, card port.ApprovalCard) (por
 		return port.ApprovalRecord{}, err
 	}
 
-	// A card without an expiry never lapses: its nil channel never fires.
-	var lapse <-chan time.Time
-	if !card.ExpiresAt.IsZero() {
-		timer := time.NewTimer(time.Until(card.ExpiresAt))
-		defer timer.Stop()
-
-		lapse = timer.C
-	}
+	timer := time.NewTimer(time.Until(card.ExpiresAt))
+	defer timer.Stop()
 
 	for {
 		rec, err := r.card(ctx, card.ID)
@@ -648,7 +685,7 @@ func (r *runner) awaitDecision(ctx context.Context, card port.ApprovalCard) (por
 			return rec, r.move(ctx, port.TaskStatus{State: port.TaskWorking}, botStream(r.bot))
 		}
 
-		if err := r.awaitChange(ctx, lapse, card.ID); err != nil {
+		if err := r.awaitChange(ctx, timer.C, card.ID); err != nil {
 			return port.ApprovalRecord{}, err
 		}
 	}

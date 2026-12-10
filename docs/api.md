@@ -145,9 +145,10 @@ ends.
 - 200: `{"id":"...","email":"...","name":"...","role":"admin","created_at":"..."}`.
   `role` is `admin` or `member`.
 
-### `POST /v1/invites` (auth, admin only)
+### `POST /v1/invites` (auth)
 
-This invites one person.
+This invites one person. An admin invites onto the server; a team's owner
+or manager invites into its team.
 
 - Request: `{"email":"bo@example.com","role":"member"}`. `email` is
   optional. An empty or absent email lets whoever holds the code accept.
@@ -155,11 +156,17 @@ This invites one person.
   it names, and the holder of an invite that names none chooses an address
   that stays unconfirmed until its holder confirms it (see
   [Email confirmation](#email-confirmation)).
+  `team_role`, `manager` or `member`, places the holder into the
+  caller's team with that role; it needs `role` `member`. The holder
+  joins on `POST /v1/invites/accept`, or with an account it has already
+  through `POST /v1/teams/join`.
 - 201:
   `{"id":"...","code":"...","email":"bo@example.com","role":"member","expires_at":"...","created_by":"<account id>"}`.
-  `email` is absent when none was given. The invite lasts 7 days. `code`
+  `email` is absent when none was given. A team invite adds
+  `"team_id"` and `"team_role"`. The invite lasts 7 days. `code`
   appears only in this answer.
-- Errors: `forbidden` for a member, `invalid`.
+- Errors: `forbidden` for a member, or for a `team_role` the caller's
+  team role may not give, `invalid`.
 
 ### `POST /v1/invites/accept`
 
@@ -170,7 +177,9 @@ This creates an account from an invite and signs it in.
 - Errors:
   - `not_found`: an unknown code.
   - `expired`: the invite has expired.
-  - `conflict`: the invite is used already, or the email has an account.
+  - `conflict`: the invite is used already, or the email has an account,
+    or the invite places into a team where its creator may no longer
+    give its `team_role`.
   - `forbidden`: the invite names another email. Letter case is ignored.
   - `invalid`.
 
@@ -364,7 +373,7 @@ can poll `GET /v1/computer`.
 | Route | Does | Allowed from |
 |---|---|---|
 | `GET /v1/computer` | Reads the status. | Any state. |
-| `POST /v1/computer/wake` | Brings the computer to `ready`. A wake that finds another change under way waits for it. | `absent`, `hibernated`, `ready` (as is). |
+| `POST /v1/computer/wake` | Brings the computer to `ready`. A wake that finds another change under way waits for it. A wake of a `destroyed` computer provisions a new one with empty files. | `absent`, `hibernated`, `destroyed`, `ready` (as is). |
 | `POST /v1/computer/hibernate` | Saves the computer and stops it. | `ready`, `hibernated` (as is). |
 | `POST /v1/computer/reset` | Drops the root filesystem and boots cold. Files under `/home/ubuntu` and `/workspace` stay. | `ready`, `hibernated`. |
 | `POST /v1/computer/recover` | Redoes the step that failed. | `failed`. |
@@ -433,6 +442,9 @@ A **bot** answer:
   [Images](#images).
 - `status` is `active` or `archived`. An archived bot keeps its history,
   but takes no messages and no changes.
+- `team_id` is present on a [Team Bot](#team-bots), and `team_bot_id` on a
+  member's chat with one, naming that Team Bot. A chat's settings are the
+  Team Bot's: updating a chat fails with `conflict`.
 
 **Bot settings** are the request body of create and update:
 
@@ -494,8 +506,10 @@ running finishes under the old settings.
 
 ### `POST /v1/bots/{id}/archive` (auth)
 
-This stops the bot's task, as a stop does, and archives the bot. Archiving an
-archived bot returns it unchanged.
+This stops the bot's task, as a stop does, and archives the bot. A Team Bot
+is made private first, as `{"shared":false}` does, so every chat with it is
+archived too and no archived bot stays shared. Archiving an archived bot
+returns it unchanged.
 
 - 200: the bot, `archived`.
 - Errors: `not_found`.
@@ -574,7 +588,8 @@ built-in rule `builtin-ask-gated`, when one of its commands installs
 packages (such as `apt install`, `pip install`, `npm i`), deletes
 recursively by force (`rm -rf`), pushes with git, or when the line
 downloads with `curl` or `wget` and runs a shell or interpreter; the match
-reads the words of the line. A `computer` call is `external` when it holds
+reads the words of the line. A `shell` command with `as_root`, which only
+a team whose policy sets `root_commands` gets, is always `gated`. A `computer` call is `external` when it holds
 any input action, and `read` when it only takes screenshots and waits. A
 `browser` call that navigates is `external`, and one that shows the active
 tab or reads the page is `write`. So `tool.called` reports the effect of
@@ -588,12 +603,13 @@ the screen still shows what that screenshot showed where the call acts, and
 anywhere else but for a change as small as a clock's tick; otherwise it answers with a fresh screenshot and runs nothing, and the bot
 plans again.
 
-A card raised by a task that a chat message started waits until it is
-decided or its task stops, and carries no `expires_at`. A card raised by a
-task that background work started, such as a routine or an incoming
-message, carries `expires_at`, 30 minutes after it was raised; when it
-lapses, it denies the call. A message posted to a task that has not ended
-joins it and does not change what started it.
+Every card carries `expires_at`. A task that a chat message started raises
+cards that lapse 30 days after, the shortest retention period, so a card
+nobody decides cannot hold its task open past what a team's retention
+promises. A task that background work started, such as a routine or an
+incoming message, raises cards that lapse 30 minutes after. A card that
+lapses denies the call. A message posted to a task that has not ended joins
+it and does not change what started it.
 
 Rules compare a call's target in canonical form, below. A call whose target
 has no canonical form, such as a page addressed by IP, always asks.
@@ -814,8 +830,7 @@ The values never enter the chat, the model's context or any event.
 1. The bot's stream carries `secure_form.requested`, whose payload is
    `{"form_id","task_id","kind","name","origins"?,"env_name"?,"reason","expires_at"?}`.
    Show `reason` as the bot's words, and `origins`, where the values will
-   be filled. `expires_at` is present only for background work, as on a
-   card.
+   be filled. `expires_at` is set as on a card.
 2. The person fills the form, then the client sends the answer, or declines.
 3. The stream carries `secure_form.closed`:
    `{"form_id","task_id","outcome","item_id"?,"at"}`. `outcome` is
@@ -982,8 +997,9 @@ deletes entries here; nothing else writes them.
 
 An entry that a person other than the bot's owner proposes, as a member of a
 team that shares the bot, waits `pending` until the owner approves it
-(`active`) or rejects it (`rejected`). Teams arrive in a later release, so
-today every entry starts `active`.
+(`active`) or rejects it (`rejected`): a chat with a Team Bot writes its
+`remember` calls to the Team Bot this way. Every other entry starts
+`active`.
 
 A **memory entry** answer:
 
@@ -1009,8 +1025,10 @@ A **memory entry** answer:
 - `state` is `pending`, `active` or `rejected`.
 - `untrusted` is present, as `true`, on an entry that a turn which read
   outside content wrote. Its text may come from a page or a mail, so a turn
-  that reads it is tainted, as a turn that reads the page is. Editing the
-  entry clears the mark.
+  that reads it is tainted, as a turn that reads the page is. Every
+  entry a member's chat proposes carries it, since every chat turn is
+  tainted, and approving the entry keeps it, so the Team Bot owner's own
+  turns that read it are tainted too. Editing the entry clears the mark.
 
 **Memory input** is the request body of an edit:
 `{"kind":"fact","text":"..."}`. `text` is 1 to 1000 characters, with
@@ -1279,8 +1297,8 @@ A **skill** answer:
 }
 ```
 
-- `team_id` is present only on a skill published to a team. Teams arrive
-  in a later release, so today it is always absent.
+- `team_id` is present only on a skill published to the owner's
+  [team](#teams).
 - `GET /v1/skills/{id}` adds `content` to each file.
 
 **Skill input** is the request body of create and update:
@@ -1333,9 +1351,369 @@ Every input error is `invalid`, and its `field` is `name`,
 
 ### `POST /v1/skills/{id}/publish` (auth)
 
-- Request: `{"team_id":"..."}`.
-- Errors: `not_found`, and `forbidden` for every other skill: this server
-  has no teams yet, so a skill stays private.
+- Request: `{"team_id":"..."}` names the caller's team, or `{"team_id":""}`
+  makes the skill private again.
+- 200: the skill.
+- Errors: `not_found`, including a team that is not the caller's.
+
+## Teams
+
+A **team** is an organisation of accounts on one server. An account is in
+at most one team, with one **role** there: `owner`, `manager` or `member`.
+Every team keeps at least one owner. The instance admin creates teams, lists
+them (each team's ID, name and whether it has a sign-in provider, so the
+admin finds the way back to the provider) and sets their sign-in provider;
+an admin who is not in a team reads none of its data. A team, member, Team Bot or skill of another team answers
+`not_found`, exactly as an unknown one does, whatever the caller's role.
+
+What each role may do is one table, which the server applies to every
+route of this section; the column says who may call each route:
+
+| Route | Owner | Manager | Member | Account in no team | Instance admin, not in the team |
+|---|---|---|---|---|---|
+| `POST /v1/teams` | - | - | - | - | yes |
+| `GET /v1/teams` | - | - | - | - | yes |
+| `GET /v1/team` | yes | yes | yes | `not_found` | `not_found` |
+| `PUT /v1/teams/{id}/policy` | yes | `forbidden` | `forbidden` | `not_found` | `not_found` |
+| `GET /v1/teams/{id}/members` | yes | yes | yes | `not_found` | `not_found` |
+| `PUT /v1/teams/{id}/members/{account_id}` | yes | members only | `forbidden` | `not_found` | `not_found` |
+| `DELETE /v1/teams/{id}/members/{account_id}` | yes | members only, and itself | itself | `not_found` | `not_found` |
+| `GET /v1/teams/{id}/audit` | yes | yes | `forbidden` | `not_found` | `not_found` |
+| `POST /v1/teams/join` | `conflict` | `conflict` | `conflict` | yes | yes |
+| `POST /v1/invites` with `team_role` | yes | yes | `forbidden` | `forbidden` | `forbidden` |
+| `PUT /v1/teams/{id}/sso`, `DELETE /v1/teams/{id}/sso` | `forbidden` unless admin | `forbidden` unless admin | `forbidden` unless admin | `forbidden` unless admin | yes |
+| `POST /v1/bots/{id}/share` | own bots | own bots | own bots | `not_found` | `not_found` |
+| `GET /v1/team/bots`, `POST /v1/team/bots/{id}/chat` | yes | yes | yes | `not_found` | `not_found` |
+| `GET /v1/team/skills`, `POST /v1/skills/{id}/publish` | yes | yes | yes | `not_found` | `not_found` |
+
+"Members only" means a manager may change or remove an account whose role
+is `member`, and may set no role but `member`; it cannot touch an owner or
+another manager. A `-` is `forbidden`.
+
+A **team** answer:
+
+```json
+{
+  "id": "...",
+  "name": "Research",
+  "policy": {
+    "network": {"mode": "defaults_and_allowlist", "rules": ["*.example.com", "203.0.113.0/24"]},
+    "root_commands": false,
+    "retention": {"messages_days": 90, "computers_days": 0},
+    "action_recording": true
+  },
+  "created_at": "2026-12-10T09:30:00Z"
+}
+```
+
+A **member** answer:
+`{"account_id":"...","email":"bo@example.com","name":"Bo","role":"manager","since":"..."}`.
+
+**Policy** rules:
+
+- `network.mode` is one of:
+  - `allow_all`: every public destination. `rules` must be empty. A new
+    team and an account in no team have this mode.
+  - `deny_listed`: every public destination but those `rules` match.
+  - `defaults_and_allowlist`: the package registries and code hosts of
+    Ubuntu, Launchpad's PPAs, PyPI, npm, Go, crates.io and GitHub, plus
+    those `rules` match.
+  - `allowlist_only`: only those `rules` match; at least one rule.
+- In every mode a computer reaches no private, loopback, link-local,
+  multicast, carrier-grade NAT, benchmarking, NAT64 or 6to4 address, but a
+  private one the server's operator lists in `computers.lan_allowlist` (the
+  README's configuration table) and the mode admits, and sends no UDP but its
+  DNS queries, which the sandbox answers itself. A team's rules never put a
+  private address in reach: under `allowlist_only` a listed address still
+  needs a rule that matches it, and under `deny_listed` a rule that matches
+  it refuses it.
+- A rule is a CIDR prefix in canonical form, such as `203.0.113.0/24`, or
+  a host name, such as `example.com`, which matches that name alone, or
+  `*.example.com`, which matches every name below it. A name matches a
+  connection whose TLS server name or HTTP `Host` is that name and resolves,
+  on the server, to the address the connection goes to; other connections
+  match only prefixes. So under `deny_listed` a host name rule stops only
+  connections that send that name: one that sends none, or reaches the
+  address another way, passes, and only a prefix stops an address. At most
+  200 rules, each once.
+- `root_commands` lets the team's bots run shell commands as root: the
+  `shell` tool then takes `as_root`. Every such command asks a person
+  first, whatever the rules and Auto Review say, and its card never offers
+  `always_allow`. A computer that started while the team allowed no root
+  commands runs none until it starts again.
+- `retention.messages_days` deletes, once a day, from every bot of the
+  team's members, chats with Team Bots included, the transcript messages,
+  the bot's events and its [attentions](#attention) that ended, whose words
+  repeat those of its answers and cards, older than the period. A bot with a task under way
+  waits for the next day; a task waits on a card 30 days at most, since a
+  card lapses by then. A deletion ends just before a user message, so a
+  conversation never opens with an answer or a tool result, and a few
+  messages past the period can stay until a later day. A bot whose deleted
+  messages held outside content, such as a page or another member's skill,
+  stays tainted, since the messages it keeps may repeat that content. The
+  images that only deleted messages showed go with them. While any team deletes messages,
+  the server also deletes, once a day, the stored images and files that
+  nothing names any more, once they are a day old, but not those a task
+  under way made and has not named yet. Every server also deletes, once a day, the single sign-on
+  flows and grants that lapsed unused. With the telemetry export on, no
+  event goes before the export has sent it. Each sweep that deleted anything logs `retention.swept` to
+  the team's audit log.
+- `retention.computers_days` destroys a member's computer and its files once
+  no task of the member's bots has started, and the computer has not
+  changed state, for the period, and never while a task of the member's is
+  open; a pass runs when the server starts and every day after. The
+  computer becomes `destroyed`, and its next wake provisions a new one
+  with empty files. Each period is `0` (keep) or 30 to 365. Deleted
+  data cannot come back.
+- `action_recording` sends a record of every tool call of the team's bots,
+  how it ended and the decision that allowed or refused it, to the
+  operator's OpenTelemetry collector. Records hold no arguments, results or
+  message text.
+- A change to `network` or `root_commands` reaches each member's computer
+  when it next starts: wake it from `absent` or `hibernated`, reset it, or
+  recover it. A computer runs under the policy it started with.
+
+Every policy error is `invalid`, and its `field` is `network.mode`,
+`network.rules`, `retention.messages_days` or `retention.computers_days`.
+
+### `POST /v1/teams` (auth, admin only)
+
+- Request: `{"name":"Research","owner_id":"<account id>"}`.
+- 201: the team, with the default policy. The owner becomes its `owner`.
+- Errors: `forbidden` for a member, `not_found` for an unknown account,
+  `conflict` when the account is in a team already, `invalid`.
+
+### `GET /v1/teams` (auth, admin only)
+
+This lists every team, so the admin finds the team whose sign-in provider
+it sets or removes (`PUT` and `DELETE /v1/teams/{id}/sso`) without being in
+the team. It shows nothing else of a team: no member, bot, skill, policy or
+audit event.
+
+- 200: `{"teams":[{"id":"<team id>","name":"Research","has_sso_provider":true}, ...]}`,
+  oldest team first.
+- Errors: `forbidden` for every caller but the instance admin, whatever its
+  team role.
+
+### `GET /v1/team` (auth)
+
+- 200: `{"team":<team>,"membership":<member>}` for the caller's team.
+- Errors: `not_found` when the caller is in no team.
+
+### `PUT /v1/teams/{id}/policy` (auth)
+
+- Request: `{"name":"Research","policy":<policy>}`. This replaces both.
+- 200: the team.
+- Errors: `not_found`, `forbidden`, `invalid`.
+
+### `GET /v1/teams/{id}/members` (auth)
+
+- 200: `{"members":[<member>, ...]}`, oldest member first.
+
+### `PUT /v1/teams/{id}/members/{account_id}` (auth)
+
+- Request: `{"role":"manager"}`.
+- 200: the member.
+- Errors: `not_found`, `forbidden`, `conflict` when this would leave the
+  team without an owner, `invalid`.
+
+### `DELETE /v1/teams/{id}/members/{account_id}` (auth)
+
+This removes a member, or lets the caller leave. The member's shared bots
+and skills become private, and its chats with the team's Team Bots are
+archived.
+
+- 204.
+- Errors: `not_found`, `forbidden`, `conflict` for the team's last owner.
+
+### `POST /v1/teams/join` (auth)
+
+This puts the caller in the team an invite places into, and uses the
+invite.
+
+- Request: `{"code":"..."}`.
+- 200: the caller's member answer.
+- Errors: as `POST /v1/invites/accept`, `conflict` when the caller is in
+  a team already, and `not_found` for an invite onto the server alone.
+
+### `GET /v1/teams/{id}/audit?after=<seq>&limit=<n>` (auth)
+
+The team's audit log: who created the team, who joined, left or changed
+role, each policy and sign-in provider change, each bot shared or made
+private, and each retention sweep.
+
+- 200: `{"events":[{"seq":12,"kind":"team.member_added","time":"...","actor":"account/<id>","payload":{...}}, ...]}`,
+  up to `limit` (1 to 200, default 50) events after `after` (default 0).
+  The payloads are those of [Team events](#team-events).
+
+### Team Bots
+
+A member shares one of its own bots with its team; the bot is then a
+**Team Bot**, and its answer carries `team_id`. Every member who opens it
+gets a **chat** with it: a bot of its own, whose answer carries
+`team_bot_id`. A chat runs on its own owner's computer with its owner's
+vault, rules and approval cards; its transcript is private to its owner,
+even from the Team Bot's owner. Its name, avatar, model and instructions are
+the Team Bot's, and follow each change of them. A chat's memory is the Team
+Bot's: what a chat's turns propose waits as `pending` for the Team Bot's
+owner, whose own turns write memory at once; a chat's turns get
+`remember` and not `update_memory` or `forget`. A chat's instructions and
+memory are the Team Bot owner's text, not the chat owner's, so every turn of
+a chat is tainted as outside content taints it, and what it proposes is
+marked `untrusted`. Skills other members
+published to the team are offered to every member's bots through
+`list_team_skills` and `load_team_skill`; their text is another person's,
+so reading it taints the turn as outside content does.
+
+#### `POST /v1/bots/{id}/share` (auth)
+
+- Request: `{"shared":true}` or `{"shared":false}`.
+- 200: the bot. Making a Team Bot private archives every chat with it.
+- Errors: `not_found`, `conflict` for a chat or an archived bot.
+
+#### `GET /v1/team/bots` (auth)
+
+- 200: `{"bots":[<bot>, ...]}`, the team's Team Bots, oldest first.
+
+#### `POST /v1/team/bots/{id}/chat` (auth)
+
+- 200: the caller's chat with the Team Bot, or the Team Bot itself for its
+  owner. The first call creates the chat and answers 201. A chat archived
+  when the Team Bot stopped being shared, or its owner left the team, comes
+  back active with its history.
+- Errors: `not_found`, which an archived Team Bot answers too, since it is
+  shared with no team.
+
+#### `GET /v1/team/skills` (auth)
+
+- 200: `{"skills":[<skill>, ...]}`, the skills published to the caller's
+  team, by owner, then by name. Files carry no `content`.
+
+### Single sign-on
+
+The instance admin can give a team an OpenID Connect provider. Its members
+then sign in there: a sign-in finds the account linked to the provider's
+subject; when none is, and the provider says the email is verified, in the
+provider's domain and of no account on the server, it creates a `member`
+account in the team and links it. Every other sign-in fails the same way.
+An account found by its email alone is never signed in: a person with an
+account links it to the provider once, while signed in.
+
+The client proves it started the flow with PKCE (RFC 7636 S256): it keeps a
+random verifier and sends its challenge first.
+
+#### `PUT /v1/teams/{id}/sso` (auth, admin only)
+
+- Request: `{"issuer":"https://accounts.example.com","client_id":"...","client_secret":"...","email_domain":"example.com"}`.
+  An empty `client_secret` keeps the one stored. The issuer must be an
+  https URL without query or fragment that serves OpenID Connect
+  Discovery, and the domain is unique on the server.
+- 200: `{"team_id":"...","issuer":"...","client_id":"...","email_domain":"...","updated_at":"..."}`;
+  the secret never comes back. The provider's redirect URI is
+  `<public origin>/v1/sso/callback`.
+- Errors: `forbidden`, `not_found`, `conflict` (domain taken), `invalid`.
+
+#### `DELETE /v1/teams/{id}/sso` (auth, admin only)
+
+- 204. Links stay, so the same people sign in again if a provider is set
+  again.
+- Errors: `forbidden`, `not_found` (no such team, or it has no provider).
+
+#### `POST /v1/sso/start`
+
+- Request: `{"email":"bo@example.com","client_challenge":"<43 characters>","return_to":"web"}`.
+  `return_to` is `web` or `app`.
+- 200: `{"url":"https://accounts.example.com/authorize?..."}`. Open it in
+  the browser.
+- Errors: `not_found` for a domain no team signs in with, `invalid`,
+  `rate_limited` after five starts for one email, or 60 from one client
+  address, within 15 minutes, `unavailable` when the server has no public
+  origin or the provider cannot be reached. The client address is the one the
+  connection came from, an IPv6 one counted by its /64; behind a reverse proxy
+  that `listen.trusted_proxies` lists, it is the address `X-Forwarded-For`
+  names. A refusal by address comes before the email is counted.
+
+#### `POST /v1/sso/link` (auth)
+
+As `POST /v1/sso/start` without `email`: links the caller to its identity
+at its team's provider. A sign-in through the link then finds the caller.
+The link completes only when the provider says the caller's own email,
+verified; any other answer fails as `unauthenticated`, so a person who
+finishes a sign-in that someone else started cannot be linked to that
+someone's account.
+
+#### `GET /v1/sso/callback?state=<state>&code=<code>`
+
+The provider sends the browser here. The server answers 303 to the flow's
+return: `<public origin>/#sso_code=<code>&sso_challenge=<challenge>` for
+`web`, or `dalbang://sso#code=<code>&sso_challenge=<challenge>` for `app`,
+where `<challenge>` is the `client_challenge` that started the flow. Every
+tab of the web client sees a return, so a client takes up only a return
+that names its own challenge. A failed sign-in answers 303 to the same
+place with the error code in place of the grant code,
+`<public origin>/#sso_error=<code>&sso_challenge=<challenge>` or
+`dalbang://sso#sso_error=<code>&sso_challenge=<challenge>`, and an unknown
+or used `state`, which names no flow, to the web client's with no
+`sso_challenge`: `unauthenticated` for an
+unknown state, an `error` parameter from the provider or a sign-in the rules
+above refuse, `expired` for a flow older than 10 minutes, and `unavailable`
+when the provider could not be reached. A server without a public origin
+has no single sign-on and answers 503 `unavailable` with no redirect. The
+grant code lasts two minutes and works once. Every answer carries `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`.
+
+#### `POST /v1/sso/exchange`
+
+- Request: `{"code":"...","verifier":"..."}`.
+- 201: a session. A wrong verifier uses the code up.
+- Errors: `unauthenticated` for an unknown, used or lapsed code or a wrong
+  verifier.
+
+### Team events
+
+Every change of this section is logged on the team's stream, which
+`GET /v1/teams/{id}/audit` reads and the operator's OpenTelemetry export
+sends (see [Telemetry export](#telemetry-export)). Payloads by kind:
+
+| Kind | Payload |
+|---|---|
+| `team.created` | `{"team_id","name","owner"}` |
+| `team.member_added` | `{"account_id","role","invite_id"}`; `invite_id` is absent for an account single sign-on created and for the owner a new team starts with |
+| `team.member_role_changed` | `{"account_id","from","to"}` |
+| `team.member_removed` | `{"account_id","role"}` |
+| `team.policy_changed` | `{"name","policy"}`, the whole new policy |
+| `team.sso_changed` | `{"issuer","client_id","email_domain"}`, all absent when the provider was removed |
+| `bot.sharing_changed` | `{"bot_id","shared"}` |
+| `retention.swept` | `{"messages","events","computers"}`: counts, and the accounts whose computers were destroyed. The computers' pass logs one for each computer it destroys, with `computers` naming that member and both counts 0 |
+
+### Telemetry export
+
+A server whose operator sets `telemetry.endpoint` sends its audit events,
+and the Action Recording of every team that turns it on, to that
+OpenTelemetry collector as OTLP/HTTP logs in protobuf. The audit events are
+`setup.claimed`, `account.created`, `account.email_changed`,
+`account.email_confirmed`, `session.started`, `session.revoked`,
+`invite.created`, `invite.accepted` and the team events above; Action Recording adds `tool.called`, `tool.finished`,
+`approval.decided` and `review.denied` of the team's members' bots.
+Each event goes with the team it concerned, and under the Action
+Recording that team had, when it happened, however late the export sends
+it: a call made while recording was off is never sent, and one made while
+it was on is sent with its team after its member left.
+
+Each event is one log record of the resource `service.name` `dalbang`:
+its time, severity INFO, the kind as body and `event_name`, and the
+attributes `dalbang.event.seq` (an integer), `dalbang.event.stream`,
+`dalbang.event.actor`, `dalbang.team.id` when the event concerns a team,
+and `dalbang.<field>` for each payload field that holds an ID, a state, a
+kind, a role, a count or a time. No record holds free text: no name, email,
+message, policy rule, or Auto Review's action, target or reason.
+
+The export is at least once: a batch the collector has not acknowledged
+is sent again, so a collector drops a record whose `dalbang.event.seq` it
+has seen. Only a 2xx answer that rejects no record acknowledges a batch: a
+refusal, and a partial success that rejects records, hold the export,
+which logs the failure and retries, waiting up to a minute, until the
+operator fixes the collector.
 
 ## MCP servers
 
@@ -1605,7 +1983,9 @@ it or what it was about ends.
 | `message` | 20 | the task the message answers | notified, pushed |
 
 A failed computer (row 17) belongs to the account, not to a bot, so only
-the clients that are connected notify of it.
+the clients that are connected notify of it. A memory entry waits (row 25)
+when a member's chat with a Team Bot proposes it, so its attention is the
+Team Bot's and its owner's, not the chat's.
 
 **The rungs.**
 
@@ -1661,7 +2041,7 @@ nothing:
   [`POST /v1/attentions/{id}/acknowledge`](#post-v1attentionsidacknowledge-auth).
 - **resolved**: what it was about ended: a card was decided or lapsed, a
   form or question closed, as one a restart cut short does when its task
-  resumes, a memory entry was decided, a routine's pause ended or the
+  resumes, a memory entry was decided or deleted, a routine's pause ended or the
   routine was deleted, or a newer message of the bot replaced an unread
   one.
 
@@ -1856,7 +2236,7 @@ A task in `done` or `failed` has ended.
 | `review` | Auto Review's verdict: `{"verdict","reason"}`. `verdict` is `allow`, `ask` or `deny`, and `reason` is the review model's words. Absent when Auto Review did not run. |
 | `taint` | Why the turn that planned the call is tainted: the outside content it read, such as a page. Absent when it read none. |
 | `scope` | The rule scope an `always_allow` would save. Absent when the card offers no `always_allow`, as when an Ask-first rule raised it. |
-| `expires_at` | When the card lapses. Absent for a card that waits until it is decided. |
+| `expires_at` | When the card lapses: 30 days after a chat message's task raised it, 30 minutes after background work's. Absent only from a card an older server raised, which waits until it is decided. |
 
 Show these fields in the card, with the time left when `expires_at` is present. Decide it with
 [`POST /v1/approvals/{id}/decision`](#post-v1approvalsiddecision-auth).

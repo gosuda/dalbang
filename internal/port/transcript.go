@@ -28,7 +28,8 @@ const (
 //
 // A transcript only grows at its end. A provider binds a continuation to the
 // exact messages before it, as Anthropic does for thinking, so no message is
-// edited, reordered or removed once a request has carried it. A BlobRef
+// edited or reordered once a request has carried it, and the only removal is
+// a team's retention sweep, which drops a prefix that TranscriptCut allows. A BlobRef
 // always names the same bytes, so an image a request carried stays the same
 // too. Anthropic binds thinking to the request's instructions and tools as
 // well, so changing either mid-conversation loses the thinking before it.

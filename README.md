@@ -2,7 +2,7 @@
 
 A source-available, self-hosted alternative to Grok Bot, written in Go. Unofficial; not affiliated with xAI.
 
-> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, memory, routines, skills, MCP servers and published pages, but egress control, voice, channels and the rest of the plan are still to come.
+> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, memory, routines, skills, MCP servers and published pages, but voice, channels and the rest of the plan are still to come.
 
 dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view; Wave 4: approval rules with Auto Review, the credentials vault with Secure Forms, sealed checkpoints, and the client screens for them; and Wave 5: each bot's memory, routines that run on schedules, webhooks, page watches and email, a skill library, MCP servers, published pages, and the client screens for them.
 
@@ -57,6 +57,8 @@ scripts/gates.sh
 
 It ends with exit status 0 when go vet, `go test -race`, govulncheck, gglint and sloplint all pass. The Flutter client has its own gate, `scripts/client-gates.sh`, which needs Flutter 3.50.2 and runs `flutter analyze`, `flutter test` and the web build; CI runs it on pull requests that touch the client.
 
+CI runs as GitHub Actions workflows on [Depot runners](https://depot.dev/docs/github-actions/runner-types). [`pr.yml`](.github/workflows/pr.yml) runs the gates on every pull request. [`image.yml`](.github/workflows/image.yml) builds the desktop image for linux/amd64 and linux/arm64, each on a runner of its own architecture. [`e2e.yml`](.github/workflows/e2e.yml) builds the image and runs the end-to-end tests, the tests that set `DALBANG_E2E=1`, on pushes to `main`, every night and on demand. It uses the kvm backend when the runner has a usable `/dev/kvm` and systrap otherwise, and its job summary names the backend.
+
 ## Features
 
 What works now:
@@ -73,12 +75,14 @@ What works now:
 | Each account's computer: wake, hibernate, reset and recover, settled at start and hibernated at stop | `internal/app` |
 | The computer backend: each desktop in a locked gvx worker of its own, which boots the desktop itself, with the account's volumes and checkpoints on disk. Each checkpoint is sealed with its owner's vault key as it is written. A restore unpacks it to disk in plaintext, since gvx restores only from files, and removes it once the worker has read it | `internal/out/gvx` |
 | The live screen: tiles over a WebSocket, with a screen lease the server holds | `internal/app`, `internal/in/http`, `internal/out/rfb` |
+| Teams: organisations with owner, manager and member roles bounding every route, Team Bots members chat with (a chat's memory proposals wait for the Team Bot's owner), skills published to the team, single sign-on with a team's OpenID Connect provider, the team's audit log and Action Recording exported over OTLP, and daily retention of messages | `internal/app`, `internal/in/http`, `internal/out/oidc`, `internal/out/otel` ([API](docs/api.md#teams)) |
+| A team's policy over its members' computers, set when each computer starts: guest TCP in one of four network modes, checked by TLS server name, HTTP Host and address, and no guest UDP past the sandbox's resolver; shell commands as root, each on a card; and a daily pass that destroys a computer unused for the team's period | `internal/app`, `internal/out/gvx` ([API](docs/api.md#teams)) |
 | Files: list, download and upload the computer's files under `/home/ubuntu` and `/workspace` with the desktop user's rights, never through a symbolic link; an upload replaces its file at once or not at all | `internal/app`, `internal/in/http` ([API](docs/api.md#files)) |
 | Browser driving over the Chrome DevTools Protocol, offered to bots whose computer runs | `internal/out/cdp` |
 | Bots: create, list, update and archive; chat, and each bot's events over a WebSocket | `internal/app`, `internal/in/http` ([API](docs/api.md)) |
 | The agent loop: one runner per task, at most 50 model calls, stop from any state, backoff while a provider is down, and open tasks resumed at start | `internal/app` |
 | Tools: computer (a function, Anthropic's computer toolset or OpenAI's computer tool), browser (opened on the desktop when the call needs it), shell and files, and image and video generation saved in the computer's `~/Downloads` (all with a computer), and fetch | `internal/app`, `internal/out/fetch`, `internal/out/media` |
-| Approvals: every tool call runs only with a grant for its exact arguments. Built-in and account rules, Auto Review and the decision table in [the API](docs/api.md#approvals) decide which calls ask on a card; a gated call, such as a shell command that pushes, installs or deletes recursively, always asks. A card's allow_once or always_allow makes the grant, always_allow saves an Allow rule, and a card of background work lapses after 30 minutes, while a chat request's waits for its person | `internal/app`, `internal/app/approval` |
+| Approvals: every tool call runs only with a grant for its exact arguments. Built-in and account rules, Auto Review and the decision table in [the API](docs/api.md#approvals) decide which calls ask on a card; a gated call, such as a shell command that pushes, installs or deletes recursively, always asks. A card's allow_once or always_allow makes the grant, always_allow saves an Allow rule, and a card lapses after 30 minutes when background work raised it and after 30 days when a chat request did | `internal/app`, `internal/app/approval` |
 | The credentials vault: values sealed with a key per account, filled into the browser or given to one command by reference after a card, masked in everything a model reads; Secure Forms ask the owner for a missing value | `internal/app`, `internal/out/cdp` |
 | Model adapters: xAI and OpenAI over the Responses API, Anthropic over the Messages API, with provider web and X search | `internal/out/responses`, `internal/out/anthropic` |
 | A monthly token budget per account, and each account's usage this month against it | `internal/app` |
@@ -88,17 +92,15 @@ What works now:
 | Skills: an account's library of instructions with files, which bots list and load through tools | `internal/app` ([API](docs/api.md#skills)) |
 | MCP servers over Streamable HTTP, SSE or stdio on the account's computer, with a vault bearer token or OAuth; their tools go through approvals, and their questions go to the person | `internal/app`, `internal/out/mcp` ([API](docs/api.md#mcp-servers)) |
 | Pages: Markdown or HTML a bot publishes, private, to the server's accounts or by link, served at `/p/<id>` in a sandbox that runs no script | `internal/app`, `internal/in/http` ([API](docs/api.md#pages)) |
-| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers and pages; only the web build is checked | [`app/`](app) |
+| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers, pages, teams, Team Bots, team policy and single sign-on; only the web build is checked | [`app/`](app) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
 
-- Egress control for the computers.
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Answering an MCP server's questions in the client; the API takes the answers.
 - Voice.
 - Channels: Slack, Teams, X and mail.
-- Teams and enterprise features.
 - Release binaries and a published desktop image. The image has been built for linux/amd64 only.
 
 ## Usage
@@ -224,7 +226,8 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `listen.acme_hosts` | none | acme mode: the host names to get certificates for. The environment variable takes them separated by commas or spaces |
 | `listen.acme_cache_dir` | `<data_dir>/acme` | acme mode: the ACME account key and the certificates |
 | `listen.acme_http_addr` | `:80` | acme mode: HTTP-01 challenges, and redirects to HTTPS |
-| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass. It also makes the MCP OAuth callback address, so outside loopback mode an OAuth MCP server needs it |
+| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass. It also makes the MCP OAuth and single sign-on callback addresses, so outside loopback mode an OAuth MCP server needs it, and without one the server offers no single sign-on |
+| `listen.trusted_proxies` | none | The reverse proxies whose `X-Forwarded-For` header the server believes, as CIDR prefixes in canonical form such as `127.0.0.1/32`; the environment variable takes them separated by commas or spaces. A sign-in start is counted against its client address: the address of the connection, which behind a proxy is the proxy's own, or, when the connection comes from a listed proxy, the nearest address in the header that no listed proxy holds. A connection over a Unix socket counts as coming from `127.0.0.1`. List only proxies you run, since a listed address can name any client |
 | `providers.xai.api_key` | none | The xAI key. `providers.openai` and `providers.anthropic` take the same keys. A provider without a key offers nothing |
 | `providers.xai.api_key_env` | none | In place of `api_key`: the name of the environment variable that holds the key |
 | `providers.xai.base_url` | the provider's API | The endpoint, for a gateway in front of the provider |
@@ -235,8 +238,11 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `media.image`, `media.video` | none | The image and video models of the media tools, as `provider/model`: `xai` or `openai` for images, `xai` for videos. Their provider's key pays for them |
 | `computers.image` | none | The desktop OCI archive. Without it the server runs no computers. Computers run on Linux only |
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
+| `computers.lan_allowlist` | none | The private ranges, as CIDR prefixes in canonical form such as `192.168.1.0/24`, that every computer may reach where its team's network mode admits them, such as a NAS or an intranet; the environment variable takes them separated by commas or spaces. Each lies inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7 and clear of the guest's own network 10.0.2.0/24, or the server refuses to start. Under `allowlist_only` a listed address still needs a team rule that matches it. With none, no computer reaches a private address. A list turns gvx's LAN isolation off, which [SECURITY.md](SECURITY.md) explains: list the narrowest ranges, such as one NAS's `/32`, and none that holds the host's own address. The server's own fetches, mailbox reads and MCP calls ignore it. Needs `computers.image` |
 | `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers, MCP servers and email triggers need it; without it the vault and MCP server routes answer 503, and a routine with an email trigger is refused. The config never holds the identity itself |
 | `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |
+| `telemetry.endpoint` | none | The OTLP/HTTP logs URL of the operator's OpenTelemetry collector, such as `https://collector.example.com:4318/v1/logs`, which gets the audit log and Action Recording. It is https, or http to a loopback host. Without it nothing is exported |
+| `telemetry.headers_env` | none | The name of the environment variable that holds the headers of every export request, often the collector's credential, as `OTEL_EXPORTER_OTLP_HEADERS` writes them: `key=value` pairs separated by commas, each part percent-encoded. The config never holds them |
 | `mail.host` | none | The SMTP submission relay that sends notification email, the last rung of an escalation, to a confirmed address, and the link that confirms one. Without it the server sends none |
 | `mail.port` | `465`, or `587` with `starttls` | The relay's port |
 | `mail.tls` | `implicit` | `implicit` TLS from the first byte, or `starttls`. Either way the relay's certificate is verified, and a relay that offers no STARTTLS is refused |

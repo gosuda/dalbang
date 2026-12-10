@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../fakes.dart';
+import '../team_fakes.dart';
 
 void main() {
   late FakeGateway gateway;
@@ -32,6 +33,8 @@ void main() {
           initialServer: server,
           appSignIn: appSignIn,
           onSignedIn: (api, uri) => signedIn.add((api, uri)),
+          browser: FakeBrowser(),
+          ssoReturns: FakeSsoReturns(),
         ),
       ),
     );

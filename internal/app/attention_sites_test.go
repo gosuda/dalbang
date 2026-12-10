@@ -289,26 +289,51 @@ func TestAttention_routineRunFailed(t *testing.T) {
 	})
 }
 
-// TestAttention_memoryDecisionResolves: deciding a memory entry resolves
-// its attention. No use case proposes one before teams exist, so the entry
-// and its attention are stored as a team member's proposal would leave
-// them.
-func TestAttention_memoryDecisionResolves(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBots(t, nil, 0)
-		e := b.seed(b.finishedTask(), b.person("bob").Account.ID, "Bob prefers tea.", false)
-		at := port.Attention{
-			ID: "att-memory", Bot: b.bot.ID, Kind: port.AttentionMemoryEntry, Subject: string(e.ID),
-			Title: "Dal has a memory entry to approve", Stage: port.StageNotified, RaisedAt: time.Now(), NextAt: time.Now().Add(time.Minute),
-		}
-		b.read(func(ctx context.Context, tx port.RepoTx) error { return tx.CreateAttention(ctx, at) })
+// TestAttention_memoryProposalRaisesAndItsEndResolves: a member's chat with
+// a Team Bot proposes a memory entry, which raises its attention for the
+// Team Bot's owner on the Team Bot, not on the chat; the owner's decision,
+// or the entry's deletion, resolves it.
+func TestAttention_memoryProposalRaisesAndItsEndResolves(t *testing.T) {
+	for name, end := range map[string]func(tm *team, id port.MemoryEntryID){
+		"decided": func(tm *team, id port.MemoryEntryID) {
+			must(tm.app.DecideMemoryEntry(tm.t.Context(), tm.p, id, true))(tm.t, "DecideMemoryEntry")
+		},
+		"deleted": func(tm *team, id port.MemoryEntryID) {
+			mustDo(tm.t, "DeleteMemoryEntry", tm.app.DeleteMemoryEntry(tm.t.Context(), tm.p, id))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tm := newTeam(t, port.TeamMember)
+				tm.model.Script(model.Calls(remembering("call-1", port.MemoryFact, "Bob reviews the release notes.")), model.Text("Noted."))
+				task := must(tm.app.PostMessage(t.Context(), tm.bob, tm.chat.ID, port.ChatMessage{Text: "Remember that I review the notes"}))(t, "PostMessage")
+				synctest.Wait()
 
-		if _, err := b.app.DecideMemoryEntry(t.Context(), b.p, e.ID, true); err != nil {
-			t.Fatalf("DecideMemoryEntry: %v", err)
-		}
+				proposal := tm.wantProposal(task, "Bob reviews the release notes.")
+				at := wantRaised(t, tm.bots, port.AttentionRaised{
+					Kind: port.AttentionMemoryEntry, Subject: string(proposal), Title: tm.bot.Name + " has a memory entry to approve",
+				})
 
-		wantResolved(t, b, at.ID)
-	})
+				var stored port.Attention
+
+				tm.read(func(ctx context.Context, tx port.RepoTx) error {
+					var err error
+
+					stored, err = tx.Attention(ctx, at.Attention)
+
+					return err
+				})
+
+				if stored.Bot != tm.bot.ID || stored.End != nil {
+					t.Errorf("attention %+v, want open on the Team Bot %s, whose owner decides", stored, tm.bot.ID)
+				}
+
+				end(tm, proposal)
+				synctest.Wait()
+				wantResolved(t, tm.bots, at.Attention)
+			})
+		})
+	}
 }
 
 // TestAttention_failedComputerIsNotEscalated: a computer that fails raises

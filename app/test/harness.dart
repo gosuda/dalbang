@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes.dart';
+import 'team_fakes.dart';
 
 const scout = Bot(
   id: 'bot-1',
@@ -28,6 +29,7 @@ final class ShellHarness {
   final FakeNotifier notifier;
   final local = FakeLocalFiles();
   final browser = FakeBrowser();
+  final ssoReturns = FakeSsoReturns();
 
   /// open shows the shell at width x height, with Other's chat in front when
   /// Other is a bot, so Scout's events notify.
@@ -43,6 +45,7 @@ final class ShellHarness {
           notifier: notifier,
           local: local,
           browser: browser,
+          ssoReturns: ssoReturns,
           signOut: () async {},
         ),
       ),

@@ -66,6 +66,10 @@ func (p *processes) BlobSize(ctx context.Context, ref port.BlobRef) (int64, erro
 	return p.repos[p.next.Add(1)%int64(len(p.repos))].BlobSize(ctx, ref)
 }
 
+func (p *processes) SweepBlobs(ctx context.Context, before time.Time) (int, error) {
+	return p.repos[p.next.Add(1)%int64(len(p.repos))].SweepBlobs(ctx, before)
+}
+
 func (p *processes) Ready(ctx context.Context) error {
 	var errs []error
 	for _, repo := range p.repos {

@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api.dart';
 
 /// AppSignInScreen asks the signed-in person whether to sign in the app
-/// that opened this page in the system browser (state table row 29). Allow
+/// that opened this page in the system browser (state table row 34). Allow
 /// sends the browser back to the app with a code; Cancel sends it back
 /// with access_denied. Neither leaves the redirect the server accepts.
 class AppSignInScreen extends StatefulWidget {

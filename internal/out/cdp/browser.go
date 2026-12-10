@@ -110,8 +110,8 @@ func (b *browser) Close() error {
 // opened in the background comes first until it is shown; its document is
 // hidden, so the visibility check passes over it.
 func (b *browser) frontTab(ctx context.Context) (*tab, error) {
-	// A Browser that has ended dials the guest no more: a checkpoint can
-	// follow its end.
+	// A Browser that has ended dials the guest no more: its computer may be
+	// saving or gone.
 	if err := b.conn.failure(); err != nil {
 		return nil, err
 	}

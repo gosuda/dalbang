@@ -100,12 +100,22 @@ func (a *agent) DecideMemoryEntry(ctx context.Context, p port.Principal, id port
 }
 
 func (a *agent) DeleteMemoryEntry(ctx context.Context, p port.Principal, id port.MemoryEntryID) error {
-	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if _, _, err := ownedEntry(ctx, tx, p, id); err != nil {
+	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		e, _, err := ownedEntry(ctx, tx, p, id)
+		if err != nil {
 			return err
 		}
 
-		return tx.DeleteMemoryEntry(ctx, id)
+		if err := tx.DeleteMemoryEntry(ctx, id); err != nil {
+			return err
+		}
+
+		ended, err := resolve(ctx, tx, about{bot: e.Bot, kind: port.AttentionMemoryEntry, subject: string(id)})
+		if err != nil || len(ended) == 0 {
+			return err
+		}
+
+		return appendEvents(ctx, tx, sessionStream(p.SessionID), ended...)
 	})
 	if err != nil {
 		return fmt.Errorf("delete memory entry: %w", err)

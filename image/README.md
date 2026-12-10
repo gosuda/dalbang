@@ -12,7 +12,7 @@ Recipe for the dalbang desktop image: the upstream xfce-novnc recipe (Ubuntu 24.
 - Boot files, which the server writes into the guest, live in internal/out/gvx/boot/: `chromium` to /usr/local/bin/chromium (0755), `chromium-policy.json` to /etc/chromium/policies/managed/, and `xfwm4.xml` to /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/, which locks xfwm4 compositing off for the desktop user.
 - The dalbang worker does not run the image's entrypoint. internal/out/gvx/boot.go starts the desktop itself, from the image's tini, xauth, install, Xtigervnc, /etc/init.d/dbus, xdpyinfo, /etc/skel and /usr/local/share/xstartup, and overrides the image's VNC_RESOLUTION, VNC_PORT, VNC_DPI, DISPLAY and NOVNC_PORT with what it starts. Files runs its guest program, internal/app/guestfiles.py, with the image's /usr/bin/python3. websockify and TigerVNC's wrapper serve plain Docker runs only.
 
-Build from the repository root; the patches apply in this order:
+CI builds one platform at a time with `scripts/build-image.sh PLATFORM ARCHIVE`, which writes an OCI archive and needs a host of that architecture. To run the image under plain Docker, build it by hand from the repository root; the patches apply in this order:
 
     git clone https://git.iwanhae.kr/wan/xfce-novnc.git .cache/image/src
     git -C .cache/image/src checkout 02bd9e17fdd4b285f2ec047f91a3a92a5c0ac179

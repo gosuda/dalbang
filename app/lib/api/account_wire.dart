@@ -88,14 +88,35 @@ enum EmailState {
   unavailable,
 }
 
-/// The caller's account, as far as the client shows it.
+/// The caller's account, from GET /v1/me.
 final class Account {
-  const Account({required this.email});
+  const Account({
+    required this.id,
+    required this.email,
+    required this.name,
+    required this.admin,
+  });
 
-  factory Account.decode(JsonObject o) => Account(email: o.string('email'));
+  factory Account.decode(JsonObject o) => Account(
+    id: o.string('id'),
+    email: o.string('email'),
+    name: o.string('name'),
+    admin: switch (o.string('role')) {
+      'admin' => true,
+      'member' => false,
+      final other => throw ProtocolException('account role $other'),
+    },
+  );
+
+  final String id;
 
   /// The address the caller signs in with and the server mails.
   final String email;
+  final String name;
+
+  /// Whether the account is the instance admin, who creates teams and sets
+  /// their sign-in providers.
+  final bool admin;
 }
 
 /// What a deployment offers, and the health of its disk.

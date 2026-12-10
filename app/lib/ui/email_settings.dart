@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api.dart';
 
 /// EmailSection shows the caller's address in Settings, and what the server
-/// does about notification email for it (state table row 32): it mails a
+/// does about notification email for it (state table row 37): it mails a
 /// confirmed address, and for an address nobody confirmed it offers to mail
 /// the link that confirms it. The address can be changed, with the password,
 /// which leaves the new one unconfirmed.

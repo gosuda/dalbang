@@ -4,25 +4,37 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
 import '../native/native_sign_in.dart';
+import '../state/browser.dart';
+import '../state/sso.dart';
 
-enum _Mode { signIn, invite, setUp }
+enum _Mode { signIn, invite, setUp, organisation }
 
-/// SignInScreen asks for the server's address, then signs in or accepts an
-/// invite. A server that reports it is not set up gets the first-run
-/// screen instead, which claims it with the setup token. A native build
-/// signs in through the system browser, so the password never passes
-/// through the app.
+/// SignInScreen asks for the server's address, then signs in, accepts an
+/// invite, or signs in at the person's organisation. A server that reports
+/// it is not set up gets the first-run screen instead, which claims it with
+/// the setup token. A native build signs in through the system browser, so
+/// the password never passes through the app.
 class SignInScreen extends StatefulWidget {
   const SignInScreen({
     super.key,
     required this.gateway,
     required this.onSignedIn,
+    required this.browser,
+    required this.ssoReturns,
+    this.opened,
     this.initialServer = '',
     this.appSignIn,
   });
 
   final Gateway gateway;
   final void Function(Api api, Uri server) onSignedIn;
+
+  /// Where an organisation's sign-in page opens.
+  final Browser browser;
+  final SsoReturns ssoReturns;
+
+  /// The sign-in return the client opened on, if any (row 33).
+  final SsoResult? opened;
   final String initialServer;
 
   /// The browser sign-in of a native build; null on the web.
@@ -48,9 +60,29 @@ class _SignInScreenState extends State<SignInScreen> {
   Uri? _probed;
   var _claimed = true;
 
+  /// The organisation sign-in this screen started, which only its verifier
+  /// can finish and only a return naming its challenge belongs to; it lives
+  /// in this object alone.
+  Pkce? _pending;
+  late final StreamSubscription<SsoResult> _arrivals;
+
   @override
   void initState() {
     super.initState();
+    _arrivals = widget.ssoReturns.arrivals.listen(_returned);
+    if (widget.opened case final opened?) {
+      _error = switch (opened) {
+        SsoRefused(:final error) => ssoErrorText(error),
+        SsoGranted() => switch (widget.ssoReturns.returnTo) {
+          SsoReturnTo.web =>
+            'Your sign-in goes on in the window you started it from. You '
+                'can close this one.',
+          SsoReturnTo.app =>
+            'This sign-in was started before the app last opened. Start it '
+                'again.',
+        },
+      };
+    }
     if (widget.initialServer.isNotEmpty) {
       _probe();
     }
@@ -59,10 +91,85 @@ class _SignInScreenState extends State<SignInScreen> {
   @override
   void dispose() {
     _cancelAttempt();
+    unawaited(_arrivals.cancel());
     for (final c in [_server, _secret, _name, _email, _password]) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  /// _startSso opens the browser window inside the person's tap, then asks
+  /// the server for the organisation's sign-in page, bound to a new
+  /// challenge, and shows it there.
+  Future<void> _startSso(Uri server) async {
+    final window = widget.browser.open();
+    final pkce = Pkce.generate();
+    _pending = null;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final page = await widget.gateway.startSso(
+        server,
+        email: _email.text.trim(),
+        challenge: pkce.challenge,
+        returnTo: widget.ssoReturns.returnTo,
+      );
+      _pending = pkce;
+      await window.show(page);
+    } on Exception catch (e) {
+      window.close();
+      _pending = null;
+      _fail(e);
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  /// _returned finishes the sign-in this screen started. A return naming
+  /// another challenge, or none, is not this screen's: every page of the
+  /// origin sees it, and exchanging another page's grant would use it up.
+  Future<void> _returned(SsoResult result) async {
+    final (pkce, server) = (_pending, _probed);
+    if (pkce == null || server == null || result.challenge != pkce.challenge) {
+      return;
+    }
+    _pending = null;
+    switch (result) {
+      case SsoRefused(:final error):
+        setState(() => _error = ssoErrorText(error));
+      case SsoGranted(:final code):
+        setState(() => _busy = true);
+        try {
+          widget.onSignedIn(
+            await widget.gateway.exchangeSso(
+              server,
+              code: code,
+              verifier: pkce.verifier,
+            ),
+            server,
+          );
+        } on Exception catch (e) {
+          _fail(e);
+        } finally {
+          if (mounted) {
+            setState(() => _busy = false);
+          }
+        }
+    }
+  }
+
+  void _fail(Exception e) {
+    if (mounted) {
+      setState(
+        () => _error = e is ApiException || e is AppSignInFailed
+            ? e.toString()
+            : 'Cannot reach the server: $e',
+      );
+    }
   }
 
   bool get _firstRun => _probed != null && !_claimed;
@@ -126,41 +233,48 @@ class _SignInScreenState extends State<SignInScreen> {
       return _probe();
     }
     final attempt = ++_attempt;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final appSignIn = widget.appSignIn;
-      final api = await switch (_mode) {
-        _Mode.signIn when appSignIn != null =>
-          appSignIn
-              .authorize(server, cancel: (_cancel = Completer()).future)
-              .then(
-                (code) => attempt == _attempt
-                    ? widget.gateway.exchangeAppCode(server, code)
-                    : throw const AppSignInFailed('access_denied'),
-              ),
-        _Mode.signIn => widget.gateway.signIn(
+    final appSignIn = widget.appSignIn;
+    final Future<Api> Function() open;
+    switch (_mode) {
+      case _Mode.organisation:
+        return _startSso(server);
+      case _Mode.signIn when appSignIn != null:
+        open = () => appSignIn
+            .authorize(server, cancel: (_cancel = Completer()).future)
+            .then(
+              (code) => attempt == _attempt
+                  ? widget.gateway.exchangeAppCode(server, code)
+                  : throw const AppSignInFailed('access_denied'),
+            );
+      case _Mode.signIn:
+        open = () => widget.gateway.signIn(
           server,
           email: _email.text,
           password: _password.text,
-        ),
-        _Mode.setUp => widget.gateway.setUp(
+        );
+      case _Mode.setUp:
+        open = () => widget.gateway.setUp(
           server,
           token: _secret.text,
           email: _email.text,
           name: _name.text,
           password: _password.text,
-        ),
-        _Mode.invite => widget.gateway.acceptInvite(
+        );
+      case _Mode.invite:
+        open = () => widget.gateway.acceptInvite(
           server,
           code: _secret.text,
           email: _email.text,
           name: _name.text,
           password: _password.text,
-        ),
-      };
+        );
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final api = await open();
       if (!mounted || attempt != _attempt) {
         return;
       }
@@ -168,12 +282,8 @@ class _SignInScreenState extends State<SignInScreen> {
       _secret.clear();
       widget.onSignedIn(api, server);
     } on Exception catch (e) {
-      if (mounted && attempt == _attempt) {
-        setState(
-          () => _error = e is ApiException || e is AppSignInFailed
-              ? e.toString()
-              : 'Cannot reach the server: $e',
-        );
+      if (attempt == _attempt) {
+        _fail(e);
       }
     } finally {
       if (mounted && attempt == _attempt) {
@@ -232,6 +342,10 @@ class _SignInScreenState extends State<SignInScreen> {
                   segments: const [
                     ButtonSegment(value: _Mode.signIn, label: Text('Sign in')),
                     ButtonSegment(value: _Mode.invite, label: Text('Invite')),
+                    ButtonSegment(
+                      value: _Mode.organisation,
+                      label: Text('Organisation'),
+                    ),
                   ],
                   selected: {_mode},
                   onSelectionChanged: (modes) => setState(() {
@@ -255,7 +369,8 @@ class _SignInScreenState extends State<SignInScreen> {
                 if (_mode == _Mode.invite) _field(_secret, 'Invite code'),
                 if (_mode != _Mode.signIn) _field(_name, 'Name'),
                 _field(_email, 'Email'),
-                _field(_password, 'Password', obscure: true),
+                if (_mode != _Mode.organisation)
+                  _field(_password, 'Password', obscure: true),
               ],
               if (_error case final error?)
                 Padding(
@@ -281,6 +396,7 @@ class _SignInScreenState extends State<SignInScreen> {
                   (_, _Mode.signIn) => 'Sign in',
                   (_, _Mode.setUp) => 'Set up this server',
                   (_, _Mode.invite) => 'Join',
+                  (_, _Mode.organisation) => 'Continue with your organisation',
                 }),
               ),
             ],
@@ -308,3 +424,13 @@ class _SignInScreenState extends State<SignInScreen> {
     ),
   );
 }
+
+/// ssoErrorText is row 33's words for why an organisation's sign-in failed.
+String ssoErrorText(SsoError error) => switch (error) {
+  SsoError.unauthenticated =>
+    "Your organisation's sign-in did not let you in. Ask your team's owner to "
+        'invite you, or sign in with your password and link your account.',
+  SsoError.expired => 'The sign-in took too long. Start it again.',
+  SsoError.unavailable =>
+    "Your organisation's sign-in could not be reached. Try again later.",
+};

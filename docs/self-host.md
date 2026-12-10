@@ -13,10 +13,30 @@ Every command here was run on 2026-12-09 on the reference host: linux/amd64, ker
 | | macOS on Apple Silicon | Unverified. Computers run on Linux only: `serve` refuses `computers.image` on any other OS (`cmd/dalbang/computers_other.go`), so a Mac serves the API without desktops |
 | Virtualization | `kvm`, the default: the user that runs dalbang needs read and write access to `/dev/kvm` | Verified. The desktop boots on both backends ([spikes](spikes.md)) |
 | | `systrap`, for a host without KVM: `kernel.yama.ptrace_scope` must be 0 or 1 | Verified with `ptrace_scope` 1, outside a container. In a container, see [Troubleshooting](#troubleshooting) |
-| Memory | Each computer is capped at 6 GiB. With Chromium open and idle, a desktop took at most 1.02 GB RSS on kvm and 1.89 GB on systrap | [Spikes](spikes.md), boot row; the cap is `computerMemory` in `cmd/dalbang/computers_linux.go` |
+| Memory | Each computer is capped at 6 GiB. A running computer with Chromium open on a blank page takes about 450 MiB of host memory on kvm and 425 MiB on systrap; see [Capacity](#capacity). With Chromium open and idle after the spike's pages, a desktop took at most 1.02 GB RSS on kvm and 1.89 GB on systrap. A hibernated computer takes no memory | Measured here; [spikes](spikes.md), boot row; the cap is `computerMemory` in `cmd/dalbang/computers_linux.go` |
 | Disk | The image archive takes 514 MB, and the layer cache that the first wake builds from it takes 1.5 GB in the data directory. Each computer has a home and a workspace volume (32 MB together when fresh), and a hibernated computer with Chromium open keeps a checkpoint of about 335 MB | Measured here; checkpoint size from the [spikes](spikes.md), hibernate row |
 | Tools | Go 1.27.4 or newer to build, and Flutter 3.50.2 for the web client. Docker with buildx to build the desktop image. jq and curl for this guide | |
 | Network | Outbound HTTPS to the model provider. In ACME mode, inbound ports 80 and 443 | |
+
+## Capacity
+
+How many computers one host runs at once depends on its memory: a hibernated computer takes only disk, and the idle timeout hibernates each computer nobody uses. Plan with the PSS of a running computer, which counts each page that computers share, such as the image's layers in the page cache, once across them:
+
+| Backend | RSS per computer | PSS per computer | Running computers per 16 GiB, 2 GiB kept for the host |
+|---|---|---|---|
+| kvm | 624-626 MiB | 447-449 MiB | about 32 |
+| systrap | 1103-1115 MiB | 417-424 MiB | about 33 |
+
+The last column is (16 GiB - 2 GiB) / PSS. It holds for desktops that sit at a blank page; a computer whose bot browses grows with its pages, up to its 6 GiB cap, so a host that must never refuse a wake needs 6 GiB for each computer that runs at once.
+
+Method, on 2026-12-10, on the reference host (Intel Xeon Gold 6138, 80 threads, 754 GiB, kernel 7.0.0-44) with gvx main 04efe8f: `TestCapacity_memoryPerComputer` in [`internal/out/gvx/e2e_capacity_test.go`](../internal/out/gvx/e2e_capacity_test.go) boots four computers at once on one host, opens Chromium on `about:blank` in each and waits until its DevTools answer, lets them sit for 30 s, then reads `Computer.Memory` of each: the RSS and PSS of the worker process and every process under it, each address space counted once. Run it with:
+
+```sh
+DALBANG_E2E=1 DALBANG_IMAGE=dalbang-desktop.oci.tar DALBANG_PLATFORM=kvm \
+  go test -run TestCapacity_memoryPerComputer -v ./internal/out/gvx/
+```
+
+`DALBANG_CAPACITY_N` sets how many computers it boots. Unverified: these figures on linux/arm64 and on macOS (hvf), which need that hardware.
 
 ## Install
 
@@ -76,7 +96,7 @@ platform = "kvm"
 identity_file = "vault.key"
 ```
 
-Use `platform = "systrap"` on a host without KVM. Relative `image` and `identity_file` paths are read from the working directory. Keep `vault.key` outside the data directory, and never lose it: without it no vault item and no checkpoint can be opened. A computer whose account key the current `vault.key` does not open still runs: it boots cold from its volumes, hibernates without a checkpoint, and the log says so for its account. `vault.identity_env` can name an environment variable that holds the key instead of a file. The data goes to `./data`, and the API listens on `127.0.0.1:8080`. Keep the absolute path of the data directory within 68 bytes: each running computer has a control socket in `computers/run` under it, and a socket path may hold at most 100 bytes. [Configuration](../README.md#configuration) in the README lists every key and its environment variable.
+Use `platform = "systrap"` on a host without KVM. To let every computer reach a NAS or an intranet, list its private ranges, for example `lan_allowlist = ["192.168.1.20/32"]` under `[computers]`, or `DALBANG_COMPUTERS_LAN_ALLOWLIST="192.168.1.20/32 192.168.1.30/32"`. Without it no computer reaches a private address. A team's network mode still decides on a listed address: `allowlist_only` also needs a team rule that matches it. The server refuses a list that holds a public range, loopback, link-local or shared address space, or any part of the guests' own network 10.0.2.0/24, and a list turns gvx's LAN isolation off, which [SECURITY.md](../SECURITY.md) explains. Relative `image` and `identity_file` paths are read from the working directory. Keep `vault.key` outside the data directory, and never lose it: without it no vault item and no checkpoint can be opened. A computer whose account key the current `vault.key` does not open still runs: it boots cold from its volumes, hibernates without a checkpoint, and the log says so for its account. `vault.identity_env` can name an environment variable that holds the key instead of a file. The data goes to `./data`, and the API listens on `127.0.0.1:8080`. Keep the absolute path of the data directory within 68 bytes: each running computer has a control socket in `computers/run` under it, and a socket path may hold at most 100 bytes. [Configuration](../README.md#configuration) in the README lists every key and its environment variable.
 
 ## Start and claim
 
@@ -148,9 +168,10 @@ To serve other hosts, pick one mode, and set `public_origin` to the origin brows
 mode = "proxy"
 addr = "/run/dalbang/dalbang.sock"
 public_origin = "https://dalbang.example.com"
+trusted_proxies = ["127.0.0.1/32"]
 ```
 
-The server creates the socket, so its directory must exist and be writable by the server's user. The proxy must forward every path to `addr`, pass WebSocket upgrades through (`/v1/computer/screen` and `/v1/bots/{id}/events` use them), and keep the browser's `Origin` header. To reach the socket, the proxy's user needs write permission on it. The socket takes its mode from the server's umask, so a proxy in the server's group needs a umask such as `0007`. On the reference host, the server answered on the socket:
+`trusted_proxies` lists the proxy, which a Unix socket counts as `127.0.0.1`, so the server counts each sign-in start against the client address the proxy adds to `X-Forwarded-For` (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`) rather than against the proxy's own, which would give every client one limit of 60 starts. The server creates the socket, so its directory must exist and be writable by the server's user. The proxy must forward every path to `addr`, pass WebSocket upgrades through (`/v1/computer/screen` and `/v1/bots/{id}/events` use them), and keep the browser's `Origin` header. To reach the socket, the proxy's user needs write permission on it. The socket takes its mode from the server's umask, so a proxy in the server's group needs a umask such as `0007`. On the reference host, the server answered on the socket:
 
 ```sh
 curl -sS --unix-socket /run/dalbang/dalbang.sock http://dalbang/v1/version
@@ -224,6 +245,9 @@ Keep `dalbang.toml` and the image archive with the backup: they live outside `da
 | `providers.xai.api_key_env names XAI_API_KEY, which is not set` | The key is missing from the server's environment | Export it before `serve` |
 | `computers: gvx: image: stat dalbang-desktop.oci.tar: no such file or directory` | `computers.image` names no file; a relative path is read from the working directory | Fix the path, or write the archive ([The desktop image](#the-desktop-image)) |
 | `computers: gvx: invalid computer config: platform "hvf", want "kvm" or "systrap"` | An unknown backend | Set `computers.platform` to `kvm` or `systrap` |
+| `computers.lan_allowlist (DALBANG_COMPUTERS_LAN_ALLOWLIST): 8.8.8.0/24 is not inside the private ranges 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and fc00::/7` | A listed range is public, loopback, link-local or shared address space | List ranges inside the private ranges |
+| `computers.lan_allowlist (DALBANG_COMPUTERS_LAN_ALLOWLIST): 10.0.0.0/8 overlaps the guest's own network 10.0.2.0/24; list the ranges of the LAN beside it` | A listed range holds the guests' NAT network | List the LAN's ranges that stop short of 10.0.2.0/24, such as `10.0.3.0/24` |
+| `computers.lan_allowlist (DALBANG_COMPUTERS_LAN_ALLOWLIST) is set but computers.image (DALBANG_COMPUTERS_IMAGE) is not; set the image to run computers` | A LAN list without computers | Add the image, or drop the list |
 | `computers: gvx: invalid computer config: control socket path has 102 bytes, limit 100` | The absolute path of the data directory is longer than 68 bytes | Move `data_dir` to a shorter path |
 | `/v1/computer` answers 503 `unavailable` | No `computers.image` in the config | Add the image |
 | Clients say "The server's disk is nearly full" | The disk that holds `data_dir` has less than 10 GiB, or less than a tenth of its size, free to the server's user | Free space on that disk, or move `data_dir` to a larger one |

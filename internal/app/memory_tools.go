@@ -36,6 +36,17 @@ var rememberTool = typedTool[rememberArgs]{
 	writesMemory: true,
 }
 
+// proposeTool is remember in a member's chat with a Team Bot. Every turn of
+// a chat is tainted, and its entry waits pending until the Team Bot's owner
+// approves it: that approval is the person's allow a tainted memory write
+// needs, so the call itself does not ask first.
+var proposeTool = func() typedTool[rememberArgs] {
+	t := rememberTool
+	t.writesMemory = false
+
+	return t
+}()
+
 var updateMemoryTool = typedTool[updateMemoryArgs]{
 	Name:        "update_memory",
 	Description: "Replace the kind and text of an active entry of your memory, by the id your memory shows.",
@@ -106,21 +117,24 @@ func (forgetArgs) JSONSchema() json.RawMessage {
 
 func (forgetArgs) Validate() error { return nil }
 
-// remember stores a new entry of the task's bot, its vault values masked.
-// A tainted turn's entry is marked Untrusted, so every turn that reads it is
-// tainted too (Invariant 5). A task serves its bot's owner alone, so the
-// owner proposes it and it starts as port.InitialMemoryState gives.
+// remember stores a new entry of the task's memory, its vault values
+// masked. A tainted turn's entry is marked Untrusted, so every turn that
+// reads it is tainted too (Invariant 5). A task serves its bot's owner
+// alone, who proposes the entry; it starts as port.InitialMemoryState gives,
+// so a member's chat with a Team Bot proposes it pending to the Team Bot's
+// owner, and logs memory.proposed on the Team Bot's stream (state-table row
+// 25).
 func remember(ctx context.Context, env *taskEnv, args rememberArgs) (toolResult, error) {
 	text, err := env.masked(ctx, args.Text)
 	if err != nil {
 		return toolResult{}, err
 	}
 
-	r, now := env.r, time.Now()
+	r, mem, now := env.r, env.memory, time.Now()
 	e := port.MemoryEntry{
-		ID: port.MemoryEntryID(rand.Text()), Bot: r.bot, Kind: args.Kind, Text: text,
+		ID: port.MemoryEntryID(rand.Text()), Bot: mem.bot, Kind: args.Kind, Text: text,
 		Source:     port.MemorySource{Kind: port.SourceChat, Task: r.task},
-		ProposedBy: env.owner, State: port.InitialMemoryState(env.owner, env.owner), Untrusted: r.tainted,
+		ProposedBy: env.owner, State: port.InitialMemoryState(mem.owner, env.owner), Untrusted: r.tainted,
 		CreatedAt: now, UpdatedAt: now,
 	}
 
@@ -129,7 +143,7 @@ func remember(ctx context.Context, env *taskEnv, args rememberArgs) (toolResult,
 	}
 
 	err = r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if err := roomInMemory(ctx, tx, r.bot); err != nil {
+		if err := roomInMemory(ctx, tx, mem.bot); err != nil {
 			return err
 		}
 
@@ -137,10 +151,28 @@ func remember(ctx context.Context, env *taskEnv, args rememberArgs) (toolResult,
 			return err
 		}
 
-		return tx.CreateMemoryEntry(ctx, e)
+		if err := tx.CreateMemoryEntry(ctx, e); err != nil || e.State != port.MemoryPending {
+			return err
+		}
+
+		proposed := fact{botStream(mem.bot), port.MemoryProposed{Entry: e.ID, Kind: e.Kind, ProposedBy: e.ProposedBy}}
+
+		raised, err := r.a.raise(ctx, tx, mem.bot, notice{
+			kind: port.AttentionMemoryEntry, subject: string(e.ID), title: func(name string) string { return name + " has a memory entry to approve" },
+			body: string(e.Kind) + ": " + e.Text,
+		})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), proposed, raised)
 	})
 	if err != nil {
 		return toolResult{}, err
+	}
+
+	if e.State == port.MemoryPending {
+		return textResult(fmt.Sprintf("Proposed to your team's memory as entry %s; it waits for the owner to approve it.", e.ID)), nil
 	}
 
 	return textResult(fmt.Sprintf("Saved to your memory as entry %s.", e.ID)), nil

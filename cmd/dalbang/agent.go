@@ -17,6 +17,8 @@ import (
 	"gosuda.org/dalbang/internal/out/imap"
 	mcpout "gosuda.org/dalbang/internal/out/mcp"
 	"gosuda.org/dalbang/internal/out/media"
+	"gosuda.org/dalbang/internal/out/oidc"
+	"gosuda.org/dalbang/internal/out/otel"
 	"gosuda.org/dalbang/internal/out/responses"
 	"gosuda.org/dalbang/internal/out/webpush"
 	"gosuda.org/dalbang/internal/port"
@@ -35,7 +37,14 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 		return app.Agent{}, err
 	}
 
-	ag := app.Agent{Model: models, Web: fetch.New(), Mail: imap.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget, MCP: c.mcp()}
+	ag := app.Agent{
+		Model: models, Web: fetch.New(), Mail: imap.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget,
+		MCP: c.mcp(), SSO: c.sso(),
+	}
+
+	if c.Telemetry.Endpoint != "" {
+		ag.Telemetry = otel.New(c.Telemetry.Endpoint, c.Telemetry.headers, http.DefaultTransport, buildVersion())
+	}
 
 	if ag.Notices, err = c.notices(); err != nil {
 		return app.Agent{}, err
@@ -69,6 +78,20 @@ func (c config) mcp() app.MCP {
 	}
 
 	return ag
+}
+
+// sso builds the client of the providers teams sign in with, which
+// reaches public addresses only, with the callback and the web client at
+// the API's public origin; without one, no sign-in can return, and the
+// server offers no single sign-on.
+func (c config) sso() app.SSO {
+	// listen.resolve has checked the origin.
+	origin, err := c.Listen.http().Origin()
+	if err != nil || origin == "" {
+		return app.SSO{}
+	}
+
+	return app.SSO{OIDC: oidc.New(oidc.Transport(egress.System())), RedirectURI: origin + "/v1/sso/callback", WebReturn: origin + "/"}
 }
 
 // notices builds the escalation's channels: Web Push, which reaches push

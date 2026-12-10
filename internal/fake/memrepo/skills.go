@@ -43,7 +43,7 @@ func (t *tx) CreateSkill(_ context.Context, s port.Skill) error {
 		return err
 	case checkSkill(s) != nil:
 		return checkSkill(s)
-	case hasKey(d.skills, s.ID), d.skillNameTaken(s):
+	case hasKey(d.skills, s.ID), d.skillNameTaken(s), s.Team != "" && !d.inTeam(s.Team, s.Owner):
 		return port.ErrConflict
 	case !hasKey(d.accounts, s.Owner):
 		return fmt.Errorf("memrepo: skill %s names account %s, which is not stored", s.ID, s.Owner)
@@ -98,7 +98,7 @@ func (t *tx) UpdateSkill(_ context.Context, s port.Skill) error {
 	switch {
 	case checkSkill(s) != nil:
 		return checkSkill(s)
-	case d.skillNameTaken(s):
+	case d.skillNameTaken(s), s.Team != "" && !d.inTeam(s.Team, s.Owner):
 		return port.ErrConflict
 	default:
 		d.skills[s.ID] = ownSkill(s)
@@ -120,4 +120,22 @@ func (t *tx) DeleteSkill(_ context.Context, id port.SkillID) error {
 
 		return nil
 	}
+}
+
+func (t *tx) TeamSkills(_ context.Context, team port.TeamID) ([]port.Skill, error) {
+	d, err := t.live()
+	if err != nil {
+		return nil, err
+	}
+
+	var skills []port.Skill
+	for _, s := range d.skills {
+		if s.Team == team {
+			skills = append(skills, ownSkill(s))
+		}
+	}
+
+	slices.SortFunc(skills, func(a, b port.Skill) int { return cmp.Or(cmp.Compare(a.Owner, b.Owner), cmp.Compare(a.Name, b.Name)) })
+
+	return skills, nil
 }

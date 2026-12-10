@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api.dart';
 
 /// EmailConfirmationScreen is the page a confirmation email links to (state
-/// table row 33). Opening the link changes nothing, since mail scanners open
+/// table row 38). Opening the link changes nothing, since mail scanners open
 /// links: only Confirm sends the token, which needs no session.
 class EmailConfirmationScreen extends StatefulWidget {
   const EmailConfirmationScreen({

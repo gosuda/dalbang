@@ -93,12 +93,14 @@ func checkSetupToken(ctx context.Context, tx port.RepoTx, presented port.TokenHa
 }
 
 // CreateInvite returns the only copy of the code; storage keeps its hash.
+// An invite onto the server is the admin's to give; one into a team, its
+// owner's or manager's, of a role it may give.
 func (a *App) CreateInvite(ctx context.Context, by port.Principal, req port.InviteRequest) (port.Invite, error) {
 	if err := req.Validate(); err != nil {
 		return port.Invite{}, fmt.Errorf("create invite: %w", err)
 	}
 
-	if by.Account.Role != port.RoleAdmin {
+	if req.TeamRole == "" && by.Account.Role != port.RoleAdmin {
 		return port.Invite{}, fmt.Errorf("create invite: %w", port.ErrForbidden)
 	}
 
@@ -111,10 +113,21 @@ func (a *App) CreateInvite(ctx context.Context, by port.Principal, req port.Invi
 		Role:      req.Role,
 		ExpiresAt: now.Add(inviteLifetime),
 		CreatedBy: by.Account.ID,
+		TeamRole:  req.TeamRole,
 	}
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		rec := port.InviteRecord{ID: inv.ID, CodeHash: h, Email: inv.Email, Role: inv.Role, ExpiresAt: inv.ExpiresAt, CreatedBy: inv.CreatedBy}
+		if inv.TeamRole != "" {
+			var err error
+			if inv.Team, err = teamInviteRight(ctx, tx, by.Account.ID, inv.TeamRole); err != nil {
+				return err
+			}
+		}
+
+		rec := port.InviteRecord{
+			ID: inv.ID, CodeHash: h, Email: inv.Email, Role: inv.Role, ExpiresAt: inv.ExpiresAt, CreatedBy: inv.CreatedBy,
+			Team: inv.Team, TeamRole: inv.TeamRole,
+		}
 		if err := tx.CreateInvite(ctx, rec); err != nil {
 			return err
 		}
@@ -173,6 +186,11 @@ func (a *App) AcceptInvite(ctx context.Context, acceptance port.InviteAcceptance
 		}
 
 		sess, err = welcome(ctx, tx, account, fact{inviteStream(inv.ID), port.InviteAccepted{InviteID: inv.ID, AccountID: account.ID}})
+		if err != nil || inv.Team == "" {
+			return err
+		}
+
+		_, err = joinByInvite(ctx, tx, account.ID, inv)
 
 		return err
 	})
