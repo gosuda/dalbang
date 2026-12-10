@@ -226,8 +226,9 @@ with.
 - Request: `{"email":"ada@example.com","password":"..."}`. `password` is the
   caller's own, since the address is where the server sends its notifications.
 - 200: the account, as [`GET /v1/me`](#get-v1me-auth) answers. The address is
-  unconfirmed, whoever named the old one. The address the account has already
-  changes nothing, and its confirmation stays.
+  unconfirmed, whoever named the old one. The address the account has already,
+  in any ASCII letter case, changes nothing: the account keeps the spelling it
+  has, and its confirmation stays.
 - Errors: `invalid` for a bad email, and with field `password` for a wrong
   password, which counts as a failed sign-in: after 5 within 15 minutes,
   `rate_limited` answers every try, the right password too, until the oldest

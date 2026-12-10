@@ -45,8 +45,10 @@ func (a *App) ChangeEmail(ctx context.Context, p port.Principal, req port.EmailC
 	err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
+		// Storage reads another letter case of the address as the same
+		// address, so it changes nothing and keeps its confirmation.
 		account, err = tx.Account(ctx, p.Account.ID)
-		if err != nil || req.Email == account.Email {
+		if err != nil || asciiLower(req.Email) == asciiLower(account.Email) {
 			return err
 		}
 
