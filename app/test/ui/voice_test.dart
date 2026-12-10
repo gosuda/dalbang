@@ -66,6 +66,21 @@ void main() {
     await h.close();
   });
 
+  testWidgets('Stop speaking stays while the reply plays after the server '
+      'is done with it, and goes once it played out', (tester) async {
+    final link = await talk(tester);
+    final reply = await speak(link, 'r-1', 2);
+    await h.say(link, {'type': 'reply_end', 'reply_id': 'r-1'});
+    await h.say(link, {'type': 'state', 'state': 'listening'});
+    expect(find.text('Listening'), findsOneWidget);
+    expect(find.text('Stop speaking'), findsOneWidget);
+
+    reply.playOut();
+    await tester.pump();
+    expect(find.text('Stop speaking'), findsNothing);
+    await h.close();
+  });
+
   testWidgets('a reply played to its end answers played with all of it, '
       'once', (tester) async {
     final link = await talk(tester);
