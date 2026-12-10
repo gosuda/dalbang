@@ -8,6 +8,7 @@ import '../state/browser.dart';
 import '../state/notifier.dart';
 import '../state/device_marks.dart';
 import '../state/mcp_returns.dart';
+import '../state/mcp_starts.dart';
 import '../state/sso.dart';
 import '../state/workspace.dart';
 import '../voice/devices.dart';
@@ -47,6 +48,7 @@ class Shell extends StatefulWidget {
     required this.returns,
     required this.voice,
     required this.ssoReturns,
+    this.starts,
     required this.signOut,
   });
 
@@ -57,9 +59,11 @@ class Shell extends StatefulWidget {
   final Browser browser;
   final VoiceDevices voice;
 
-  /// The returns of MCP sign-ins that reach this device; see
-  /// [Workspace.returns].
-  final Stream<McpReturn>? returns;
+  /// The returns of MCP sign-ins that reach this device, and where this client
+  /// remembers the ones it started; see [Workspace.returns] and
+  /// [Workspace.starts]. Without a ledger the shell keeps its own.
+  final Stream<McpReturn> returns;
+  final McpStarts? starts;
 
   /// How the team's sign-in page returns, for a link from Settings.
   final SsoReturns ssoReturns;
@@ -77,6 +81,7 @@ class _ShellState extends State<Shell> {
     notifier: widget.notifier,
     closePages: _closePages,
     returns: widget.returns,
+    starts: widget.starts,
   );
   late final AppLifecycleListener _lifecycle;
   final _pages = <Route<void>>{};

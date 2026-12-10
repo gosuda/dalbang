@@ -1,23 +1,27 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/state/mcp_returns.dart';
+import 'package:dalbang/state/mcp_starts.dart';
 import 'package:dalbang/state/workspace.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../fakes.dart';
 import '../ui/mcp_test.dart' show github;
 
-/// One tab of the web client: a workspace over an API of its own, on the
-/// channel that every tab of the origin shares.
+/// One tab of the web client, or one process of a native app: a workspace
+/// over an API of its own, on the returns that reach the device.
 final class _Tab {
-  _Tab(Stream<McpReturn>? channel) {
+  _Tab(Stream<McpReturn> channel, {McpStarts? starts}) {
     api.mcpList = [github];
     workspace = Workspace(
       api: api,
       marks: memoryMarks(),
       browser: browser,
       returns: channel,
+      starts: starts,
     );
     workspace.mcpSignInNotices.listen(notices.add);
   }
@@ -173,15 +177,113 @@ void main() {
     }
   });
 
-  test('a platform that hears no return opens no sign-in', () async {
-    final deaf = _Tab(null);
-    await deaf.workspace.start();
-    addTearDown(deaf.workspace.dispose);
+  group('on a native build, whose returns are links', () {
+    late StreamController<Uri> links;
 
-    await expectLater(deaf.startSignIn('s1'), throwsException);
+    setUp(() => links = StreamController<Uri>.broadcast());
+    tearDown(() => links.close());
 
-    expect(deaf.browser.shown, isEmpty);
-    expect(deaf.browser.windows.single.closed, isTrue);
+    Uri link(String state, String handoff) =>
+        Uri.parse('dalbang://mcp-sign-in#state=$state&handoff=$handoff');
+
+    test('a sign-in opens in the browser, and the link that returns it '
+        'finishes it', () async {
+      final first = _Tab(
+        LinkMcpReturns(() async => null, links.stream).returns,
+        starts: StoredMcpStarts(),
+      );
+      await first.workspace.start();
+      addTearDown(first.workspace.dispose);
+
+      await first.startSignIn('s1');
+      links.add(link('s1', 'h1'));
+      await pumpEventQueue();
+
+      expect(first.browser.shown, [
+        Uri.parse('https://auth.example.com/authorize?state=s1'),
+      ]);
+      expect(first.finishes, ['finish s1 h1']);
+      expect(first.notices, [
+        'github is signed in, and your bots can use its tools.',
+      ]);
+    });
+
+    test('a sign-in outlives the process that started it, and its return '
+        'finishes once the next process has loaded its session', () async {
+      final before = _Tab(const Stream.empty(), starts: StoredMcpStarts());
+      await before.startSignIn('s1');
+      before.workspace.dispose();
+
+      // The system ended the app while the person signed in; the link of the
+      // return starts a new process, which has no workspace until its stored
+      // session has loaded.
+      final native = LinkMcpReturns(() async => link('s1', 'h1'), links.stream);
+      await pumpEventQueue();
+
+      final after = _Tab(native.returns, starts: StoredMcpStarts());
+      addTearDown(after.workspace.dispose);
+      expect(after.finishes, isEmpty);
+
+      await after.workspace.start();
+      await pumpEventQueue();
+
+      expect(after.finishes, ['finish s1 h1']);
+    });
+
+    test('a link for a sign-in that this device did not start, or that '
+        'lapsed, finishes nothing', () async {
+      await SharedPreferencesAsync().setString(
+        'dalbang.mcp_sign_ins',
+        jsonEncode({'lapsed': 1}),
+      );
+      final first = _Tab(
+        LinkMcpReturns(() async => null, links.stream).returns,
+        starts: StoredMcpStarts(),
+      );
+      await first.workspace.start();
+      addTearDown(first.workspace.dispose);
+      await first.startSignIn('s1');
+
+      links
+        ..add(link('lapsed', 'h1'))
+        ..add(link('attacker', 'h1'))
+        ..add(link('s1', 'h1'));
+      await pumpEventQueue();
+
+      expect(first.finishes, ['finish s1 h1']);
+    });
+
+    test('a return that comes after a sign-out finishes nothing, whoever '
+        'signs in next', () async {
+      final starts = StoredMcpStarts();
+      final before = _Tab(const Stream.empty(), starts: starts);
+      await before.startSignIn('s1');
+      before.workspace.dispose();
+      await starts.clear();
+
+      final after = _Tab(
+        LinkMcpReturns(() async => link('s1', 'h1'), links.stream).returns,
+        starts: StoredMcpStarts(),
+      );
+      await after.workspace.start();
+      addTearDown(after.workspace.dispose);
+      await pumpEventQueue();
+
+      expect(after.finishes, isEmpty);
+    });
+  });
+
+  test('a workspace that is given no returns still opens a sign-in', () async {
+    final quiet = _Tab(const Stream.empty());
+    await quiet.workspace.start();
+    addTearDown(quiet.workspace.dispose);
+
+    await quiet.startSignIn('s1');
+
+    expect(quiet.browser.shown, [
+      Uri.parse('https://auth.example.com/authorize?state=s1'),
+    ]);
+    expect(quiet.finishes, isEmpty);
   });
 
   test('a sign-in address with no state cannot be recognized, so it is '

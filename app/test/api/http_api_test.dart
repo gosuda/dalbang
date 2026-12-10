@@ -75,14 +75,13 @@ Map<String, Object?> session(int n) => {
 
 final expired = {'code': 'expired', 'message': 'expired'};
 
-/// signedIn signs in as access-1 / refresh-1.
-Future<Api> signedIn(TestServer server) async {
+/// signedIn signs in as access-1 / refresh-1, through gateway.
+Future<Api> signedIn(
+  TestServer server, {
+  HttpGateway gateway = const HttpGateway(),
+}) async {
   server.routes['POST /v1/sessions'] = (r, _) => answer(r, 201, session(1));
-  return const HttpGateway().signIn(
-    server.uri,
-    email: 'ada@example.com',
-    password: 'pw',
-  );
+  return gateway.signIn(server.uri, email: 'ada@example.com', password: 'pw');
 }
 
 /// Answers on access-n with body, and refuses every other token as expired.

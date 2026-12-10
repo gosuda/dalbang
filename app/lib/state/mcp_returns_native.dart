@@ -1,6 +1,19 @@
-import 'mcp_returns.dart';
+import 'package:app_links/app_links.dart';
 
-/// A native sign-in's return reaches the app only as a dalbang://mcp-sign-in
-/// link, and the app reads dalbang://sso links alone, so no MCP return
-/// reaches a native build.
-Stream<McpReturn>? mcpReturns() => null;
+import 'mcp_returns.dart';
+import 'mcp_starts.dart';
+
+/// A native sign-in's redirect page links the app (return_to app).
+const returnsToApp = true;
+
+/// The dalbang://mcp-sign-in links the system hands the app, the one that
+/// started it included. docs/api.md says how a sign-in returns.
+Stream<McpReturn> mcpReturns() {
+  final links = AppLinks();
+  return LinkMcpReturns(links.getInitialLink, links.uriLinkStream).returns;
+}
+
+/// The sign-ins this app started, kept on the device: a sign-in outlives the
+/// process that started it when the system ends the app while the person is
+/// in the browser.
+McpStarts mcpStarts() => StoredMcpStarts();

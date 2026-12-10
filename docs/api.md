@@ -1889,6 +1889,14 @@ other value, or a second `return_to`, is `invalid` with `field`
    [`POST /v1/mcp/oauth/finish`](#post-v1mcpoauthfinish-auth) with its
    session.
 
+The native app starts each sign-in with `return_to=app` and keeps its state
+for 10 minutes on the device, through a restart of the app. It reads a
+`dalbang://mcp-sign-in` link only when its fragment holds a `state` and a
+`handoff`, each once and not empty, and nothing else, whether the link opened
+the app or came while it ran, and it never logs one. It takes a return up
+only once its stored session has loaded, and only for a state it kept; a
+sign-out forgets them all.
+
 The state alone finishes nothing, since whoever started a sign-in knows it:
 the server finishes a sign-in only with the secret, for the account that
 started it. The address of the redirect lands at most once, so a second load
@@ -2544,6 +2552,7 @@ the server then deletes.
 |---|---|
 | `<origin>/?bot=<bot_id>` | The web app on the bot's chat. Emails and Web Push notifications carry this link. |
 | `dalbang://open?server=<origin>&bot=<bot_id>` | The desktop or mobile app on the bot's chat. `server` is the server's https origin, or an http loopback origin; `bot` is optional. |
+| `dalbang://mcp-sign-in#state=<state>&handoff=<secret>` | The desktop or mobile app, to finish an MCP sign-in; see [How a sign-in returns](#how-a-sign-in-returns). |
 | `org.gosuda.dalbang:/oauth/callback` | Reserved for [app sign-in](#app-sign-in). |
 
 A link never changes the app's server address or signs in by itself. A

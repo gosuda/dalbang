@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/state/mcp_returns.dart';
+import 'package:dalbang/state/mcp_starts.dart';
 import 'package:dalbang/state/workspace.dart';
 import 'package:dalbang/ui/mcp.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -228,14 +229,15 @@ void main() {
     expect(browser.shown, isEmpty);
   });
 
-  testWidgets('Sign in on a platform that hears no return says so, opens no '
-      'sign-in and closes its window', (tester) async {
+  testWidgets('Sign in on a native build opens the sign-in in the system '
+      'browser, which a link returns to the app', (tester) async {
     workspace.dispose();
     workspace = Workspace(
       api: api,
       marks: memoryMarks(),
       browser: browser,
-      returns: null,
+      returns: LinkMcpReturns(() async => null, const Stream.empty()).returns,
+      starts: StoredMcpStarts(),
     );
     api
       ..signInUrl = Uri.parse('https://auth.example.com/authorize?state=s')
@@ -253,12 +255,11 @@ void main() {
     await tester.tap(find.text('Sign in'));
     await tester.pumpAndSettle();
 
-    expect(
-      find.textContaining('This app cannot finish an MCP sign-in'),
-      findsOneWidget,
-    );
-    expect(browser.shown, isEmpty);
-    expect(browser.windows.single.closed, isTrue);
+    expect(find.textContaining('cannot finish'), findsNothing);
+    expect(browser.shown, [
+      Uri.parse('https://auth.example.com/authorize?state=s'),
+    ]);
+    expect(browser.windows.single.closed, isFalse);
   });
 
   testWidgets('deletes a server after asking', (tester) async {

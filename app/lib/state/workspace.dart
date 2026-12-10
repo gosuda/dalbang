@@ -8,6 +8,7 @@ import '../screen/session.dart';
 import 'bot_feed.dart';
 import 'browser.dart';
 import 'mcp_returns.dart';
+import 'mcp_starts.dart';
 import 'notifier.dart';
 import 'device_marks.dart';
 import 'surfaces.dart';
@@ -40,17 +41,27 @@ final class Workspace extends ChangeNotifier {
     required this.browser,
     this.notifier,
     this.closePages,
-    this.returns,
-  }) : screen = ScreenSession(api);
+    this.returns = const Stream.empty(),
+    McpStarts? starts,
+  }) : screen = ScreenSession(api),
+       starts = starts ?? MemoryMcpStarts();
 
   final Api api;
   final DeviceMarks marks;
   final Browser browser;
   final Notifier? notifier;
 
-  /// The returns of MCP sign-ins that reach this device, or null where the
-  /// platform hears none, so a sign-in cannot finish here.
-  final Stream<McpReturn>? returns;
+  /// The returns of MCP sign-ins that reach this device: over the web's
+  /// channel, or as the links a native app is opened with.
+  final Stream<McpReturn> returns;
+
+  /// The MCP sign-ins this client started and has not taken the return of.
+  /// Every tab of the web client sees every return, and the system hands a
+  /// native app every dalbang:// link, so a return is taken up only when its
+  /// state is in here: a return for a sign-in another tab, another account or
+  /// someone else started finishes nothing here, and posts nothing that the
+  /// server would refuse and spend.
+  final McpStarts starts;
   final ScreenSession screen;
 
   /// closePages closes the pages that cover the chat, such as Settings, so
@@ -141,13 +152,6 @@ final class Workspace extends ChangeNotifier {
   /// which count as seen once it comes in front.
   final _tappedAway = <String>{};
 
-  /// The state of each MCP sign-in this client started and has not taken the
-  /// return of. Every tab of the client on the origin sees every return, so
-  /// a return is taken up only when its state is in here: a return for a
-  /// sign-in another tab, another account or someone else started finishes
-  /// nothing here, and posts nothing that the server would refuse and spend.
-  final _started = <String>{};
-
   StreamSubscription<McpReturn>? _returnSubscription;
   final _signInNotices = StreamController<String>.broadcast();
 
@@ -164,7 +168,7 @@ final class Workspace extends ChangeNotifier {
       unawaited(readChannels());
       unawaited(readTeam());
     });
-    _returnSubscription = returns?.listen((r) => unawaited(_takeUp(r)));
+    _returnSubscription = returns.listen((r) => unawaited(_takeUp(r)));
     notifier?.openings.addListener(_takeOpening);
     _takeOpening();
     await Future.wait([
@@ -783,8 +787,7 @@ final class Workspace extends ChangeNotifier {
   /// likely, the window opens before the server answers, inside the
   /// person's tap, since a web browser blocks a popup opened later; it
   /// closes when there is nothing to sign in to. The sign-in's return finishes
-  /// it here, in the tab that started it, so a sign-in on a platform that
-  /// hears no return opens nothing. Then the servers are read again.
+  /// it here, in the client that started it. Then the servers are read again.
   Future<void> connectMcp(
     Future<McpConnection> Function() call, {
     required bool signIn,
@@ -795,7 +798,8 @@ final class Workspace extends ChangeNotifier {
       if (url == null) {
         window?.close();
       } else {
-        await (window ?? browser.open()).show(_remember(url));
+        final start = await _remember(url);
+        await (window ?? browser.open()).show(start);
       }
     } on Object {
       window?.close();
@@ -806,27 +810,21 @@ final class Workspace extends ChangeNotifier {
   }
 
   /// _remember remembers the sign-in at url as this client's, and returns
-  /// url. It throws when the sign-in cannot return here: the platform hears
-  /// no return, or the address has no state to recognize it by.
-  Uri _remember(Uri url) {
+  /// url. It throws when the address has no state to recognize the sign-in's
+  /// return by.
+  Future<Uri> _remember(Uri url) async {
     final state = url.queryParameters['state'];
-    if (returns == null) {
-      throw Exception(
-        'This app cannot finish an MCP sign-in. Open dalbang in a web '
-        'browser to sign in.',
-      );
-    }
     if (state == null) {
       throw const ProtocolException('sign_in_url has no state');
     }
-    _started.add(state);
+    await starts.add(state);
     return url;
   }
 
   /// _takeUp finishes the sign-in that r returned, when this client started
   /// it, with the session this client holds, and says what came of it.
   Future<void> _takeUp(McpReturn r) async {
-    if (!_started.remove(r.state)) {
+    if (!await starts.take(r.state)) {
       return;
     }
     try {
