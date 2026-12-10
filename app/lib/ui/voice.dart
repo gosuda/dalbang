@@ -120,8 +120,7 @@ class VoicePanel extends StatelessWidget {
   /// far as the bot's events say, has not ended.
   static bool _taskRuns(VoiceSession session) {
     final id = session.taskId;
-    final task = session.feed.task;
-    return id != null && !(task?.taskId == id && task!.to.ended);
+    return id != null && !session.feed.taskEnded(id);
   }
 
   static String _stateText(VoiceState? state) => switch (state) {

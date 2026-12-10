@@ -136,6 +136,12 @@ final class BotFeed extends ChangeNotifier {
   /// The latest state of the bot's latest task.
   TaskStateChanged? task;
 
+  /// The bot's tasks the events said ended.
+  final _endedTasks = <String>{};
+
+  /// taskEnded reports whether the events said task id ended.
+  bool taskEnded(String id) => _endedTasks.contains(id);
+
   /// The bot's routines by id, as the server last listed them. A deleted
   /// routine sends no event, so the list, not the stream, says which
   /// routines exist.
@@ -287,6 +293,9 @@ final class BotFeed extends ChangeNotifier {
         entries.add(ChatMessage(event.seq, payload));
       case TaskStateChanged():
         task = payload;
+        if (payload.to.ended) {
+          _endedTasks.add(payload.taskId);
+        }
       case ApprovalRequested():
         final card = CardEntry(payload)
           ..decidedHere = _decidedHere.contains(payload.approvalId);

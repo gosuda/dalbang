@@ -236,7 +236,7 @@ class _ChatViewState extends State<ChatView> {
     final workspace = widget.workspace;
     final feed = widget.feed;
     return ListenableBuilder(
-      listenable: Listenable.merge([workspace, feed]),
+      listenable: Listenable.merge([workspace, feed, ?_talk]),
       builder: (context, _) {
         final task = feed.task;
         final banners = [
@@ -454,7 +454,7 @@ class _ChatViewState extends State<ChatView> {
       key: ValueKey(card.request.approvalId),
       card: card,
       decide: (decision) => widget.feed.decide(card, decision),
-      inConversation: _talk != null,
+      inConversation: _talk?.open ?? false,
     ),
     TranscriptEntry(:final line) => _transcriptView(line),
     final DeniedEntry entry => _deniedView(entry.denied),

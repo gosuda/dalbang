@@ -1406,6 +1406,18 @@ void main() {
     expect(api.stopped, ['task-1']);
     await h.emit(const TaskStateChanged(taskId: 'task-1', to: TaskState.done));
     expect(find.text('Stop now'), findsNothing);
+    // Another task starts before the conversation's state names it: the
+    // task it names has still ended.
+    await h.emit(
+      const TaskStateChanged(taskId: 'task-2', to: TaskState.thinking),
+    );
+    expect(find.text('Stop now'), findsNothing);
+    await h.say(link, {
+      'type': 'state',
+      'state': 'thinking',
+      'task_id': 'task-2',
+    });
+    expect(find.text('Stop now'), findsOneWidget);
 
     expect(find.byType(Chip), findsNothing);
     expect(notifier.shown, isEmpty);
@@ -1453,6 +1465,12 @@ void main() {
     await h.open();
     final link = await h.talk();
     await h.emit(card(scope: const RuleScope(tool: 'browser')));
+    // While the socket connects, nothing listens yet.
+    expect(
+      find.text('Say deny, or tap to allow: voice cannot allow'),
+      findsNothing,
+    );
+    await h.say(link, {'type': 'state', 'state': 'listening'});
 
     expect(h.badge('Scout'), 'Needs attention');
     expect(notifier.shown, isEmpty);
@@ -1480,6 +1498,30 @@ void main() {
     expect(notifier.shown, isEmpty);
     expect(api.decided, isEmpty);
     await h.noOverlay();
+    await h.close();
+  });
+
+  testWidgets('33 card waiting once the voice socket ended: no say deny, as '
+      'nothing listens', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    final link = await h.talk();
+    await h.say(link, {'type': 'state', 'state': 'listening'});
+    await h.emit(card());
+    const sayDeny = 'Say deny, or tap to allow: voice cannot allow';
+    expect(find.text(sayDeny), findsOneWidget);
+
+    await h.say(link, {
+      'type': 'error',
+      'code': 'unavailable',
+      'message': notAnswering,
+    });
+    link.hangUp();
+    await tester.pump();
+
+    expect(find.text(notAnswering), findsOneWidget);
+    expect(find.text(sayDeny), findsNothing);
+    expect(find.text('Allow once'), findsOneWidget);
     await h.close();
   });
 }

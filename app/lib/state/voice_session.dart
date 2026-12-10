@@ -69,6 +69,14 @@ final class VoiceSession extends ChangeNotifier {
   /// its release.
   var pushing = false;
 
+  /// How much of the utterance under way went out: one holds at most
+  /// Pcm.maxRecordingBytes, as a recording does.
+  var _uttered = 0;
+
+  /// Whether the socket is open: its first state frame came, and it has
+  /// not ended.
+  bool get open => state != null && ended == null && !closed;
+
   VoiceLink? _link;
   Microphone? _microphone;
   StreamSubscription<Uint8List>? _audio;
@@ -119,7 +127,7 @@ final class VoiceSession extends ChangeNotifier {
   void _heard(Uint8List chunk) {
     for (final frame in _framer.add(chunk)) {
       if (_sending) {
-        _link?.sendAudio(frame);
+        _send(frame);
       }
       // The person speaking over a reply stops it, as a tap on Stop
       // speaking does.
@@ -129,10 +137,29 @@ final class VoiceSession extends ChangeNotifier {
     }
   }
 
+  /// _send sends frame of what the person says. In pipeline, an utterance
+  /// that reaches its limit ends there, so what was said is transcribed.
+  void _send(Uint8List frame) {
+    if (mode == VoiceMode.realtime) {
+      _link?.sendAudio(frame);
+      return;
+    }
+    final room = Pcm.maxRecordingBytes - _uttered;
+    final kept = frame.length <= room
+        ? frame
+        : Uint8List.sublistView(frame, 0, room);
+    _link?.sendAudio(kept);
+    _uttered += kept.length;
+    if (_uttered >= Pcm.maxRecordingBytes) {
+      release();
+    }
+  }
+
   /// press starts the person's utterance in pipeline mode; a reply playing
   /// stops, since the person talks over it.
   Future<void> press() async {
     pushing = true;
+    _uttered = 0;
     _notify();
     await stopSpeaking();
   }

@@ -181,6 +181,32 @@ void main() {
     await h.close();
   });
 
+  testWidgets('pipeline: an utterance ends at five minutes, as Done talking '
+      'ends it, and what follows stays on the device', (tester) async {
+    final link = await talk(tester);
+    final microphone = h.voice.microphones.last;
+    await tester.tap(find.text('Talk'));
+    await tester.pump();
+    microphone
+      ..say(Uint8List(Pcm.maxRecordingBytes - 960))
+      ..say(Uint8List(1920))
+      ..say(Uint8List(960));
+    await tester.pump();
+
+    expect(
+      link.audio.fold<int>(0, (sum, a) => sum + a.length),
+      Pcm.maxRecordingBytes,
+    );
+    expect(link.sentTypes, ['end_of_speech']);
+    expect(find.text('Talk'), findsOneWidget);
+
+    await tester.tap(find.text('Talk'));
+    await tester.pump();
+    microphone.say(Uint8List(960));
+    expect(link.audio.last.length, 960);
+    await h.close();
+  });
+
   testWidgets('realtime: the switch shows with a realtime model, and every '
       'bit heard goes out', (tester) async {
     api.status = const ServerStatus(
@@ -244,6 +270,7 @@ void main() {
       'allow', (tester) async {
     final link = await talk(tester);
     final microphone = h.voice.microphones.last;
+    await h.say(link, {'type': 'state', 'state': 'listening'});
     await h.emit(
       const ApprovalRequested(
         approvalId: 'ap-1',

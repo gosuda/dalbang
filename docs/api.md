@@ -1489,7 +1489,10 @@ message's task runs under.
 - A binary frame is the next piece of what the person says: 2 to 48000
   bytes, whole samples.
 - `{"type":"end_of_speech"}` ends an utterance in `pipeline`. Push to
-  talk sends it when the person is done talking. `realtime` finds the ends itself and ignores
+  talk sends it when the person is done talking. One utterance holds at
+  most 5 minutes, 14,400,000 bytes, as a recording does; the client ends it
+  there. Audio past that gets an error frame with code `invalid`, field
+  `audio`, and a close. `realtime` finds the ends itself and ignores
   it.
 - `{"type":"barge_in","reply_id":"...","played_ms":1200}` stops the
   reply being spoken: the person spoke over it or tapped. The task goes on.
