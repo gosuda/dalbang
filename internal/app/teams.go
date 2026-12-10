@@ -113,8 +113,8 @@ func (a *agent) inTeam(ctx context.Context, account port.AccountID) (bool, error
 // CreateTeam checks the caller's role before the input, so a member learns
 // nothing of which accounts exist.
 func (a *agent) CreateTeam(ctx context.Context, p port.Principal, in port.TeamInput) (port.Team, error) {
-	if p.Account.Role != port.RoleAdmin {
-		return port.Team{}, fmt.Errorf("create team: only the instance admin creates teams: %w", port.ErrForbidden)
+	if err := p.InstanceAdmin(); err != nil {
+		return port.Team{}, fmt.Errorf("create team: %w", err)
 	}
 
 	if err := in.Validate(); err != nil {

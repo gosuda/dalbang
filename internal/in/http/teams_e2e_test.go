@@ -406,17 +406,21 @@ func TestTeamRoutes_answerAsTheRoleTableSays(t *testing.T) {
 	}
 }
 
-// TestSSOProvider_refusesBeforeReadingTheInput: a team's provider is the
-// instance admin's alone, so every other caller is forbidden whatever it
-// sends, an invalid provider included, as the role table says.
+// TestSSOProvider_refusesBeforeReadingTheInput: a team's provider, as a
+// new team, is the instance admin's alone, so every other caller is
+// forbidden whatever it sends, as the role table says: an invalid
+// provider, a body of the wrong types, of undocumented fields or of no
+// JSON at all included.
 func TestSSOProvider_refusesBeforeReadingTheInput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newOrg(t, memrepo.New())
 		path := "/v1/teams/" + string(o.team["A"]) + "/sso"
+		bodies := []string{`{"issuer":"http://idp.example?x=1","client_id":"","client_secret":"","email_domain":""}`, `{"issuer":1}`, `{"x":1}`, `not json`}
 
 		for _, caller := range []string{"ownerA", "managerA", "memberA", "outside"} {
-			if status, raw := o.do(caller, "PUT", path, `{"issuer":"http://idp.example?x=1","client_id":"","client_secret":"","email_domain":""}`); codeOf(status, raw) != "forbidden" {
-				t.Errorf("an invalid provider from %s: %d %s, want forbidden", caller, status, raw)
+			for _, body := range bodies {
+				o.wantForbidden(caller, "PUT", path, body)
+				o.wantForbidden(caller, "POST", "/v1/teams", body)
 			}
 		}
 
@@ -426,13 +430,24 @@ func TestSSOProvider_refusesBeforeReadingTheInput(t *testing.T) {
 	})
 }
 
+// wantForbidden fails the test unless caller's call answers forbidden.
+func (o *org) wantForbidden(caller, method, path, body string) {
+	o.t.Helper()
+
+	if status, raw := o.do(caller, method, path, body); codeOf(status, raw) != "forbidden" {
+		o.t.Errorf("%s %s from %s with %s: %d %s, want forbidden", method, path, caller, body, status, raw)
+	}
+}
+
 // TestRouteAccess_agreesWithTheRoleTable: each route of the docs' role
-// table has a row in the route table whose team actions, read through
-// port.TeamRole.Allows, give the cells the docs give, and every route that
-// takes a session answers 401 without one.
+// table has a row in the route table, and one the route table gives to a
+// team's roles, which TestTeamRoutes_neverReachAnotherTeam calls from
+// outside the team, answers not_found to no team and to the admin in the
+// docs; every route that takes a session answers 401 without one. What
+// each role gets of a route is TestTeamRoutes_answerAsTheRoleTableSays's
+// to check, against the use cases themselves.
 func TestRouteAccess_agreesWithTheRoleTable(t *testing.T) {
 	rows := http.RouteAccess()
-	roles := [3]port.TeamRole{port.TeamOwner, port.TeamManager, port.TeamMember}
 
 	for _, row := range roleTable {
 		access, ok := rows[row.route]
@@ -442,14 +457,8 @@ func TestRouteAccess_agreesWithTheRoleTable(t *testing.T) {
 			continue
 		}
 
-		if access.Who != "team" || len(access.Actions) != 1 {
+		if access.Who != "team" {
 			continue
-		}
-
-		for i, role := range roles {
-			if allowed, cell := role.Allows(access.Actions[0]), row.cells[i]; allowed != (cell != "forbidden") {
-				t.Errorf("%s: the route table lets a %s in: %v; the docs say %q", row.route, role, allowed, cell)
-			}
 		}
 
 		if row.cells[3] != "not_found" || row.cells[4] != "not_found" {
@@ -673,7 +682,15 @@ func TestTeams_onSQLite(t *testing.T) {
 	o.wantJSON("ownerA", call{"POST", teamBot + "/share", `{"shared":false}`}, 200, nil)
 	o.wantChat("memberA", chat, port.BotArchived)
 	o.wantJSON("ownerA", call{"POST", teamBot + "/share", `{"shared":true}`}, 200, nil)
-	o.wantJSON("memberA", call{"POST", "/v1/team/bots/" + string(o.teamBot["A"]) + "/chat", ""}, 200, nil)
+	var reopened struct {
+		ID string `json:"id"`
+	}
+	o.wantJSON("memberA", call{"POST", "/v1/team/bots/" + string(o.teamBot["A"]) + "/chat", ""}, 200, &reopened)
+
+	if reopened.ID != chat {
+		t.Errorf("the reopened chat is %s, want the archived one, %s", reopened.ID, chat)
+	}
+
 	o.wantChat("memberA", chat, port.BotActive)
 
 	o.wantJSON("memberA", call{"DELETE", "/v1/teams/" + string(o.team["A"]) + "/members/" + string(o.account["memberA"]), ""}, 204, nil)
@@ -693,22 +710,29 @@ func TestTeams_onSQLite(t *testing.T) {
 	}
 }
 
-// wantChat fails the test unless name's bot list shows chat with status.
+// listedBot is a bot as GET /v1/bots lists it.
+type listedBot struct {
+	ID     string         `json:"id"`
+	Status port.BotStatus `json:"status"`
+}
+
+// wantChat fails the test unless name's bot list shows chat with status:
+// an archived chat keeps its history, so it is listed too.
 func (o *org) wantChat(name, chat string, status port.BotStatus) {
 	o.t.Helper()
 
 	var bots struct {
-		Bots []struct {
-			ID     string         `json:"id"`
-			Status port.BotStatus `json:"status"`
-		} `json:"bots"`
+		Bots []listedBot `json:"bots"`
 	}
 	o.wantJSON(name, call{"GET", "/v1/bots", ""}, 200, &bots)
 
-	for _, b := range bots.Bots {
-		if b.ID == chat && b.Status != status {
-			o.t.Errorf("%s's chat is %s, want %s", name, b.Status, status)
-		}
+	i := slices.IndexFunc(bots.Bots, func(b listedBot) bool { return b.ID == chat })
+
+	switch {
+	case i < 0:
+		o.t.Errorf("%s's bots %+v lack the chat %s, want it %s", name, bots.Bots, chat, status)
+	case bots.Bots[i].Status != status:
+		o.t.Errorf("%s's chat is %s, want %s", name, bots.Bots[i].Status, status)
 	}
 }
 
@@ -780,6 +804,64 @@ func TestTeamBot_twoMembersShareOne(t *testing.T) {
 			return b.ID == o.teamBot["A"]
 		}) {
 			t.Errorf("team bots %+v lack the Team Bot", bots.Bots)
+		}
+	})
+}
+
+// TestTeamAnswers_listRulesAsAList: a team's network rules are a list in
+// every answer, empty for none, as the answer to GET /v1/team gives them:
+// the answers to creating a team and to setting a policy without rules
+// too.
+func TestTeamAnswers_listRulesAsAList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrg(t, memrepo.New())
+		created := fmt.Sprintf(`{"name":"New","owner_id":%q}`, o.account["spare"])
+		policy := `{"name":"Research","policy":{"network":{"mode":"allow_all"},"retention":{}}}`
+
+		for _, c := range []struct{ caller, method, path, body string }{
+			{"root", "POST", "/v1/teams", created},
+			{"ownerA", "PUT", "/v1/teams/" + string(o.team["A"]) + "/policy", policy},
+			{"ownerA", "GET", "/v1/team", ""},
+		} {
+			status, raw := o.do(c.caller, c.method, c.path, c.body)
+			if status >= 300 || !strings.Contains(string(raw), `"rules":[]`) {
+				t.Errorf("%s %s: %d %s, want the rules as []", c.method, c.path, status, raw)
+			}
+		}
+	})
+}
+
+// TestMemberRole_refusesAnEmptyRole: a role change names a role; one
+// without answers invalid to a caller that may change the role, and
+// forbidden, as any change, to one that may not.
+func TestMemberRole_refusesAnEmptyRole(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrg(t, memrepo.New())
+		path := "/v1/teams/" + string(o.team["A"]) + "/members/" + string(o.account["targetA"])
+
+		for _, c := range []struct{ caller, body, want string }{
+			{"ownerA", `{}`, "invalid"},
+			{"ownerA", `{"role":""}`, "invalid"},
+			{"managerA", `{"role":""}`, "invalid"},
+			{"memberA", `{"role":""}`, "forbidden"},
+		} {
+			if status, raw := o.do(c.caller, "PUT", path, c.body); codeOf(status, raw) != c.want {
+				t.Errorf("%s sends %s: %d %s, want %s", c.caller, c.body, status, raw, c.want)
+			}
+		}
+	})
+}
+
+// TestPublishSkill_outsideATeamIsNotFound: the role table answers
+// not_found to an account in no team on every publish, taking a skill
+// back included, as for a skill it does not have.
+func TestPublishSkill_outsideATeamIsNotFound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrg(t, memrepo.New())
+
+		status, raw := o.do("outside", "POST", "/v1/skills/"+string(o.ownSkill["outside"])+"/publish", `{"team_id":""}`)
+		if codeOf(status, raw) != "not_found" {
+			t.Errorf("taking back a skill outside a team: %d %s, want not_found", status, raw)
 		}
 	})
 }

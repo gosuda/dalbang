@@ -329,3 +329,91 @@ func TestIntercept_halfClosesTheHost(t *testing.T) {
 		t.Errorf("answer = %q, %v, want %q", answer, err, want)
 	}
 }
+
+// TestIntercept_readsNoNameNoRuleCouldUse: a policy decides on a name only
+// through a host rule, so where none applies the interceptor neither waits
+// for the guest's first bytes nor asks DNS: a server that speaks first
+// answers at once, as without the policy, and a name no host rule matches
+// is never looked up.
+func TestIntercept_readsNoNameNoRuleCouldUse(t *testing.T) {
+	up := upstream(t, func(conn net.Conn) {
+		_, _ = io.WriteString(conn, "220 smtp ready\r\n")
+		_, _ = io.Copy(io.Discard, conn)
+	})
+
+	for _, policy := range []port.NetworkPolicy{
+		{Mode: port.NetworkAllowAll},
+		{Mode: port.NetworkDenyListed, Rules: []port.NetworkRule{"203.0.113.0/24"}},
+	} {
+		wantGreetingAtOnce(t, policy, up)
+	}
+
+	var lookups atomic.Int32
+
+	e := egress{policy: allowlist("example.com", "93.184.215.0/24"), lookup: func(ctx context.Context, name string) ([]netip.Addr, error) {
+		lookups.Add(1)
+
+		return fakeLookup(ctx, name)
+	}}
+	guest, guestSide := pair(t)
+
+	host, err := net.Dial("tcp", up)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.Close() })
+
+	var sending sync.WaitGroup
+	defer sending.Wait()
+
+	sending.Go(func() {
+		_, _ = io.WriteString(guest, "GET / HTTP/1.1\r\nHost: pkg.example.org\r\n\r\n")
+		_ = guest.(*net.TCPConn).CloseWrite()
+	})
+
+	if err := e.intercept(t.Context(), netip.AddrPortFrom(exampleAddr, 80).String(), guestSide, host); err != nil {
+		t.Errorf("a name no rule matches at an allowed address: %v, want relayed", err)
+	}
+
+	if n := lookups.Load(); n != 0 {
+		t.Errorf("a name no host rule matches was looked up %d times, want none", n)
+	}
+}
+
+// wantGreetingAtOnce fails the test unless, under policy, a guest reads the
+// greeting of the server at up before any sniff could have ended, and the
+// interceptor asked DNS nothing.
+func wantGreetingAtOnce(t *testing.T, policy port.NetworkPolicy, up string) {
+	t.Helper()
+
+	var lookups atomic.Int32
+
+	guest, guestSide := pair(t)
+
+	host, err := net.Dial("tcp", up)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e := egress{policy: policy, lookup: func(ctx context.Context, name string) ([]netip.Addr, error) {
+		lookups.Add(1)
+
+		return fakeLookup(ctx, name)
+	}}
+
+	var running sync.WaitGroup
+
+	running.Go(func() { _ = e.intercept(t.Context(), netip.AddrPortFrom(exampleAddr, 25).String(), guestSide, host) })
+
+	_ = guest.SetDeadline(time.Now().Add(sniffWait / 4))
+	if greeting, err := bufio.NewReader(guest).ReadString('\n'); err != nil || greeting != "220 smtp ready\r\n" {
+		t.Errorf("%s: the greeting within %v = %q, %v; want it before any sniff wait", policy.Mode, sniffWait/4, greeting, err)
+	}
+
+	_, _, _ = guest.Close(), guestSide.Close(), host.Close()
+	running.Wait()
+
+	if n := lookups.Load(); n != 0 {
+		t.Errorf("%s: %d lookups, want none", policy.Mode, n)
+	}
+}

@@ -143,8 +143,8 @@ func (a *App) providerSecret(ctx context.Context, team port.TeamID, given string
 // RemoveSSOProvider leaves the identities linked, so the same people sign
 // in again once a provider is set again.
 func (a *App) RemoveSSOProvider(ctx context.Context, p port.Principal, team port.TeamID) error {
-	if p.Account.Role != port.RoleAdmin {
-		return fmt.Errorf("remove the SSO provider of team %s: %w", team, port.ErrForbidden)
+	if err := p.InstanceAdmin(); err != nil {
+		return fmt.Errorf("remove the SSO provider of team %s: %w", team, err)
 	}
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
@@ -169,9 +169,9 @@ func (a *App) RemoveSSOProvider(ctx context.Context, p port.Principal, team port
 // unless it reaches providers and holds the vault identity that seals
 // their secrets.
 func (a *App) ssoReady(p port.Principal) error {
-	switch {
-	case p.Account.Role != port.RoleAdmin:
-		return port.ErrForbidden
+	switch err := p.InstanceAdmin(); {
+	case err != nil:
+		return err
 	case a.sso.OIDC == nil:
 		return errNoSSO
 	case a.agent.keys.server == nil:

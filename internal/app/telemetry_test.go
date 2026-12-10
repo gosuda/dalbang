@@ -32,7 +32,7 @@ var exportedFields = map[port.EventKind][]string{
 	port.KindTeamMemberRoleChanged: {"account_id", "from", "to"},
 	port.KindTeamMemberRemoved:     {"account_id", "role"},
 	port.KindTeamPolicyChanged:     {"network_mode", "network_rules", "root_commands", "messages_days", "computers_days", "action_recording"},
-	port.KindTeamSSOChanged:        {"issuer", "client_id", "email_domain"},
+	port.KindTeamSSOChanged:        {"client_id"},
 	port.KindBotSharingChanged:     {"bot_id", "shared"},
 	port.KindRetentionSwept:        {"messages", "events", "computers"},
 	port.KindToolCalled:            {"task_id", "call_id", "tool", "effect", "digest"},

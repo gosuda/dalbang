@@ -58,6 +58,18 @@ type Principal struct {
 	SessionID SessionID
 }
 
+// InstanceAdmin fails with ErrForbidden unless p is the instance admin. A
+// use case that is the admin's alone asks it first, and so does its route,
+// before it reads the request, so another caller is forbidden whatever it
+// sends.
+func (p Principal) InstanceAdmin() error {
+	if p.Account.Role != RoleAdmin {
+		return fmt.Errorf("only the instance admin may: %w", ErrForbidden)
+	}
+
+	return nil
+}
+
 // Session is what a client holds after signing in: an access token for
 // requests and a refresh token that rotates on every use. The tokens are raw
 // secrets that leave the server once, here; storage keeps only their hashes.

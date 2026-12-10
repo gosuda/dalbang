@@ -194,6 +194,40 @@ func (p NetworkPolicy) Admits(d Destination) bool {
 	}
 }
 
+// ReadsNames reports whether a host rule takes part in p's decisions, so
+// the egress path must read the name a connection asks for. With none,
+// Admits decides on the address alone, and reading would only delay the
+// connection.
+func (p NetworkPolicy) ReadsNames() bool {
+	return slices.ContainsFunc(p.consulted(), NetworkRule.namesHost)
+}
+
+// Names reports whether a host rule of p's decisions matches name. Only
+// then can Destination.Host change what Admits decides, so only then must
+// the egress path check that name resolves to the connection's address.
+func (p NetworkPolicy) Names(name string) bool {
+	return matchesAny(p.consulted(), Destination{Host: name})
+}
+
+// consulted returns the rules Admits reads under p's mode.
+func (p NetworkPolicy) consulted() []NetworkRule {
+	switch p.Mode {
+	case NetworkDenyListed, NetworkAllowlistOnly:
+		return p.Rules
+	case NetworkDefaultsAndAllowlist:
+		return slices.Concat(DefaultDestinations, p.Rules)
+	default:
+		return nil
+	}
+}
+
+// namesHost reports whether r matches by name rather than by prefix.
+func (r NetworkRule) namesHost() bool {
+	_, err := netip.ParsePrefix(string(r))
+
+	return err != nil
+}
+
 func matchesAny(rules []NetworkRule, d Destination) bool {
 	return slices.ContainsFunc(rules, func(r NetworkRule) bool { return r.matches(d) })
 }

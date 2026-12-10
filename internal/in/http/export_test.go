@@ -6,8 +6,6 @@ import (
 	"net"
 	nethttp "net/http"
 	"net/netip"
-
-	"gosuda.org/dalbang/internal/port"
 )
 
 // ListenResolving is Listen with lookup in place of the system resolver.
@@ -24,10 +22,9 @@ func NewServer(handler nethttp.Handler, logger *slog.Logger) *nethttp.Server {
 }
 
 // Access is a route's row of routeAccess: who calls it, as anyone, key,
-// socket, account, admin or team, and the team actions that bound it.
+// socket, account, admin or team.
 type Access struct {
-	Who     string
-	Actions []port.TeamAction
+	Who string
 }
 
 // RouteAccess returns routeAccess by method and path.
@@ -38,7 +35,7 @@ func RouteAccess() map[string]Access {
 
 	out := make(map[string]Access, len(routeAccess))
 	for key, a := range routeAccess {
-		out[key] = Access{Who: names[a.who], Actions: a.actions}
+		out[key] = Access{Who: names[a.who]}
 	}
 
 	return out

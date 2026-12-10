@@ -102,6 +102,33 @@ func TestNetworkPolicy_admitsAsTheModeSays(t *testing.T) {
 	}
 }
 
+// TestNetworkPolicy_readsANameOnlyWhereItCounts: the egress path reads a
+// connection's name only where ReadsNames, and checks it only where Names:
+// for random policies over the pools, a name that changes the oracle's
+// verdict on an address is one that Names, of a policy that ReadsNames.
+func TestNetworkPolicy_readsANameOnlyWhereItCounts(t *testing.T) {
+	r := rand.New(rand.NewPCG(4, 7))
+	addrs := slices.Sorted(maps.Keys(addrPool))
+
+	for range 2000 {
+		p := randomPolicy(r)
+		host := hostPool[1+r.IntN(len(hostPool)-1)]
+		addr := addrs[r.IntN(len(addrs))]
+
+		if oracleAdmits(p, host, addr) != oracleAdmits(p, "", addr) && (!p.ReadsNames() || !p.Names(host)) {
+			t.Fatalf("%+v: host %q decides %s, but ReadsNames %v and Names %v", p, host, addr, p.ReadsNames(), p.Names(host))
+		}
+	}
+
+	if (port.NetworkPolicy{Mode: port.NetworkAllowAll}).ReadsNames() {
+		t.Error("allow_all reads names, which it never decides on")
+	}
+
+	if (port.NetworkPolicy{Mode: port.NetworkDenyListed, Rules: []port.NetworkRule{"203.0.113.0/24"}}).ReadsNames() {
+		t.Error("a deny list of prefixes alone reads names")
+	}
+}
+
 // TestNetworkPolicy_validate: what each mode accepts of its rules.
 func TestNetworkPolicy_validate(t *testing.T) {
 	many := make([]port.NetworkRule, port.MaxNetworkRules+1)

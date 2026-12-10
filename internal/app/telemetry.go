@@ -302,7 +302,7 @@ func teamAttributes(e port.Event) (map[string]string, error) {
 		})
 	case port.KindTeamSSOChanged:
 		return attrs(e, func(p port.TeamSSOChanged) map[string]string {
-			return map[string]string{"issuer": p.Issuer, "client_id": p.ClientID, "email_domain": p.EmailDomain}
+			return map[string]string{"client_id": p.ClientID}
 		})
 	case port.KindBotSharingChanged:
 		return attrs(e, func(p port.BotSharingChanged) map[string]string {

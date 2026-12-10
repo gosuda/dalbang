@@ -128,7 +128,7 @@ func (a *agent) RemoveMember(ctx context.Context, p port.Principal, team port.Te
 		}
 
 		if account != p.Account.ID {
-			if err := port.CheckMemberChange(actor.Role, m.Role, ""); err != nil {
+			if err := port.CheckMemberRemoval(actor.Role, m.Role); err != nil {
 				return err
 			}
 		}

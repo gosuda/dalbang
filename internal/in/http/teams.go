@@ -82,7 +82,13 @@ func (h *handler) teamRoutes() []route {
 	}
 }
 
+// teamOut writes the policy's rules as a list, empty for none, as the API
+// writes every list.
 func teamOut(t port.Team) teamBody {
+	if t.Policy.Network.Rules == nil {
+		t.Policy.Network.Rules = []port.NetworkRule{}
+	}
+
 	return teamBody{ID: t.ID, Name: t.Name, Policy: t.Policy, CreatedAt: t.CreatedAt}
 }
 
@@ -100,6 +106,12 @@ func memberOut(m port.Member) memberBody {
 }
 
 func (h *handler) createTeam(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
+	if err := p.InstanceAdmin(); err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
 	var in teamInputBody
 	if err := readJSON(w, r, &in); err != nil {
 		h.writeError(w, r, err)

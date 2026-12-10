@@ -1461,7 +1461,7 @@ sends (see [Telemetry export](#telemetry-export)). Payloads by kind:
 | Kind | Payload |
 |---|---|
 | `team.created` | `{"team_id","name","owner"}` |
-| `team.member_added` | `{"account_id","role","invite_id"}`; `invite_id` is absent for an account single sign-on created |
+| `team.member_added` | `{"account_id","role","invite_id"}`; `invite_id` is absent for an account single sign-on created and for the owner a new team starts with |
 | `team.member_role_changed` | `{"account_id","from","to"}` |
 | `team.member_removed` | `{"account_id","role"}` |
 | `team.policy_changed` | `{"name","policy"}`, the whole new policy |

@@ -110,14 +110,20 @@ func TestCheckMemberChange_managersChangeMembersOnly(t *testing.T) {
 		want := c.allowed()
 
 		err := port.CheckMemberChange(c.actor, c.from, c.to)
+		if c.to == "" {
+			err = port.CheckMemberRemoval(c.actor, c.from)
+		}
+
 		if (err == nil) != want || (err != nil && !errors.Is(err, port.ErrForbidden)) {
 			t.Errorf("a %s moving a %s to %q: %v, want allowed %v", c.actor, c.from, c.to, err, want)
 		}
 	}
 
 	var invalid *port.InvalidError
-	if err := port.CheckMemberChange(port.TeamOwner, port.TeamMember, "admin"); !errors.As(err, &invalid) {
-		t.Errorf("a move to an unknown role: %v, want invalid", err)
+	for _, to := range []port.TeamRole{"admin", ""} {
+		if err := port.CheckMemberChange(port.TeamOwner, port.TeamMember, to); !errors.As(err, &invalid) {
+			t.Errorf("a move to role %q: %v, want invalid", to, err)
+		}
 	}
 }
 

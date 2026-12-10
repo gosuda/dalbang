@@ -19,10 +19,10 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// The first bytes a guest connection sends are read for its name: a TLS
-// ClientHello or HTTP request headers fit in sniffBytes, and a client that
-// speaks first sends them within sniffWait of connecting. A connection to a
-// server that speaks first gets no name.
+// Under a policy with a host rule, the first bytes a guest connection sends
+// are read for its name: a TLS ClientHello or HTTP request headers fit in
+// sniffBytes, and a client that speaks first sends them within sniffWait of
+// connecting. A connection to a server that speaks first gets no name.
 const (
 	sniffBytes = 64 << 10
 	sniffWait  = 2 * time.Second
@@ -51,11 +51,17 @@ func (e egress) intercept(ctx context.Context, dstAddr string, guest, host net.C
 		return fmt.Errorf("gvx: egress to %q: %w", dstAddr, err)
 	}
 
-	first, name := sniffName(ctx, guest, time.Now().Add(sniffWait))
-
 	dst := port.Destination{Addr: target.Addr().Unmap(), Port: target.Port()}
-	if name != "" && e.resolvesTo(ctx, name, dst.Addr) {
-		dst.Host = name
+
+	var first []byte
+
+	if e.policy.ReadsNames() {
+		var name string
+
+		first, name = sniffName(ctx, guest, time.Now().Add(sniffWait))
+		if name != "" && e.policy.Names(name) && e.resolvesTo(ctx, name, dst.Addr) {
+			dst.Host = name
+		}
 	}
 
 	if !e.policy.Admits(dst) {

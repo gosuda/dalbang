@@ -87,7 +87,7 @@ const (
 	// InviteMembers: invite people into the team.
 	InviteMembers TeamAction = "invite_members"
 	// ManageMembers: change the roles of members and remove them, as
-	// CheckMemberChange bounds.
+	// CheckMemberChange and CheckMemberRemoval bound.
 	ManageMembers TeamAction = "manage_members"
 	// ViewAudit: read the team's audit log.
 	ViewAudit TeamAction = "view_audit"
@@ -139,26 +139,30 @@ func AuthorizeTeam(m *Membership, team TeamID, a TeamAction) error {
 }
 
 // CheckMemberChange decides whether actor may move a member of its team
-// from role from to role to; to is empty for a removal. An owner may make
-// any change. A manager may add, remove and keep members only: it may not
-// touch an owner or another manager, nor make anyone a manager or owner. A
-// member may change no one. The last owner's demotion or removal is
-// storage's to refuse.
+// from role from to role to, which must be a role. An owner may make any
+// change. A manager may add and keep members only: it may not touch an
+// owner or another manager, nor make anyone a manager or owner. A member
+// may change no one. The last owner's demotion is storage's to refuse.
 func CheckMemberChange(actor, from, to TeamRole) error {
-	if to != "" {
-		if err := to.Validate(); err != nil {
-			return err
-		}
+	if err := to.Validate(); err != nil {
+		return err
 	}
 
-	switch actor {
-	case TeamOwner:
-		return nil
-	case TeamManager:
-		if from == TeamMember && (to == TeamMember || to == "") {
-			return nil
-		}
+	if actor == TeamManager && to != TeamMember {
+		return fmt.Errorf("a manager makes members only: %w", ErrForbidden)
+	}
 
+	return CheckMemberRemoval(actor, from)
+}
+
+// CheckMemberRemoval decides whether actor may remove a member of its team
+// whose role is from: an owner anyone, a manager members only, a member no
+// one. The last owner's removal is storage's to refuse.
+func CheckMemberRemoval(actor, from TeamRole) error {
+	switch {
+	case actor == TeamOwner, actor == TeamManager && from == TeamMember:
+		return nil
+	case actor == TeamManager:
 		return fmt.Errorf("a manager changes members only: %w", ErrForbidden)
 	default:
 		return fmt.Errorf("a team %s changes no one: %w", actor, ErrForbidden)
@@ -275,7 +279,7 @@ type TeamMembers interface {
 	// demotion fails with ErrConflict.
 	SetMemberRole(ctx context.Context, p Principal, m Membership) (Member, error)
 
-	// RemoveMember takes a member out of p's team as CheckMemberChange
+	// RemoveMember takes a member out of p's team as CheckMemberRemoval
 	// allows. The member's shared bots and skills go back to private, and
 	// its chats with the team's Team Bots are archived, in the same
 	// transaction. Removing p is leaving, which LeaveTeam allows to every

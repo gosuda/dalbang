@@ -52,6 +52,12 @@ type (
 )
 
 func (h *handler) setSSOProvider(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
+	if err := p.InstanceAdmin(); err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
 	var in ssoProviderInputBody
 	if err := readJSON(w, r, &in); err != nil {
 		h.writeError(w, r, err)

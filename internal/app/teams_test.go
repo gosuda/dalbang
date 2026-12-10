@@ -467,3 +467,53 @@ func TestTeamBotChat_taintsEveryTurn(t *testing.T) {
 		}
 	})
 }
+
+// TestTeamSkills_neverReachAnotherTeam: a bot of another team's member
+// neither lists a skill published to this team nor loads it by its ID;
+// the load answers as for an ID nobody has.
+func TestTeamSkills_neverReachAnotherTeam(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tm := newTeam(t, port.TeamMember)
+		ctx := t.Context()
+
+		s := createSkill(t, tm.app, tm.bob, weeklyReport("Count the week's tasks."))
+		must(tm.app.PublishSkill(ctx, tm.bob, s.ID, tm.id))(t, "PublishSkill")
+
+		carol := tm.person("carol")
+		must(tm.app.CreateTeam(ctx, tm.admin, port.TeamInput{Name: "Other", Owner: carol.Account.ID}))(t, "CreateTeam")
+		bot := must(tm.app.CreateBot(ctx, carol, port.BotSettings{Name: "Cal", Model: testModel}))(t, "CreateBot")
+
+		list := model.Call("call-0", "list_team_skills", map[string]string{})
+		load := model.Call("call-1", "load_team_skill", map[string]string{"id": string(s.ID)})
+		unknown := model.Call("call-2", "load_team_skill", map[string]string{"id": "no-such-skill"})
+		tm.model.Script(model.Calls(list, load, unknown), model.Text("Done."))
+		must(tm.app.PostMessage(ctx, carol, bot.ID, port.ChatMessage{Text: "Use the other team's skill"}))(t, "PostMessage")
+		synctest.Wait()
+
+		var msgs []port.Message
+
+		tm.read(func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+
+			msgs, err = tx.Transcript(ctx, bot.ID)
+
+			return err
+		})
+
+		listed, okList := lastResult(msgs, "call-0")
+		loaded, okLoad := lastResult(msgs, "call-1")
+		missing, okMissing := lastResult(msgs, "call-2")
+
+		if !okList || !okLoad || !okMissing {
+			t.Fatalf("carol's transcript %+v lacks a result of the three calls", msgs)
+		}
+
+		if strings.Contains(resultText(listed), string(s.ID)) || strings.Contains(resultText(loaded), "Count the week's tasks.") {
+			t.Errorf("carol's bot listed %q and loaded %q, want neither to show team Research's skill", resultText(listed), resultText(loaded))
+		}
+
+		if got, want := strings.ReplaceAll(resultText(loaded), string(s.ID), "ID"), strings.ReplaceAll(resultText(missing), "no-such-skill", "ID"); got != want {
+			t.Errorf("loading team Research's skill answered %q, want as for an unknown ID, %q", got, want)
+		}
+	})
+}

@@ -134,6 +134,10 @@ func (a *agent) PublishSkill(ctx context.Context, p port.Principal, id port.Skil
 	var s port.Skill
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		if _, err := myTeam(ctx, tx, p, port.PublishSkill); err != nil {
+			return err
+		}
+
 		if team != "" {
 			if _, err := authorizeTeam(ctx, tx, p, teamAct{team, port.PublishSkill}); err != nil {
 				return err
