@@ -28,8 +28,8 @@ type Voice interface {
 	PostVoiceMemo(ctx context.Context, p Principal, bot BotID, rec Recording) (VoiceMemo, error)
 
 	// Converse holds one spoken conversation of p with the bot setup names,
-	// taking what the person's client sends from recv and sending it what
-	// to play and show through send. Each VoiceOutput is send's to keep.
+	// taking what the person's client sends from client.Recv and sending it
+	// what to play and show through client.Send.
 	//
 	// In VoicePipeline, each utterance, ended by VoiceEndOfSpeech, is
 	// transcribed and posted to the bot as PostMessage posts text, so it
@@ -49,12 +49,24 @@ type Voice interface {
 	// stop the task, or to deny the card it waits on, does what StopTask, or
 	// a person's deny, does.
 	//
-	// Converse returns when ctx ends, with its cause; when recv or send
-	// fails, with that error; with ErrNoRealtime for VoiceRealtime on a
+	// Converse returns when ctx ends, with its cause; when the client's
+	// Recv or Send fails, with that error; with ErrNoRealtime for VoiceRealtime on a
 	// server without a realtime model; with ErrConflict when the bot is
 	// archived; and with ErrUnauthenticated when p's session ends, as
 	// LiveView's uses do.
-	Converse(ctx context.Context, p Principal, setup VoiceSetup, recv func() (VoiceInput, error), send func(VoiceOutput) error) error
+	Converse(ctx context.Context, p Principal, setup VoiceSetup, client VoiceClient) error
+}
+
+// VoiceClient is the person's client in one conversation, as an inbound
+// adapter carries it. Converse calls Recv on one goroutine and Send on
+// another, and neither on two at once; it has both return before it does.
+type VoiceClient interface {
+	// Recv returns the next thing the client sends, or the cause of ctx
+	// once ctx ends.
+	Recv(ctx context.Context) (VoiceInput, error)
+
+	// Send sends out to the client, which is Send's to keep.
+	Send(out VoiceOutput) error
 }
 
 // VoiceMemo is a posted voice memo: the task its words joined or started,

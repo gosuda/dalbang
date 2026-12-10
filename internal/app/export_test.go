@@ -168,5 +168,9 @@ func ScopeOf(name port.ToolName, args string) (port.CallScope, error) {
 	return p.scope, err
 }
 
+// VoiceIntentInstructions are what a pipeline conversation's intent call
+// reads, by which a test model tells it from a turn.
+const VoiceIntentInstructions = voiceIntentInstructions
+
 // MCPCallTimeout bounds one MCP tool call, the person's answers included.
 const MCPCallTimeout = mcpCallTimeout

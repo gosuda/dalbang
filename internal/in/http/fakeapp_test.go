@@ -21,6 +21,7 @@ type fakeApp struct {
 	*fakeRoutines
 	*fakeLibrary
 	*fakeMCP
+	*fakeVoice
 
 	accessToken string
 	principal   port.Principal
@@ -75,6 +76,7 @@ func newFakeApp() *fakeApp {
 		fakeMCP:      newFakeMCP(),
 		fakeMemory:   newFakeMemory(),
 		fakeRoutines: newFakeRoutines(),
+		fakeVoice:    newFakeVoice(),
 		accessToken:  rand.Text(),
 		principal: port.Principal{
 			Account: port.Account{

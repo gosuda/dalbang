@@ -21,9 +21,11 @@ type TokenUsage struct {
 
 // UsageRecord is the tokens of one model call, with the bot, the account and
 // the model they count against. It is the payload of usage.recorded. The
-// call is a turn of the bot's task Task or a reply of the realtime
-// conversation Session, which spends tokens before it hands any task over;
-// a record names exactly one of them.
+// call is a turn of the bot's task Task or a call of the voice
+// conversation Session: a reply of a realtime conversation, which spends
+// tokens before it hands any task over, or a pipeline conversation's check
+// of whether the person's words stop the task or deny its card. A record
+// names exactly one of them.
 //
 // It holds no money. Spend is Tokens priced by a table keyed by Model, kept
 // apart from the record because prices change; the record keeps the model
@@ -44,8 +46,10 @@ type UsageRecord struct {
 // month, as the deployment sets it; 0 means no budget. It counts Input and
 // Output of every UsageRecord, cached input included, since every token
 // counts against the provider's bill and its rate limits alike. An
-// account's month can pass it by the tokens of one model call, the one that
-// crossed it, and by no more.
+// account's month can pass it by the tokens of one task's model call, the
+// one that crossed it, and of the voice conversations' calls under way
+// then, and by no more: a task's calls take turns, and a conversation
+// checks the budget before each of its own.
 type TokenBudget int64
 
 // Validate rejects a negative budget.
