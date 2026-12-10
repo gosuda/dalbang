@@ -589,3 +589,43 @@ func TestSSO_withoutAPublicOriginHasNoReturn(t *testing.T) {
 	_, err = a.StartSSO(t.Context(), newClient("bo@example.com", port.SSOReturnWeb).start)
 	wantCode(t, "a start on a server without single sign-on", err, port.CodeNotFound)
 }
+
+// TestSSO_dailySweepDropsLapsedSignIns: a sign-in abandoned at the provider
+// or before its exchange stays stored only until the daily sweep after it
+// lapses: past it, its state and its grant code answer as unknown ones,
+// not as lapsed ones, while a sign-in still under way completes.
+func TestSSO_dailySweepDropsLapsedSignIns(t *testing.T) {
+	claims := port.OIDCClaims{Subject: "bo-1", Email: "bo@example.com", EmailVerified: true}
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newSSOWorld(t)
+
+		abandoned := newClient("bo@example.com", port.SSOReturnWeb)
+		authURL, err := w.a.StartSSO(t.Context(), abandoned.start)
+		mustDo(t, "StartSSO", err)
+		state, code := w.idp.signIn(t, authURL, claims)
+
+		unexchanged := newClient("bo@example.com", port.SSOReturnWeb)
+		authURL, err = w.a.StartSSO(t.Context(), unexchanged.start)
+		mustDo(t, "StartSSO", err)
+		to, err := w.finish(t, authURL, claims)
+		mustDo(t, "FinishSSO", err)
+
+		time.Sleep(11 * time.Minute)
+
+		fresh := newClient("bo@example.com", port.SSOReturnWeb)
+		freshURL, err := w.a.StartSSO(t.Context(), fresh.start)
+		mustDo(t, "StartSSO", err)
+
+		mustDo(t, "Sweep", app.NewRetention(w.repo, false).Sweep(t.Context(), time.Now()))
+
+		_, err = w.a.FinishSSO(t.Context(), state, code)
+		wantCode(t, "a lapsed flow after the sweep", err, port.CodeUnauthenticated)
+		_, err = w.a.ExchangeSSO(t.Context(), grantCode(t, to), unexchanged.verifier)
+		wantCode(t, "a lapsed grant after the sweep", err, port.CodeUnauthenticated)
+
+		freshTo, err := w.finish(t, freshURL, claims)
+		mustDo(t, "FinishSSO of the fresh flow", err)
+		must(w.a.ExchangeSSO(t.Context(), grantCode(t, freshTo), fresh.verifier))(t, "ExchangeSSO of the fresh flow")
+	})
+}

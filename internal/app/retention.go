@@ -74,8 +74,9 @@ func (r *Retention) Stop() {
 }
 
 // Sweep applies at now each team's messages retention, then sweeps the
-// blobs nothing names any more. A team whose sweep fails leaves the others
-// swept.
+// blobs nothing names any more and the sign-ins that lapsed, which an
+// abandoned single sign-on would otherwise leave stored for good. A team
+// whose sweep fails leaves the others swept.
 func (r *Retention) Sweep(ctx context.Context, now time.Time) error {
 	var teams []port.Team
 
@@ -109,6 +110,12 @@ func (r *Retention) Sweep(ctx context.Context, now time.Time) error {
 	if swept {
 		errs = append(errs, r.sweepBlobs(ctx, now))
 	}
+
+	errs = append(errs, r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		_, err := tx.DropLapsedSignIns(ctx, now)
+
+		return err
+	}))
 
 	return errors.Join(errs...)
 }

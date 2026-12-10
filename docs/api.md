@@ -1260,8 +1260,9 @@ A **member** answer:
   images that only deleted messages showed go with them. While any team deletes messages,
   the server also deletes, once a day, the stored images and files that
   nothing names any more, once they are a day old and older than every task
-  under way. With the telemetry export on, no event goes before the export
-  has sent it. Each sweep that deleted anything logs `retention.swept` to
+  under way. Every server also deletes, once a day, the single sign-on
+  flows and grants that lapsed unused. With the telemetry export on, no
+  event goes before the export has sent it. Each sweep that deleted anything logs `retention.swept` to
   the team's audit log.
 - `retention.computers_days` destroys a member's computer and its files once
   no task of the member's bots has started, and the computer has not

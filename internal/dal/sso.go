@@ -2,7 +2,9 @@ package dal
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -163,4 +165,53 @@ func (t *tx) TakeSSOGrant(ctx context.Context, h port.TokenHash) (port.SSOGrant,
 	}
 
 	return g, nil
+}
+
+// DropLapsedSignIns compares times in Go, since the text of a time does not
+// sort as the time does, then deletes each table's lapsed rows in one
+// statement, however many a spray of abandoned sign-ins left.
+func (t *tx) DropLapsedSignIns(ctx context.Context, now time.Time) (int, error) {
+	dropped := 0
+
+	for _, table := range []struct{ list, drop string }{
+		{`SELECT hex(state_hash), expires_at FROM sso_flows`, `DELETE FROM sso_flows WHERE hex(state_hash) IN (SELECT value FROM json_each(?))`},
+		{`SELECT hex(code_hash), expires_at FROM sso_grants`, `DELETE FROM sso_grants WHERE hex(code_hash) IN (SELECT value FROM json_each(?))`},
+	} {
+		type stored struct {
+			key string
+			at  time.Time
+		}
+
+		rows, err := t.sql.QueryContext(ctx, table.list)
+		all, err := scanAll(rows, err, func(row scanner) (stored, error) {
+			var s stored
+			err := row.Scan(&s.key, timeColumn(&s.at))
+
+			return s, err
+		})
+		if err != nil {
+			return dropped, fmt.Errorf("drop lapsed sign-ins: %w", err)
+		}
+
+		var lapsed []string
+		for _, s := range all {
+			if !s.at.After(now) {
+				lapsed = append(lapsed, s.key)
+			}
+		}
+
+		keys, err := json.Marshal(lapsed)
+		if err != nil {
+			return dropped, fmt.Errorf("drop lapsed sign-ins: %w", err)
+		}
+
+		n, err := t.exec(ctx, table.drop, string(keys))
+		if err != nil {
+			return dropped, fmt.Errorf("drop lapsed sign-ins: %w", err)
+		}
+
+		dropped += int(n)
+	}
+
+	return dropped, nil
 }

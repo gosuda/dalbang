@@ -1,17 +1,22 @@
 package oidc_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gosuda.org/dalbang/internal/fake/idp"
@@ -214,4 +219,59 @@ func TestAuthURL_refusesAnEndpointThatIsNotHTTPS(t *testing.T) {
 	if _, err := c.AuthURL(t.Context(), a); err == nil {
 		t.Error("a Discovery document with a plain-HTTP key set was accepted")
 	}
+}
+
+// discoveryServer answers every request with the Discovery document of
+// issuer, and counts the requests.
+type discoveryServer struct {
+	issuer string
+	reads  atomic.Int32
+}
+
+func (s *discoveryServer) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.reads.Add(1)
+
+	doc, err := json.Marshal(map[string]any{
+		"issuer": s.issuer, "authorization_endpoint": s.issuer + "/authorize", "token_endpoint": s.issuer + "/token",
+		"jwks_uri": s.issuer + "/jwks", "id_token_signing_alg_values_supported": []string{"RS256"},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(bytes.NewReader(doc)), Request: r,
+	}, nil
+}
+
+// TestAuthURL_readsDiscoveryOncePerTTL: sign-in starts need no session, so
+// the client reads an issuer's Discovery document once and serves every
+// start within its TTL from it, then reads it again.
+func TestAuthURL_readsDiscoveryOncePerTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &discoveryServer{issuer: "https://idp.example"}
+		c := oidc.New(s)
+		a := port.OIDCAuthorization{Client: port.OIDCClient{Issuer: s.issuer, ClientID: "dalbang"}, State: "s", Nonce: "n", Verifier: rand.Text() + rand.Text()}
+
+		for range 3 {
+			if _, err := c.AuthURL(t.Context(), a); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if n := s.reads.Load(); n != 1 {
+			t.Errorf("three starts read Discovery %d times, want once", n)
+		}
+
+		time.Sleep(oidc.DiscoveryTTL)
+
+		if _, err := c.AuthURL(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+
+		if n := s.reads.Load(); n != 2 {
+			t.Errorf("a start after the TTL left %d reads, want a second one", n)
+		}
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -393,6 +394,19 @@ func (t *tx) TakeSSOGrant(_ context.Context, h port.TokenHash) (port.SSOGrant, e
 	delete(d.grants, h)
 
 	return g, nil
+}
+
+func (t *tx) DropLapsedSignIns(_ context.Context, now time.Time) (int, error) {
+	d, err := t.live()
+	if err != nil {
+		return 0, err
+	}
+
+	before := len(d.flows) + len(d.grants)
+	maps.DeleteFunc(d.flows, func(_ port.TokenHash, f port.SSOFlow) bool { return !f.ExpiresAt.After(now) })
+	maps.DeleteFunc(d.grants, func(_ port.TokenHash, g port.SSOGrant) bool { return !g.ExpiresAt.After(now) })
+
+	return before - len(d.flows) - len(d.grants), nil
 }
 
 func (t *tx) TranscriptAppendTimes(_ context.Context, bot port.BotID) ([]time.Time, error) {

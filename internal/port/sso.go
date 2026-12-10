@@ -184,6 +184,11 @@ type SSOFlowStore interface {
 	// TakeSSOGrant returns the grant whose code hash is h and deletes it, so
 	// one exchange uses it.
 	TakeSSOGrant(ctx context.Context, h TokenHash) (SSOGrant, error)
+
+	// DropLapsedSignIns deletes the flows and grants whose ExpiresAt is not
+	// after now, which no redirect or exchange can complete any more, and
+	// returns how many it deleted.
+	DropLapsedSignIns(ctx context.Context, now time.Time) (int, error)
 }
 
 // OIDCClaims are what a provider's verified ID token says of the person.

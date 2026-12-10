@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
@@ -21,12 +23,29 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// requestTimeout bounds each request to a provider.
-const requestTimeout = 15 * time.Second
+const (
+	// requestTimeout bounds each request to a provider.
+	requestTimeout = 15 * time.Second
+	// discoveryTTL is how long a provider's Discovery document serves its
+	// issuer's sign-ins before it is read again, so sign-in starts, which
+	// need no session, do not each send the provider a request.
+	discoveryTTL = 10 * time.Minute
+)
 
 // Client is port.OIDC over HTTP.
 type Client struct {
 	http *http.Client
+
+	mu sync.Mutex
+	// discovered holds each issuer's checked Discovery document and when
+	// it was read.
+	// +checklocks:mu
+	discovered map[string]discovery
+}
+
+type discovery struct {
+	provider *gooidc.Provider
+	at       time.Time
 }
 
 var _ port.OIDC = (*Client)(nil)
@@ -52,7 +71,7 @@ func New(base http.RoundTripper) *Client {
 		Transport:     base,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Timeout:       requestTimeout,
-	}}
+	}, discovered: map[string]discovery{}}
 }
 
 // AuthURL discovers c's issuer and returns its authorization URL.
@@ -127,9 +146,36 @@ func claimsOf(t *gooidc.IDToken) (port.OIDCClaims, error) {
 	}, nil
 }
 
-// discover reads issuer's Discovery document, whose issuer must be issuer
-// exactly, and refuses an endpoint that is not https.
+// discover returns issuer's Discovery document as read within discoveryTTL,
+// or reads it again. A document that fails its checks is not kept.
 func (cl *Client) discover(ctx context.Context, issuer string) (*gooidc.Provider, error) {
+	cl.mu.Lock()
+	d, ok := cl.discovered[issuer]
+	cl.mu.Unlock()
+
+	if ok && time.Since(d.at) < discoveryTTL {
+		return d.provider, nil
+	}
+
+	p, err := readDiscovery(ctx, issuer)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+
+	maps.DeleteFunc(cl.discovered, func(_ string, d discovery) bool { return now.Sub(d.at) >= discoveryTTL })
+	cl.discovered[issuer] = discovery{provider: p, at: now}
+
+	return p, nil
+}
+
+// readDiscovery reads issuer's Discovery document, whose issuer must be
+// issuer exactly, and refuses an endpoint that is not https.
+func readDiscovery(ctx context.Context, issuer string) (*gooidc.Provider, error) {
 	p, err := gooidc.NewProvider(ctx, issuer)
 	if err != nil {
 		return nil, fmt.Errorf("discover %s: %w", issuer, err)

@@ -2,6 +2,7 @@ package porttest
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ var teamChecks = []check{
 	{"SSOProviders", checkSSOProviders},
 	{"SSOIdentitiesByIssuerAndSubject", checkSSOIdentities},
 	{"SSOFlowsAndGrantsTakenOnce", checkSSOFlowsAndGrantsTakenOnce},
+	{"LapsedSignInsDropped", checkLapsedSignInsDropped},
 	{"RetentionTranscriptPrefix", checkRetentionTranscriptPrefix},
 	{"RetentionStreamEvents", checkRetentionStreamEvents},
 	{"RetentionLastTaskStart", checkRetentionLastTaskStart},
@@ -409,6 +411,46 @@ func checkSSOFlowsAndGrantsTakenOnce(t *testing.T, repo port.Repo) {
 	failsWith(t, repo, port.ErrConflict, createGrant)
 	deepEqual(t, "grant", read(t, repo, takeGrant), g)
 	failsWith(t, repo, port.ErrNotFound, onlyErr(takeGrant))
+}
+
+// checkLapsedSignInsDropped: the flows and grants whose ExpiresAt is not
+// after the time given go, and later ones stay.
+func checkLapsedSignInsDropped(t *testing.T, repo port.Repo) {
+	addTeam(t, repo, "team-1", "acc-owner")
+	challenge := "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+	flow := func(expires time.Time) port.SSOFlow {
+		return port.SSOFlow{
+			StateHash: newHash(), Team: "team-1", Nonce: "n", Verifier: sealed(), ClientChallenge: challenge,
+			ReturnTo: port.SSOReturnWeb, ExpiresAt: expires,
+		}
+	}
+	grant := func(expires time.Time) port.SSOGrant {
+		return port.SSOGrant{CodeHash: newHash(), Account: "acc-owner", ClientChallenge: challenge, ExpiresAt: expires}
+	}
+
+	lapsedFlow, lapsedGrant := flow(created), grant(created.Add(-time.Second))
+	liveFlow, liveGrant := flow(created.Add(time.Second)), grant(created.Add(time.Minute))
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		return errors.Join(tx.CreateSSOFlow(ctx, lapsedFlow), tx.CreateSSOFlow(ctx, liveFlow),
+			tx.CreateSSOGrant(ctx, lapsedGrant), tx.CreateSSOGrant(ctx, liveGrant))
+	})
+
+	equal(t, "sign-ins dropped", read(t, repo, func(ctx context.Context, tx port.RepoTx) (int, error) {
+		return tx.DropLapsedSignIns(ctx, created)
+	}), 2)
+
+	failsWith(t, repo, port.ErrNotFound, onlyErr(func(ctx context.Context, tx port.RepoTx) (port.SSOFlow, error) {
+		return tx.TakeSSOFlow(ctx, lapsedFlow.StateHash)
+	}))
+	failsWith(t, repo, port.ErrNotFound, onlyErr(func(ctx context.Context, tx port.RepoTx) (port.SSOGrant, error) {
+		return tx.TakeSSOGrant(ctx, lapsedGrant.CodeHash)
+	}))
+	deepEqual(t, "live flow", read(t, repo, func(ctx context.Context, tx port.RepoTx) (port.SSOFlow, error) {
+		return tx.TakeSSOFlow(ctx, liveFlow.StateHash)
+	}), liveFlow)
+	deepEqual(t, "live grant", read(t, repo, func(ctx context.Context, tx port.RepoTx) (port.SSOGrant, error) {
+		return tx.TakeSSOGrant(ctx, liveGrant.CodeHash)
+	}), liveGrant)
 }
 
 // checkRetentionTranscriptPrefix: each append, held messages included, is
