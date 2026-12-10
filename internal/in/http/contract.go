@@ -126,6 +126,9 @@ type (
 		Voice    port.Availability `json:"voice"`
 		Realtime port.Availability `json:"realtime"`
 		Disk     port.DiskState    `json:"disk"`
+		Push     port.Availability `json:"push"`
+		PushKey  string            `json:"push_key,omitempty"`
+		Email    port.EmailState   `json:"email"`
 	}
 
 	computerStatusBody struct {
@@ -192,6 +195,12 @@ type (
 		RequestID string    `json:"request_id"`
 	}
 )
+
+// accountBodyOf is the wire form of a, without a.EmailConfirmed: GET
+// /v1/server/status tells each client what the server does about its email.
+func accountBodyOf(a port.Account) accountBody {
+	return accountBody{ID: a.ID, Email: a.Email, Name: a.Name, Role: a.Role, CreatedAt: a.CreatedAt}
+}
 
 // writeError answers with the error contract.
 func (h *handler) writeError(w nethttp.ResponseWriter, r *nethttp.Request, err error) {

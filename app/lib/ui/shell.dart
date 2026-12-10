@@ -31,7 +31,10 @@ import 'vault.dart';
 const wideLayout = 1000.0;
 
 /// Shell is the signed-in app: the Bot sidebar, the open bot's chat, and
-/// the live view as a chip, a side panel, or the full screen.
+/// the live view as a chip, a panel, or the full screen. On a wide window
+/// the chip sits in the app bar and the panel beside the chat; on a narrow
+/// one, a phone's, the chip has a bar of its own under the app bar and the
+/// panel is a sheet under the chat, so both stay in view.
 class Shell extends StatefulWidget {
   const Shell({
     super.key,
@@ -66,8 +69,10 @@ class _ShellState extends State<Shell> {
     marks: widget.marks,
     browser: widget.browser,
     notifier: widget.notifier,
+    closePages: _closePages,
   );
   late final AppLifecycleListener _lifecycle;
+  final _pages = <Route<void>>{};
   var _panel = false;
 
   @override
@@ -105,11 +110,26 @@ class _ShellState extends State<Shell> {
   }
 
   /// _page pushes child, under the live view's control bar, over the chat.
-  Future<void> _page(Widget child) => _cover(
-    MaterialPageRoute<void>(
+  Future<void> _page(Widget child) async {
+    final route = MaterialPageRoute<void>(
       builder: (_) => ControlBar(screen: _workspace.screen, child: child),
-    ),
-  );
+    );
+    _pages.add(route);
+    try {
+      await _cover(route);
+    } finally {
+      _pages.remove(route);
+    }
+  }
+
+  /// _closePages pops the pages on top of the chat. A dialog or the full
+  /// screen live view on top stays, so neither a half-typed answer nor the
+  /// screen under the person's control is taken away.
+  void _closePages() {
+    if (mounted && _pages.isNotEmpty) {
+      Navigator.of(context).popUntil((route) => !_pages.contains(route));
+    }
+  }
 
   void _open(Place place) => unawaited(
     _page(switch (place) {
@@ -168,6 +188,16 @@ class _ShellState extends State<Shell> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final wide = constraints.maxWidth >= wideLayout;
+      final sideways = constraints.maxWidth > constraints.maxHeight;
+      final chip = LiveViewChip(
+        workspace: _workspace,
+        open: () => setState(() => _panel = !_panel),
+      );
+      final panel = LiveViewPanel(
+        workspace: _workspace,
+        fullScreen: _fullScreen,
+        close: () => setState(() => _panel = false),
+      );
       Widget sidebar({required bool inDrawer}) => Sidebar(
         workspace: _workspace,
         openBot: (bot) => _openBot(bot, closeDrawer: inDrawer),
@@ -182,6 +212,15 @@ class _ShellState extends State<Shell> {
         listenable: _workspace,
         builder: (context, _) {
           final feed = _workspace.selected;
+          final chatView = feed == null
+              ? const Center(child: Text('Choose a bot to chat with.'))
+              : ChatView(
+                  key: ValueKey(feed.bot.id),
+                  workspace: _workspace,
+                  feed: feed,
+                  voice: widget.voice,
+                  openChannels: () => unawaited(_openChannels(feed)),
+                );
           return Scaffold(
             appBar: AppBar(
               title: Text(feed?.bot.name ?? 'dalbang'),
@@ -216,47 +255,66 @@ class _ShellState extends State<Shell> {
                     onPressed: () => unawaited(_openRoutines(feed)),
                   ),
                 ],
-                LiveViewChip(
-                  workspace: _workspace,
-                  open: wide
-                      ? () => setState(() => _panel = !_panel)
-                      : _fullScreen,
-                ),
-                const SizedBox(width: 8),
+                if (wide) ...[chip, const SizedBox(width: 8)],
               ],
+              bottom: wide
+                  ? null
+                  : PreferredSize(
+                      preferredSize: const Size.fromHeight(48),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: chip,
+                        ),
+                      ),
+                    ),
             ),
             drawer: wide ? null : Drawer(child: sidebar(inDrawer: true)),
-            body: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (wide) ...[
-                  SizedBox(width: 300, child: sidebar(inDrawer: false)),
-                  const VerticalDivider(width: 1),
-                ],
-                Expanded(
-                  child: feed == null
-                      ? const Center(child: Text('Choose a bot to chat with.'))
-                      : ChatView(
-                          key: ValueKey(feed.bot.id),
-                          workspace: _workspace,
-                          feed: feed,
-                          voice: widget.voice,
-                          openChannels: () => unawaited(_openChannels(feed)),
+            body: wide
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(width: 300, child: sidebar(inDrawer: false)),
+                      const VerticalDivider(width: 1),
+                      Expanded(child: chatView),
+                      if (_panel) ...[
+                        const VerticalDivider(width: 1),
+                        SizedBox(width: 420, child: panel),
+                      ],
+                    ],
+                  )
+                // A phone held upright has the sheet under the chat; held
+                // sideways, beside it, where the picture has the height.
+                : Flex(
+                    direction: sideways ? Axis.horizontal : Axis.vertical,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(flex: 3, child: chatView),
+                      if (_panel)
+                        Expanded(
+                          flex: 2,
+                          child: Semantics(
+                            container: true,
+                            label: 'Live view',
+                            child: Material(
+                              elevation: 3,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: sideways
+                                    ? const BorderRadius.horizontal(
+                                        left: Radius.circular(16),
+                                      )
+                                    : const BorderRadius.vertical(
+                                        top: Radius.circular(16),
+                                      ),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: panel,
+                            ),
+                          ),
                         ),
-                ),
-                if (wide && _panel) ...[
-                  const VerticalDivider(width: 1),
-                  SizedBox(
-                    width: 420,
-                    child: LiveViewPanel(
-                      workspace: _workspace,
-                      fullScreen: _fullScreen,
-                      close: () => setState(() => _panel = false),
-                    ),
+                    ],
                   ),
-                ],
-              ],
-            ),
           );
         },
       );

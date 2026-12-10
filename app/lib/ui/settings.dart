@@ -7,6 +7,7 @@ import '../state/browser.dart';
 import '../state/notifier.dart';
 import '../state/sso.dart';
 import 'approval_card.dart';
+import 'email_settings.dart';
 
 /// SettingsScreen shows this month's usage, the approval rules, the link to
 /// the team's sign-in provider, and the device's notifications.
@@ -38,6 +39,11 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late Future<Usage> _usage = widget.api.usage();
+  late final Future<ServerStatus> _status = widget.api.serverStatus();
+
+  /// Whether this browser's push subscription is on; null until read.
+  bool? _pushing;
+  var _pushBusy = false;
   List<Rule>? _rules;
   String? _rulesError;
   bool? _notifying;
@@ -54,6 +60,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     _arrivals = widget.ssoReturns.arrivals.listen(_linked);
     _loadRules();
+    _readPush();
+  }
+
+  Future<void> _readPush() async {
+    final on = await widget.notifier?.webPush?.current() != null;
+    if (mounted) {
+      setState(() => _pushing = on);
+    }
+  }
+
+  /// _setPush subscribes this browser with the server's key, sending only
+  /// the endpoint and keys, or unsubscribes it; the server deletes a
+  /// subscription whose push service has forgotten it.
+  Future<void> _setPush(WebPush push, String key, bool on) async {
+    setState(() => _pushBusy = true);
+    try {
+      if (!on) {
+        await push.unsubscribe();
+      } else if (await push.subscribe(key) case final subscription?) {
+        await widget.api.subscribePush(subscription);
+      }
+      await _readPush();
+    } on Exception catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not change push notifications: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _pushBusy = false);
+      }
+    }
   }
 
   @override
@@ -220,6 +259,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ],
           const SizedBox(height: 24),
+          Text('Email', style: textTheme.titleLarge),
+          EmailSection(api: widget.api),
+          const SizedBox(height: 24),
           Text('This device', style: textTheme.titleLarge),
           if (notifier != null)
             SwitchListTile(
@@ -237,6 +279,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       }
                     },
             ),
+          FutureBuilder(
+            future: _status,
+            builder: (context, snapshot) => _pushSwitch(snapshot),
+          ),
           ListTile(
             leading: const Icon(Icons.logout),
             title: const Text('Sign out'),
@@ -244,6 +290,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  /// _pushSwitch is the Web Push toggle, on only where it can work, and
+  /// otherwise disabled with the reason.
+  Widget _pushSwitch(AsyncSnapshot<ServerStatus> read) {
+    final push = widget.notifier?.webPush;
+    final status = read.data;
+    final key = status?.pushKey;
+    final reason = switch ((push, status, key)) {
+      (null, _, _) =>
+        'Push reaches browsers only. This app notifies while it runs'
+            '${_whenItDoesNotRun(status?.email)}.',
+      (_, null, _) when read.hasError =>
+        'Cannot read whether this server sends push: ${read.error}',
+      (_, null, _) => 'Reading what this server offers…',
+      (_, _, null) =>
+        'This server cannot send push: browsers allow it only to a server '
+            'served over https.',
+      _ =>
+        'Tell me in this browser when a bot needs me, even with no tab '
+            'of the app open.',
+    };
+    final usable = push != null && key != null && _pushing != null;
+    return SwitchListTile(
+      title: const Text('Push notifications'),
+      subtitle: Text(reason),
+      value: usable && _pushing!,
+      onChanged: usable && !_pushBusy ? (on) => _setPush(push, key, on) : null,
     );
   }
 
@@ -294,6 +369,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ];
   }
 }
+
+/// _whenItDoesNotRun is what an app that is no browser tells the person about
+/// the time it does not run, which only email reaches.
+String _whenItDoesNotRun(EmailState? email) => switch (email) {
+  EmailState.available => '; when it does not, the server emails you',
+  EmailState.unconfirmed =>
+    '; confirm your email address below, and when it does not, the server '
+        'emails you',
+  _ => '',
+};
 
 /// scopeText writes a scope for a person: its tool, effect and target.
 String scopeText(RuleScope scope) => [

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
+import '../native/native_sign_in.dart';
 import '../state/browser.dart';
 import '../state/sso.dart';
 
@@ -11,7 +12,8 @@ enum _Mode { signIn, invite, setUp, organisation }
 /// SignInScreen asks for the server's address, then signs in, accepts an
 /// invite, or signs in at the person's organisation. A server that reports
 /// it is not set up gets the first-run screen instead, which claims it with
-/// the setup token.
+/// the setup token. A native build signs in through the system browser, so
+/// the password never passes through the app.
 class SignInScreen extends StatefulWidget {
   const SignInScreen({
     super.key,
@@ -21,6 +23,7 @@ class SignInScreen extends StatefulWidget {
     required this.ssoReturns,
     this.opened,
     this.initialServer = '',
+    this.appSignIn,
   });
 
   final Gateway gateway;
@@ -33,6 +36,9 @@ class SignInScreen extends StatefulWidget {
   /// The sign-in return the client opened on, if any (row 41).
   final SsoResult? opened;
   final String initialServer;
+
+  /// The browser sign-in of a native build; null on the web.
+  final NativeSignIn? appSignIn;
 
   @override
   State<SignInScreen> createState() => _SignInScreenState();
@@ -84,6 +90,7 @@ class _SignInScreenState extends State<SignInScreen> {
   @override
   void dispose() {
     unawaited(_arrivals.cancel());
+    _cancelAttempt();
     for (final c in [_server, _secret, _name, _email, _password]) {
       c.dispose();
     }
@@ -156,7 +163,7 @@ class _SignInScreenState extends State<SignInScreen> {
   void _fail(Exception e) {
     if (mounted) {
       setState(
-        () => _error = e is ApiException
+        () => _error = e is ApiException || e is AppSignInFailed
             ? e.toString()
             : 'Cannot reach the server: $e',
       );
@@ -164,6 +171,9 @@ class _SignInScreenState extends State<SignInScreen> {
   }
 
   bool get _firstRun => _probed != null && !_claimed;
+
+  /// Whether signing in happens in the system browser.
+  bool get _inBrowser => _mode == _Mode.signIn && widget.appSignIn != null;
 
   /// _probe asks the server whether it is set up.
   Future<void> _probe() async {
@@ -198,15 +208,42 @@ class _SignInScreenState extends State<SignInScreen> {
     }
   }
 
+  /// Counts the sign-ins started, so one the person cancelled while the
+  /// browser had it, or one of a screen that went away, ends without a
+  /// session.
+  var _attempt = 0;
+
+  /// Completes when the browser sign-in under way is given up.
+  Completer<void>? _cancel;
+
+  /// _cancelAttempt ends the sign-in under way: a browser it waits for
+  /// stops, and a code it brings back later is never exchanged.
+  void _cancelAttempt() {
+    _attempt++;
+    if (_cancel case final cancel? when !cancel.isCompleted) {
+      cancel.complete();
+    }
+  }
+
   Future<void> _submit() async {
     final server = _probed;
     if (server == null) {
       return _probe();
     }
+    final attempt = ++_attempt;
+    final appSignIn = widget.appSignIn;
     final Future<Api> Function() open;
     switch (_mode) {
       case _Mode.organisation:
         return _startSso(server);
+      case _Mode.signIn when appSignIn != null:
+        open = () => appSignIn
+            .authorize(server, cancel: (_cancel = Completer()).future)
+            .then(
+              (code) => attempt == _attempt
+                  ? widget.gateway.exchangeAppCode(server, code)
+                  : throw const AppSignInFailed('access_denied'),
+            );
       case _Mode.signIn:
         open = () => widget.gateway.signIn(
           server,
@@ -236,17 +273,29 @@ class _SignInScreenState extends State<SignInScreen> {
     });
     try {
       final api = await open();
+      if (!mounted || attempt != _attempt) {
+        return;
+      }
       _password.clear();
       _secret.clear();
       widget.onSignedIn(api, server);
     } on Exception catch (e) {
-      _fail(e);
+      if (attempt == _attempt) {
+        _fail(e);
+      }
     } finally {
-      if (mounted) {
+      if (mounted && attempt == _attempt) {
         setState(() => _busy = false);
       }
     }
   }
+
+  /// _cancelBrowser gives up the sign-in the browser has: the person
+  /// closed its tab, or changed their mind.
+  void _cancelBrowser() => setState(() {
+    _cancelAttempt();
+    _busy = false;
+  });
 
   void _changeServer() => setState(() {
     _probed = null;
@@ -305,7 +354,15 @@ class _SignInScreenState extends State<SignInScreen> {
                 ),
                 const SizedBox(height: 16),
               ],
-              if (probed != null) ...[
+              if (probed != null && _inBrowser)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    'Your browser opens ${probed.host} to sign you in. Sign in '
+                    'there and allow this app; then come back here.',
+                  ),
+                )
+              else if (probed != null) ...[
                 if (_mode == _Mode.setUp) _field(_secret, 'Setup token'),
                 if (_mode == _Mode.invite) _field(_secret, 'Invite code'),
                 if (_mode != _Mode.signIn) _field(_name, 'Name'),
@@ -323,10 +380,17 @@ class _SignInScreenState extends State<SignInScreen> {
                     ),
                   ),
                 ),
+              if (_busy && _inBrowser)
+                TextButton(
+                  onPressed: _cancelBrowser,
+                  child: const Text('Cancel the browser sign-in'),
+                ),
               FilledButton(
                 onPressed: _busy ? null : _submit,
                 child: Text(switch ((probed, _mode)) {
                   (null, _) => 'Continue',
+                  (_, _Mode.signIn) when _inBrowser =>
+                    'Sign in with your browser',
                   (_, _Mode.signIn) => 'Sign in',
                   (_, _Mode.setUp) => 'Set up this server',
                   (_, _Mode.invite) => 'Join',

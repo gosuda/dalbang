@@ -506,7 +506,7 @@ var coreSteps = []step{
 // schema is every step in the order a database applies them. A change to
 // the schema is a new step at the end of the last list, and a wave of
 // them gets a list of its own.
-var schema = slices.Concat(coreSteps, teamSteps)
+var schema = slices.Concat(coreSteps, teamSteps, nativeSteps)
 
 // migrate applies the steps the database lacks, in order, in one
 // transaction, after backing up a database that holds anything.

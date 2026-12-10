@@ -24,6 +24,8 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 	}{
 		{port.SetupClaimed{AccountID: "acc-1"}, "setup.claimed"},
 		{port.AccountCreated{AccountID: "acc-1", Email: "ada@example.com", Name: "Ada", Role: port.RoleAdmin}, "account.created"},
+		{port.AccountEmailChanged{AccountID: "acc-1", Email: "ada@lovelace.example"}, "account.email_changed"},
+		{port.AccountEmailConfirmed{AccountID: "acc-1", Email: "ada@lovelace.example"}, "account.email_confirmed"},
 		{port.SessionStarted{SessionID: "ses-1", AccountID: "acc-1"}, "session.started"},
 		{port.SessionRevoked{SessionID: "ses-1", Reason: port.RevokedByRefreshReuse}, "session.revoked"},
 		{port.InviteCreated{InviteID: "inv-1", Role: port.RoleMember, ExpiresAt: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)}, "invite.created"},

@@ -1,7 +1,9 @@
 # dalbang HTTP API
 
 This is the wire contract of the dalbang server for clients: every route of
-`/v1`, the page route `/p/{id}`, the two WebSockets, the probes, and the error contract. The
+`/v1`, the page route `/p/{id}`, the [app sign-in](#app-sign-in) page
+`/app-sign-in`, the [email confirmation](#email-confirmation) page
+`/confirm-email`, the [links](#links), the two WebSockets, the probes, and the error contract. The
 `internal/in/http` package implements it. The screen socket's frame-level
 format is documented once, in the comment on `viewScreen` in
 [internal/in/http/screen.go](../internal/in/http/screen.go); this document
@@ -16,8 +18,10 @@ A server started without its vault identity answers every
 - **Bodies.** Every request and response body is one JSON object in UTF-8,
   except the bytes of [images](#images) and [files](#files), the
   recordings of [voice](#voice), a webhook's
-  request body, and the HTML of pages and of the MCP sign-in callback,
-  with `Content-Type: application/json`. A request body must be one object
+  request body, the HTML of pages and of the MCP sign-in callback, and the
+  form body and OAuth answers of
+  [`POST /v1/app-sign-in/token`](#post-v1app-sign-intoken), with
+  `Content-Type: application/json`. A request body must be one object
   with only the documented fields, at most 1 MiB. Field names are snake_case.
 - **Times.** Times are RFC 3339 strings in UTC with up to nanosecond
   precision, such as `"2026-12-08T09:30:15.123456789Z"`.
@@ -106,7 +110,9 @@ This claims a new instance and creates its first admin. The setup token comes
 from the operator log.
 
 - Request: `{"token":"...","email":"...","name":"...","password":"..."}`
-- 201: a session.
+- 201: a session. The operator, who holds the token, named the admin's
+  address, so the server counts it as confirmed and mails it (see
+  [Email confirmation](#email-confirmation)).
 - Errors: `unauthenticated` for a wrong token, `setup_claimed`, `invalid`.
 
 ### `POST /v1/sessions`
@@ -151,6 +157,10 @@ or manager invites into its team.
   caller's team with that role; it needs `role` `member`. The holder
   joins on `POST /v1/invites/accept`, or with an account it has already
   through `POST /v1/teams/join`.
+  The email also decides notification email: an invite confirms the address
+  it names, and the holder of an invite that names none chooses an address
+  that stays unconfirmed until its holder confirms it (see
+  [Email confirmation](#email-confirmation)).
 - 201:
   `{"id":"...","code":"...","email":"bo@example.com","role":"member","expires_at":"...","created_by":"<account id>"}`.
   `email` is absent when none was given. A team invite adds
@@ -173,6 +183,167 @@ This creates an account from an invite and signs it in.
     give its `team_role`.
   - `forbidden`: the invite names another email. Letter case is ignored.
   - `invalid`.
+
+## Email confirmation
+
+The server mails notifications only to a **confirmed** address: the first
+admin's, which the operator named with the setup token, the one an invite
+names, the one a team's single sign-on provider verified when it created the
+account, and any other once its holder opens a link the server mailed to it. The
+holder of an invite that names none chooses an address that nothing confirms,
+which could be anyone's, so the server mails it that link and nothing else
+(see [Attention](#attention) for what a confirmed address gets).
+
+1. The account asks with
+   [`POST /v1/email-confirmations`](#post-v1email-confirmations-auth). The
+   server stores the hash of a random token of 256 bits, never the token, and
+   mails the account's address one email. Its words are the server's own and
+   name only the server's public origin, never the account or anything a
+   person chose. It holds the link `<public_origin>/confirm-email#<token>`.
+2. The link opens the web app at `/confirm-email`, which reads the token from
+   the fragment, so no server log or Referer header holds it. Opening the
+   link changes nothing, since mail scanners open links: the page asks "Confirm
+   this email address for dalbang notifications?", and only its Confirm sends
+   the token to
+   [`POST /v1/email-confirmations/confirm`](#post-v1email-confirmationsconfirm).
+   The page needs no session: the person may be on a device that holds none.
+3. The link works once and for 1 hour. At most 3 links wait for one account
+   and, counted apart, for one address, whichever accounts asked, so the
+   relay cannot be used to spam: a link counts until it is followed or lapses,
+   also after its account has left the address, which a round of accounts or
+   addresses cannot get around. A server without a mail relay or without
+   `public_origin` cannot mail the link, and answers `email: "unavailable"`
+   to an unconfirmed address.
+
+Changing an address ([`PUT /v1/me/email`](#put-v1meemail-auth)) clears its
+confirmation, and no link mailed for the old address confirms the new one. The
+server logs `account.email_changed` and `account.email_confirmed`.
+
+### `PUT /v1/me/email` (auth)
+
+This replaces the caller's address, which is also what the caller signs in
+with.
+
+- Request: `{"email":"ada@example.com","password":"..."}`. `password` is the
+  caller's own, since the address is where the server sends its notifications.
+- 200: the account, as [`GET /v1/me`](#get-v1me-auth) answers. The address is
+  unconfirmed, whoever named the old one. The address the account has already
+  changes nothing, and its confirmation stays.
+- Errors: `invalid` for a bad email, and with field `password` for a wrong
+  password, which counts as a failed sign-in: after 5 within 15 minutes,
+  `rate_limited` answers every try, the right password too, until the oldest
+  failure leaves the window; `conflict` when another account has the address,
+  in any ASCII letter case.
+
+### `POST /v1/email-confirmations` (auth)
+
+This mails the caller's address the link that confirms it. It takes no body.
+
+- 204, with no body.
+- Errors: `conflict` when the address is confirmed already; `rate_limited`
+  while 3 links wait for the account or for its address; `unavailable` when
+  the server has no relay or no `public_origin`, with a message that names
+  the fix, or when the relay does not take the mail, and then no link waits.
+
+### `POST /v1/email-confirmations/confirm`
+
+This follows a link and needs no session.
+
+- Request: `{"token":"..."}`, the fragment of the link.
+- 200: `{"email":"ada@example.com"}`, the address, now confirmed. A link
+  followed again after it confirmed answers `not_found`.
+- Errors: `not_found` for an unknown or spent link; `expired` for one past its
+  hour; `conflict` for one mailed to an address the account has left;
+  `invalid` for a token that cannot be one. Whatever the answer, the link is
+  spent.
+
+## App sign-in
+
+The desktop and mobile apps sign in through the system browser, with dalbang
+as the authorization server of its own apps (OAuth 2.0 for native apps, RFC
+8252, with PKCE S256, RFC 7636). The person signs in to the web app in that
+browser as anywhere else, approves the app, and the app exchanges the code
+the browser brings back for a session of its own. The password never passes
+through the app. External identity providers are not part of this flow.
+
+**Redirect URIs.** Exactly two forms are accepted, and anything else is
+refused before any redirect:
+
+| Build | `redirect_uri` |
+|---|---|
+| Android, iOS, macOS (`flutter_appauth`) | `org.gosuda.dalbang:/oauth/callback`. The scheme is not `dalbang:`: AppAuth's Android receiver claims every URI of its scheme, and `dalbang:` belongs to [links](#links). |
+| Windows, Linux | `http://127.0.0.1:<port>/oauth/callback` or `http://[::1]:<port>/oauth/callback`, on the port the app listens on for this one redirect, 1 to 65535 without a leading zero. `localhost` is refused. |
+
+**The flow.**
+
+1. The app makes a code verifier of 43 to 128 unreserved characters and
+   opens `<server>/app-sign-in?response_type=code&client_id=dalbang&redirect_uri=<uri>&code_challenge=<S256 challenge>&code_challenge_method=S256&state=<state>`
+   in the system browser. The server answers that path with the web app.
+2. The web app checks the query and ignores parameters it does not know,
+   such as the `nonce` and `scope` AppAuth may add. A missing or refused
+   `redirect_uri` shows an error and redirects nowhere. Any other bad parameter, such as a
+   `code_challenge_method` other than `S256` or a `client_id` other than
+   `dalbang`, redirects to `redirect_uri` with `error=invalid_request`
+   and the `state`.
+3. The web app signs the person in if it holds no session, then asks:
+   "Sign in the dalbang app on this device?", naming the redirect: "the
+   dalbang app" for the scheme, "an app on this computer at port <port>" for
+   loopback. Cancel redirects with `error=access_denied` and the `state`.
+4. Allow calls [`POST /v1/app-sign-in/codes`](#post-v1app-sign-incodes-auth)
+   and redirects to `redirect_uri` with `code` and the `state`.
+5. The app checks `state`, then calls
+   [`POST /v1/app-sign-in/token`](#post-v1app-sign-intoken) with the code
+   and its verifier.
+6. From then on the app is a client like any other: it refreshes with
+   [`POST /v1/sessions/refresh`](#post-v1sessionsrefresh) and signs out with
+   [`DELETE /v1/sessions/current`](#delete-v1sessionscurrent-auth). It keeps
+   the refresh token, with the address of the server that issued it, in the
+   system's secure storage and nowhere else, replaces it with each refresh,
+   and deletes it when the person signs out or the server refuses it. A later
+   launch refreshes that session instead of opening the browser. It asks for
+   a sign-in when the device keeps none, the server refuses the token, or the
+   server cannot be reached; only a refusal deletes the kept session. The web
+   app keeps no session.
+
+### `POST /v1/app-sign-in/codes` (auth)
+
+This approves the app sign-in that the browser shows, for the caller's
+account.
+
+- Request: `{"redirect_uri":"...","code_challenge":"..."}`.
+  `code_challenge` is the 43-character unpadded base64url SHA-256 of the
+  verifier.
+- 201: `{"code":"..."}`. The code carries at least 128 random bits, works
+  once, and lapses after 5 minutes. The server keeps only its hash, and
+  deletes it once it lapses.
+- Errors: `invalid`, field `redirect_uri` or `code_challenge`;
+  `rate_limited` when 10 codes of the account wait for their exchange.
+
+### `POST /v1/app-sign-in/token`
+
+This exchanges a code for a session. It speaks OAuth's token endpoint
+format (RFC 6749 section 4.1.3), so AppAuth can call it, and needs no auth.
+
+- Request: `Content-Type: application/x-www-form-urlencoded`, with
+  `grant_type=authorization_code`, `code`, `redirect_uri`,
+  `client_id=dalbang` and `code_verifier`. Other parameters are
+  ignored.
+- 200:
+  `{"access_token":"...","token_type":"Bearer","expires_in":3600,"refresh_token":"...","access_expires_at":"...","refresh_expires_at":"..."}`,
+  a [session](#accounts-and-sessions) with OAuth's two extra fields. The
+  server logs `session.started`.
+- Errors use OAuth's body, `{"error":"<code>"}`, not the
+  [error contract](#errors):
+  - 400 `invalid_grant`: the code is unknown, spent, lapsed, or its
+    verifier or `redirect_uri` does not match. Any exchange of a code
+    spends it, so a wrong verifier cannot be retried.
+  - 400 `invalid_request`: a missing or malformed parameter. A malformed
+    `code_verifier` or `redirect_uri` spends the code too. A request
+    refused for its `grant_type` or `client_id` exchanges nothing and
+    leaves the code.
+  - 400 `unsupported_grant_type`: any other `grant_type`, such as
+    `refresh_token`.
+  - 401 `invalid_client`: a `client_id` other than `dalbang`.
 
 ## Computer
 
@@ -775,7 +946,7 @@ in.
 
 ### `GET /v1/server/status` (auth)
 
-- 200: `{"voice":"available","realtime":"unavailable","disk":"ok"}`.
+- 200: `{"voice":"available","realtime":"unavailable","disk":"ok","push":"available","push_key":"...","email":"unavailable"}`.
   - `voice` is `available` when the deployment has a speech endpoint
     configured, and `unavailable` otherwise. Every [voice](#voice) route
     needs it.
@@ -786,6 +957,19 @@ in.
     it the computers, has less than 10 GiB or less than a tenth of its size
     free to the server's user, so a hibernate or a first wake may fail; `ok`
     otherwise. The server measures it on every request.
+  - `push` is `available` when `public_origin` is an https origin, with
+    built-in ACME or behind a reverse proxy, since browsers offer Web Push
+    only to secure origins; `unavailable` otherwise.
+  - `push_key` is present exactly when `push` is `available`: the
+    server's VAPID public key, the uncompressed P-256 point in unpadded
+    base64url, to pass to `PushManager.subscribe` as
+    `applicationServerKey`. Each server makes its own once and keeps it.
+  - `email` is `available` when the operator configured an SMTP relay for
+    notification email and the caller's address is confirmed, so the server
+    mails it (see [Attention](#attention)); `unconfirmed` when the address is
+    not, and the server can mail the link that confirms it: it has a relay and
+    a `public_origin` (see [Email confirmation](#email-confirmation)); and
+    `unavailable` otherwise.
 
 ## Images
 
@@ -2122,6 +2306,170 @@ a join cut short, as when its task stops, closes the tab it opened.
 Meetings run captions-only: the computer has no WebRTC, so the bot neither
 hears nor speaks.
 
+## Attention
+
+An **attention** is one thing a person is asked to notice about a bot, as
+the [state table](state-table.md) lists them in its Notification column. The
+server raises it and escalates it rung by rung until a device acknowledges
+it or what it was about ends.
+
+| `kind` | State-table row | `subject_id` | Ladder |
+|---|---|---|---|
+| `approval` | 5 | the approval card | notified, pushed, emailed |
+| `secure_form` | 8 | the Secure Form | notified, pushed, emailed |
+| `mcp_question` | 27 | the MCP question | notified, pushed, emailed |
+| `memory_entry` | 25 | the memory entry | notified, pushed, emailed |
+| `task_failed` | 11, 13 to 16 | the task | notified, pushed |
+| `routine_paused` | 22 | the routine | notified, pushed |
+| `routine_failed` | 23 | the routine run | notified, pushed |
+| `message` | 20 | the task the message answers | notified, pushed |
+
+A failed computer (row 17) belongs to the account, not to a bot, so only
+the clients that are connected notify of it.
+
+**The rungs.**
+
+- **notified**: at the raise, `attention.raised` reaches every connected
+  client. A client notifies from the row's own signal, as the
+  [state table](state-table.md) says, keyed by `subject_id`;
+  `attention.raised` tells it which attention that notification is, so it
+  can acknowledge it and dismiss it on `attention.ended`.
+- **pushed**: 1 minute after the raise, a Web Push to every subscription of
+  the account whose session is still live (see [Web Push](#web-push)). A
+  subscription of a revoked or lapsed session is deleted and gets nothing.
+- **emailed**: 10 minutes after the raise, an email to the account's own
+  address, for the kinds that wait on a person, when that address is
+  confirmed. A card a background task raised
+  lapses after 30 minutes, so the email leaves 20 to act. The email opens
+  with the server's link to the bot's chat; the body, whose words a bot or
+  an MCP server may have chosen, follows as one quoted line.
+
+**Whose address.** The server mails only a confirmed address (see
+[Email confirmation](#email-confirmation)): the first admin's, which the
+operator gave with the setup token, the address of an invite that names one,
+which whoever accepts must type, in any letter case, and any address whose
+holder opened the link the server mailed to it. The holder of an invite that
+names none chooses an address that nothing confirms, which could be anyone's,
+so the server mails it only that link: for that account the ladder ends at
+`pushed`, the server never takes its `emailed` rung and logs none, and
+`GET /v1/server/status` answers it `"email":"unconfirmed"`. The ladder is
+settled when the push goes out, and the address is checked again when the
+email would, so a card that waits when its holder confirms keeps the ladder
+it has, and one that waits when the address changes takes its rung and is
+mailed nothing. An account that a server made before it kept this mark is
+mailed only if the event log shows that the operator or an invite named its
+address.
+
+Each rung is taken once, logged as `attention.escalated` before the push or
+email goes out: a server that stops between the two loses that one send
+rather than repeating it. A rung due while the server was down is sent when
+it starts, after the tasks the stop cut short have settled their cards,
+forms and questions. Each account's rungs go out in order, apart from every
+other account's, so a push service or mailbox that is slow to answer delays
+only the rungs of the account that named it. A server that stops drops the
+rungs it took and has not sent. A server without Web Push or email skips that rung and goes on to
+the next. The title and body of every rung are the state table's
+Notification words, scrubbed of the owner's vault values. When the server's
+vault identity cannot open the owner's vault, so nothing can be scrubbed,
+they are only the server's own words for the kind, such as "A bot needs
+your approval", with no body.
+
+**The end.** The first of these ends an attention, and later ones change
+nothing:
+
+- **acknowledged**: a device called
+  [`POST /v1/attentions/{id}/acknowledge`](#post-v1attentionsidacknowledge-auth).
+- **resolved**: what it was about ended: a card was decided or lapsed, a
+  form or question closed, as one a restart cut short does when its task
+  resumes, a memory entry was decided, a routine's pause ended or the
+  routine was deleted, or a newer message of the bot replaced an unread
+  one.
+
+Either way the server logs `attention.ended`, and every device dismisses
+the notification it showed. An acknowledgement decides nothing: a card still
+waits for Allow or Deny, and Allow takes a tap on the card in the app.
+
+**When a client acknowledges.** A client acknowledges an attention when the
+person sees its subject: when the bot's chat that shows it is in front of an
+app in the foreground, or when the person taps its notification, or acts on
+it. Receiving or showing a notification is not an acknowledgement.
+
+### `POST /v1/attentions/{id}/acknowledge` (auth)
+
+- 204, with no body, also for an attention that ended already.
+- Errors: `not_found` for an attention that is unknown or not of the
+  caller's bots.
+
+## Web Push
+
+The web app subscribes through its service worker; the desktop apps notify
+through the system and need no subscription. Each subscription belongs to
+the session that made it: signing out, or a session revoked or lapsed, stops
+its pushes.
+
+Each push is encrypted with `aes128gcm` to the subscription's keys (RFC
+8291), signed with the server's VAPID key (RFC 8292), sent with `Urgency:
+high` for the kinds that wait on a person and `normal` for the others,
+and kept by the push service for at most 30 minutes. Its plaintext is one
+JSON object, at most 3993 bytes:
+
+```json
+{"attention_id": "...", "bot_id": "...", "kind": "approval", "subject_id": "...",
+ "title": "Scout needs your approval: Send an email", "body": "To ada@example.com"}
+```
+
+The service worker shows `title` and `body` and tags the notification
+as the app tags its own notice of the same subject, such as `card:<subject_id>`
+for an approval or `unread:<bot_id>` for a message, so a push replaces a
+notification the open page showed rather than adding a second; an open page
+closes it by that tag on `attention.ended`. A tap opens `/?bot=<bot_id>`; the service worker holds
+no token, so the page it opens acknowledges, by the rule above, once the
+chat is in front. A notification offers no action that decides anything.
+
+Web Push reaches browsers only. A desktop or mobile app that is not running
+gets no push rung: on a phone, the email rung is what reaches it while the
+native push decision is open, when the account's address is confirmed (see
+[Attention](#attention); an account whose holder chose its address confirms it
+with [a link](#email-confirmation)). Otherwise the account is told only while
+an app runs, or in a browser that subscribed.
+
+The server sends pushes only to push services whose every address is
+public. One that answers 404 or 410 has forgotten the subscription, which
+the server then deletes.
+
+### `POST /v1/push-subscriptions` (auth)
+
+- Request: `{"endpoint":"https://...","keys":{"p256dh":"...","auth":"..."}}`,
+  the fields of the browser's `PushSubscription.toJSON()` without its
+  `expirationTime`, which the client leaves out. `endpoint` is
+  an https URL of at most 2048 bytes; `p256dh` is an uncompressed P-256
+  point and `auth` 16 bytes, each unpadded base64url.
+- 201: `{"id":"...","created_at":"..."}`. A subscription with the same
+  `endpoint` is replaced, whoever's it was.
+- Errors: `invalid` (field `endpoint`, `keys.p256dh` or `keys.auth`),
+  `conflict` when the account has 20 subscriptions, `unavailable` when
+  `push` is `unavailable`.
+
+### `DELETE /v1/push-subscriptions/{id}` (auth)
+
+- 204, with no body.
+- Errors: `not_found` for a subscription that is unknown or not the
+  caller's account's.
+
+## Links
+
+| Link | Opens |
+|---|---|
+| `<origin>/?bot=<bot_id>` | The web app on the bot's chat. Emails and Web Push notifications carry this link. |
+| `dalbang://open?server=<origin>&bot=<bot_id>` | The desktop or mobile app on the bot's chat. `server` is the server's https origin, or an http loopback origin; `bot` is optional. |
+| `org.gosuda.dalbang:/oauth/callback` | Reserved for [app sign-in](#app-sign-in). |
+
+A link never changes the app's server address or signs in by itself. A
+`dalbang://open` link that names a server other than the one the app uses
+asks first: "Open <host>? This app is connected to <other host>.", with
+Switch and Cancel; Switch shows that server's sign-in. A link with any other
+path or parameter, or a `server` that is no origin, opens nothing.
+
 ## `GET /v1/bots/{id}/events` (WebSocket)
 
 This socket streams the events of one of the caller's bots. Its origin rule,
@@ -2197,6 +2545,9 @@ client must not rely on any one kind arriving.
 | `voice.transcript` | `{"session_id","from","text","cut"?}`: one line of a `realtime` [voice](#voice) conversation. `from` is `user` (the person said it) or `assistant` (the realtime model spoke it). `cut` is `true` on a line the person interrupted, whose `text` holds only what they heard. Vault values in `text` are masked. |
 | `channel.state_changed` | `{"channel_id","kind","state","problem"?}`: a check or a connection moved the channel to `state`, with `problem` exactly for `failed`, as the channel answer of [Channels](#channels) has them. |
 | `channel.task_started` | `{"channel_id","kind","message_id","task_id","from"}`: a message the channel received started the task. `from` is the sender as the service names them: outside content, never the person's words. |
+| `attention.raised` | `{"attention_id","kind","subject_id","title","body"}`. See [Attention](#attention). |
+| `attention.escalated` | `{"attention_id","stage"}`: `stage` is `pushed` or `emailed`, the rung taken. |
+| `attention.ended` | `{"attention_id","subject_id","outcome"}`: `outcome` is `acknowledged` or `resolved`. |
 
 #### `task.state_changed`
 

@@ -90,10 +90,10 @@ func TestServerStatus_measuresTheDisk(t *testing.T) {
 		}
 	}
 
-	wantStatus("with 5 GiB free", port.ServerStatus{Voice: port.Unavailable, Realtime: port.Unavailable, Disk: port.DiskNearlyFull})
+	wantStatus("with 5 GiB free", port.ServerStatus{Voice: port.Unavailable, Realtime: port.Unavailable, Disk: port.DiskNearlyFull, Push: port.Unavailable, Email: port.EmailUnavailable})
 
 	meter.Reading.Free = 500 * gib
-	wantStatus("once 500 GiB are free", port.ServerStatus{Voice: port.Unavailable, Realtime: port.Unavailable, Disk: port.DiskOK})
+	wantStatus("once 500 GiB are free", port.ServerStatus{Voice: port.Unavailable, Realtime: port.Unavailable, Disk: port.DiskOK, Push: port.Unavailable, Email: port.EmailUnavailable})
 
 	meter.Err = errors.New("statfs data: input/output error")
 	if got, err := a.ServerStatus(t.Context(), p); !errors.Is(err, meter.Err) {
@@ -112,8 +112,8 @@ func TestServerStatus_reportsVoice(t *testing.T) {
 		ag   app.Agent
 		want port.ServerStatus
 	}{
-		{"speech", app.Agent{Speech: speechEndpoint{}}, port.ServerStatus{Voice: port.Available, Realtime: port.Unavailable}},
-		{"speech and realtime", app.Agent{Speech: speechEndpoint{}, Realtime: realtimeModel{}}, port.ServerStatus{Voice: port.Available, Realtime: port.Available}},
+		{"speech", app.Agent{Speech: speechEndpoint{}}, port.ServerStatus{Voice: port.Available, Realtime: port.Unavailable, Push: port.Unavailable, Email: port.EmailUnavailable}},
+		{"speech and realtime", app.Agent{Speech: speechEndpoint{}, Realtime: realtimeModel{}}, port.ServerStatus{Voice: port.Available, Realtime: port.Available, Push: port.Unavailable, Email: port.EmailUnavailable}},
 	}
 
 	for _, tc := range cases {

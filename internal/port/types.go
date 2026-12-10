@@ -49,6 +49,14 @@ type Account struct {
 	Name      string
 	Role      Role
 	CreatedAt time.Time
+	// EmailConfirmed is whether the server may mail Email. The operator, who
+	// claimed the instance with the setup token, confirmed the first admin's
+	// address by naming it, and an invite confirmed the address it names; the
+	// holder of any other address confirms it by opening the link the server
+	// mails to it (EmailConfirmations). An address that only its holder named
+	// could be anyone's, so the server mails it that link and nothing else.
+	// Changing Email clears it.
+	EmailConfirmed bool
 }
 
 // Principal is who an authenticated request acts for: the account and the

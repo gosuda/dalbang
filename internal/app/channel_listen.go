@@ -497,7 +497,7 @@ const maxSubjectRunes = 998
 // maxSubjectRunes characters: each control character a space, as a reply's
 // Subject header must be.
 func subjectLine(s string) string {
-	return cutRunes(strings.Map(func(r rune) rune {
+	return clipRunes(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
 		}
@@ -506,7 +506,8 @@ func subjectLine(s string) string {
 	}, strings.ToValidUTF8(s, string(utf8.RuneError))), maxSubjectRunes)
 }
 
-func cutRunes(s string, maxRunes int) string {
+// clipRunes cuts s to at most maxRunes runes, with no mark where it cut.
+func clipRunes(s string, maxRunes int) string {
 	if utf8.RuneCountInString(s) <= maxRunes {
 		return s
 	}

@@ -642,7 +642,14 @@ func (r *runner) approve(ctx context.Context, rec port.ToolCallRecord, card port
 			return err
 		}
 
-		return appendEvents(ctx, tx, botStream(r.bot), called(r.bot, rec), fact{botStream(r.bot), card})
+		raised, err := r.a.raise(ctx, tx, r.bot, notice{
+			kind: port.AttentionApproval, subject: string(card.ID), title: func(name string) string { return name + " needs your approval: " + card.Action }, body: card.Target,
+		})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), called(r.bot, rec), fact{botStream(r.bot), card}, raised)
 	})
 	if err != nil {
 		return approval.Grant{}, err

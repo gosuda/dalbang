@@ -616,8 +616,10 @@ func (n newcomer) create(ctx context.Context, tx port.RepoTx) (port.AccountID, e
 		return "", err
 	}
 
+	// admitted has refused a claim whose email the provider did not verify, so
+	// the address counts as confirmed, as one an invite names does.
 	localPart, _, _ := strings.Cut(n.claims.Email, "@")
-	account := newAccount(n.claims.Email, localPart, port.RoleMember)
+	account := newAccount(n.claims.Email, localPart, port.RoleMember, true)
 
 	if err := tx.CreateAccount(ctx, account, n.password); err != nil {
 		return "", err

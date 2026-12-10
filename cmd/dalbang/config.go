@@ -44,6 +44,7 @@ type config struct {
 	Vault              vault            `toml:"vault"`
 	X                  xAccount         `toml:"x"`
 	Telemetry          telemetry        `toml:"telemetry"`
+	Mail               mailRelay        `toml:"mail"`
 }
 
 // vault is the server's identity, which wraps every account's vault key: an
@@ -202,6 +203,7 @@ func (c *config) settings() []setting {
 	settings = append(settings, c.Speech.settings()...)
 	settings = append(settings, c.X.settings()...)
 	settings = append(settings, c.Telemetry.settings()...)
+	settings = append(settings, c.Mail.settings()...)
 
 	for _, n := range c.Providers.named() {
 		settings = append(settings,
@@ -315,7 +317,7 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	if err := c.Vault.resolve(lookupEnv, c.Computers.Image != ""); err != nil {
+	if err := errors.Join(c.Vault.resolve(lookupEnv, c.Computers.Image != ""), c.Mail.resolve(lookupEnv)); err != nil {
 		return config{}, err
 	}
 

@@ -64,6 +64,14 @@ var (
 		code: CodeUnavailable,
 		text: "this account has used its token budget for the month, so the conversation ended; typing still works, and the bot's tasks stop at the budget too",
 	}
+
+	// ErrNoConfirmationMail refuses to confirm an address on a server that
+	// cannot mail the link. It has the code of ErrUnavailable but is not one:
+	// no retry gets past it, so its text names the fix.
+	ErrNoConfirmationMail error = &codeError{
+		code: CodeUnavailable,
+		text: "this server cannot mail a link that confirms an email address because it has no mail relay or no public origin; the operator must set mail.host and listen.public_origin in the server's config",
+	}
 )
 
 // InvalidError rejects one input field. Field names it as the API does, in

@@ -33,9 +33,9 @@ func TestRepo_triggersBackTheSharingRules(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	for _, q := range []string{
-		"INSERT INTO accounts VALUES ('acc-o', 'o@example.com', 'O', 'member', 'hash', ?1)",
-		"INSERT INTO accounts VALUES ('acc-m', 'm@example.com', 'M', 'member', 'hash', ?1)",
-		"INSERT INTO accounts VALUES ('acc-x', 'x@example.com', 'X', 'member', 'hash', ?1)",
+		"INSERT INTO accounts (id, email, name, role, password_hash, created_at) VALUES ('acc-o', 'o@example.com', 'O', 'member', 'hash', ?1)",
+		"INSERT INTO accounts (id, email, name, role, password_hash, created_at) VALUES ('acc-m', 'm@example.com', 'M', 'member', 'hash', ?1)",
+		"INSERT INTO accounts (id, email, name, role, password_hash, created_at) VALUES ('acc-x', 'x@example.com', 'X', 'member', 'hash', ?1)",
 		"INSERT INTO teams VALUES ('team-1', 'Team', '{}', ?1)",
 		"INSERT INTO team_members VALUES ('acc-o', 'team-1', 'owner', ?1)",
 		"INSERT INTO team_members VALUES ('acc-m', 'team-1', 'member', ?1)",
