@@ -1300,7 +1300,9 @@ neither the question nor the answer; the answer goes to the server alone.
 
 1. The bot's stream carries `mcp.elicitation_requested`:
    `{"elicitation_id","task_id","server","mode","message","fields"?,"url"?,"expires_at"}`.
-   `message` is the server's, outside content to show as such.
+   `message` is the server's, outside content to show as such, with the
+   account's vault values and sign-in secrets masked. A question whose
+   `fields` or `url` holds one of them is declined without being asked.
    - `mode` `form`: `fields` is the JSON schema of the answer, an object
      of fields of the types `string` (plain, or of format `email`, `uri`,
      `date` or `date-time`, or one of an `enum`), `number`, `integer`,
