@@ -1,5 +1,6 @@
 // The voice conversation, dictation and voice memos as a person uses them,
 // over a fake voice socket that speaks the real wire.
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dalbang/api/api.dart';
@@ -370,6 +371,67 @@ void main() {
     );
     expect(api.posted, isEmpty);
     expect(h.voice.microphones.last.disposed, isTrue);
+    await h.close();
+  });
+
+  testWidgets('a microphone is taken from the tap: taps while it starts '
+      'start nothing, and stopping leaves none recording', (tester) async {
+    h = ShellHarness(tester, api, FakeNotifier());
+    api.transcript = 'at seven';
+    h.voice.microphoneStartup = Completer<void>();
+    await h.open();
+    await h.select('Scout');
+    await tester.tap(find.byTooltip('Dictate'));
+    await tester.pump();
+    for (final tooltip in [
+      'Dictate',
+      'Record a voice memo',
+      'Talk with Scout',
+    ]) {
+      await tester.tap(find.byTooltip(tooltip), warnIfMissed: false);
+      await tester.pump();
+    }
+    expect(h.voice.microphones, hasLength(1));
+
+    h.voice.microphoneStartup!.complete();
+    await tester.pump();
+    h.voice.microphones.last.say(Uint8List(4800));
+    await tester.tap(find.byTooltip('Stop dictating'));
+    await tester.pump();
+    expect(api.recordings, ['transcribe 4800']);
+    expect(h.voice.microphones.map((m) => (m.listening, m.disposed)), [
+      (false, true),
+    ]);
+    await h.close();
+  });
+
+  testWidgets('a microphone that fails to start is let go: the next tap '
+      'starts another', (tester) async {
+    h = ShellHarness(tester, api, FakeNotifier());
+    h.voice
+      ..microphoneStartup = Completer<void>()
+      ..microphoneFailure = const DeviceException(
+        'The microphone is not allowed.',
+      );
+    await h.open();
+    await h.select('Scout');
+    await tester.tap(find.byTooltip('Dictate'));
+    await tester.pump();
+    h.voice.microphoneStartup!.complete();
+    await tester.pump();
+    expect(
+      find.text('Cannot record: The microphone is not allowed.'),
+      findsOneWidget,
+    );
+
+    h.voice.microphoneFailure = null;
+    await tester.tap(find.byTooltip('Dictate'));
+    await tester.pump();
+    expect(h.voice.microphones, hasLength(2));
+    expect(h.voice.microphones.first.disposed, isTrue);
+    expect(find.byTooltip('Stop dictating'), findsOneWidget);
+    await tester.tap(find.byTooltip('Stop dictating'));
+    await tester.pump();
     await h.close();
   });
 

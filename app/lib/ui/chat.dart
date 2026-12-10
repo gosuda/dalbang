@@ -48,7 +48,8 @@ class _ChatViewState extends State<ChatView> {
   VoiceSession? _talk;
 
   /// The recording under way, its microphone, what it heard, and the end
-  /// of the microphone's audio, which holds the last of it.
+  /// of the microphone's audio, which holds the last of it. The microphone
+  /// is held from the tap, while it starts, so no second tap starts one.
   _Take? _recording;
   Microphone? _microphone;
   StreamSubscription<Uint8List>? _heard;
@@ -93,10 +94,14 @@ class _ChatViewState extends State<ChatView> {
   /// _record starts a recording that becomes take.
   Future<void> _record(_Take take) async {
     final microphone = widget.voice.microphone();
+    setState(() => _microphone = microphone);
     final Stream<Uint8List> audio;
     try {
       audio = await microphone.listen();
     } on Exception catch (e) {
+      if (mounted) {
+        setState(() => _microphone = null);
+      }
       await microphone.dispose();
       _snack('Cannot record: $e');
       return;
@@ -401,7 +406,7 @@ class _ChatViewState extends State<ChatView> {
     }
     // One recording at a time, and none while a conversation holds the
     // microphone.
-    final idle = _recording == null && _submitting == null && _talk == null;
+    final idle = _microphone == null && _submitting == null && _talk == null;
     Widget take(_Take take, String start, String stop, IconData icon) =>
         _recording == take
         ? IconButton(
