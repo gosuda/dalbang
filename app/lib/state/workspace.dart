@@ -38,6 +38,7 @@ final class Workspace extends ChangeNotifier {
     required this.marks,
     required this.browser,
     this.notifier,
+    this.closePages,
   }) : screen = ScreenSession(api);
 
   final Api api;
@@ -45,6 +46,10 @@ final class Workspace extends ChangeNotifier {
   final Browser browser;
   final Notifier? notifier;
   final ScreenSession screen;
+
+  /// closePages closes the pages that cover the chat, such as Settings, so
+  /// an opened bot's chat comes in front.
+  final void Function()? closePages;
 
   List<Bot>? bots;
   Object? botsError;
@@ -117,6 +122,7 @@ final class Workspace extends ChangeNotifier {
       return;
     }
     select(opening.botId);
+    closePages?.call();
     for (final MapEntry(key: id, value: attention) in _attentions.entries) {
       if (attention.noticeId == opening.noticeId) {
         _acknowledge(id);

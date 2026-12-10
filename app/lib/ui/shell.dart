@@ -58,8 +58,10 @@ class _ShellState extends State<Shell> {
     marks: widget.marks,
     browser: widget.browser,
     notifier: widget.notifier,
+    closePages: _closePages,
   );
   late final AppLifecycleListener _lifecycle;
+  final _pages = <Route<void>>{};
   var _panel = false;
 
   @override
@@ -97,11 +99,26 @@ class _ShellState extends State<Shell> {
   }
 
   /// _page pushes child, under the live view's control bar, over the chat.
-  Future<void> _page(Widget child) => _cover(
-    MaterialPageRoute<void>(
+  Future<void> _page(Widget child) async {
+    final route = MaterialPageRoute<void>(
       builder: (_) => ControlBar(screen: _workspace.screen, child: child),
-    ),
-  );
+    );
+    _pages.add(route);
+    try {
+      await _cover(route);
+    } finally {
+      _pages.remove(route);
+    }
+  }
+
+  /// _closePages pops the pages on top of the chat. A dialog or the full
+  /// screen live view on top stays, so neither a half-typed answer nor the
+  /// screen under the person's control is taken away.
+  void _closePages() {
+    if (mounted && _pages.isNotEmpty) {
+      Navigator.of(context).popUntil((route) => !_pages.contains(route));
+    }
+  }
 
   void _open(Place place) => unawaited(
     _page(switch (place) {

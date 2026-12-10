@@ -14,7 +14,7 @@ The surfaces:
 - **Chat banner**: the banner above the chat of the bot concerned, or of
   every bot for a computer or server state.
 - **Live-view overlay**: what covers the live view, at all three sizes:
-  status chip, side panel and full screen. "I'm done" stays visible above
+  status chip, panel (a sheet on a phone) and full screen. "I'm done" stays visible above
   any overlay while the person holds the screen.
 - **Notification**: a notification on the device, from the system on the
   desktop apps and from the web app while it is open. Its words go on by

@@ -3,6 +3,8 @@
 // subject acknowledges; nothing outside the card decides it.
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/state/notifier.dart';
+import 'package:dalbang/ui/live_view.dart';
+import 'package:dalbang/ui/settings.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -203,12 +205,32 @@ void main() {
     notifier.openings.open(const Opening('bot-1', noticeId: 'card:ap-1'));
     await tester.pump(const Duration(seconds: 1));
 
+    await h.settleRoute();
+
     expect(api.acknowledged, ['att-1']);
     expect(api.decisions, isEmpty);
-    await tester.pageBack();
-    await h.settleRoute();
-    expect(find.text('Allow once'), findsOneWidget);
+    expect(find.text('Allow once').hitTestable(), findsOneWidget);
+    expect(find.byType(SettingsScreen), findsNothing);
     expect(h.badge('Scout'), 'Needs attention');
+    await h.close();
+  });
+
+  testWidgets('a tapped notice leaves the full-screen live view open', (
+    tester,
+  ) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.openPanel();
+    await tester.tap(find.byTooltip('Full screen'));
+    await h.settleRoute();
+    await h.emit(card);
+    await h.emit(raised);
+    notifier.openings.open(const Opening('bot-1', noticeId: 'card:ap-1'));
+    await h.settleRoute();
+
+    expect(find.byType(LiveViewScreen), findsOneWidget);
+    expect(api.acknowledged, ['att-1']);
+    expect(api.decisions, isEmpty);
     await h.close();
   });
 
