@@ -175,11 +175,11 @@ type Destination struct {
 
 // Admits decides whether a guest connection to d may open under p, with lan
 // the operator's list. It is the one decision of the egress path: adapters
-// only build d. An address PublicAddr refuses passes only when lan holds it,
-// and then p's mode decides on it as on a public one, so allowlist_only
-// still wants a rule of the team's that matches it.
+// only build d. An address that lan does not reach is refused, and one it
+// reaches only by listing it is decided by p's mode as a public one is, so
+// allowlist_only still wants a rule of the team's that matches it.
 func (p NetworkPolicy) Admits(d Destination, lan LANAllowlist) bool {
-	if !PublicAddr(d.Addr) && !lan.Contains(d.Addr) {
+	if !lan.Reaches(d.Addr) {
 		return false
 	}
 
@@ -210,6 +210,27 @@ func (p NetworkPolicy) ReadsNames() bool {
 // the egress path check that name resolves to the connection's address.
 func (p NetworkPolicy) Names(name string) bool {
 	return matchesAny(p.consulted(), Destination{Host: name})
+}
+
+// MayResolve reports whether a guest's DNS query for name may be answered:
+// whether p could admit a connection by that name. allow_all admits every
+// name and deny_listed every name no host rule matches. The allow modes admit
+// a name a host rule matches, and every name once a prefix rule could admit
+// the address some name leads to. A refused query reaches no resolver, so
+// its labels carry nothing out.
+func (p NetworkPolicy) MayResolve(name string) bool {
+	switch p.Mode {
+	case NetworkAllowAll:
+		return true
+	case NetworkDenyListed:
+		return !matchesAny(p.Rules, Destination{Host: name})
+	case NetworkDefaultsAndAllowlist, NetworkAllowlistOnly:
+		rules := p.consulted()
+
+		return matchesAny(rules, Destination{Host: name}) || slices.ContainsFunc(rules, func(r NetworkRule) bool { return !r.namesHost() })
+	default:
+		return false
+	}
 }
 
 // consulted returns the rules Admits reads under p's mode.

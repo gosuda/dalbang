@@ -10,8 +10,8 @@ import (
 // LANAllowlist is the private ranges the operator lets every computer
 // reach, such as the network of a NAS or an intranet. It belongs to the
 // deployment, not to a team: a team's rules never put a private address in
-// reach, and NetworkPolicy.Admits lets one pass only when this list holds it
-// and the team's mode admits it too. The zero value is the empty list, which
+// reach, and NetworkPolicy.Admits lets one pass only when Reaches says so and
+// the team's mode admits it too. The zero value is the empty list, which
 // reaches nothing. Every value is valid, since ParseLANAllowlist is the one
 // way to make a non-empty one, JSON included.
 type LANAllowlist struct {
@@ -82,6 +82,15 @@ func (l LANAllowlist) Contains(a netip.Addr) bool {
 
 	return slices.ContainsFunc(l.prefixes, func(p netip.Prefix) bool { return p.Contains(a) })
 }
+
+// Reaches reports whether a computer may reach a at all: a is a public
+// address, or l holds it. Every other address, private, link-local, shared,
+// benchmarking or translated, is out of reach whatever a team's mode says.
+func (l LANAllowlist) Reaches(a netip.Addr) bool { return PublicAddr(a) || l.Contains(a) }
+
+// Prefixes returns the ranges of l, as a list of their own, for gvx's LAN
+// isolation to leave reachable.
+func (l LANAllowlist) Prefixes() []netip.Prefix { return slices.Clone(l.prefixes) }
 
 // MarshalJSON writes the ranges as an array of CIDR strings.
 func (l LANAllowlist) MarshalJSON() ([]byte, error) { return json.Marshal(l.prefixes) }

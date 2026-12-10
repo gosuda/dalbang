@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"z.gfire.dev/gvx/pkg/netbackend"
+
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -41,14 +43,20 @@ type egress struct {
 	lookup func(ctx context.Context, name string) ([]netip.Addr, error)
 }
 
+// reaches is the gvx TCP egress filter: it admits a connection to dst, the
+// address gvx would dial, only if the computer may reach that address at all
+// (LANAllowlist.Reaches). gvx's LAN isolation has refused the private,
+// link-local and multicast addresses by then, so what this refuses is the
+// rest that reach no public host: shared address space, benchmarking,
+// NAT64 and 6to4. The mode decides on what it admits, in intercept.
+func (e egress) reaches(dst netip.AddrPort) bool { return e.lan.Reaches(dst.Addr()) }
+
 // intercept is the gvx stream interceptor. gvx has dialed dstAddr already
 // when it calls it (relayTCP in gvx's pkg/netbackend/nat_forwarder.go), so
 // a refused connection has had its TCP handshake with the host, but none of
 // the guest's bytes reach it: they are read here, and relayed only once
-// Admits allows them. gfire-sigs/gvx#485 asks for a check before the dial.
-// While an operator list is set, LAN isolation is off (sandboxConfig), so
-// that holds for the private, link-local and loopback addresses too: they
-// get the handshake, never a byte, unless the list holds them.
+// Admits allows them. An address that cfg.LAN does not reach never gets
+// here: gvx's isolation and reaches refuse it before the dial.
 func (e egress) intercept(ctx context.Context, dstAddr string, guest, host net.Conn) error {
 	target, err := netip.ParseAddrPort(dstAddr)
 	if err != nil {
@@ -90,6 +98,32 @@ func (e egress) resolvesTo(ctx context.Context, name string, addr netip.Addr) bo
 	}
 
 	return slices.ContainsFunc(addrs, func(a netip.Addr) bool { return a.Unmap() == addr })
+}
+
+// lookupHost answers a guest's DNS query for name, which gvx hands to the
+// check (gfire-sigs/gvx#486) instead of asking its upstream servers. A name
+// the policy could admit no connection by is refused before any resolver sees
+// it, so it carries nothing out in its labels; any other name gets the host's
+// addresses, or NXDOMAIN when the host says it does not exist. A failed
+// lookup is a refusal too: gvx falls back to its upstream servers on any
+// other error.
+func (e egress) lookupHost(ctx context.Context, name string) ([]netip.Addr, error) {
+	if !e.policy.MayResolve(name) {
+		return nil, netbackend.ErrDNSRefused
+	}
+
+	addrs, err := e.lookup(ctx, name)
+
+	var notFound *net.DNSError
+
+	switch {
+	case errors.As(err, &notFound) && notFound.IsNotFound:
+		return nil, err
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", netbackend.ErrDNSRefused, err)
+	default:
+		return addrs, nil
+	}
 }
 
 // sniffName reads the start of what the guest sends, until deadline, and

@@ -232,6 +232,47 @@ func TestNetworkPolicy_readsANameOnlyWhereItCounts(t *testing.T) {
 	}
 }
 
+// TestNetworkPolicy_mayResolve: a guest's query for a name is answered only
+// where some connection by that name could be admitted, so a name no rule
+// could admit reaches no resolver. allow_all answers every name and
+// deny_listed every name no host rule matches; the allow modes answer a name a
+// host rule matches, and every name once a prefix rule could admit the
+// address a name leads to.
+func TestNetworkPolicy_mayResolve(t *testing.T) {
+	prefixes := []port.NetworkRule{"203.0.113.0/24"}
+
+	for _, tc := range []struct {
+		name string
+		p    port.NetworkPolicy
+		host string
+		want bool
+	}{
+		{"allow_all answers any name", port.NetworkPolicy{Mode: port.NetworkAllowAll}, "anything.example", true},
+		{"deny_listed answers a name no host rule matches", port.NetworkPolicy{Mode: port.NetworkDenyListed, Rules: []port.NetworkRule{"denied.example"}}, "other.example", true},
+		{"deny_listed refuses the name of a host rule", port.NetworkPolicy{Mode: port.NetworkDenyListed, Rules: []port.NetworkRule{"denied.example"}}, "denied.example", false},
+		{"deny_listed refuses a name a wildcard matches", port.NetworkPolicy{Mode: port.NetworkDenyListed, Rules: []port.NetworkRule{"*.denied.example"}}, "a.denied.example", false},
+		{"deny_listed answers the apex a wildcard does not match", port.NetworkPolicy{Mode: port.NetworkDenyListed, Rules: []port.NetworkRule{"*.denied.example"}}, "denied.example", true},
+		{"deny_listed on prefixes alone answers every name", port.NetworkPolicy{Mode: port.NetworkDenyListed, Rules: prefixes}, "any.example", true},
+		{"allowlist_only answers the name of a host rule", port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{"pkg.example.org"}}, "pkg.example.org", true},
+		{"allowlist_only refuses another name", port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{"pkg.example.org"}}, "other.example", false},
+		{"allowlist_only answers the names of a wildcard", port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{"*.example.org"}}, "a.example.org", true},
+		{"allowlist_only refuses the apex of a wildcard", port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{"*.example.org"}}, "example.org", false},
+		{"allowlist_only with a prefix answers every name", port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: append([]port.NetworkRule{"pkg.example.org"}, prefixes...)}, "other.example", true},
+		{"allowlist_only compares names as the egress path does", port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{"Pkg.Example.org"}}, "pkg.EXAMPLE.org.", true},
+		{"defaults_and_allowlist answers a default name", port.NetworkPolicy{Mode: port.NetworkDefaultsAndAllowlist}, "pypi.org", true},
+		{"defaults_and_allowlist refuses another name", port.NetworkPolicy{Mode: port.NetworkDefaultsAndAllowlist}, "other.example", false},
+		{"defaults_and_allowlist answers the name of a team rule", port.NetworkPolicy{Mode: port.NetworkDefaultsAndAllowlist, Rules: []port.NetworkRule{"team.example"}}, "team.example", true},
+		{"defaults_and_allowlist with a prefix answers every name", port.NetworkPolicy{Mode: port.NetworkDefaultsAndAllowlist, Rules: prefixes}, "other.example", true},
+		{"an unknown mode answers no name", port.NetworkPolicy{Mode: "bogus"}, "any.example", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.p.MayResolve(tc.host); got != tc.want {
+				t.Errorf("%+v MayResolve(%q) = %v, want %v", tc.p, tc.host, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestNetworkPolicy_validate: what each mode accepts of its rules.
 func TestNetworkPolicy_validate(t *testing.T) {
 	many := make([]port.NetworkRule, port.MaxNetworkRules+1)

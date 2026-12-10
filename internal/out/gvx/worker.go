@@ -187,21 +187,18 @@ func openSandbox(ctx context.Context, sbCfg gvxsdk.Config, restoreDir string) (*
 }
 
 // sandboxConfig is the gvx config of cfg's computer, serving control on ln
-// and resolving through the host's DNS servers dns. Every guest TCP
-// connection goes through the egress interceptor, which asks cfg.Network
-// and cfg.LAN; gvx refuses a NAT policy beside an interceptor
-// (pkg/gvx/config.go), so Admits refuses the non-public ranges LAN
-// isolation lets through.
-//
-// gvx has one switch for the LAN, IsolateLAN, and no way to exempt a range
-// from it: with it on, resolveOutboundTarget refuses the gateway and every
-// private, link-local and multicast address before the dial, so the
-// interceptor never sees a listed address. A computer of a server with an
-// operator list therefore runs with it off, and the interceptor is then the
-// only check of the private ranges: Admits refuses every private address
-// the list does not hold, the loopback the gateway maps to included.
-// gfire-sigs/gvx#489 adds IsolateLANAllow; once dalbang's gvx pin carries
-// it, isolation stays on and takes the list instead.
+// and resolving through the host's DNS servers dns. Three checks stand
+// between a guest and the network, in the order a connection meets them.
+// gvx's LAN isolation refuses the host gateway and every private,
+// link-local and multicast address, except the private ranges of the
+// operator's list; the TCP egress filter then refuses, before gvx dials,
+// every address that cfg.LAN does not reach, which takes in the ranges that
+// reach no public host, and resets the connection so the guest fails at
+// once, not after its own timeout; and each connection that gvx has dialed
+// goes through the egress interceptor, which asks cfg.Network and cfg.LAN.
+// Every guest DNS query goes through lookupHost, which asks cfg.Network too.
+// gvx refuses a NAT policy beside the interceptor or the lookup hook
+// (pkg/gvx/config.go), so the decision stays in NetworkPolicy.Admits.
 func sandboxConfig(cfg Config, dns []netip.AddrPort, ln net.Listener, out io.Writer) gvxsdk.Config {
 	servers := make([]string, len(dns))
 	for i, s := range dns {
@@ -213,9 +210,13 @@ func sandboxConfig(cfg Config, dns []netip.AddrPort, ln net.Listener, out io.Wri
 	return gvxsdk.Config{
 		Platform:          gvxsdk.PlatformType(cfg.Platform),
 		NetworkMode:       gvxsdk.NetModeNAT,
-		IsolateLAN:        cfg.LAN.Empty(),
+		IsolateLAN:        true,
+		IsolateLANAllow:   cfg.LAN.Prefixes(),
 		HostDNSServers:    servers,
+		TCPEgressFilter:   check.reaches,
+		TCPEgressReset:    true,
 		UDPEgressFilter:   refuseUDPEgress,
+		LookupHost:        check.lookupHost,
 		StreamInterceptor: check.intercept,
 		OCIImage:          cfg.Image,
 		OCICacheDir:       cfg.LayerCacheDir,
@@ -239,8 +240,9 @@ func sandboxConfig(cfg Config, dns []netip.AddrPort, ln net.Listener, out io.Wri
 // refuseUDPEgress drops every guest UDP flow that would leave the sandbox,
 // whatever its address. The guest needs none: gvx answers DNS queries to its
 // resolver at 10.0.2.3:53 without asking the filter, Chromium runs with QUIC
-// off, and WebRTC does not work under gVisor. The egress interceptor checks
-// guest TCP.
+// off, and gvx's NAT maps UDP per destination (gfire-sigs/gvx#493), so a
+// direct WebRTC call between two such NATs fails. The egress interceptor
+// checks guest TCP.
 func refuseUDPEgress(netip.AddrPort) bool { return false }
 
 // serve runs the guest and the control server until the guest ends. A guest

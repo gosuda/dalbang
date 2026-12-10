@@ -1425,11 +1425,18 @@ A **member** answer:
     Ubuntu, Launchpad's PPAs, PyPI, npm, Go, crates.io and GitHub, plus
     those `rules` match.
   - `allowlist_only`: only those `rules` match; at least one rule.
+- A mode governs the traffic of the team's computers alone. What the server
+  itself requests for a bot, through the fetch tool, MCP servers, mailboxes and
+  channels, and from the speech and model providers, is not under it.
 - In every mode a computer reaches no private, loopback, link-local,
   multicast, carrier-grade NAT, benchmarking, NAT64 or 6to4 address, but a
   private one the server's operator lists in `computers.lan_allowlist` (the
   README's configuration table) and the mode admits, and sends no UDP but its
-  DNS queries, which the sandbox answers itself. A team's rules never put a
+  DNS queries, which the sandbox answers itself: it refuses a query for a name
+  that the mode could admit no connection by, which is a name a host rule
+  matches under `deny_listed`, and a name no host rule matches under
+  `allowlist_only` and `defaults_and_allowlist` when no prefix rule is set. A
+  team's rules never put a
   private address in reach: under `allowlist_only` a listed address still
   needs a rule that matches it, and under `deny_listed` a rule that matches
   it refuses it.

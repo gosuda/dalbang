@@ -106,6 +106,73 @@ func TestLANAllowlist_contains(t *testing.T) {
 	}
 }
 
+// TestLANAllowlist_reaches: a computer reaches every public address, an
+// address the list holds, and nothing else: no unlisted private address, and
+// none of the ranges that reach no public host, listed neighbours or not.
+func TestLANAllowlist_reaches(t *testing.T) {
+	list, err := port.ParseLANAllowlist([]string{"192.168.1.0/24", "fd00::/8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for addr, want := range map[string]bool{
+		"93.184.215.14":        true,
+		"2606:4700::6810:1":    true,
+		"::ffff:93.184.215.14": true,
+		"192.168.1.10":         true,
+		"::ffff:192.168.1.10":  true,
+		"fd00::5":              true,
+		"192.168.2.1":          false,
+		"10.0.0.5":             false,
+		"10.0.2.2":             false, // the guest's host gateway
+		"127.0.0.1":            false,
+		"169.254.169.254":      false,
+		"100.100.100.200":      false,
+		"198.18.0.1":           false,
+		"64:ff9b::a00:5":       false,
+		"2002:a00:5::1":        false,
+		"fe80::1":              false,
+		"224.0.0.251":          false,
+		"0.0.0.0":              false,
+	} {
+		if got := list.Reaches(netip.MustParseAddr(addr)); got != want {
+			t.Errorf("Reaches(%s) = %v, want %v", addr, got, want)
+		}
+	}
+
+	if (port.LANAllowlist{}).Reaches(netip.MustParseAddr("192.168.1.10")) {
+		t.Error("the empty list reaches a private address")
+	}
+
+	if !(port.LANAllowlist{}).Reaches(netip.MustParseAddr("93.184.215.14")) {
+		t.Error("the empty list reaches no public address")
+	}
+}
+
+// TestLANAllowlist_prefixes: the ranges come back as the list holds them,
+// each a copy, so a caller that changes them changes no list.
+func TestLANAllowlist_prefixes(t *testing.T) {
+	list, err := port.ParseLANAllowlist([]string{"192.168.1.0/24", "fd00::/8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := list.Prefixes()
+	if len(got) != 2 || got[0] != netip.MustParsePrefix("192.168.1.0/24") || got[1] != netip.MustParsePrefix("fd00::/8") {
+		t.Fatalf("Prefixes() = %v, want 192.168.1.0/24 and fd00::/8", got)
+	}
+
+	got[0] = netip.MustParsePrefix("10.1.0.0/16")
+
+	if list.Prefixes()[0] != netip.MustParsePrefix("192.168.1.0/24") {
+		t.Error("a change to the returned ranges changed the list")
+	}
+
+	if empty := (port.LANAllowlist{}).Prefixes(); len(empty) != 0 {
+		t.Errorf("the empty list has ranges %v", empty)
+	}
+}
+
 // TestLANAllowlist_json: a list travels as an array of CIDR strings.
 func TestLANAllowlist_json(t *testing.T) {
 	list, err := port.ParseLANAllowlist([]string{"192.168.1.0/24", "fd00::/8"})

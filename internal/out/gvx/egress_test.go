@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -507,30 +508,28 @@ func TestIntercept_reachesAListedPrivateAddressOnlyWhereTheModeAdmitsIt(t *testi
 	}
 }
 
-// TestSandboxConfig_aLANListLiftsIsolationAndReachesTheEgressCheck: gvx
-// can exempt no range from its LAN isolation, so a list turns it off and the
-// interceptor, built from the same config, must hold the list, or it would
-// refuse every address the isolation no longer does. With no list the
-// isolation stays on.
-func TestSandboxConfig_aLANListLiftsIsolationAndReachesTheEgressCheck(t *testing.T) {
+// TestSandboxConfig_aLANListReachesGvxAndTheEgressCheck: gvx's LAN
+// isolation stays on and leaves the list's ranges reachable, and the
+// interceptor, built from the same config, holds the list too, or it would
+// refuse the listed address that gvx lets through.
+func TestSandboxConfig_aLANListReachesGvxAndTheEgressCheck(t *testing.T) {
 	up := upstream(t, func(conn net.Conn) { _, _ = io.WriteString(conn, "hello\n") })
 
 	for _, tc := range []struct {
-		name     string
-		lan      port.LANAllowlist
-		isolated bool
-		dst      string
-		relayed  bool
+		name    string
+		lan     port.LANAllowlist
+		dst     string
+		relayed bool
 	}{
-		{"no list isolates the LAN, and the check refuses a private address too", port.LANAllowlist{}, true, "192.168.1.10:445", false},
-		{"a list lifts the isolation and its address is relayed", mustLAN(t, "192.168.1.0/24"), false, "192.168.1.10:445", true},
-		{"a list leaves another private address refused", mustLAN(t, "192.168.1.0/24"), false, "192.168.2.1:445", false},
-		{"a list leaves the gateway's loopback refused", mustLAN(t, "192.168.1.0/24"), false, "127.0.0.1:445", false},
+		{"no list, and the check refuses a private address too", port.LANAllowlist{}, "192.168.1.10:445", false},
+		{"a list's address is relayed", mustLAN(t, "192.168.1.0/24"), "192.168.1.10:445", true},
+		{"a list leaves another private address refused", mustLAN(t, "192.168.1.0/24"), "192.168.2.1:445", false},
+		{"a list leaves the gateway's loopback refused", mustLAN(t, "192.168.1.0/24"), "127.0.0.1:445", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sb := sandboxConfig(Config{Network: port.NetworkPolicy{Mode: port.NetworkAllowAll}, LAN: tc.lan}, nil, nil, io.Discard)
-			if sb.IsolateLAN != tc.isolated {
-				t.Errorf("IsolateLAN = %v, want %v", sb.IsolateLAN, tc.isolated)
+			if !sb.IsolateLAN || !slices.Equal(sb.IsolateLANAllow, tc.lan.Prefixes()) {
+				t.Errorf("IsolateLAN = %v and IsolateLANAllow = %v, want isolation on and %v", sb.IsolateLAN, sb.IsolateLANAllow, tc.lan.Prefixes())
 			}
 
 			guest, guestSide := pair(t)
@@ -573,6 +572,52 @@ func TestSandboxConfig_aLANListLiftsIsolationAndReachesTheEgressCheck(t *testing
 	}
 }
 
+// TestSandboxConfig_resetsWhatTheComputerCannotReach: before it dials, gvx
+// asks the filter about each guest TCP connection; the filter must refuse
+// every address the computer cannot reach, so the host never connects to it,
+// and gvx must reset the connection, or the guest waits for its own timeout.
+// Any list the server accepts is a list gvx accepts.
+func TestSandboxConfig_resetsWhatTheComputerCannotReach(t *testing.T) {
+	lan := mustLAN(t, "192.168.1.0/24", "fd00::/8")
+	sb := sandboxConfig(Config{Network: port.NetworkPolicy{Mode: port.NetworkAllowAll}, LAN: lan}, nil, nil, io.Discard)
+
+	if sb.TCPEgressFilter == nil || !sb.TCPEgressReset {
+		t.Fatal("the sandbox config has no TCP egress filter that resets, so gvx dials every address its isolation lets through, or leaves the guest to wait out a drop")
+	}
+
+	for dst, want := range map[string]bool{
+		"93.184.215.14:443":           true,
+		"[2606:4700::6810:1]:443":     true,
+		"192.168.1.10:445":            true,
+		"[fd00::5]:445":               true,
+		"192.168.2.1:445":             false,
+		"10.0.0.5:22":                 false,
+		"127.0.0.1:445":               false,
+		"169.254.169.254:80":          false,
+		"100.100.100.200:80":          false, // shared address space
+		"198.18.0.1:80":               false, // benchmarking
+		"[64:ff9b::a00:1]:80":         false, // NAT64
+		"[2002:a00:1::1]:80":          false, // 6to4
+		"[::ffff:100.100.100.200]:80": false,
+	} {
+		if got := sb.TCPEgressFilter(netip.MustParseAddrPort(dst)); got != want {
+			t.Errorf("the TCP egress filter on %s = %v, want %v", dst, got, want)
+		}
+	}
+
+	for _, list := range [][]string{
+		nil,
+		{"192.168.1.0/24"},
+		{"10.0.1.0/24", "10.0.3.0/24"},
+		{"172.31.255.255/32"},
+		{"10.1.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"},
+	} {
+		if err := netbackend.ValidateIsolateLANAllow(mustLAN(t, list...).Prefixes()); err != nil {
+			t.Errorf("gvx refuses the accepted list %q: %v", list, err)
+		}
+	}
+}
+
 // TestGuestNetwork_holdsTheAddressesGvxReserves: port.GuestNetwork, which no
 // operator list may name any part of, is gvx's own NAT network: the guest,
 // the host gateway and the DNS the sandbox answers all lie in it, and it is
@@ -588,5 +633,74 @@ func TestGuestNetwork_holdsTheAddressesGvxReserves(t *testing.T) {
 
 	if want := netip.PrefixFrom(guest, 24).Masked(); port.GuestNetwork != want {
 		t.Errorf("port.GuestNetwork = %s, want %s, the /24 of the guest", port.GuestNetwork, want)
+	}
+}
+
+// TestEgress_lookupHost: gvx hands the guest's DNS queries to lookupHost. A
+// name the policy could admit no connection by is refused before the host's
+// resolver sees it; any other name gets the host's addresses, or NXDOMAIN
+// when the host says it does not exist. A failed lookup is a refusal, since
+// gvx would otherwise ask its own upstream servers.
+func TestEgress_lookupHost(t *testing.T) {
+	notFound := &net.DNSError{Err: "no such host", Name: "gone.example", IsNotFound: true}
+	failed := errors.New("the resolver did not answer")
+	allowExample := port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{"example.com"}}
+	allowAll := port.NetworkPolicy{Mode: port.NetworkAllowAll}
+
+	for _, tc := range []struct {
+		name      string
+		policy    port.NetworkPolicy
+		host      string
+		hostErr   error // what the host's resolver answers, besides fakeLookup's addresses
+		wantAddrs []netip.Addr
+		wantErr   error
+		wantAsked bool
+	}{
+		{"an admitted name gets the host's addresses", allowExample, "example.com", nil, []netip.Addr{exampleAddr}, nil, true},
+		{"a name no rule admits is refused unasked", allowExample, "tunnel.example.net", nil, nil, netbackend.ErrDNSRefused, false},
+		{"a denied name is refused unasked", port.NetworkPolicy{Mode: port.NetworkDenyListed, Rules: []port.NetworkRule{"denied.example"}}, "denied.example", nil, nil, netbackend.ErrDNSRefused, false},
+		{"any name is answered under allow_all", allowAll, "pkg.example.org", nil, []netip.Addr{exampleAddr}, nil, true},
+		{"a name the host says does not exist is NXDOMAIN", allowAll, "gone.example", notFound, nil, notFound, true},
+		{"a failed lookup is a refusal", allowAll, "example.com", failed, nil, netbackend.ErrDNSRefused, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked bool
+
+			e := egress{policy: tc.policy, lookup: func(ctx context.Context, name string) ([]netip.Addr, error) {
+				asked = true
+
+				if tc.hostErr != nil {
+					return nil, tc.hostErr
+				}
+
+				return fakeLookup(ctx, name)
+			}}
+
+			got, err := e.lookupHost(t.Context(), tc.host)
+
+			if !errors.Is(err, tc.wantErr) || errors.Is(err, netbackend.ErrDNSRefused) != errors.Is(tc.wantErr, netbackend.ErrDNSRefused) || !slices.Equal(got, tc.wantAddrs) {
+				t.Errorf("lookupHost(%q) = %v, %v, want %v, %v", tc.host, got, err, tc.wantAddrs, tc.wantErr)
+			}
+
+			if asked != tc.wantAsked {
+				t.Errorf("the host's resolver was asked: %v, want %v", asked, tc.wantAsked)
+			}
+		})
+	}
+}
+
+// TestSandboxConfig_aGuestQueryReachesTheDNSHook: the sandbox hands its DNS
+// queries to the egress check, so a name no rule could admit is refused
+// where gvx would have asked its upstream servers.
+func TestSandboxConfig_aGuestQueryReachesTheDNSHook(t *testing.T) {
+	policy := port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{"example.com"}}
+	sb := sandboxConfig(Config{Network: policy}, nil, nil, io.Discard)
+
+	if sb.LookupHost == nil {
+		t.Fatal("the sandbox has no DNS hook")
+	}
+
+	if _, err := sb.LookupHost(t.Context(), "tunnel.example.net"); !errors.Is(err, netbackend.ErrDNSRefused) {
+		t.Errorf("LookupHost of a name no rule admits = %v, want %v", err, netbackend.ErrDNSRefused)
 	}
 }

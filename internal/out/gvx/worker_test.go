@@ -191,7 +191,7 @@ func TestSandboxConfig_routesGuestTCPThroughTheEgressCheck(t *testing.T) {
 	}
 
 	if !cfg.IsolateLAN {
-		t.Error("the sandbox config turns LAN isolation off, so the host dials private addresses before the egress check")
+		t.Error("the sandbox config turns LAN isolation off, so the host would dial private addresses that no list holds")
 	}
 
 	if want := []string{"127.0.0.53:53", "192.0.2.53:53"}; !slices.Equal(cfg.HostDNSServers, want) {

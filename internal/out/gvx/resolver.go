@@ -92,16 +92,17 @@ func readNameservers(root fs.FS, name string) ([]netip.AddrPort, error) {
 
 // resolver asks the host's DNS servers for a name's A and AAAA records
 // itself: once gvx has locked the worker down, Go's resolver can no longer
-// read the host's resolver files. gvx answers the guest's own queries
-// through its relay, which an embedder cannot hook
-// (gfire-sigs/gvx#486), so the two can only ask the same servers.
+// read the host's resolver files. It serves the egress check's own lookups,
+// and the guest's queries too, which gvx hands to the check through its
+// LookupHost hook (gfire-sigs/gvx#486).
 type resolver struct {
 	servers []netip.AddrPort
 	dial    func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 // lookup returns name's IPv4 and IPv6 addresses from the first server that
-// answers each query.
+// answers each query. A name that both queries find does not exist fails
+// with a *net.DNSError that says so, as the standard library's lookup does.
 func (r resolver) lookup(ctx context.Context, name string) ([]netip.Addr, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookupWait)
 	defer cancel()
@@ -112,26 +113,36 @@ func (r resolver) lookup(ctx context.Context, name string) ([]netip.Addr, error)
 	}
 
 	var (
-		addrs []netip.Addr
-		errs  []error
+		addrs   []netip.Addr
+		errs    []error
+		missing int
 	)
 
 	for _, qtype := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
 		got, err := r.ask(ctx, dnsmessage.Question{Name: qname, Type: qtype, Class: dnsmessage.ClassINET})
-		addrs = append(addrs, got...)
-		errs = append(errs, err)
+
+		switch {
+		case errors.Is(err, errNoSuchName):
+			missing++
+		default:
+			addrs = append(addrs, got...)
+			errs = append(errs, err)
+		}
 	}
 
-	if len(addrs) == 0 {
+	switch {
+	case len(addrs) > 0:
+		return addrs, nil
+	case missing == 2:
+		return nil, &net.DNSError{Err: errNoSuchName.Error(), Name: name, IsNotFound: true}
+	default:
 		return nil, fmt.Errorf("gvx: look up %q: no address: %w", name, errors.Join(errs...))
 	}
-
-	return addrs, nil
 }
 
 // ask sends q to each server in turn, over UDP and over TCP when the UDP
-// answer is truncated, until one answers it; a name that does not exist
-// has no address.
+// answer is truncated, until one answers it. The answer that a name does not
+// exist ends the asking and comes back as errNoSuchName.
 func (r resolver) ask(ctx context.Context, q dnsmessage.Question) ([]netip.Addr, error) {
 	errs := []error{errors.New("no DNS server")}
 
@@ -142,7 +153,7 @@ func (r resolver) ask(ctx context.Context, q dnsmessage.Question) ([]netip.Addr,
 		}
 
 		if err == nil || errors.Is(err, errNoSuchName) {
-			return addrs, nil
+			return addrs, err
 		}
 
 		errs = append(errs, err)
