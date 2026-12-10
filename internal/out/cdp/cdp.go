@@ -101,8 +101,8 @@ func dial(ctx, life context.Context, guest port.GuestDialer) (*browser, error) {
 }
 
 // guestTransport sends every connection to the guest's DevTools port.
-// Keep-alive is off so that no idle connection outlives its request: a
-// checkpoint needs every guest connection closed.
+// Keep-alive is off so that no idle connection, each a guest tunnel, outlives
+// its request: nothing closes the transport's idle connections.
 func guestTransport(guest port.GuestDialer) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

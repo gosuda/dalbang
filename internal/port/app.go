@@ -38,6 +38,9 @@ type App interface {
 	RoutineRuns
 	Skills
 	SkillPublishing
+	Teams
+	TeamMembers
+	TeamBots
 	Pages
 	MCPServers
 	MCPConnections
@@ -45,6 +48,8 @@ type App interface {
 	Channels
 	XLinks
 	TeamsActivities
+	SSOProviders
+	SSOSignIn
 
 	// Ready returns nil when the application can serve, which takes storage
 	// that is reachable and migrated, and fails with ErrUnavailable otherwise.
@@ -64,12 +69,17 @@ type Enrollment interface {
 	// with ErrUnauthenticated; a claimed instance with ErrSetupClaimed.
 	Setup(ctx context.Context, claim SetupClaim) (Session, error)
 
-	// CreateInvite lets an admin invite one person; any other role fails
+	// CreateInvite lets an admin invite one person onto the server, and a
+	// team's owner or manager invite one into its team with req.TeamRole, as
+	// CheckMemberChange lets it add a member of that role; anyone else fails
 	// with ErrForbidden. The Invite it returns holds the only copy of the
 	// code.
 	CreateInvite(ctx context.Context, by Principal, req InviteRequest) (Invite, error)
 
-	// AcceptInvite creates an account with the invite's role and signs it in.
+	// AcceptInvite creates an account with the invite's role and signs it in,
+	// and puts it in the invite's team, if any, in the same transaction. A
+	// team invite whose creator may no longer add a member of its role
+	// fails with ErrConflict.
 	// An unknown code fails with ErrNotFound, an expired invite with
 	// ErrExpired, an accepted invite or a taken email with ErrConflict, and an
 	// email other than the one the invite names, ignoring ASCII letter case,

@@ -158,11 +158,11 @@ func wantReviewsOn(t *testing.T, reqs []port.ModelRequest, model port.ModelRef, 
 	}
 }
 
-// TestApprovals_chatCardWaits: a card a chat message raised carries no
-// expires_at and waits for its person: past the 30 minutes a background
-// card lapses in, it is undecided and its call has not run, and the person's allow_once then runs it. It runs
-// serve's wiring in a synctest bubble, without sockets, so the wait takes no
-// real time.
+// TestApprovals_chatCardWaits: a card a chat message raised carries an
+// expires_at 30 days on and waits for its person: past the 30 minutes a
+// background card lapses in, it is undecided and its call has not run, and
+// the person's allow_once then runs it. It runs serve's wiring in a synctest
+// bubble, without sockets, so the wait takes no real time.
 func TestApprovals_chatCardWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		web := &recordingWeb{}
@@ -183,8 +183,8 @@ func TestApprovals_chatCardWaits(t *testing.T) {
 		synctest.Wait()
 
 		cards := storedPayloads[port.ApprovalCard](t, srv, port.KindApprovalRequested)
-		if len(cards) != 1 || !cards[0].ExpiresAt.IsZero() {
-			t.Fatalf("cards %+v, want one without an expiry", cards)
+		if want := time.Now().Add(30 * 24 * time.Hour); len(cards) != 1 || !cards[0].ExpiresAt.Equal(want) {
+			t.Fatalf("cards %+v, want one that lapses at %v", cards, want)
 		}
 
 		time.Sleep(45 * time.Minute)

@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes.dart';
+import 'team_fakes.dart';
 import 'harness.dart';
 import 'secrets.dart';
 
@@ -46,6 +47,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        ssoReturns: FakeSsoReturns(),
       ),
     );
     await tester.enterText(
@@ -1327,7 +1329,7 @@ void main() {
       "Scout's Slack channel stopped: the service refused its credentials. "
       "Fix: open the channel's settings, correct it and press Test.";
 
-  testWidgets('29 channel failed, from the list: the badge, the banner with '
+  testWidgets('34 channel failed, from the list: the badge, the banner with '
       'Open settings; no overlay, and no notice for old news', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.channelList = [slackChannel(problem: ChannelProblem.credentials)];
@@ -1351,7 +1353,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('29 channel failed, from the stream: the badge, the banner and '
+  testWidgets('34 channel failed, from the stream: the badge, the banner and '
       'a notice', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.channelList = [slackChannel()];
@@ -1374,7 +1376,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('29 the service and problem words of each kind and problem', (
+  testWidgets('34 the service and problem words of each kind and problem', (
     tester,
   ) async {
     const services = {
@@ -1417,7 +1419,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('30 channel working again: the badge clears, the banner goes, '
+  testWidgets('35 channel working again: the badge clears, the banner goes, '
       'the notice goes', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.channelList = [slackChannel(problem: ChannelProblem.credentials)];
@@ -1440,7 +1442,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets("30 a change from another bot's stream, an X channel's before "
+  testWidgets("35 a change from another bot's stream, an X channel's before "
       'a link moved it, does not count', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.channelList = [slackChannel(id: 'ch-x', kind: ChannelKind.x)];
@@ -1459,7 +1461,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('29 Channels of a bot opens its channel settings', (
+  testWidgets('34 Channels of a bot opens its channel settings', (
     tester,
   ) async {
     final h = ShellHarness(tester, api, notifier);
@@ -1472,7 +1474,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('30 a change the stream gives outlasts a read of the channels '
+  testWidgets('35 a change the stream gives outlasts a read of the channels '
       'begun before it', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.channelList = [slackChannel(problem: ChannelProblem.credentials)];
@@ -1507,7 +1509,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('31 task from a channel: the note above the task, the sender as '
+  testWidgets('36 task from a channel: the note above the task, the sender as '
       "the service's words, a notice; the reply's draft shows whole on its "
       'card', (tester) async {
     const services = {

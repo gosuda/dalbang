@@ -3,6 +3,7 @@ package port_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -146,6 +147,32 @@ func TestTaskState_endedIsExactlyDoneAndFailed(t *testing.T) {
 
 		if s.Ended() == leaves {
 			t.Errorf("%s: Ended = %t, but a move out of it allowed = %t", s, s.Ended(), leaves)
+		}
+	}
+}
+
+// TestTaskOrigin_CardExpiry: every card and Secure Form lapses, so no wait
+// of a task outlasts the shortest retention period, which a task under way
+// would otherwise hold past: a chat request's after 30 days, background
+// work's after 30 minutes.
+func TestTaskOrigin_CardExpiry(t *testing.T) {
+	raised := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	shortestRetention := time.Duration(port.MinRetentionDays) * 24 * time.Hour
+
+	for _, tc := range []struct {
+		origin port.TaskOrigin
+		want   time.Duration
+	}{
+		{port.OriginChat, 30 * 24 * time.Hour},
+		{port.OriginBackground, 30 * time.Minute},
+	} {
+		got := tc.origin.CardExpiry(raised)
+		if want := raised.Add(tc.want); !got.Equal(want) {
+			t.Errorf("%s: CardExpiry = %v, want %v", tc.origin, got, want)
+		}
+
+		if limit := raised.Add(shortestRetention); got.IsZero() || got.After(limit) {
+			t.Errorf("%s: CardExpiry = %v, want a time no later than %v, the shortest retention period", tc.origin, got, limit)
 		}
 	}
 }

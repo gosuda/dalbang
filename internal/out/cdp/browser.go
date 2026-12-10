@@ -124,8 +124,8 @@ func (b *browser) Close() error {
 // /json/list: by when they were last shown, which a page cannot change by
 // itself, but a tab opened in the background comes first until it is shown.
 func (b *browser) pages(ctx context.Context) ([]target.ID, error) {
-	// A Browser that has ended dials the guest no more: a checkpoint can
-	// follow its end.
+	// A Browser that has ended dials the guest no more: its computer may be
+	// saving or gone.
 	if err := b.conn.failure(); err != nil {
 		return nil, err
 	}

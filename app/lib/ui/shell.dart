@@ -7,6 +7,7 @@ import '../state/bot_feed.dart';
 import '../state/browser.dart';
 import '../state/notifier.dart';
 import '../state/device_marks.dart';
+import '../state/sso.dart';
 import '../state/workspace.dart';
 import 'channels.dart';
 import 'chat.dart';
@@ -20,6 +21,8 @@ import 'routines.dart';
 import 'settings.dart';
 import 'sidebar.dart';
 import 'skills.dart';
+import 'team.dart';
+import 'team_bots.dart';
 import 'vault.dart';
 
 /// The width from which the sidebar, the chat and the live-view panel sit
@@ -36,6 +39,7 @@ class Shell extends StatefulWidget {
     required this.notifier,
     required this.local,
     required this.browser,
+    required this.ssoReturns,
     required this.signOut,
   });
 
@@ -44,6 +48,9 @@ class Shell extends StatefulWidget {
   final Notifier? notifier;
   final LocalFiles local;
   final Browser browser;
+
+  /// How the team's sign-in page returns, for a link from Settings.
+  final SsoReturns ssoReturns;
   final Future<void> Function() signOut;
 
   @override
@@ -112,10 +119,14 @@ class _ShellState extends State<Shell> {
         bots: _workspace.bots ?? const [],
         browser: widget.browser,
       ),
+      Place.team => TeamScreen(workspace: _workspace),
       Place.settings => SettingsScreen(
         api: widget.api,
         notifier: widget.notifier,
         signOut: widget.signOut,
+        browser: widget.browser,
+        ssoReturns: widget.ssoReturns,
+        inTeam: _workspace.team != null,
       ),
     }),
   );
@@ -173,6 +184,19 @@ class _ShellState extends State<Shell> {
               title: Text(feed?.bot.name ?? 'dalbang'),
               actions: [
                 if (feed != null) ...[
+                  if (feed.bot.teamBotId != null)
+                    IconButton(
+                      tooltip: 'Settings of ${feed.bot.name}',
+                      icon: const Icon(Icons.tune),
+                      onPressed: () => unawaited(
+                        _page(
+                          BotSettingsScreen(
+                            workspace: _workspace,
+                            bot: feed.bot,
+                          ),
+                        ),
+                      ),
+                    ),
                   IconButton(
                     tooltip: 'Memory of ${feed.bot.name}',
                     icon: const Icon(Icons.psychology_outlined),

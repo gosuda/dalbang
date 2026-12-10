@@ -45,6 +45,13 @@ type InviteRecord struct {
 	ExpiresAt time.Time
 	CreatedBy AccountID
 	Accepted  bool
+	// Team is the team the invite places its holder into with TeamRole,
+	// and empty for an invite onto the server alone. An invite into a team
+	// makes an instance member, never an admin, and never a team owner;
+	// storage refuses any other with a storage failure, and refuses a team
+	// that is not stored.
+	Team     TeamID
+	TeamRole TeamRole
 }
 
 // ComputerRecord is an account's computer as storage keeps it: its status
@@ -64,6 +71,15 @@ type ComputerRecord struct {
 // passwords never cross it; only their hashes do.
 type Repo interface {
 	BlobStore
+
+	// SweepBlobs deletes, in one step, every blob put before before that no
+	// stored record names: no transcript or held message, at any depth of
+	// its parts, no bot's avatar, no skill's file and no kept image; and that
+	// no task that has not ended holds (BlobHoldStore). It forgets the
+	// holds of tasks that have ended, and returns how many blobs it deleted.
+	// It works outside transactions, as the BlobStore does, and fails with
+	// ErrUnavailable as Tx does.
+	SweepBlobs(ctx context.Context, before time.Time) (int, error)
 
 	// Tx runs fn exactly once, in one transaction with serializable
 	// isolation: concurrent transactions end as if they had run one at a
@@ -106,6 +122,7 @@ type RepoTx interface {
 	ApprovalStore
 	UsageStore
 	ImageStore
+	BlobHoldStore
 	RuleStore
 	VaultKeyStore
 	VaultStore
@@ -124,6 +141,14 @@ type RepoTx interface {
 	ChannelWatchStore
 	ChannelMessageStore
 	XLinkStore
+	TeamStore
+	MemberStore
+	SharingStore
+	SSOProviderStore
+	SSOIdentityStore
+	SSOFlowStore
+	RetentionStore
+	ExportCursorStore
 }
 
 // SetupStore keeps the setup token hash until the instance is claimed.
@@ -223,7 +248,8 @@ type ComputerStore interface {
 	Computers(ctx context.Context) ([]ComputerRecord, error)
 }
 
-// EventLog is append-only: no operation changes or removes an entry.
+// EventLog only grows at its end: no operation changes an entry, and only
+// RetentionStore.DropStreamEvents removes old ones.
 type EventLog interface {
 	// AppendEvents appends events in order and gives each the next Seq,
 	// ignoring any Seq they carry. It fails with ErrConflict when an ID is
@@ -249,13 +275,14 @@ type EventLog interface {
 // that stores its ref, and never calls the BlobStore from inside fn, as fn
 // never calls Tx: storage may need for the blob the one connection the
 // transaction holds, so the call would wait until ctx ends. A blob whose
-// ref no transaction kept stays; it names its own bytes, so it misleads no
-// one. Blob bytes belong to the store: neither a put's argument nor a
-// read's result is shared with it.
+// ref no stored record names stays until Repo.SweepBlobs deletes it. Blob bytes
+// belong to the store: neither a put's argument nor a read's result is
+// shared with it.
 type BlobStore interface {
-	// PutBlob stores data and returns BlobRefOf(data). Putting bytes that
-	// are stored already changes nothing and succeeds. It fails with
-	// ErrUnavailable as Tx does.
+	// PutBlob stores data and returns BlobRefOf(data), and makes now the
+	// blob's put time. Putting bytes that are stored already only moves
+	// their put time, so a sweep cannot take bytes a use case has just put
+	// and is about to name. It fails with ErrUnavailable as Tx does.
 	PutBlob(ctx context.Context, data []byte) (BlobRef, error)
 
 	// Blob returns the bytes ref names, and fails with ErrNotFound when the
@@ -281,16 +308,26 @@ func BlobRefOf(data []byte) BlobRef {
 // the accounts that may use it, as a bot's avatar. Each record names a stored
 // account, and KeepImage refuses a missing one with a storage failure.
 type ImageStore interface {
-	// KeepImage records ref as an image of account. Keeping it again changes
-	// nothing and succeeds.
+	// KeepImage records ref as an image of account, kept now. Keeping it
+	// again only moves its kept time to now.
 	KeepImage(ctx context.Context, account AccountID, ref BlobRef) error
 
 	// HasImage reports whether account keeps ref.
 	HasImage(ctx context.Context, account AccountID, ref BlobRef) (bool, error)
+
+	// DropOldImages forgets account's images kept before before that
+	// nothing of account's still names: no transcript or held message of
+	// any of its bots, and no avatar of one. It returns how many it forgot.
+	DropOldImages(ctx context.Context, account AccountID, before time.Time) (int, error)
 }
 
 // BotStore keeps bots. Each names a stored account as its owner, and
-// CreateBot refuses a bot of a missing one with a storage failure. Whether
+// CreateBot refuses a bot of a missing one with a storage failure. A bot
+// created with Team set needs an owner in that team, and one created with
+// TeamBot set needs a stored, shared Team Bot whose team holds its owner,
+// and is the owner's only chat with it: CreateBot refuses a second chat
+// with ErrConflict and every other breach with a storage failure. A bot
+// never sets both. Whether
 // the deployment offers the model and the blob store holds the avatar are
 // the app's to check.
 type BotStore interface {
@@ -305,8 +342,9 @@ type BotStore interface {
 	Bots(ctx context.Context, owner AccountID) ([]Bot, error)
 
 	// UpdateBot replaces the settings and the status of the stored bot b.ID
-	// with b's. Owner and CreatedAt stay as created, whatever b holds, since
-	// a bot never changes hands.
+	// with b's. Owner, CreatedAt, Team and TeamBot stay as stored, whatever
+	// b holds, since a bot never changes hands and SharingStore.SetBotTeam
+	// alone shares it.
 	UpdateBot(ctx context.Context, b Bot) error
 }
 
@@ -347,9 +385,22 @@ type TaskStore interface {
 	OpenTasks(ctx context.Context) ([]TaskRecord, error)
 }
 
+// BlobHoldStore keeps which blobs the tasks hold: those their calls made,
+// which no stored record names until the task appends the results.
+type BlobHoldStore interface {
+	// HoldBlobs records that task holds refs. Repo.SweepBlobs keeps a held
+	// blob however old its put, until the task has ended, so a task that
+	// waits for a person holds back its own blobs and no one else's. Holding
+	// a ref again changes nothing, and the blobs need not be stored. A task
+	// that is not stored fails with a storage failure; with no refs HoldBlobs
+	// does nothing.
+	HoldBlobs(ctx context.Context, task TaskID, refs ...BlobRef) error
+}
+
 // TranscriptStore keeps each bot's transcript, the one conversation its
-// model requests carry across all its tasks. It is append-only, as Message
-// requires: no operation changes, reorders or removes a message.
+// model requests carry across all its tasks. It only grows at its end, as
+// Message requires: no operation changes or reorders a message, and only
+// RetentionStore.DropTranscriptPrefix removes old ones.
 type TranscriptStore interface {
 	// AppendMessages appends msgs to the end of bot's transcript, in order.
 	// A message MarshalJSON refuses, or a missing bot, fails with a storage

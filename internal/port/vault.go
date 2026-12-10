@@ -414,8 +414,7 @@ type SecureFormRequest struct {
 	EnvName string `json:"env_name,omitempty"`
 	// Reason says why the task asks, in the model's words.
 	Reason string `json:"reason"`
-	// ExpiresAt is set as ApprovalCard.ExpiresAt is: for background work
-	// only, BackgroundCardLifetime after the request.
+	// ExpiresAt is set as ApprovalCard.ExpiresAt is, by the task's origin.
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 

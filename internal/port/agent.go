@@ -22,7 +22,9 @@ type Bots interface {
 	UpdateBot(ctx context.Context, p Principal, id BotID, s BotSettings) (Bot, error)
 
 	// ArchiveBot stops the bot's task, as StopTask does, and archives the
-	// bot. Archiving an archived bot returns it as it is.
+	// bot. A Team Bot turns private first, as ShareBot's unsharing does, so
+	// no archived bot is shared. Archiving an archived bot returns it as it
+	// is.
 	ArchiveBot(ctx context.Context, p Principal, id BotID) (Bot, error)
 }
 

@@ -1633,30 +1633,35 @@ func wantClosedAs(t *testing.T, b *bots, want port.SecureFormClosure) {
 }
 
 // TestSecureForm_closes: a request the owner declines fails the call, one
-// whose task stops closes as stopped, and one of background work that
-// lapses closes as expired and refuses a late answer; a chat request's has
-// no expiry.
+// whose task stops closes as stopped, and one that lapses closes as expired
+// and refuses a late answer: after 30 minutes for background work, after 30
+// days for a chat request.
 func TestSecureForm_closes(t *testing.T) {
+	lapse := func(b *bots, form port.SecureFormRequest, _ port.TaskID) {
+		time.Sleep(time.Until(form.ExpiresAt))
+		synctest.Wait()
+
+		_, err := b.app.AnswerSecureForm(b.t.Context(), b.p, form.ID, port.SecureFormAnswer{
+			Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte("late"))},
+		})
+		wantCode(b.t, "an answer after the lapse", err, port.CodeExpired)
+	}
+
 	for _, tc := range []struct {
-		name  string
-		close func(b *bots, form port.SecureFormRequest, task port.TaskID)
-		want  port.SecureFormOutcome
+		name       string
+		background bool
+		lifetime   time.Duration
+		close      func(b *bots, form port.SecureFormRequest, task port.TaskID)
+		want       port.SecureFormOutcome
 	}{
-		{"declined", func(b *bots, form port.SecureFormRequest, _ port.TaskID) {
+		{"declined", false, 30 * 24 * time.Hour, func(b *bots, form port.SecureFormRequest, _ port.TaskID) {
 			if err := b.app.DeclineSecureForm(b.t.Context(), b.p, form.ID); err != nil {
 				b.t.Fatalf("DeclineSecureForm: %v", err)
 			}
 		}, port.FormDeclined},
-		{"stopped", func(b *bots, _ port.SecureFormRequest, task port.TaskID) { b.stop(task) }, port.FormStopped},
-		{"expired", func(b *bots, form port.SecureFormRequest, _ port.TaskID) {
-			time.Sleep(time.Until(form.ExpiresAt))
-			synctest.Wait()
-
-			_, err := b.app.AnswerSecureForm(b.t.Context(), b.p, form.ID, port.SecureFormAnswer{
-				Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte("late"))},
-			})
-			wantCode(b.t, "an answer after the lapse", err, port.CodeExpired)
-		}, port.FormExpired},
+		{"stopped", false, 30 * 24 * time.Hour, func(b *bots, _ port.SecureFormRequest, task port.TaskID) { b.stop(task) }, port.FormStopped},
+		{"expired in the background", true, 30 * time.Minute, lapse, port.FormExpired},
+		{"expired in a chat", false, 30 * 24 * time.Hour, lapse, port.FormExpired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1664,7 +1669,7 @@ func TestSecureForm_closes(t *testing.T) {
 				b.model.Script(model.Calls(secureForm), model.Text("I could not sign in."))
 
 				post := b.post
-				if tc.want == port.FormExpired {
+				if tc.background {
 					post = b.postBackground
 				}
 
@@ -1672,8 +1677,8 @@ func TestSecureForm_closes(t *testing.T) {
 				synctest.Wait()
 
 				form := payloads[port.SecureFormRequest](b.rig, port.KindSecureFormRequested)[0]
-				if form.ExpiresAt.IsZero() != (tc.want != port.FormExpired) {
-					t.Fatalf("the request lapses at %v; want an expiry only for background work", form.ExpiresAt)
+				if want := time.Now().Add(tc.lifetime); !form.ExpiresAt.Equal(want) {
+					t.Fatalf("the request lapses at %v, want %v", form.ExpiresAt, want)
 				}
 
 				tc.close(b, form, task)

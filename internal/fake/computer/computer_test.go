@@ -11,7 +11,7 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-var spec = port.ComputerSpec{Owner: "acc-ada", ScreenPassword: "pa$w0rd", Checkpoints: plainSealer{}}
+var spec = port.ComputerSpec{Owner: "acc-ada", ScreenPassword: "pa$w0rd", Checkpoints: plainSealer{}, Policy: port.DefaultTeamPolicy}
 
 // plainSealer seals by prefixing an age header, which is enough for the
 // host to store and restore with.
@@ -49,10 +49,10 @@ func boot(t *testing.T, h *computer.Host, s port.ComputerSpec) port.Computer {
 	return c
 }
 
-// TestComputer_checkpointNeedsClosedConnections: the save fails while a
-// guest connection is open, as gvx's does, so an app that checkpoints
-// before closing its screen fails the app's tests too.
-func TestComputer_checkpointNeedsClosedConnections(t *testing.T) {
+// TestComputer_checkpointEndsOpenConnections: the save succeeds with a
+// guest connection open and ends it, as gvx's does, so an app that reads
+// the screen across a hibernation sees the connection end.
+func TestComputer_checkpointEndsOpenConnections(t *testing.T) {
 	h := computer.NewHost(image.NewRGBA(image.Rect(0, 0, 8, 8)), nil)
 	c := boot(t, h, spec)
 
@@ -60,15 +60,14 @@ func TestComputer_checkpointNeedsClosedConnections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DialGuest: %v", err)
 	}
-	if _, err := c.Checkpoint(t.Context()); err == nil {
-		t.Error("Checkpoint with a guest connection open succeeded")
+	t.Cleanup(func() { _ = conn.Close() })
+
+	if _, err := c.Checkpoint(t.Context()); err != nil {
+		t.Fatalf("Checkpoint with a guest connection open: %v", err)
 	}
 
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Checkpoint(t.Context()); err != nil {
-		t.Errorf("Checkpoint once the connection closed: %v", err)
+	if _, err := io.ReadAll(conn); err != nil {
+		t.Errorf("reading the connection after the save = %v, want its end", err)
 	}
 }
 
@@ -132,5 +131,35 @@ func TestComputer_screenNeedsItsPassword(t *testing.T) {
 		if (err == nil) != tc.ok || (!tc.ok && !errors.Is(err, rfb.ErrAuth)) {
 			t.Errorf("connect with password %q: error %v, want success %t", tc.password, err, tc.ok)
 		}
+	}
+}
+
+// TestHost_destroyVolumesWaitsForTheEnd: the port refuses to delete the
+// volumes of a running computer, and a delete of volumes that are gone
+// succeeds.
+func TestHost_destroyVolumesWaitsForTheEnd(t *testing.T) {
+	h := computer.NewHost(image.NewRGBA(image.Rect(0, 0, 4, 4)), nil)
+
+	c, err := h.Boot(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.DestroyVolumes(t.Context(), spec.Owner); err == nil || !h.HasVolumes(spec.Owner) {
+		t.Errorf("DestroyVolumes of a running computer = %v; volumes kept %v", err, h.HasVolumes(spec.Owner))
+	}
+
+	if err := c.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if err := h.DestroyVolumes(t.Context(), spec.Owner); err != nil {
+			t.Fatalf("DestroyVolumes after the end = %v", err)
+		}
+	}
+
+	if h.HasVolumes(spec.Owner) {
+		t.Error("the volumes are still there")
 	}
 }

@@ -36,6 +36,7 @@ const (
 	OpCheckpoint Op = "checkpoint"
 	OpStop       Op = "stop"
 	OpDiscard    Op = "discard"
+	OpDestroy    Op = "destroy"
 )
 
 // Exec answers a guest command in place of a shell.
@@ -53,6 +54,10 @@ type Host struct {
 	running map[port.AccountID]*Computer
 	// +checklocks:mu
 	checkpoints map[port.CheckpointRef]saved
+	// volumes holds the owners whose volumes exist: a start makes them, and
+	// DestroyVolumes deletes them.
+	// +checklocks:mu
+	volumes map[port.AccountID]bool
 	// +checklocks:mu
 	saves int
 	// +checklocks:mu
@@ -73,6 +78,7 @@ func NewHost(desktop *image.RGBA, exec Exec) *Host {
 		exec:        exec,
 		running:     map[port.AccountID]*Computer{},
 		checkpoints: map[port.CheckpointRef]saved{},
+		volumes:     map[port.AccountID]bool{},
 		failures:    map[Op][]error{},
 		delays:      map[Op][]time.Duration{},
 	}
@@ -224,8 +230,36 @@ func (h *Host) start(spec port.ComputerSpec, from port.CheckpointRef, memory []b
 	}
 
 	h.running[spec.Owner] = c
+	h.volumes[spec.Owner] = true
 
 	return c, nil
+}
+
+// DestroyVolumes deletes owner's volumes, and refuses while owner's
+// computer runs, as the port says.
+func (h *Host) DestroyVolumes(ctx context.Context, owner port.AccountID) error {
+	if err := h.step(ctx, OpDestroy); err != nil {
+		return err
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if _, busy := h.running[owner]; busy {
+		return fmt.Errorf("fake destroy volumes: the computer of %s is running", owner)
+	}
+
+	delete(h.volumes, owner)
+
+	return nil
+}
+
+// HasVolumes reports whether owner's volumes exist.
+func (h *Host) HasVolumes(owner port.AccountID) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.volumes[owner]
 }
 
 func (h *Host) DiscardCheckpoint(ctx context.Context, ref port.CheckpointRef) error {
@@ -262,10 +296,14 @@ func (h *Host) forget(c *Computer) {
 }
 
 // checkSpec holds the app to the spec the port describes: a screen
-// password, and a sealer for the checkpoints.
+// password, a sealer for the checkpoints and a valid policy.
 func checkSpec(spec port.ComputerSpec) error {
 	if spec.Checkpoints == nil {
 		return errors.New("fake start: no checkpoint sealer")
+	}
+
+	if err := spec.Policy.Validate(); err != nil {
+		return fmt.Errorf("fake start: policy: %w", err)
 	}
 
 	return checkPassword(spec.ScreenPassword)
@@ -295,8 +333,6 @@ type Computer struct {
 	desktop *image.RGBA
 	// +checklocks:mu
 	screens []*rfbserver.Server
-	// +checklocks:mu
-	open int
 	// +checklocks:mu
 	execs int
 	// memory is what the guest holds: the environment of every command it
@@ -379,28 +415,8 @@ func (c *Computer) DialGuest(_ context.Context, guestPort uint16) (io.ReadWriteC
 	c.serving.Go(func() { _ = server.Serve(c.life, guestEnd) })
 
 	c.screens = append(c.screens, server)
-	c.open++
 
-	return &guestConn{Conn: hostEnd, closed: c.closed}, nil
-}
-
-func (c *Computer) closed() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.open--
-}
-
-type guestConn struct {
-	net.Conn
-	once   sync.Once
-	closed func()
-}
-
-func (g *guestConn) Close() error {
-	g.once.Do(g.closed)
-
-	return g.Conn.Close()
+	return hostEnd, nil
 }
 
 // Exec runs the host's script, counted as running until it returns.
@@ -484,16 +500,16 @@ func (c *Computer) Files() []File {
 	return slices.Clone(c.files)
 }
 
-// Checkpoint refuses while a guest connection is open or a command runs,
-// as the real host's save fails then.
+// Checkpoint refuses while a command runs, as the real host's save fails
+// then. A save ends every guest connection, as the real host's does.
 func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	if err := c.host.step(ctx, OpCheckpoint); err != nil {
 		return "", err
 	}
 
 	c.mu.Lock()
-	open, execs, ended := c.open, c.execs, c.ended
-	saving := !ended && open == 0 && execs == 0
+	execs, ended := c.execs, c.ended
+	saving := !ended && execs == 0
 	c.ended = c.ended || saving
 	memory := bytes.Clone(c.memory.Bytes())
 	c.mu.Unlock()
@@ -502,7 +518,7 @@ func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	case ended:
 		return "", errors.New("fake checkpoint: the computer has ended")
 	case !saving:
-		return "", fmt.Errorf("fake checkpoint: %d guest connections open and %d commands running", open, execs)
+		return "", fmt.Errorf("fake checkpoint: %d commands running", execs)
 	}
 
 	sealed, err := seal(c.spec.Checkpoints, memory)

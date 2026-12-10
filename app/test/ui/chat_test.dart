@@ -344,6 +344,18 @@ void main() {
     await h.close();
   });
 
+  testWidgets('a chat card, which lapses in 30 days, counts days and hours', (
+    tester,
+  ) async {
+    await openScout(tester);
+    await h.emit(card(left: const Duration(days: 30)));
+
+    expect(find.text('30 d 0 h left to decide'), findsOneWidget);
+    await tester.pump(const Duration(hours: 1, seconds: 1));
+    expect(find.text('29 d 22 h left to decide'), findsOneWidget);
+    await h.close();
+  });
+
   testWidgets(
     'a card past its expiry on this clock stays open until the server lapses it',
     (tester) async {
