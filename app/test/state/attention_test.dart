@@ -77,6 +77,23 @@ void main() {
     await h.close();
   });
 
+  testWidgets('N4 a subject whose notice went notifies again', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    const answer = MessagePosted(
+      taskId: 'task-1',
+      from: Speaker.assistant,
+      text: 'Found two flights.',
+    );
+    await h.emit(answer);
+    await h.select('Scout');
+    expect(notifier.shown, isEmpty);
+    await h.select('Other');
+    await h.emit(answer);
+    expect(notifier.shownIds, ['unread:bot-1', 'unread:bot-1']);
+    await h.close();
+  });
+
   testWidgets("N4 a message's end dismisses its notice only while it shows "
       'that message', (tester) async {
     final h = ShellHarness(tester, api, notifier);

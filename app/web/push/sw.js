@@ -32,7 +32,11 @@ self.addEventListener('notificationclick', (event) => {
         type: 'window',
         includeUncontrolled: true,
       });
-      const page = pages.find((p) => new URL(p.url).origin === root.origin);
+      // The app's own page, not a page a bot published under /p/.
+      const page = pages.find((p) => {
+        const url = new URL(p.url);
+        return url.origin === root.origin && url.pathname === root.pathname;
+      });
       if (page) {
         await page.focus();
         page.postMessage({ bot_id: bot });

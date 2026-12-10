@@ -1445,6 +1445,38 @@ void main() {
     expect(gateway.calls.where((c) => c.startsWith('signIn')), hasLength(1));
   });
 
+  testWidgets('31 a link without a session shows its server\'s sign-in, '
+      'and opens the bot only once the person signs in', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final links = StreamController<Uri>();
+    addTearDown(links.close);
+    final gateway = FakeGateway(api);
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: gateway,
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        links: links.stream,
+      ),
+    );
+    links.add(
+      Uri.parse('dalbang://open?server=https://dalbang.test&bot=bot-1'),
+    );
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['setupClaimed https://dalbang.test/']);
+    expect(find.byType(Shell), findsNothing);
+    await signIn(tester);
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: find.text('Scout')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('31 a link that is not one opens nothing', (tester) async {
     final links = StreamController<Uri>();
     addTearDown(links.close);

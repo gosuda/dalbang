@@ -8,11 +8,17 @@ import '../api/api.dart';
 import 'notifier.dart';
 
 /// The browser's notifications, shown while the page is open, and its Web
-/// Push, which reaches the person while it is not.
-Future<Notifier> notifier() async => _BrowserNotifier();
+/// Push, which reaches the person while it is not. A page served over plain
+/// http on another machine is no secure context, and browsers give it no
+/// service worker, so it has no Web Push.
+Future<Notifier> notifier() async =>
+    _BrowserNotifier(web.window.isSecureContext ? const _BrowserPush() : null);
 
 final class _BrowserNotifier implements Notifier {
-  _BrowserNotifier() {
+  _BrowserNotifier(this.webPush) {
+    if (webPush == null) {
+      return;
+    }
     // A push notification the person tapped while a page of the app is
     // open: the service worker names the bot to the page.
     web.window.navigator.serviceWorker.onmessage = (web.MessageEvent event) {
@@ -28,7 +34,7 @@ final class _BrowserNotifier implements Notifier {
   final openings = Openings();
 
   @override
-  final WebPush webPush = const _BrowserPush();
+  final WebPush? webPush;
 
   @override
   Future<bool> enable() async {

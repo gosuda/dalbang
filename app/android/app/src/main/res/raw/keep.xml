@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The notifications show the launcher icon, which the release build's
+     resource shrinker would otherwise remove as unreferenced, and a
+     notification without its icon fails to show. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@mipmap/ic_launcher" />

@@ -100,11 +100,16 @@ class _SignInScreenState extends State<SignInScreen> {
     }
   }
 
+  /// Counts the sign-ins started, so one the person cancelled while the
+  /// browser had it ends without a session.
+  var _attempt = 0;
+
   Future<void> _submit() async {
     final server = _probed;
     if (server == null) {
       return _probe();
     }
+    final attempt = ++_attempt;
     setState(() {
       _busy = true;
       _error = null;
@@ -115,7 +120,11 @@ class _SignInScreenState extends State<SignInScreen> {
         _Mode.signIn when appSignIn != null =>
           appSignIn
               .authorize(server)
-              .then((code) => widget.gateway.exchangeAppCode(server, code)),
+              .then(
+                (code) => attempt == _attempt
+                    ? widget.gateway.exchangeAppCode(server, code)
+                    : throw const AppSignInFailed('access_denied'),
+              ),
         _Mode.signIn => widget.gateway.signIn(
           server,
           email: _email.text,
@@ -140,7 +149,7 @@ class _SignInScreenState extends State<SignInScreen> {
       _secret.clear();
       widget.onSignedIn(api, server);
     } on Exception catch (e) {
-      if (mounted) {
+      if (mounted && attempt == _attempt) {
         setState(
           () => _error = e is ApiException || e is AppSignInFailed
               ? e.toString()
@@ -148,11 +157,19 @@ class _SignInScreenState extends State<SignInScreen> {
         );
       }
     } finally {
-      if (mounted) {
+      if (mounted && attempt == _attempt) {
         setState(() => _busy = false);
       }
     }
   }
+
+  /// _cancelBrowser gives up the sign-in the browser has: the person
+  /// closed its tab, or changed their mind. A code it brings back later is
+  /// never exchanged.
+  void _cancelBrowser() => setState(() {
+    _attempt++;
+    _busy = false;
+  });
 
   void _changeServer() => setState(() {
     _probed = null;
@@ -231,6 +248,11 @@ class _SignInScreenState extends State<SignInScreen> {
                       color: Theme.of(context).colorScheme.error,
                     ),
                   ),
+                ),
+              if (_busy && _inBrowser)
+                TextButton(
+                  onPressed: _cancelBrowser,
+                  child: const Text('Cancel the browser sign-in'),
                 ),
               FilledButton(
                 onPressed: _busy ? null : _submit,

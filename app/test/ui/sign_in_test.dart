@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/native/native_sign_in.dart';
 import 'package:dalbang/ui/sign_in.dart';
@@ -150,6 +152,29 @@ void main() {
     expect(signedIn, isEmpty);
   });
 
+  testWidgets('a browser sign-in the person cancels in the app exchanges '
+      'no code that comes later', (tester) async {
+    final browser = FakeNativeSignIn()..pending = Completer();
+    await open(tester, server: 'https://dalbang.test', appSignIn: browser);
+    await tester.tap(find.text('Sign in with your browser'));
+    await tester.pump();
+    await tester.tap(find.text('Cancel the browser sign-in'));
+    await tester.pump();
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Sign in with your browser'),
+          )
+          .onPressed,
+      isNotNull,
+    );
+    browser.pending!.complete();
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('exchange')), isEmpty);
+    expect(signedIn, isEmpty);
+    expect(find.textContaining('cancelled'), findsNothing);
+  });
+
   testWidgets('a native build still sets up a new server in the app', (
     tester,
   ) async {
@@ -170,9 +195,13 @@ final class FakeNativeSignIn implements NativeSignIn {
   final servers = <Uri>[];
   Exception? failure;
 
+  /// While set, the browser comes back only once it completes.
+  Completer<void>? pending;
+
   @override
   Future<AppCode> authorize(Uri server) async {
     servers.add(server);
+    await pending?.future;
     if (failure case final failure?) {
       throw failure;
     }

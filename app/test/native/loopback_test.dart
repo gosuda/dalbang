@@ -18,6 +18,14 @@ Future<(int, String)> get(Uri url) async {
   }
 }
 
+/// expectClosed checks that nothing listens on port any more: this test
+/// can bind it again itself. Connecting instead could reach whatever other
+/// process on the machine took the port meanwhile.
+Future<void> expectClosed(int port) async {
+  final again = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+  await again.close();
+}
+
 void main() {
   // N2: the listener binds the IPv4 loopback only, takes exactly one
   // request, and a redirect that is not the one it waits for ends the
@@ -59,10 +67,7 @@ void main() {
       expect(await code, 'c-1');
       expect(status, 200);
       expect(page, contains('Signed in'));
-      await expectLater(
-        get(Uri.parse('${listener.redirect.text}?code=c-2&state=st-1')),
-        throwsA(isA<SocketException>()),
-      );
+      await expectClosed(listener.redirect.port!);
     },
   );
 
@@ -92,14 +97,7 @@ void main() {
         );
         expect(page, contains('did not come from the dalbang app'));
         await failed;
-        await expectLater(
-          get(
-            Uri.parse(
-              'http://127.0.0.1:$port/oauth/callback?code=c-1&state=st-1',
-            ),
-          ),
-          throwsA(isA<SocketException>()),
-        );
+        await expectClosed(port!);
       },
     );
   }
@@ -126,10 +124,7 @@ void main() {
       listener.code('st-1', wait: const Duration(milliseconds: 50)),
       throwsA(isA<TimeoutException>()),
     );
-    await expectLater(
-      get(Uri.parse('http://127.0.0.1:$port/oauth/callback')),
-      throwsA(isA<SocketException>()),
-    );
+    await expectClosed(port!);
   });
 
   test(

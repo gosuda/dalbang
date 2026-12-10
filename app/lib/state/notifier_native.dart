@@ -52,9 +52,13 @@ Future<Notifier> notifier() async {
     return system;
   }
   system._ready = ready ?? false;
-  final launch = await plugin.getNotificationAppLaunchDetails();
-  if (launch != null && launch.didNotificationLaunchApp) {
-    system.tapped(launch.notificationResponse?.payload);
+  // A notification on Linux lives only as long as the app, so none starts
+  // it, and that plugin has no launch details to read.
+  if (!Platform.isLinux) {
+    final launch = await plugin.getNotificationAppLaunchDetails();
+    if (launch != null && launch.didNotificationLaunchApp) {
+      system.tapped(launch.notificationResponse?.payload);
+    }
   }
   return system;
 }

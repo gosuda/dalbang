@@ -85,8 +85,9 @@ final class Workspace extends ChangeNotifier {
   /// ends its attentions together, and those need no acknowledgement.
   Timer? _ackTimer;
 
-  /// The subjects this device notified of: each notifies once.
-  final _notified = <String>{};
+  /// The subjects whose notice shows, by notice id: a subject notifies
+  /// once while its notice shows, and again once that is gone.
+  final _notified = <String, String>{};
 
   /// The task of the answer each bot's unread notice shows.
   final _unreadTask = <String, String>{};
@@ -227,13 +228,13 @@ final class Workspace extends ChangeNotifier {
         continue;
       }
       if (unread) {
-        notifier?.dismiss(unreadNoticeId(id));
+        _dismiss(unreadNoticeId(id));
       }
       if (feed.task case TaskStateChanged(
         to: TaskState.failed,
         :final taskId,
       )) {
-        notifier?.dismiss(taskNoticeId(taskId));
+        _dismiss(taskNoticeId(taskId));
       }
     }
   }
@@ -265,7 +266,7 @@ final class Workspace extends ChangeNotifier {
         final attention = _attentions.remove(attentionId);
         if (attention != null &&
             (attention.task == null || _unreadTask[botId] == attention.task)) {
-          notifier?.dismiss(attention.noticeId);
+          _dismiss(attention.noticeId);
         }
         return;
       case _:
@@ -277,15 +278,24 @@ final class Workspace extends ChangeNotifier {
     };
     switch (noticeFor(feed, event.payload)) {
       case ShowNotice(:final notice)
-          when unseen && recent && _notified.add(subject ?? notice.id):
+          when unseen &&
+              recent &&
+              _notified[notice.id] != (subject ?? notice.id):
+        _notified[notice.id] = subject ?? notice.id;
         if (event.payload case MessagePosted(:final taskId)) {
           _unreadTask[botId] = taskId;
         }
         notifier?.show(notice);
       case DismissNotice(:final id):
-        notifier?.dismiss(id);
+        _dismiss(id);
       case ShowNotice() || null:
     }
+  }
+
+  /// _dismiss takes notice id away, and lets its subject notify again.
+  void _dismiss(String id) {
+    _notified.remove(id);
+    notifier?.dismiss(id);
   }
 
   /// _acknowledgeInFront acknowledges every attention whose bot's chat is
