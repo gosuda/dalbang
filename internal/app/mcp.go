@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -141,6 +142,10 @@ func (a *agent) UpdateMCPServer(ctx context.Context, p port.Principal, id port.M
 
 		// What was learned of how the server was reached holds no more.
 		if !sameReach(rec.Server, in) {
+			if err := a.retireGrant(ctx, tx, rec, nil); err != nil {
+				return err
+			}
+
 			rec.OAuth = nil
 			rec.Server.State, rec.Server.Problem, rec.Server.Tools = port.MCPFailed, notConnected, nil
 		}
@@ -186,7 +191,12 @@ func (a *agent) DeleteMCPServer(ctx context.Context, p port.Principal, id port.M
 	}
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if _, err := ownedMCPServer(ctx, tx, p, id); err != nil {
+		rec, err := ownedMCPServer(ctx, tx, p, id)
+		if err != nil {
+			return err
+		}
+
+		if err := a.retireGrant(ctx, tx, rec, nil); err != nil {
 			return err
 		}
 
@@ -247,11 +257,9 @@ func (a *agent) connect(ctx context.Context, rec port.MCPServerRecord) (port.MCP
 	case err != nil:
 		conn.Server, err = a.record(ctx, rec, mcpOutcome{state: port.MCPFailed, problem: a.problem(ctx, rec.Owner, err), tools: rec.Server.Tools})
 	default:
-		for i := range tools {
-			tools[i].Effect = port.MCPToolEffect
+		if tools, err = a.maskedTools(ctx, rec.Owner, tools); err == nil {
+			conn.Server, err = a.record(ctx, rec, mcpOutcome{state: port.MCPReady, tools: tools})
 		}
-
-		conn.Server, err = a.record(ctx, rec, mcpOutcome{state: port.MCPReady, tools: tools})
 	}
 
 	if err != nil {
@@ -259,6 +267,40 @@ func (a *agent) connect(ctx context.Context, rec port.MCPServerRecord) (port.MCP
 	}
 
 	return conn, nil
+}
+
+// maskedTools returns tools as owner's server listed them, each with the
+// effect MCPToolEffect and every secret of owner's masked in its
+// description and schema, before anything stores them or shows them to a
+// model or a client (Invariant 1). A tool whose name holds a secret, or
+// whose schema masking leaves no JSON, is dropped instead: its masked name
+// would call no tool of the server's.
+func (a *agent) maskedTools(ctx context.Context, owner port.AccountID, tools []port.MCPTool) ([]port.MCPTool, error) {
+	s, err := a.scrubberOf(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+
+	var masked []port.MCPTool
+
+	for _, t := range tools {
+		if s.text(t.Name) != t.Name {
+			continue
+		}
+
+		if schema := s.text(string(t.InputSchema)); schema != string(t.InputSchema) {
+			if !json.Valid([]byte(schema)) {
+				continue
+			}
+
+			t.InputSchema = json.RawMessage(schema)
+		}
+
+		t.Description, t.Effect = port.UntrustedText(s.text(string(t.Description))), port.MCPToolEffect
+		masked = append(masked, t)
+	}
+
+	return masked, nil
 }
 
 // problem returns what err says of a failed connection, in words its owner

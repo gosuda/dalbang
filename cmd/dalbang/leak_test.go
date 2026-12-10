@@ -332,8 +332,8 @@ func (c *leakClient) drive(bot port.BotID, task port.TaskID, forum string) {
 	}
 }
 
-// answer allows a card and sends a Secure Form its value, kept in the vault
-// or not at random.
+// answer allows a card, declines an MCP server's question and sends a
+// Secure Form its value, kept in the vault or not at random.
 func (c *leakClient) answer(e eventFrame, forum string) {
 	if e.Kind == port.KindApprovalRequested {
 		card := decodePayload[port.ApprovalCard](c.t, e)
@@ -342,6 +342,11 @@ func (c *leakClient) answer(e eventFrame, forum string) {
 		}
 
 		c.do(nethttp.MethodPost, "/v1/approvals/"+string(card.ID)+"/decision", map[string]string{"verdict": "allow_once"}, nethttp.StatusNoContent)
+	}
+
+	if e.Kind == port.KindMCPElicitationRequested {
+		ask := decodePayload[port.MCPElicitationRequested](c.t, e)
+		c.do(nethttp.MethodPost, "/v1/mcp-elicitations/"+string(ask.ID)+"/answer", map[string]string{"action": "decline"}, nethttp.StatusNoContent)
 	}
 
 	if e.Kind == port.KindSecureFormRequested {
