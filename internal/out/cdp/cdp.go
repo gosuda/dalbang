@@ -62,6 +62,12 @@ type Dialer struct{}
 // DialBrowser reads the path of the browser's WebSocket from /json/version
 // and opens it.
 func (Dialer) DialBrowser(ctx context.Context, guest port.GuestDialer) (port.Browser, error) {
+	return dial(ctx, guest)
+}
+
+// dial opens the browser's WebSocket, for the browser tool and the meeting
+// adapter alike.
+func dial(ctx context.Context, guest port.GuestDialer) (*browser, error) {
 	transport := guestTransport(guest)
 
 	var version struct {

@@ -315,13 +315,22 @@ func (m *machine) landed(url string) bool {
 // and a person may close it on the live screen, so a browser that does not
 // answer is opened, and the tool waits up to browserStart for it to serve.
 func (env *taskEnv) browser(ctx context.Context, comp port.Computer) (port.Browser, error) {
-	b, err := env.r.a.browsers.DialBrowser(ctx, comp)
+	return dialOpening(ctx, comp, env.r.a.browsers.DialBrowser)
+}
+
+// dialOpening connects to comp's browser with dial, opening the browser
+// when it does not answer and waiting up to browserStart for it to serve:
+// the browser tool and the meeting tools connect alike.
+func dialOpening[T any](ctx context.Context, comp port.Computer, dial func(context.Context, port.GuestDialer) (T, error)) (T, error) {
+	var none T
+
+	b, err := dial(ctx, comp)
 	if err == nil {
 		return b, nil
 	}
 
 	if launchErr := openBrowser(ctx, comp); launchErr != nil {
-		return nil, fmt.Errorf("connect to the browser: %w; open it: %w", err, launchErr)
+		return none, fmt.Errorf("connect to the browser: %w; open it: %w", err, launchErr)
 	}
 
 	deadline := time.NewTimer(browserStart)
@@ -333,13 +342,13 @@ func (env *taskEnv) browser(ctx context.Context, comp port.Computer) (port.Brows
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, context.Cause(ctx)
+			return none, context.Cause(ctx)
 		case <-deadline.C:
-			return nil, fmt.Errorf("the browser did not start within %s: %w", browserStart, err)
+			return none, fmt.Errorf("the browser did not start within %s: %w", browserStart, err)
 		case <-poll.C:
 		}
 
-		if b, err = env.r.a.browsers.DialBrowser(ctx, comp); err == nil {
+		if b, err = dial(ctx, comp); err == nil {
 			return b, nil
 		}
 	}

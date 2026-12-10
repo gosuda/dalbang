@@ -131,6 +131,71 @@ func TestAgent_onGVX(t *testing.T) {
 	}
 }
 
+// TestMeeting_onGVX joins a meeting from the guest's own Chromium through
+// serve's wiring: the join asks first, and once allowed it opens the
+// browser, which nothing has opened, and drives Google Meet's page over
+// DevTools. No meeting admits the bot here, as no host is in one: the
+// join of a meeting code nobody started must end with the page refused or
+// in a state the adapter does not know, never with a failure to reach the
+// browser, and it closes its tab, so the browser shows no meeting page.
+func TestMeeting_onGVX(t *testing.T) {
+	if os.Getenv("DALBANG_E2E") != "1" {
+		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to join a meeting from a real guest")
+	}
+
+	dir := gvxDataDir(t)
+	comps, err := config{DataDir: dir, Computers: computers{Image: os.Getenv("DALBANG_IMAGE"), Platform: os.Getenv("DALBANG_PLATFORM")}}.
+		computers(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	if err != nil {
+		t.Fatalf("computers: %v", err)
+	}
+
+	m := scripted()
+	s := startInProcess(t, dir, comps, withModel(m))
+	_, ada := s.claim(t)
+	bot := s.createBot(t, ada)
+	events := watchBot(t, s, bot, ada)
+
+	const meet = "https://meet.google.com/zzz-zzzz-zzz"
+
+	m.Script(
+		model.Calls(model.Call("join", "join_meeting", map[string]string{"url": meet})),
+		model.Calls(model.Call("tab", "browser", map[string]string{"action": "active_tab"})),
+		model.Text("Done."),
+	)
+
+	task := s.post(t, ada, bot, "join the meeting")
+
+	var asked []port.ToolCallID
+
+	seen := events.until(t, func(e eventFrame) bool {
+		if e.Kind == port.KindApprovalRequested {
+			card := decodePayload[port.ApprovalCard](t, e)
+			asked = append(asked, card.Call)
+			s.expect(t, post("/v1/approvals/"+string(card.ID)+"/decision", map[string]string{"verdict": "allow_once"}).as(ada.AccessToken), nethttp.StatusNoContent)
+		}
+
+		return isTaskEnd(t, e, task)
+	})
+
+	if len(asked) == 0 || asked[0] != "join" {
+		t.Errorf("the task asked for %v, want the join first", asked)
+	}
+
+	results, _ := toolResults(m.Requests()[len(m.Requests())-1])
+	join := results["join"]
+	t.Logf("join_meeting: %s; then the browser shows: %s", join, results["tab"])
+
+	if callStatus(t, seen, "join") == port.CallSucceeded || strings.Contains(join, "connect to the browser") ||
+		!strings.Contains(join, "meeting") {
+		t.Errorf("join_meeting of a meeting nobody started answered %q, want a refusal or an unknown page from the browser", join)
+	}
+
+	if strings.Contains(results["tab"], "meet.google.com") {
+		t.Errorf("after the failed join the browser shows %q, want the meeting tab closed", results["tab"])
+	}
+}
+
 // wantToolsWorked checks that every call of the first task succeeded and
 // had its effect, as the results in the last of reqs show.
 func wantToolsWorked(t *testing.T, seen []eventFrame, reqs []port.ModelRequest, token string) {

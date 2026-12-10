@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/channels"
 	"gosuda.org/dalbang/internal/fake/model"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -271,4 +272,57 @@ func TestBrowserTool_matchesRulesWhereItActs(t *testing.T) {
 			})
 		})
 	}
+}
+
+// unopenedMeetings are the meetings of g's browser, which answer only once
+// the browser serves its DevTools.
+type unopenedMeetings struct {
+	g *guestBrowser
+	m *channels.Meetings
+}
+
+func (u unopenedMeetings) DialMeeting(ctx context.Context, guest port.GuestDialer) (port.Meeting, error) {
+	if _, err := u.g.DialBrowser(ctx, guest); err != nil {
+		return nil, err
+	}
+
+	return u.m.DialMeeting(ctx, guest)
+}
+
+// TestJoinMeeting_opensTheBrowser: nothing opens the browser at boot, so
+// an allowed join opens it once, as the browser tool does, and joins once
+// it serves.
+func TestJoinMeeting_opensTheBrowser(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const meet = "https://meet.google.com/abc-defg-hij"
+
+		g, meetings := &guestBrowser{startsIn: 3 * time.Second}, &channels.Meetings{}
+		b := newBotsOn(t, g.exec, port.ComputerFunctions, app.Agent{Browsers: g, Channels: app.Channels{Meetings: unopenedMeetings{g, meetings}}})
+		b.model.Script(model.Calls(model.Call("call-1", "join_meeting", map[string]string{"url": meet})), model.Text("Joined."))
+		b.post("Join the standup")
+		synctest.Wait()
+
+		cards := b.cards()
+		if len(cards) != 1 {
+			t.Fatalf("cards %+v, want the join's", cards)
+		}
+
+		b.allow(cards[0])
+
+		for start := time.Now(); time.Since(start) <= 2*browserStartBound; time.Sleep(time.Second) {
+			synctest.Wait()
+
+			if _, ok := lastResult(b.transcript(), "call-1"); ok {
+				break
+			}
+		}
+
+		if res, ok := lastResult(b.transcript(), "call-1"); !ok || res.Failed {
+			t.Errorf("join_meeting gave %+v, want the meeting joined", res)
+		}
+
+		if len(g.launched()) != 1 || !slices.Equal(meetings.Joined(), []channels.Join{{URL: meet, Name: b.bot.Name}}) {
+			t.Errorf("the browser was opened %d times and joined %+v, want once and the meeting", len(g.launched()), meetings.Joined())
+		}
+	})
 }

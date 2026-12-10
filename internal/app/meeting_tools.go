@@ -167,7 +167,7 @@ func (env *taskEnv) meeting(ctx context.Context, use func(context.Context, port.
 		return err
 	}
 
-	m, err := env.r.a.ch.Meetings.DialMeeting(ctx, r.comp)
+	m, err := dialOpening(ctx, r.comp, env.r.a.ch.Meetings.DialMeeting)
 	if err != nil {
 		return fmt.Errorf("connect to the browser's meetings: %w", err)
 	}

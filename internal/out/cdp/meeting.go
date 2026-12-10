@@ -58,18 +58,13 @@ var (
 
 // DialMeeting connects to the browser the way DialBrowser does. It
 // implements port.MeetingDialer.
-func (d Dialer) DialMeeting(ctx context.Context, guest port.GuestDialer) (port.Meeting, error) {
-	b, err := d.DialBrowser(ctx, guest)
+func (Dialer) DialMeeting(ctx context.Context, guest port.GuestDialer) (port.Meeting, error) {
+	b, err := dial(ctx, guest)
 	if err != nil {
 		return nil, err
 	}
 
-	br, ok := b.(*browser)
-	if !ok {
-		return nil, errors.Join(b.Close(), fmt.Errorf("%w: DialBrowser made a %T", ErrProtocol, b))
-	}
-
-	return &meeting{b: br}, nil
+	return &meeting{b: b}, nil
 }
 
 // meeting is the meeting side of one DevTools connection. It implements
