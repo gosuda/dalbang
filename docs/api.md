@@ -1224,7 +1224,8 @@ A **member** answer:
     team and an account in no team have this mode.
   - `deny_listed`: every public destination but those `rules` match.
   - `defaults_and_allowlist`: the package registries and code hosts of
-    Ubuntu, PyPI, npm, Go, crates.io and GitHub, plus those `rules` match.
+    Ubuntu, Launchpad's PPAs, PyPI, npm, Go, crates.io and GitHub, plus
+    those `rules` match.
   - `allowlist_only`: only those `rules` match; at least one rule.
 - In every mode a computer reaches no private, loopback, link-local,
   multicast, carrier-grade NAT, benchmarking, NAT64 or 6to4 address, and
@@ -1234,7 +1235,10 @@ A **member** answer:
   `*.example.com`, which matches every name below it. A name matches a
   connection whose TLS server name or HTTP `Host` is that name and resolves,
   on the server, to the address the connection goes to; other connections
-  match only prefixes. At most 200 rules, each once.
+  match only prefixes. So under `deny_listed` a host name rule stops only
+  connections that send that name: one that sends none, or reaches the
+  address another way, passes, and only a prefix stops an address. At most
+  200 rules, each once.
 - `root_commands` lets the team's bots run shell commands as root: the
   `shell` tool then takes `as_root`. Every such command asks a person
   first, whatever the rules and Auto Review say, and its card never offers
