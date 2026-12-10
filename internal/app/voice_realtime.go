@@ -365,9 +365,14 @@ func (t *talker) output(ctx context.Context, o port.RealtimeOutput) error {
 	}
 }
 
-// bargeIn interrupts the line being spoken, as the provider heard the
-// person start to speak.
+// bargeIn starts the person's turn, as the provider heard them start to
+// speak: the provider replies to it, so the budget must allow it, and the
+// line being spoken is interrupted.
 func (t *talker) bargeIn(ctx context.Context) error {
+	if err := t.c.withinBudget(ctx); err != nil {
+		return err
+	}
+
 	if t.current == nil {
 		return nil
 	}
@@ -378,6 +383,11 @@ func (t *talker) bargeIn(ctx context.Context) error {
 func (t *talker) answerCall(ctx context.Context, call port.RealtimeToolCall) error {
 	result, err := t.call(ctx, call)
 	if err != nil {
+		return err
+	}
+
+	// The model replies to the result, so the budget must allow it.
+	if err := t.c.withinBudget(ctx); err != nil {
 		return err
 	}
 

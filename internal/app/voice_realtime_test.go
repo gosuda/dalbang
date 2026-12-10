@@ -555,6 +555,73 @@ func TestConverse_realtimeBudget(t *testing.T) {
 	})
 }
 
+// Another bot of the account can use up the budget while a realtime
+// conversation idles. The person's next turn, and a function's result, each
+// have the model reply, so each checks the budget first.
+func TestConverse_realtimeBudgetUsedElsewhere(t *testing.T) {
+	for name, next := range map[string]port.RealtimeOutput{
+		"the person speaks":   port.RealtimeSpeechStarted{},
+		"a function answered": toolCall("call-1", "no_such_function", "{}"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newVoiceBots(t, port.TokenBudget(model.Usage.Input+model.Usage.Output), nil)
+				call := b.converse(port.VoiceRealtime)
+				b.spendOnAnotherBot()
+
+				b.session().Push(next)
+
+				wantFix(t, call.result(), port.ErrVoiceBudget)
+
+				if results := sentOf[port.RealtimeToolResult](b.session()); len(results) != 0 {
+					t.Errorf("results %+v sent past the budget, want none", results)
+				}
+			})
+		})
+	}
+
+	t.Run("a token under the budget, the person speaks on", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newVoiceBots(t, port.TokenBudget(model.Usage.Input+model.Usage.Output+1), nil)
+			call := b.converse(port.VoiceRealtime)
+			defer call.end()
+			b.spendOnAnotherBot()
+
+			b.session().Push(port.RealtimeSpeechStarted{})
+			synctest.Wait()
+
+			select {
+			case err := <-call.ended:
+				t.Fatalf("the conversation ended with %v under the budget", err)
+			default:
+			}
+		})
+	})
+}
+
+// spendOnAnotherBot has a new bot of b's person answer a message, which
+// spends model.Usage of the month.
+func (b *voiceBots) spendOnAnotherBot() {
+	b.t.Helper()
+
+	other, err := b.app.CreateBot(b.t.Context(), b.p, port.BotSettings{Name: "Dal 2", Model: testModel})
+	if err != nil {
+		b.t.Fatalf("CreateBot: %v", err)
+	}
+
+	b.model.Script(model.Text("Watered."))
+
+	if _, err := b.app.PostMessage(b.t.Context(), b.p, other.ID, port.ChatMessage{Text: "Water the plants"}); err != nil {
+		b.t.Fatalf("PostMessage: %v", err)
+	}
+
+	synctest.Wait()
+
+	if used := b.monthTokens(); used != model.Usage {
+		b.t.Fatalf("the month counts %v, want the other bot's %v", used, model.Usage)
+	}
+}
+
 // A hand-off after the bot read outside content, here an untrusted memory
 // entry, runs in a tainted turn: its gated call's card says why
 // (Invariant 5).
