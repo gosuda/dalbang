@@ -194,6 +194,17 @@ type OIDCClaims struct {
 	EmailVerified bool
 }
 
+// Validate checks what a provider wrote: a subject, and an email, when it
+// sent one, that an account could hold.
+func (c OIDCClaims) Validate() error {
+	var email error
+	if c.Email != "" {
+		email = checkEmail(c.Email)
+	}
+
+	return errors.Join(required("subject", c.Subject), email)
+}
+
 // OIDCClient is one provider as the OpenID Connect adapter reaches it.
 type OIDCClient struct {
 	Issuer       string
@@ -202,18 +213,29 @@ type OIDCClient struct {
 	RedirectURI  string
 }
 
+// OIDCAuthorization is one authorization request of the code flow: the
+// client that makes it, its state and nonce, and the PKCE verifier whose
+// S256 challenge it sends.
+type OIDCAuthorization struct {
+	Client   OIDCClient
+	State    string
+	Nonce    string
+	Verifier string
+}
+
 // OIDC speaks OpenID Connect to providers, implemented by internal/out/oidc
 // over coreos/go-oidc. It discovers each issuer, reaches public addresses
 // only, and decides nothing about accounts.
 type OIDC interface {
 	// AuthURL returns the provider's authorization URL for the code flow
-	// with PKCE S256, the openid and email scopes, state and nonce.
-	AuthURL(ctx context.Context, c OIDCClient, state, nonce, verifier string) (string, error)
+	// with PKCE S256, the openid and email scopes, a's state and nonce.
+	AuthURL(ctx context.Context, a OIDCAuthorization) (string, error)
 
-	// Exchange redeems code with verifier and returns the claims of the ID
-	// token, whose signature, issuer, audience, expiry and nonce it has
-	// verified. A token that fails any check fails with ErrUnauthenticated.
-	Exchange(ctx context.Context, c OIDCClient, code, verifier, nonce string) (OIDCClaims, error)
+	// Exchange redeems the code that a's request earned, with a's verifier,
+	// and returns the claims of the ID token, whose signature, issuer,
+	// audience, expiry and nonce it has verified. A token that fails any
+	// check, and a code the provider refuses, fail with ErrUnauthenticated.
+	Exchange(ctx context.Context, a OIDCAuthorization, code string) (OIDCClaims, error)
 }
 
 // SSOProviders is how the instance admin sets teams' providers.
@@ -248,8 +270,13 @@ type SSOSignIn interface {
 
 	// FinishSSO completes the flow of state with the provider's code and
 	// returns where to send the browser: the flow's return, with a one-time
-	// grant code that lapses after two minutes. An unknown or lapsed state
-	// fails with ErrUnauthenticated.
+	// grant code that lapses after two minutes. An empty code is the
+	// provider's refusal. A sign-in that fails returns its error and, beside
+	// it, the same return with the error's code in place of the grant code:
+	// the web client's for a state that names no flow. An unknown state, a
+	// refusal and a token the sign-in rules do not admit fail with
+	// ErrUnauthenticated, a lapsed state with ErrExpired, and a provider
+	// that cannot be reached with ErrUnavailable.
 	FinishSSO(ctx context.Context, state, code string) (string, error)
 
 	// ExchangeSSO trades a grant code and the verifier of its client's
