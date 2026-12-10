@@ -303,8 +303,8 @@ func TestJoinMeeting_opensTheBrowser(t *testing.T) {
 		synctest.Wait()
 
 		cards := b.cards()
-		if len(cards) != 1 {
-			t.Fatalf("cards %+v, want the join's", cards)
+		if len(cards) != 1 || len(g.launched()) != 0 {
+			t.Fatalf("cards %+v and %d browser launches before the allow, want the join's card and none", cards, len(g.launched()))
 		}
 
 		b.allow(cards[0])

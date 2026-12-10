@@ -121,8 +121,8 @@ type BotFramework interface {
 	// serviceUrl, and a signing key that endorses the activity's channelId.
 	// It then decodes body. A token that fails any of these fails with
 	// ErrUnauthenticated, and a body that is not an activity with an
-	// *InvalidError. Keys that cannot be fetched, when no kept key signed the
-	// token, fail with ErrUnavailable. An activity that carries no message
+	// *InvalidError. Keys that cannot be fetched while none from an earlier
+	// fetch are kept fail with ErrUnavailable. An activity that carries no message
 	// returns false.
 	ReadActivity(ctx context.Context, appID, authorization string, body []byte) (ChannelInbound, bool, error)
 

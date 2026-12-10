@@ -1547,8 +1547,8 @@ signed it must endorse the activity's `channelId`.
   token that fails any check, alike.
 - 429 `rate_limited`: the channel keeps 50 waiting messages.
 - 400 `invalid`: a body that is not an activity.
-- 503 `unavailable`: Bot Framework's keys could not be fetched, and no
-  key the server keeps signed the token, or the server connects no Teams
+- 503 `unavailable`: Bot Framework's keys could not be fetched and the
+  server keeps none from an earlier fetch, or the server connects no Teams
   channels.
 
 ### X links
