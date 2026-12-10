@@ -117,10 +117,12 @@ type TeamsApp struct {
 type BotFramework interface {
 	// ReadActivity verifies authorization, a Bearer token Bot Framework
 	// signed, against the keys its OpenID metadata lists: signature, issuer,
-	// audience appID, lifetime, and a serviceurl claim equal to the
-	// activity's serviceUrl. It then decodes body. A token that fails any
-	// of these fails with ErrUnauthenticated, and a body that is not an
-	// activity with an *InvalidError. An activity that carries no message
+	// audience appID, lifetime, a serviceurl claim equal to the activity's
+	// serviceUrl, and a signing key that endorses the activity's channelId.
+	// It then decodes body. A token that fails any of these fails with
+	// ErrUnauthenticated, and a body that is not an activity with an
+	// *InvalidError. Keys that cannot be fetched, when no kept key signed the
+	// token, fail with ErrUnavailable. An activity that carries no message
 	// returns false.
 	ReadActivity(ctx context.Context, appID, authorization string, body []byte) (ChannelInbound, bool, error)
 

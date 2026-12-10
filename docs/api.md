@@ -1538,7 +1538,8 @@ Bot Framework posts activities here. It needs no session: the request's
 `Authorization: Bearer` token must be signed by a key that Bot Framework's
 OpenID metadata lists, with Bot Framework's issuer, the channel's `app_id`
 as audience, a lifetime that holds now, and a `serviceurl` claim equal to
-the activity's `serviceUrl`, which the reply then goes to.
+the activity's `serviceUrl`, which the reply then goes to. The key that
+signed it must endorse the activity's `channelId`.
 
 - 200, with no body: the activity was stored, or carried no message, or
   was stored before.
@@ -1546,6 +1547,9 @@ the activity's `serviceUrl`, which the reply then goes to.
   token that fails any check, alike.
 - 429 `rate_limited`: the channel keeps 50 waiting messages.
 - 400 `invalid`: a body that is not an activity.
+- 503 `unavailable`: Bot Framework's keys could not be fetched, and no
+  key the server keeps signed the token, or the server connects no Teams
+  channels.
 
 ### X links
 

@@ -88,7 +88,9 @@ What works now:
 | Skills: an account's library of instructions with files, which bots list and load through tools | `internal/app` ([API](docs/api.md#skills)) |
 | MCP servers over Streamable HTTP, SSE or stdio on the account's computer, with a vault bearer token or OAuth; their tools go through approvals, and their questions go to the person | `internal/app`, `internal/out/mcp` ([API](docs/api.md#mcp-servers)) |
 | Pages: Markdown or HTML a bot publishes, private, to the server's accounts or by link, served at `/p/<id>` in a sandbox that runs no script | `internal/app`, `internal/in/http` ([API](docs/api.md#pages)) |
-| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers and pages; only the web build is checked | [`app/`](app) |
+| Channels: a bot answers Slack (Socket Mode, an app per bot), Microsoft Teams (Bot Framework, at the public HTTPS origin), a mailbox (IMAP and SMTP) and posts that mention the deployment's X account from people who linked theirs. Inbound messages are outside content, and every reply asks first | `internal/app`, `internal/out/slack`, `internal/out/botframework`, `internal/out/imap`, `internal/out/smtp`, `internal/out/x` ([API](docs/api.md#channels)) |
+| Meetings: the computer's browser joins a Google Meet, Teams or Zoom meeting on the web, camera and microphone off, and reads its captions; the bot neither hears nor speaks | `internal/app`, `internal/out/cdp` ([API](docs/api.md#meetings)) |
+| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers, pages and channels; only the web build is checked | [`app/`](app) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
@@ -97,7 +99,6 @@ What does not exist yet:
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Answering an MCP server's questions in the client; the API takes the answers.
 - Voice.
-- Channels: Slack, Teams, X and mail.
 - Teams and enterprise features.
 - Release binaries and a published desktop image. The image has been built for linux/amd64 only.
 
@@ -201,6 +202,9 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `/v1/skills` | bearer | | The account's skill library; see [`docs/api.md`](docs/api.md#skills) |
 | `/v1/mcp-servers`, `/v1/mcp-elicitations`, `GET /v1/mcp/oauth/callback` | bearer, but none for the callback | | MCP servers, their sign-in, and answers to their questions; see [`docs/api.md`](docs/api.md#mcp-servers) |
 | `/v1/pages` | bearer | | The pages of the caller's bots; see [`docs/api.md`](docs/api.md#pages) |
+| `/v1/channels`, `/v1/bots/{id}/channels`, `POST /v1/bots/{id}/x-link` | bearer | | A bot's channels with their Test, and the link of the caller's X account; see [`docs/api.md`](docs/api.md#channels) |
+| `POST /v1/channels/{id}/teams/activities` | Bot Framework's signed token as bearer | an activity | 200 once stored; see [`docs/api.md`](docs/api.md#channels) |
+| `GET /v1/x/oauth/callback` | none | none | The end of an X link, a page for the person's browser |
 | `GET /p/{id}` | none, or bearer | none | A published page, for whoever its access lets read it |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
 | `GET /v1/usage` | bearer | none | 200 and the caller's tokens this calendar month in UTC, with the monthly budget and whether it is reached |
@@ -236,6 +240,9 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
 | `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers, MCP servers and email triggers need it; without it the vault and MCP server routes answer 503, and a routine with an email trigger is refused. The config never holds the identity itself |
 | `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |
+| `x.account_id` | none | The X user ID of the deployment's own X account, whose mentions reach the bots of people who linked their X accounts. Without it the server reads no X. With it, the vault identity and `listen.public_origin` are needed; see [`docs/self-host.md`](docs/self-host.md) |
+| `x.client_id` | none | The X app's OAuth 2.0 client ID |
+| `x.client_secret_env`, `x.bearer_token_env`, `x.refresh_token_env` | none | The names of the environment variables that hold the X app's client secret, its app-only bearer token, and the refresh token of the account's own sign-in, which posts the replies. The config never holds them |
 
 The server listens only on loopback until TLS is configured. As an example, this `dalbang.toml` serves a public host name with ACME, reads the xAI key from `XAI_API_KEY`, offers one xAI model and makes images with xAI. The capabilities are the operator's to state; the values here are an example, not a provider's published limits:
 
