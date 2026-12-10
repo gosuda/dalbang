@@ -333,7 +333,7 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 		return answer{}, err
 	}
 
-	r.tainted = r.tainted || readsOutside(transcript) || memory.untrusted || tools.outside()
+	r.tainted = r.tainted || readsOutside(transcript) || memory.untrusted || tools.outside() || runsOnOthersText(b)
 
 	return r.ask(ctx, port.ModelRequest{
 		Model:           b.Model,
@@ -465,6 +465,13 @@ func (r *runner) resume(ctx context.Context) (port.Bot, int, error) {
 	})
 
 	return b, taken, err
+}
+
+// runsOnOthersText reports whether b is a member's chat with a Team Bot,
+// whose instructions and memory are the Team Bot owner's text, not the
+// chat owner's, as a skill another member published is (Invariant 5).
+func runsOnOthersText(b port.Bot) bool {
+	return b.TeamBot != ""
 }
 
 // readsOutside reports whether transcript holds an untrusted result or an

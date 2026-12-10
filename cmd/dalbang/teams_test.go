@@ -189,9 +189,8 @@ func (r *teamRun) proposeMemory(t *testing.T) {
 
 	r.m.Script(model.Calls(model.Call("call-remember", "remember", map[string]string{"kind": "fact", "text": "Releases ship on Fridays."})), allowReview, model.Text("Proposed."))
 	task := r.s.post(t, r.bo, r.chat, "Remember the release day")
-	// The scripted model searches the web, so every turn reads outside
-	// content and the write asks Bo first, after Auto Review.
-	r.s.decide(t, r.bo, r.events.card(t, task), port.VerdictAllowOnce)
+	// A chat's remember only proposes: Ada's approval below is the allow
+	// its tainted turn needs, so the call asks Bo nothing.
 	r.events.until(t, func(e eventFrame) bool { return isTaskEnd(t, e, task) })
 
 	memory := decodeAnswer[memoryBody](t, r.s.expect(t, get("/v1/bots/"+string(r.teamBot)+"/memory").as(r.ada.AccessToken), nethttp.StatusOK))

@@ -269,8 +269,8 @@ func (tm *team) wantProposal(task port.TaskID, text string) port.MemoryEntryID {
 	}
 
 	e := entries[i]
-	if e.State != port.MemoryPending || e.ProposedBy != tm.bob.Account.ID || e.Source.Task != task {
-		tm.t.Errorf("proposal %+v, want pending, by bob, from the chat's task", e)
+	if e.State != port.MemoryPending || e.ProposedBy != tm.bob.Account.ID || e.Source.Task != task || !e.Untrusted {
+		tm.t.Errorf("proposal %+v, want pending, by bob, from the chat's task, untrusted", e)
 	}
 
 	proposed := payloads[port.MemoryProposed](tm.rig, port.KindMemoryProposed)
@@ -415,5 +415,55 @@ func TestTeamSkills_offeredAndTainting(t *testing.T) {
 
 		_, err := tm.app.PublishSkill(ctx, tm.bob, s.ID, "team-elsewhere")
 		wantCode(t, "a publish to another team", err, port.CodeNotFound)
+	})
+}
+
+// TestArchiveBot_unsharesATeamBot: archiving a Team Bot makes it private
+// first, so no archived bot stays shared: the team's list drops it and
+// every chat with it is archived, as the owner's unsharing does.
+func TestArchiveBot_unsharesATeamBot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tm := newTeam(t, port.TeamMember)
+		ctx := t.Context()
+
+		must(tm.app.ArchiveBot(ctx, tm.p, tm.bot.ID))(t, "ArchiveBot")
+		tm.wantSharing("", port.BotArchived)
+
+		if listed := must(tm.app.ListTeamBots(ctx, tm.bob))(t, "ListTeamBots"); len(listed) != 0 {
+			t.Errorf("the team lists %+v after the Team Bot's archiving, want none", listed)
+		}
+
+		_, _, err := tm.app.OpenTeamBotChat(ctx, tm.bob, tm.bot.ID)
+		wantCode(t, "a chat with an archived Team Bot", err, port.CodeNotFound)
+	})
+}
+
+// TestTeamBotChat_taintsEveryTurn: a member's chat runs on the Team Bot's
+// instructions and memory, another account's text, so an external call in
+// it asks first, where the same call in the owner's own turn does not.
+func TestTeamBotChat_taintsEveryTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tm := newTeam(t, port.TeamMember)
+		ctx := t.Context()
+		probed := app.AddProbeTool(tm.app, port.EffectExternal)
+		probe := func(id port.ToolCallID) model.Answer {
+			return model.Calls(model.Call(id, "probe", map[string]string{"url": "https://example.com/"}))
+		}
+
+		tm.model.Script(probe("call-1"), model.Text("Done."))
+		tm.post("Probe the page")
+		synctest.Wait()
+
+		if probed.Load() != 1 || len(tm.cards()) != 0 {
+			t.Fatalf("the owner's call ran %d times with %d cards, want one run and no card", probed.Load(), len(tm.cards()))
+		}
+
+		tm.model.Script(probe("call-2"), model.Text("Done."))
+		must(tm.app.PostMessage(ctx, tm.bob, tm.chat.ID, port.ChatMessage{Text: "Probe the page"}))(t, "PostMessage")
+		synctest.Wait()
+
+		if probed.Load() != 1 || len(tm.cards()) != 1 {
+			t.Errorf("the chat's call ran %d more times with %d cards, want a card and no run", probed.Load()-1, len(tm.cards()))
+		}
 	})
 }

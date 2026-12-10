@@ -189,7 +189,14 @@ func (a *agent) ArchiveBot(ctx context.Context, p port.Principal, id port.BotID)
 			return err
 		}
 
-		open, err = archive(ctx, tx, &b)
+		if b.Team != "" {
+			if open, err = unshare(ctx, tx, p, &b); err != nil {
+				return err
+			}
+		}
+
+		stop, err := archive(ctx, tx, &b)
+		open = append(open, stop...)
 
 		return err
 	})

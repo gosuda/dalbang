@@ -273,7 +273,7 @@ func (a *agent) toolsFor(ctx context.Context, b port.Bot, caps port.ModelCapabil
 	}
 
 	if b.TeamBot != "" {
-		tb.add(rememberTool)
+		tb.add(proposeTool)
 	} else {
 		for _, t := range memoryTools {
 			tb.add(t)

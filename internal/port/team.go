@@ -307,8 +307,8 @@ type TeamBots interface {
 	// whether this call created it, on first use. A chat archived when the
 	// Team Bot stopped being shared, or p left the team, comes back active
 	// with the Team Bot's settings and its history. For the Team Bot's own
-	// owner it returns the Team Bot itself. An archived Team Bot fails with
-	// ErrConflict.
+	// owner it returns the Team Bot itself. An archived bot is shared with
+	// no team, so it fails with ErrNotFound as any bot outside p's team does.
 	OpenTeamBotChat(ctx context.Context, p Principal, teamBot BotID) (Bot, bool, error)
 }
 

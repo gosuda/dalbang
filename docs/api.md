@@ -336,8 +336,10 @@ running finishes under the old settings.
 
 ### `POST /v1/bots/{id}/archive` (auth)
 
-This stops the bot's task, as a stop does, and archives the bot. Archiving an
-archived bot returns it unchanged.
+This stops the bot's task, as a stop does, and archives the bot. A Team Bot
+is made private first, as `{"shared":false}` does, so every chat with it is
+archived too and no archived bot stays shared. Archiving an archived bot
+returns it unchanged.
 
 - 200: the bot, `archived`.
 - Errors: `not_found`.
@@ -1346,7 +1348,10 @@ even from the Team Bot's owner. Its name, avatar, model and instructions are
 the Team Bot's, and follow each change of them. A chat's memory is the Team
 Bot's: what a chat's turns propose waits as `pending` for the Team Bot's
 owner, whose own turns write memory at once; a chat's turns get
-`remember` and not `update_memory` or `forget`. Skills other members
+`remember` and not `update_memory` or `forget`. A chat's instructions and
+memory are the Team Bot owner's text, not the chat owner's, so every turn of
+a chat is tainted as outside content taints it, and what it proposes is
+marked `untrusted`. Skills other members
 published to the team are offered to every member's bots through
 `list_team_skills` and `load_team_skill`; their text is another person's,
 so reading it taints the turn as outside content does.
@@ -1367,7 +1372,8 @@ so reading it taints the turn as outside content does.
   owner. The first call creates the chat and answers 201. A chat archived
   when the Team Bot stopped being shared, or its owner left the team, comes
   back active with its history.
-- Errors: `not_found`, `conflict` for an archived Team Bot.
+- Errors: `not_found`, which an archived Team Bot answers too, since it is
+  shared with no team.
 
 #### `GET /v1/team/skills` (auth)
 

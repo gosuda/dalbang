@@ -36,6 +36,17 @@ var rememberTool = typedTool[rememberArgs]{
 	writesMemory: true,
 }
 
+// proposeTool is remember in a member's chat with a Team Bot. Every turn of
+// a chat is tainted, and its entry waits pending until the Team Bot's owner
+// approves it: that approval is the person's allow a tainted memory write
+// needs, so the call itself does not ask first.
+var proposeTool = func() typedTool[rememberArgs] {
+	t := rememberTool
+	t.writesMemory = false
+
+	return t
+}()
+
 var updateMemoryTool = typedTool[updateMemoryArgs]{
 	Name:        "update_memory",
 	Description: "Replace the kind and text of an active entry of your memory, by the id your memory shows.",

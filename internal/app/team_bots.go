@@ -248,8 +248,6 @@ func (a *agent) OpenTeamBotChat(ctx context.Context, p port.Principal, teamBot p
 			return err
 		case tb.Team != m.Team:
 			return fmt.Errorf("team bot %s: %w", teamBot, port.ErrNotFound)
-		case tb.Status == port.BotArchived:
-			return errArchived
 		case tb.Owner == p.Account.ID:
 			chat = tb
 
