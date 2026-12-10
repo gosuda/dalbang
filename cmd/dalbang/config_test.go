@@ -107,6 +107,42 @@ func TestLoadConfig(t *testing.T) {
 			hidden:  []string{key},
 		},
 		{
+			name: "a telemetry endpoint with headers",
+			file: "[telemetry]\nendpoint = \"https://collector.example.com:4318/v1/logs\"\nheaders_env = \"OTLP_HEADERS\"\n",
+			env:  map[string]string{"OTLP_HEADERS": "Authorization=Bearer%20" + key + " , X-Tenant=t1"},
+			check: func(t *testing.T, c config) {
+				want := map[string]string{"Authorization": "Bearer " + key, "X-Tenant": "t1"}
+				if len(c.Telemetry.headers) != len(want) || c.Telemetry.headers["Authorization"] != want["Authorization"] || c.Telemetry.headers["X-Tenant"] != "t1" {
+					t.Errorf("headers %v, want %v", c.Telemetry.headers, want)
+				}
+			},
+		},
+		{
+			name: "a plain-HTTP collector on loopback",
+			env:  map[string]string{"DALBANG_TELEMETRY_ENDPOINT": "http://127.0.0.1:4318/v1/logs"},
+			check: func(t *testing.T, c config) {
+				if c.Telemetry.Endpoint != "http://127.0.0.1:4318/v1/logs" {
+					t.Errorf("endpoint %q, want the environment's", c.Telemetry.Endpoint)
+				}
+			},
+		},
+		{
+			name:    "a plain-HTTP collector off loopback",
+			env:     map[string]string{"DALBANG_TELEMETRY_ENDPOINT": "http://collector.example.com:4318/v1/logs"},
+			wantErr: []string{"telemetry.endpoint (DALBANG_TELEMETRY_ENDPOINT)", "https"},
+		},
+		{
+			name:    "malformed telemetry headers",
+			env:     map[string]string{"DALBANG_TELEMETRY_ENDPOINT": "https://c.example/v1/logs", "DALBANG_TELEMETRY_HEADERS_ENV": "OTLP_HEADERS", "OTLP_HEADERS": "token" + key},
+			wantErr: []string{"OTLP_HEADERS", "key=value pairs"},
+			hidden:  []string{key},
+		},
+		{
+			name:    "telemetry headers without an endpoint",
+			env:     map[string]string{"DALBANG_TELEMETRY_HEADERS_ENV": "OTLP_HEADERS", "OTLP_HEADERS": "a=b"},
+			wantErr: []string{"telemetry.endpoint"},
+		},
+		{
 			name: "the built-in computer tools",
 			file: "[[providers.anthropic.models]]\nid = \"claude-opus-5-5\"\ncomputer = \"toolset\"\n" +
 				"[[providers.openai.models]]\nid = \"computer-use\"\ncomputer = \"actions\"\n",

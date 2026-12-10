@@ -30,6 +30,12 @@ type App struct {
 	passwords passwords
 	dummyHash port.PasswordHash
 	disk      port.DiskMeter
+	// sso reaches teams' providers, and ssoStarts counts the sign-ins
+	// started for each email.
+	sso       SSO
+	ssoStarts *limiter
+	// telemetry is the operator's collector; nil exports nothing.
+	telemetry port.TelemetryExporter
 	*computers
 	*agent
 }
@@ -68,6 +74,10 @@ func New(repo port.Repo, c Computers, ag Agent, disk port.DiskMeter) (*App, erro
 		return nil, errors.New("computers need the vault identity, which seals their checkpoints")
 	}
 
+	if err := ag.SSO.check(); err != nil {
+		return nil, err
+	}
+
 	c.Options = opts
 	comps := newComputers(repo, c, keyring{server: ag.VaultIdentity})
 
@@ -82,6 +92,9 @@ func New(repo port.Repo, c Computers, ag Agent, disk port.DiskMeter) (*App, erro
 		passwords: newPasswords(),
 		dummyHash: encodePassword(make([]byte, saltBytes), make([]byte, keyBytes)),
 		disk:      disk,
+		sso:       ag.SSO,
+		ssoStarts: newLimiter(),
+		telemetry: ag.Telemetry,
 		computers: comps,
 		agent:     bots,
 	}, nil

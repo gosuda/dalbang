@@ -1381,7 +1381,9 @@ random verifier and sends its challenge first.
 - 200: `{"url":"https://accounts.example.com/authorize?..."}`. Open it in
   the browser.
 - Errors: `not_found` for a domain no team signs in with, `invalid`,
-  `rate_limited`.
+  `rate_limited` after five starts for one email within 15 minutes,
+  `unavailable` when the server has no public origin or the provider cannot
+  be reached.
 
 #### `POST /v1/sso/link` (auth)
 
@@ -1397,9 +1399,14 @@ someone's account.
 The provider sends the browser here. The server answers 303 to the flow's
 return: `<public origin>/#sso_code=<code>` for `web`, or
 `dalbang://sso#code=<code>` for `app`. A failed sign-in answers 303 to the
-same place with `sso_error=<code>` in place of `sso_code`, where `<code>` is
-`unauthenticated` or `expired`. The grant code lasts two minutes and works
-once.
+same place with the error code in place of the grant code,
+`<public origin>/#sso_error=<code>` or `dalbang://sso#error=<code>`, and an
+unknown or used `state` to the web client's: `unauthenticated` for an
+unknown state, an `error` parameter from the provider or a sign-in the rules
+above refuse, `expired` for a flow older than 10 minutes, and `unavailable`
+when the provider could not be reached. The grant code lasts two minutes and
+works once. Every answer carries `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`.
 
 #### `POST /v1/sso/exchange`
 
@@ -1412,7 +1419,7 @@ once.
 
 Every change of this section is logged on the team's stream, which
 `GET /v1/teams/{id}/audit` reads and the operator's OpenTelemetry export
-sends. Payloads by kind:
+sends (see [Telemetry export](#telemetry-export)). Payloads by kind:
 
 | Kind | Payload |
 |---|---|
@@ -1424,6 +1431,30 @@ sends. Payloads by kind:
 | `team.sso_changed` | `{"issuer","client_id","email_domain"}`, all absent when the provider was removed |
 | `bot.sharing_changed` | `{"bot_id","shared"}` |
 | `retention.swept` | `{"messages","events","computers"}`: counts, and the accounts whose computers were destroyed |
+
+### Telemetry export
+
+A server whose operator sets `telemetry.endpoint` sends its audit events,
+and the Action Recording of every team that turns it on, to that
+OpenTelemetry collector as OTLP/HTTP logs in protobuf. The audit events are
+`setup.claimed`, `account.created`, `session.started`,
+`session.revoked`, `invite.created`, `invite.accepted` and the team events
+above; Action Recording adds `tool.called`, `tool.finished`,
+`approval.decided` and `review.denied` of the team's members' bots.
+
+Each event is one log record of the resource `service.name` `dalbang`:
+its time, severity INFO, the kind as body and `event_name`, and the
+attributes `dalbang.event.seq` (an integer), `dalbang.event.stream`,
+`dalbang.event.actor`, `dalbang.team.id` when the event concerns a team,
+and `dalbang.<field>` for each payload field that holds an ID, a state, a
+kind, a role, a count or a time. No record holds free text: no name, email,
+message, policy rule, or Auto Review's action, target or reason.
+
+The export is at least once: a batch the collector has not acknowledged
+with a 2xx answer is sent again, so a collector drops a record whose
+`dalbang.event.seq` it has seen. A batch the collector refuses holds the
+export, which retries, waiting up to a minute, until the operator fixes
+the collector; retention deletes no event the export has not sent.
 
 ## MCP servers
 

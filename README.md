@@ -223,7 +223,7 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `listen.acme_hosts` | none | acme mode: the host names to get certificates for. The environment variable takes them separated by commas or spaces |
 | `listen.acme_cache_dir` | `<data_dir>/acme` | acme mode: the ACME account key and the certificates |
 | `listen.acme_http_addr` | `:80` | acme mode: HTTP-01 challenges, and redirects to HTTPS |
-| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass. It also makes the MCP OAuth callback address, so outside loopback mode an OAuth MCP server needs it |
+| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass. It also makes the MCP OAuth and single sign-on callback addresses, so outside loopback mode an OAuth MCP server needs it, and without one the server offers no single sign-on |
 | `providers.xai.api_key` | none | The xAI key. `providers.openai` and `providers.anthropic` take the same keys. A provider without a key offers nothing |
 | `providers.xai.api_key_env` | none | In place of `api_key`: the name of the environment variable that holds the key |
 | `providers.xai.base_url` | the provider's API | The endpoint, for a gateway in front of the provider |
@@ -236,6 +236,8 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
 | `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers, MCP servers and email triggers need it; without it the vault and MCP server routes answer 503, and a routine with an email trigger is refused. The config never holds the identity itself |
 | `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |
+| `telemetry.endpoint` | none | The OTLP/HTTP logs URL of the operator's OpenTelemetry collector, such as `https://collector.example.com:4318/v1/logs`, which gets the audit log and Action Recording. It is https, or http to a loopback host. Without it nothing is exported |
+| `telemetry.headers_env` | none | The name of the environment variable that holds the headers of every export request, often the collector's credential, as `OTEL_EXPORTER_OTLP_HEADERS` writes them: `key=value` pairs separated by commas, each part percent-encoded. The config never holds them |
 
 The server listens only on loopback until TLS is configured. As an example, this `dalbang.toml` serves a public host name with ACME, reads the xAI key from `XAI_API_KEY`, offers one xAI model and makes images with xAI. The capabilities are the operator's to state; the values here are an example, not a provider's published limits:
 
