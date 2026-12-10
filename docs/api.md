@@ -812,8 +812,9 @@ deletes entries here; nothing else writes them.
 
 An entry that a person other than the bot's owner proposes, as a member of a
 team that shares the bot, waits `pending` until the owner approves it
-(`active`) or rejects it (`rejected`). Teams arrive in a later release, so
-today every entry starts `active`.
+(`active`) or rejects it (`rejected`): a chat with a Team Bot writes its
+`remember` calls to the Team Bot this way. Every other entry starts
+`active`.
 
 A **memory entry** answer:
 

@@ -1,22 +1,36 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
+import '../state/browser.dart';
 import '../state/notifier.dart';
+import '../state/sso.dart';
 import 'approval_card.dart';
 
-/// SettingsScreen shows this month's usage, the approval rules, and the
-/// device's notifications.
+/// SettingsScreen shows this month's usage, the approval rules, the link to
+/// the team's sign-in provider, and the device's notifications.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     required this.api,
     required this.notifier,
     required this.signOut,
+    required this.browser,
+    required this.ssoReturns,
+    required this.inTeam,
   });
 
   final Api api;
   final Notifier? notifier;
   final Future<void> Function() signOut;
+
+  /// Where the team's sign-in page opens, and how its return comes back.
+  final Browser browser;
+  final SsoReturns ssoReturns;
+
+  /// Whether the account is in a team, whose provider it can link to.
+  final bool inTeam;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -28,10 +42,65 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _rulesError;
   bool? _notifying;
 
+  /// Whether this screen started a link to the provider. A link needs no
+  /// exchange, since the server links the account when the provider
+  /// answers, so the verifier is dropped once its challenge is sent.
+  var _linking = false;
+  String? _linkState;
+  late final StreamSubscription<SsoResult> _arrivals;
+
   @override
   void initState() {
     super.initState();
+    _arrivals = widget.ssoReturns.arrivals.listen(_linked);
     _loadRules();
+  }
+
+  @override
+  void dispose() {
+    unawaited(_arrivals.cancel());
+    super.dispose();
+  }
+
+  /// _link opens the browser window inside the person's tap, then the
+  /// team's sign-in page for a link of this account.
+  Future<void> _link() async {
+    final window = widget.browser.open();
+    setState(() => _linkState = null);
+    try {
+      final page = await widget.api.linkSso(
+        Pkce.generate().challenge,
+        widget.ssoReturns.returnTo,
+      );
+      _linking = true;
+      await window.show(page);
+    } on Exception catch (e) {
+      window.close();
+      _linking = false;
+      if (mounted) {
+        setState(() => _linkState = 'Could not start the link: $e');
+      }
+    }
+  }
+
+  void _linked(SsoResult result) {
+    if (!_linking) {
+      return;
+    }
+    _linking = false;
+    setState(
+      () => _linkState = switch (result) {
+        SsoGranted() =>
+          "Your account is linked to your organisation's sign-in.",
+        SsoRefused(error: SsoError.expired) =>
+          'The sign-in took too long. Start it again.',
+        SsoRefused(error: SsoError.unavailable) =>
+          "Your organisation's sign-in could not be reached. Try again later.",
+        SsoRefused() =>
+          "The link did not complete: your organisation's sign-in must "
+              'answer with your own email, verified.',
+      },
+    );
   }
 
   Future<void> _loadRules() async {
@@ -136,6 +205,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
             'Auto Review objects. When both cover a call, Ask first wins.',
           ),
           ..._rulesView(),
+          if (widget.inTeam) ...[
+            const SizedBox(height: 24),
+            Text('Organisation sign-in', style: textTheme.titleLarge),
+            ListTile(
+              leading: const Icon(Icons.link),
+              title: const Text("Link your organisation's sign-in"),
+              subtitle: Text(
+                _linkState ??
+                    'Then you can sign in at your organisation as well as '
+                        'with your password.',
+              ),
+              onTap: _link,
+            ),
+          ],
           const SizedBox(height: 24),
           Text('This device', style: textTheme.titleLarge),
           if (notifier != null)

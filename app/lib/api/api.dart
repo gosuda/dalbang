@@ -9,6 +9,7 @@ import 'automation_wire.dart';
 import 'library_wire.dart';
 import 'safety_wire.dart';
 import 'screen_wire.dart';
+import 'team_wire.dart';
 import 'wire.dart';
 
 export 'account_wire.dart';
@@ -16,6 +17,7 @@ export 'automation_wire.dart';
 export 'library_wire.dart';
 export 'safety_wire.dart';
 export 'screen_wire.dart';
+export 'team_wire.dart';
 export 'wire.dart';
 
 /// parseServerAddress reads the address a person types, such as
@@ -59,6 +61,23 @@ abstract interface class Gateway {
     required String email,
     required String name,
     required String password,
+  });
+
+  /// Starts a sign-in at the provider of email's domain, bound to the
+  /// client's S256 challenge, and returns the provider's page to open.
+  Future<Uri> startSso(
+    Uri server, {
+    required String email,
+    required String challenge,
+    required SsoReturnTo returnTo,
+  });
+
+  /// Trades the grant code of a finished sign-in, and the verifier of the
+  /// challenge that started it, for a session.
+  Future<Api> exchangeSso(
+    Uri server, {
+    required String code,
+    required String verifier,
   });
 }
 
@@ -221,6 +240,52 @@ abstract interface class PagesApi {
   Uri pageAddress(String id);
 }
 
+abstract interface class TeamsApi {
+  Future<Account> me();
+
+  /// The caller's team and membership; ApiException not_found when the
+  /// caller is in no team.
+  Future<TeamView> team();
+
+  /// Creates a team with ownerId as its owner, for the instance admin.
+  Future<Team> createTeam(String name, String ownerId);
+
+  /// Replaces the team's name and policy, for its owner.
+  Future<Team> setPolicy(String teamId, String name, TeamPolicy policy);
+
+  /// The team's members, oldest first.
+  Future<List<Member>> members(String teamId);
+
+  Future<Member> setRole(String teamId, String accountId, TeamRole role);
+
+  /// Removes a member, or lets the caller leave when accountId is its own.
+  Future<void> removeMember(String teamId, String accountId);
+
+  /// Puts the caller, in no team, into the team an invite places into.
+  Future<Member> joinTeam(String code);
+
+  Future<Invite> createInvite(InviteInput input);
+
+  /// Shares one of the caller's bots with its team, or makes it private.
+  Future<Bot> shareBot(String botId, {required bool shared});
+
+  /// The team's Team Bots, oldest first.
+  Future<List<Bot>> teamBots();
+
+  /// The caller's chat with a Team Bot, created on first use; the Team Bot
+  /// itself for its owner.
+  Future<Bot> openTeamBotChat(String teamBotId);
+
+  /// Sets a team's sign-in provider, for the instance admin.
+  Future<SsoProvider> setSso(String teamId, SsoProviderInput input);
+
+  Future<void> removeSso(String teamId);
+
+  /// Starts linking the caller to its identity at its team's provider and
+  /// returns the provider's page to open.
+  Future<Uri> linkSso(String challenge, SsoReturnTo returnTo);
+}
+
 abstract interface class ScreenApi {
   /// Opens the screen socket of the caller's computer.
   ScreenLink openScreen();
@@ -253,6 +318,7 @@ abstract interface class Api
         SkillsApi,
         McpApi,
         PagesApi,
+        TeamsApi,
         ScreenApi {
   /// Ends the session on the server; a session that has ended already
   /// counts as signed out. On any other failure the session stays usable.
