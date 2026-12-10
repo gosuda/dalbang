@@ -11,4 +11,6 @@ flutter pub get --enforce-lockfile
 dart format --output=none --set-exit-if-changed lib test
 flutter analyze
 flutter test
+# The web build's own platform code runs only in a browser.
+flutter test --platform chrome test/state/mcp_returns_web_test.dart
 flutter build web

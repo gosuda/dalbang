@@ -69,6 +69,7 @@ func New() *Repo {
 		skills:    map[port.SkillID]port.Skill{},
 		mcp:       map[port.MCPServerID]port.MCPServerRecord{},
 		signIns:   map[port.TokenHash]port.MCPSignIn{},
+		landings:  map[port.MCPServerID]port.MCPLanding{},
 		pages:     map[port.PageID]port.Page{},
 		channels:  map[port.ChannelID]port.ChannelRecord{},
 		inbox:     map[port.ChannelMessageID]port.ChannelMessage{},
@@ -156,6 +157,7 @@ type data struct {
 	skills    map[port.SkillID]port.Skill
 	mcp       map[port.MCPServerID]port.MCPServerRecord
 	signIns   map[port.TokenHash]port.MCPSignIn
+	landings  map[port.MCPServerID]port.MCPLanding
 	pages     map[port.PageID]port.Page
 	channels  map[port.ChannelID]port.ChannelRecord
 	// inbox holds every message channels received, taken up or waiting.
@@ -221,6 +223,7 @@ func (d data) clone() data {
 	d.skills = maps.Clone(d.skills)
 	d.mcp = maps.Clone(d.mcp)
 	d.signIns = maps.Clone(d.signIns)
+	d.landings = maps.Clone(d.landings)
 	d.pages = maps.Clone(d.pages)
 	d.channels = maps.Clone(d.channels)
 	d.inbox = maps.Clone(d.inbox)

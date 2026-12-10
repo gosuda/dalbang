@@ -47,6 +47,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        returns: null,
         ssoReturns: FakeSsoReturns(),
       ),
     );

@@ -15,8 +15,12 @@ import (
 )
 
 const (
-	// signInLifetime is how long an OAuth sign-in waits for its redirect.
+	// signInLifetime is how long an OAuth sign-in lives, from its start to
+	// the finish that its redirect's handoff makes.
 	signInLifetime = 10 * time.Minute
+	// maxCodeBytes bounds the authorization code a redirect parks, which no
+	// authorization server's comes near.
+	maxCodeBytes = 4 << 10
 	// connectTimeout bounds one connection that lists a server's tools, and
 	// each OAuth request of a sign-in.
 	connectTimeout = 30 * time.Second
@@ -35,9 +39,11 @@ const (
 type MCP struct {
 	Client port.MCPClient
 	OAuth  port.MCPOAuth
-	// RedirectURI is the address of the OAuth callback, GET
-	// /v1/mcp/oauth/callback, as browsers reach it. Empty, an OAuth server
-	// cannot sign in, and connecting it records why.
+	// RedirectURI is the address of the landing route, GET
+	// /v1/mcp/oauth/callback, as browsers reach it: the redirect lands there
+	// once, and the owner's signed-in client finishes the sign-in with the
+	// handoff that the landing page gives the browser. Empty, an OAuth
+	// server cannot sign in, and connecting it records why.
 	RedirectURI string
 }
 
@@ -117,7 +123,7 @@ func (a *agent) CreateMCPServer(ctx context.Context, p port.Principal, in port.M
 		return port.MCPConnection{}, fmt.Errorf("create MCP server: %w", err)
 	}
 
-	return a.connectSettings(ctx, rec)
+	return a.connectSettings(ctx, rec, in.Return)
 }
 
 // UpdateMCPServer replaces the settings of p's server id with in and
@@ -159,14 +165,14 @@ func (a *agent) UpdateMCPServer(ctx context.Context, p port.Principal, id port.M
 		return port.MCPConnection{}, fmt.Errorf("update MCP server: %w", err)
 	}
 
-	return a.connectSettings(ctx, rec)
+	return a.connectSettings(ctx, rec, in.Return)
 }
 
 // connectSettings connects rec's server as connect does after its settings
 // were stored, which needs no computer: a stdio server whose computer is not
 // Ready is left failed, with what to do, rather than refused.
-func (a *agent) connectSettings(ctx context.Context, rec port.MCPServerRecord) (port.MCPConnection, error) {
-	conn, err := a.connect(ctx, rec)
+func (a *agent) connectSettings(ctx context.Context, rec port.MCPServerRecord, ret port.MCPReturn) (port.MCPConnection, error) {
+	conn, err := a.connect(ctx, rec, ret)
 
 	var problem string
 
@@ -211,8 +217,8 @@ func (a *agent) DeleteMCPServer(ctx context.Context, p port.Principal, id port.M
 
 // ConnectMCPServer connects p's server id and lists its tools, and starts
 // a sign-in when an OAuth server has no working tokens.
-func (a *agent) ConnectMCPServer(ctx context.Context, p port.Principal, id port.MCPServerID) (port.MCPConnection, error) {
-	if err := a.serving(); err != nil {
+func (a *agent) ConnectMCPServer(ctx context.Context, p port.Principal, id port.MCPServerID, ret port.MCPReturn) (port.MCPConnection, error) {
+	if err := errors.Join(ret.Validate(), a.serving()); err != nil {
 		return port.MCPConnection{}, fmt.Errorf("connect MCP server: %w", err)
 	}
 
@@ -229,14 +235,14 @@ func (a *agent) ConnectMCPServer(ctx context.Context, p port.Principal, id port.
 		return port.MCPConnection{}, fmt.Errorf("connect MCP server: %w", err)
 	}
 
-	return a.connect(ctx, rec)
+	return a.connect(ctx, rec, ret)
 }
 
 // connect connects rec's server and lists its tools, or starts a sign-in
-// for an OAuth server without working tokens, and stores where it left the
-// server. A connection that fails leaves the server failed, with the
-// problem its owner reads.
-func (a *agent) connect(ctx context.Context, rec port.MCPServerRecord) (port.MCPConnection, error) {
+// whose return is ret for an OAuth server without working tokens, and stores
+// where it left the server. A connection that fails leaves the server
+// failed, with the problem its owner reads.
+func (a *agent) connect(ctx context.Context, rec port.MCPServerRecord, ret port.MCPReturn) (port.MCPConnection, error) {
 	var (
 		conn  port.MCPConnection
 		tools []port.MCPTool
@@ -251,7 +257,7 @@ func (a *agent) connect(ctx context.Context, rec port.MCPServerRecord) (port.MCP
 
 	switch {
 	case errors.Is(err, port.ErrMCPUnauthorized) && rec.Server.Auth.Kind == port.AuthOAuth:
-		return a.startSignIn(ctx, rec)
+		return a.startSignIn(ctx, rec, ret)
 	case errors.Is(err, errNotReady), errors.Is(err, port.ErrNoComputerBackend):
 		return port.MCPConnection{}, fmt.Errorf("connect MCP server: %w", err)
 	case err != nil:

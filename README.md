@@ -55,7 +55,7 @@ Run every gate. This is the same command the pre-commit hook and CI run:
 scripts/gates.sh
 ```
 
-It ends with exit status 0 when go vet, `go test -race`, govulncheck, gglint and sloplint all pass. The Flutter client has its own gate, `scripts/client-gates.sh`, which needs Flutter 3.50.2 and runs `flutter analyze`, `flutter test` and the web build; CI runs it on pull requests that touch the client.
+It ends with exit status 0 when go vet, `go test -race`, govulncheck, gglint and sloplint all pass. The Flutter client has its own gate, `scripts/client-gates.sh`, which needs Flutter 3.50.2 and Chrome and runs `flutter analyze`, `flutter test`, the web platform's tests in Chrome and the web build; CI runs it on pull requests that touch the client.
 
 CI runs as GitHub Actions workflows on [Depot runners](https://depot.dev/docs/github-actions/runner-types). [`pr.yml`](.github/workflows/pr.yml) runs the gates on every pull request. [`image.yml`](.github/workflows/image.yml) builds the desktop image for linux/amd64 and linux/arm64, each on a runner of its own architecture. [`e2e.yml`](.github/workflows/e2e.yml) builds the image and runs the end-to-end tests, the tests that set `DALBANG_E2E=1`, on pushes to `main`, every night and on demand. It uses the kvm backend when the runner has a usable `/dev/kvm` and systrap otherwise, and its job summary names the backend.
 
@@ -202,7 +202,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `/v1/bots/{id}/routines`, `/v1/routines` | bearer | | Routines with their triggers, Test and run history; see [`docs/api.md`](docs/api.md#routines) |
 | `POST /v1/hooks/{trigger_id}` | the trigger's key as bearer | any bytes, at most 64 KiB | 202 and the run it started or skipped |
 | `/v1/skills` | bearer | | The account's skill library; see [`docs/api.md`](docs/api.md#skills) |
-| `/v1/mcp-servers`, `/v1/mcp-elicitations`, `GET /v1/mcp/oauth/callback` | bearer, but none for the callback | | MCP servers, their sign-in, and answers to their questions; see [`docs/api.md`](docs/api.md#mcp-servers) |
+| `/v1/mcp-servers`, `/v1/mcp-elicitations`, `/v1/mcp/oauth/finish`, `GET /v1/mcp/oauth/callback` | bearer, but none for the callback | | MCP servers, their sign-in, and answers to their questions; see [`docs/api.md`](docs/api.md#mcp-servers) |
 | `/v1/pages` | bearer | | The pages of the caller's bots; see [`docs/api.md`](docs/api.md#pages) |
 | `/v1/channels`, `/v1/bots/{id}/channels`, `POST /v1/bots/{id}/x-link` | bearer | | A bot's channels with their Test, and the link of the caller's X account; see [`docs/api.md`](docs/api.md#channels) |
 | `POST /v1/channels/{id}/teams/activities` | Bot Framework's signed token as bearer | an activity | 200 once stored; see [`docs/api.md`](docs/api.md#channels) |
@@ -229,7 +229,7 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `listen.acme_hosts` | none | acme mode: the host names to get certificates for. The environment variable takes them separated by commas or spaces |
 | `listen.acme_cache_dir` | `<data_dir>/acme` | acme mode: the ACME account key and the certificates |
 | `listen.acme_http_addr` | `:80` | acme mode: HTTP-01 challenges, and redirects to HTTPS |
-| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass. It also makes the MCP OAuth and single sign-on callback addresses, so outside loopback mode an OAuth MCP server needs it, and without one the server offers no single sign-on |
+| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass. It also makes the MCP OAuth redirect address, `/v1/mcp/oauth/callback`, and the single sign-on callback address, so outside loopback mode an OAuth MCP server needs it, and without one the server offers no single sign-on |
 | `listen.trusted_proxies` | none | The reverse proxies whose `X-Forwarded-For` header the server believes, as CIDR prefixes in canonical form such as `127.0.0.1/32`; the environment variable takes them separated by commas or spaces. A sign-in start is counted against its client address: the address of the connection, which behind a proxy is the proxy's own, or, when the connection comes from a listed proxy, the nearest address in the header that no listed proxy holds. A connection over a Unix socket counts as coming from `127.0.0.1`. List only proxies you run, since a listed address can name any client |
 | `providers.xai.api_key` | none | The xAI key. `providers.openai` and `providers.anthropic` take the same keys. A provider without a key offers nothing |
 | `providers.xai.api_key_env` | none | In place of `api_key`: the name of the environment variable that holds the key |

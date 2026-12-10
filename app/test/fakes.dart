@@ -689,6 +689,15 @@ final class FakeApi with FakeTeams implements Api {
   }
 
   @override
+  Future<McpServer> finishMcpSignIn(String state, String handoff) async {
+    mcpCalls.add('finish $state $handoff');
+    if (mcpFailure case final failure?) {
+      throw failure;
+    }
+    return mcpList.isEmpty ? throw notServed : mcpList.first;
+  }
+
+  @override
   Future<void> answerMcpElicitation(
     String id,
     McpAnswerAction action, {

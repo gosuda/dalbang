@@ -509,3 +509,21 @@ func saysAll(t *testing.T, err error, want, hidden []string) {
 		}
 	}
 }
+
+// TestConfig_mcpRedirectsToTheAPICallback: an OAuth sign-in returns to the
+// API's /v1/mcp/oauth/callback on the public origin, the address clients
+// registered with, so a sign-in registers no client again for the route it
+// returns by; a server with no public origin has no address to return to.
+func TestConfig_mcpRedirectsToTheAPICallback(t *testing.T) {
+	c := config{Listen: listen{Mode: httpin.ModeProxy, PublicOrigin: "https://dalbang.example.com"}}
+
+	if got, want := c.mcp().RedirectURI, "https://dalbang.example.com/v1/mcp/oauth/callback"; got != want {
+		t.Errorf("the redirect URI is %q, want %q", got, want)
+	}
+
+	c.Listen.PublicOrigin = ""
+
+	if got := c.mcp().RedirectURI; got != "" {
+		t.Errorf("a proxied server with no public origin returns to %q, want no address", got)
+	}
+}
