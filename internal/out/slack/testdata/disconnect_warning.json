@@ -1,0 +1,7 @@
+{
+  "type": "disconnect",
+  "reason": "warning",
+  "debug_info": {
+    "host": "applink-7fc4fdbb64-4x5xq"
+  }
+}
