@@ -20,6 +20,10 @@ const _computerPollIdle = Duration(seconds: 30);
 /// How often the server's status is read.
 const _serverPoll = Duration(minutes: 1);
 
+/// How long the events that came with an attention raised in the chat in
+/// front have to end it before the chat acknowledges it.
+const _ackSettle = Duration(seconds: 1);
+
 /// How old an event may be and still notify. The stream replays a bot's
 /// history on every connect, and a notice is for news: what is older shows
 /// only as the bot's badge. The age is read against the device's clock, so
@@ -70,18 +74,72 @@ final class Workspace extends ChangeNotifier {
   Timer? _serverTimer;
   var _disposed = false;
 
-  /// start loads the bots and begins following the computer and server.
+  /// The attentions raised and not yet ended that this device knows of.
+  final _attentions = <String, _Attention>{};
+
+  /// The attentions this device acknowledged, so it tells the server once.
+  final _acknowledged = <String>{};
+
+  /// Waits for the events that come with an attention raised in the chat
+  /// in front, then acknowledges: a history replayed on connect raises and
+  /// ends its attentions together, and those need no acknowledgement.
+  Timer? _ackTimer;
+
+  /// The subjects this device notified of: each notifies once.
+  final _notified = <String>{};
+
+  /// The task of the answer each bot's unread notice shows.
+  final _unreadTask = <String, String>{};
+
+  /// start loads the bots and begins following the computer and server,
+  /// and takes what the person opened from outside the window.
   Future<void> start() async {
     _serverTimer = Timer.periodic(_serverPoll, (_) {
       unawaited(_readServer());
       unawaited(readMcpServers());
     });
+    notifier?.openings.addListener(_takeOpening);
+    _takeOpening();
     await Future.wait([
       loadBots(),
       readComputer(),
-      _readServer(),
+      _readServer().then((_) => _renewPush()),
       readMcpServers(),
     ]);
+  }
+
+  /// _takeOpening puts the chat of an opened bot in front. A tapped
+  /// notification also counts as seeing its subject; it decides nothing.
+  void _takeOpening() {
+    final opening = notifier?.openings.take();
+    if (opening == null) {
+      return;
+    }
+    select(opening.botId);
+    for (final MapEntry(key: id, value: attention) in _attentions.entries) {
+      if (attention.noticeId == opening.noticeId) {
+        _acknowledge(id);
+      }
+    }
+  }
+
+  /// _renewPush subscribes this session to the pushes of the browser's
+  /// subscription: a subscription belongs to the session that made it, and
+  /// a page signs in to a new session each time it loads.
+  Future<void> _renewPush() async {
+    final key = server?.pushKey;
+    final push = notifier?.webPush;
+    if (key == null || push == null) {
+      return;
+    }
+    try {
+      if (await push.current() case final subscription?) {
+        await api.subscribePush(subscription);
+      }
+    } on Exception {
+      // Settings shows whether push is on; the browser's notifications
+      // still show while the page is open.
+    }
   }
 
   Future<void> loadBots() async {
@@ -161,6 +219,7 @@ final class Workspace extends ChangeNotifier {
       _foreground && !_chatCovered && botId == _selected;
 
   void _updateFront() {
+    _acknowledgeInFront();
     for (final MapEntry(key: id, value: feed) in feeds.entries) {
       final unread = feed.unread;
       feed.inFront = _inFront(id);
@@ -184,15 +243,75 @@ final class Workspace extends ChangeNotifier {
   /// or a form closed while the person reads the chat leaves no notice
   /// behind; a notice shows only for a recent event this device has not
   /// shown.
+  ///
+  /// A notice shows once for its subject. An attention ties a notice to
+  /// the server's escalation: the chat in front acknowledges it, and its end
+  /// dismisses the notice on every device.
   void _notice(BotFeed feed, BotEvent event, {required bool unseen}) {
+    final botId = feed.bot.id;
+    switch (event.payload) {
+      case AttentionRaised(:final attentionId, :final kind, :final subjectId):
+        _attentions[attentionId] = _Attention(
+          botId,
+          attentionNoticeId(kind, subjectId, botId),
+          kind == AttentionKind.message ? subjectId : null,
+        );
+        if (feed.inFront) {
+          _ackTimer?.cancel();
+          _ackTimer = Timer(_ackSettle, _acknowledgeInFront);
+        }
+        return;
+      case AttentionEnded(:final attentionId):
+        final attention = _attentions.remove(attentionId);
+        if (attention != null &&
+            (attention.task == null || _unreadTask[botId] == attention.task)) {
+          notifier?.dismiss(attention.noticeId);
+        }
+        return;
+      case _:
+    }
     final recent = clock.now().difference(event.time) <= _noticeAge;
+    final subject = switch (event.payload) {
+      MessagePosted(:final taskId) => 'message:$taskId',
+      _ => null,
+    };
     switch (noticeFor(feed, event.payload)) {
-      case ShowNotice(:final notice) when unseen && recent:
+      case ShowNotice(:final notice)
+          when unseen && recent && _notified.add(subject ?? notice.id):
+        if (event.payload case MessagePosted(:final taskId)) {
+          _unreadTask[botId] = taskId;
+        }
         notifier?.show(notice);
       case DismissNotice(:final id):
         notifier?.dismiss(id);
       case ShowNotice() || null:
     }
+  }
+
+  /// _acknowledgeInFront acknowledges every attention whose bot's chat is
+  /// in front: seeing a chat is seeing every attention it shows.
+  void _acknowledgeInFront() {
+    for (final MapEntry(key: attentionId, value: attention)
+        in _attentions.entries) {
+      if (_inFront(attention.botId)) {
+        _acknowledge(attentionId);
+      }
+    }
+  }
+
+  /// _acknowledge tells the server, once, that the person saw the
+  /// attention's subject. It decides nothing: a card still waits for Allow
+  /// or Deny. A failed call is tried again the next time the chat comes in
+  /// front.
+  void _acknowledge(String attentionId) {
+    if (!_acknowledged.add(attentionId)) {
+      return;
+    }
+    unawaited(
+      api.acknowledgeAttention(attentionId).catchError((Object _) {
+        _acknowledged.remove(attentionId);
+      }),
+    );
   }
 
   /// Whether any bot has a card that waits for a person.
@@ -341,6 +460,8 @@ final class Workspace extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _ackTimer?.cancel();
+    notifier?.openings.removeListener(_takeOpening);
     _computerTimer?.cancel();
     _serverTimer?.cancel();
     for (final feed in feeds.values) {
@@ -349,4 +470,14 @@ final class Workspace extends ChangeNotifier {
     screen.dispose();
     super.dispose();
   }
+}
+
+/// An attention this device knows: the bot it is about, the notice of its
+/// row, and for a message, the task the message answers.
+final class _Attention {
+  const _Attention(this.botId, this.noticeId, this.task);
+
+  final String botId;
+  final String noticeId;
+  final String? task;
 }

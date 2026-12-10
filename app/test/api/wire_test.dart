@@ -307,17 +307,115 @@ void main() {
   });
 
   test('a server status out of the contract breaks it', () {
+    const offers = {'push': 'unavailable', 'email': 'unavailable'};
+    for (final body in [
+      {...offers, 'voice': 'maybe', 'disk': 'ok'},
+      {...offers, 'voice': 'available', 'disk': 'full'},
+      {'voice': 'available', 'disk': 'ok', 'push': 'unavailable'},
+      {'voice': 'available', 'disk': 'ok', 'email': 'unavailable'},
+      {...offers, 'voice': 'available', 'disk': 'ok', 'email': 'yes'},
+      {...offers, 'voice': 'available', 'disk': 'ok', 'push_key': 'BKey'},
+      {
+        'voice': 'available',
+        'disk': 'ok',
+        'push': 'available',
+        'email': 'available',
+      },
+    ]) {
+      expect(
+        () => ServerStatus.decode(JsonObject(body)),
+        breaksTheContract,
+        reason: '$body',
+      );
+    }
+  });
+
+  test("push_key comes exactly with push, and is the server's key", () {
+    final pushing = ServerStatus.decode(
+      const JsonObject({
+        'voice': 'unavailable',
+        'disk': 'ok',
+        'push': 'available',
+        'push_key': 'BKey',
+        'email': 'available',
+      }),
+    );
+    expect((pushing.pushKey, pushing.email), ('BKey', true));
+    final silent = ServerStatus.decode(
+      const JsonObject({
+        'voice': 'unavailable',
+        'disk': 'ok',
+        'push': 'unavailable',
+        'email': 'unavailable',
+      }),
+    );
+    expect((silent.pushKey, silent.email), (null, false));
+  });
+
+  test('attention events decode their kind, subject and end', () {
+    final raised = decodeEventPayload(
+      'attention.raised',
+      1,
+      const JsonObject({
+        'attention_id': 'att-1',
+        'kind': 'secure_form',
+        'subject_id': 'form-1',
+        'title': 'Scout asks for Shop login',
+        'body': 'The shop asks me to sign in.',
+      }),
+    );
+    expect(raised, isA<AttentionRaised>());
+    raised as AttentionRaised;
     expect(
-      () => ServerStatus.decode(
-        const JsonObject({'voice': 'maybe', 'disk': 'ok'}),
+      (raised.attentionId, raised.kind, raised.subjectId),
+      ('att-1', AttentionKind.secureForm, 'form-1'),
+    );
+    for (final outcome in ['acknowledged', 'resolved']) {
+      final ended = decodeEventPayload(
+        'attention.ended',
+        1,
+        JsonObject({
+          'attention_id': 'att-1',
+          'subject_id': 'form-1',
+          'outcome': outcome,
+        }),
+      );
+      expect(ended, isA<AttentionEnded>(), reason: outcome);
+    }
+    expect(
+      () => decodeEventPayload(
+        'attention.ended',
+        1,
+        const JsonObject({
+          'attention_id': 'att-1',
+          'subject_id': 'form-1',
+          'outcome': 'ignored',
+        }),
       ),
       breaksTheContract,
     );
     expect(
-      () => ServerStatus.decode(
-        const JsonObject({'voice': 'available', 'disk': 'full'}),
+      () => decodeEventPayload(
+        'attention.raised',
+        1,
+        const JsonObject({
+          'attention_id': 'att-1',
+          'kind': 'voice_call',
+          'subject_id': 's',
+          'title': 't',
+          'body': 'b',
+        }),
       ),
       breaksTheContract,
+    );
+    // An escalation changes nothing a client shows.
+    expect(
+      decodeEventPayload(
+        'attention.escalated',
+        1,
+        const JsonObject({'attention_id': 'att-1', 'stage': 'pushed'}),
+      ),
+      isNull,
     );
   });
 

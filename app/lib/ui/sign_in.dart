@@ -1,23 +1,30 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
+import '../native/native_sign_in.dart';
 
 enum _Mode { signIn, invite, setUp }
 
 /// SignInScreen asks for the server's address, then signs in or accepts an
 /// invite. A server that reports it is not set up gets the first-run
-/// screen instead, which claims it with the setup token.
+/// screen instead, which claims it with the setup token. A native build
+/// signs in through the system browser, so the password never passes
+/// through the app.
 class SignInScreen extends StatefulWidget {
   const SignInScreen({
     super.key,
     required this.gateway,
     required this.onSignedIn,
     this.initialServer = '',
+    this.appSignIn,
   });
 
   final Gateway gateway;
   final void Function(Api api, Uri server) onSignedIn;
   final String initialServer;
+
+  /// The browser sign-in of a native build; null on the web.
+  final NativeSignIn? appSignIn;
 
   @override
   State<SignInScreen> createState() => _SignInScreenState();
@@ -56,6 +63,9 @@ class _SignInScreenState extends State<SignInScreen> {
   }
 
   bool get _firstRun => _probed != null && !_claimed;
+
+  /// Whether signing in happens in the system browser.
+  bool get _inBrowser => _mode == _Mode.signIn && widget.appSignIn != null;
 
   /// _probe asks the server whether it is set up.
   Future<void> _probe() async {
@@ -100,7 +110,12 @@ class _SignInScreenState extends State<SignInScreen> {
       _error = null;
     });
     try {
+      final appSignIn = widget.appSignIn;
       final api = await switch (_mode) {
+        _Mode.signIn when appSignIn != null =>
+          appSignIn
+              .authorize(server)
+              .then((code) => widget.gateway.exchangeAppCode(server, code)),
         _Mode.signIn => widget.gateway.signIn(
           server,
           email: _email.text,
@@ -127,7 +142,7 @@ class _SignInScreenState extends State<SignInScreen> {
     } on Exception catch (e) {
       if (mounted) {
         setState(
-          () => _error = e is ApiException
+          () => _error = e is ApiException || e is AppSignInFailed
               ? e.toString()
               : 'Cannot reach the server: $e',
         );
@@ -192,7 +207,15 @@ class _SignInScreenState extends State<SignInScreen> {
                 ),
                 const SizedBox(height: 16),
               ],
-              if (probed != null) ...[
+              if (probed != null && _inBrowser)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    'Your browser opens ${probed.host} to sign you in. Sign in '
+                    'there and allow this app; then come back here.',
+                  ),
+                )
+              else if (probed != null) ...[
                 if (_mode == _Mode.setUp) _field(_secret, 'Setup token'),
                 if (_mode == _Mode.invite) _field(_secret, 'Invite code'),
                 if (_mode != _Mode.signIn) _field(_name, 'Name'),
@@ -213,6 +236,8 @@ class _SignInScreenState extends State<SignInScreen> {
                 onPressed: _busy ? null : _submit,
                 child: Text(switch ((probed, _mode)) {
                   (null, _) => 'Continue',
+                  (_, _Mode.signIn) when _inBrowser =>
+                    'Sign in with your browser',
                   (_, _Mode.signIn) => 'Sign in',
                   (_, _Mode.setUp) => 'Set up this server',
                   (_, _Mode.invite) => 'Join',

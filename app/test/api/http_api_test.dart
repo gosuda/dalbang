@@ -758,8 +758,13 @@ void main() {
       'since': '2026-12-09T09:30:00Z',
       'failure': {'cause': 'running', 'fix': 'free disk'},
     });
-    server.routes['GET /v1/server/status'] = (r, _) =>
-        answer(r, 200, {'voice': 'unavailable', 'disk': 'nearly_full'});
+    server.routes['GET /v1/server/status'] = (r, _) => answer(r, 200, {
+      'voice': 'unavailable',
+      'disk': 'nearly_full',
+      'push': 'available',
+      'push_key': 'BPushKey',
+      'email': 'unavailable',
+    });
     server.routes['GET /v1/usage'] = (r, _) => answer(r, 200, {
       'from': '2026-12-01T00:00:00Z',
       'to': '2027-01-01T00:00:00Z',
@@ -775,6 +780,7 @@ void main() {
     expect(failed.failure!.fix, 'free disk');
     final status = await api.serverStatus();
     expect((status.voice, status.diskNearlyFull), (false, true));
+    expect((status.pushKey, status.email), ('BPushKey', false));
     final usage = await api.usage();
     expect(
       (usage.input, usage.cachedInput, usage.output),
@@ -975,5 +981,55 @@ void main() {
     expect(uploaded, [7, 0]);
     expect(uploadType, 'application/octet-stream');
     expect(paths, ['/workspace', '/workspace/보고서.md', '/workspace/up.bin']);
+  });
+
+  test('an acknowledgement, a push subscription and an app code go to their '
+      'routes with only their documented fields', () async {
+    final api = await signedIn(server);
+    final bodies = <String, Object?>{};
+    server.routes['POST /v1/attentions/att%201/acknowledge'] = (r, body) {
+      bodies['acknowledge'] = body;
+      return answer(r, 204, null);
+    };
+    server.routes['POST /v1/push-subscriptions'] = (r, body) {
+      bodies['push'] = body;
+      return answer(r, 201, {
+        'id': 'sub-1',
+        'created_at': '2026-12-10T09:00:00Z',
+      });
+    };
+    server.routes['POST /v1/app-sign-in/codes'] = (r, body) {
+      bodies['code'] = body;
+      return answer(r, 201, {'code': 'c-1'});
+    };
+
+    await api.acknowledgeAttention('att 1');
+    await api.subscribePush(
+      PushSubscriptionInput(
+        endpoint: Uri.parse('https://push.example/s/1'),
+        p256dh: 'BP256',
+        auth: 'AUTH',
+      ),
+    );
+    final code = await api.createAppCode(
+      AppRedirect.scheme,
+      'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    );
+
+    expect(code, 'c-1');
+    expect(bodies, {
+      'acknowledge': null,
+      'push': {
+        'endpoint': 'https://push.example/s/1',
+        'keys': {'p256dh': 'BP256', 'auth': 'AUTH'},
+      },
+      'code': {
+        'redirect_uri': 'org.gosuda.dalbang:/oauth/callback',
+        'code_challenge': 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+      },
+    });
+    expect(server.seen.where((s) => s.contains('/v1/attentions/')), [
+      'POST /v1/attentions/att%201/acknowledge Bearer access-1',
+    ]);
   });
 }
