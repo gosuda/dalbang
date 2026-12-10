@@ -19,6 +19,16 @@ type (
 		Owner port.AccountID `json:"owner_id"`
 	}
 
+	teamSummaryBody struct {
+		ID             port.TeamID `json:"id"`
+		Name           string      `json:"name"`
+		HasSSOProvider bool        `json:"has_sso_provider"`
+	}
+
+	teamListBody struct {
+		Teams []teamSummaryBody `json:"teams"`
+	}
+
 	teamPolicyBody struct {
 		Name   string          `json:"name"`
 		Policy port.TeamPolicy `json:"policy"`
@@ -72,6 +82,7 @@ type (
 func (h *handler) teamRoutes() []route {
 	return []route{
 		{nethttp.MethodPost, "/v1/teams", h.authenticated(h.createTeam)},
+		{nethttp.MethodGet, "/v1/teams", h.authenticated(h.listTeams)},
 		{nethttp.MethodGet, "/v1/team", h.authenticated(h.myTeam)},
 		{nethttp.MethodPut, "/v1/teams/{id}/policy", h.authenticated(h.setTeamPolicy)},
 		{nethttp.MethodGet, "/v1/teams/{id}/members", h.authenticated(h.listMembers)},
@@ -127,6 +138,22 @@ func (h *handler) createTeam(w nethttp.ResponseWriter, r *nethttp.Request, p por
 	}
 
 	writeJSON(w, nethttp.StatusCreated, teamOut(t))
+}
+
+func (h *handler) listTeams(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
+	teams, err := h.app.ListTeams(r.Context(), p)
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	body := teamListBody{Teams: make([]teamSummaryBody, len(teams))}
+	for i, t := range teams {
+		body.Teams[i] = teamSummaryBody(t)
+	}
+
+	writeJSON(w, nethttp.StatusOK, body)
 }
 
 func (h *handler) myTeam(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {

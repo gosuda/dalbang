@@ -105,6 +105,7 @@ var routeAccess = map[string]access{
 	"GET /v1/mcp/oauth/callback":                 {who: anyone},
 	"POST /v1/mcp-elicitations/{id}/answer":      {who: ownAccount},
 	"POST /v1/teams":                             {who: instanceAdmin},
+	"GET /v1/teams":                              {who: instanceAdmin},
 	"GET /v1/team":                               {who: teamRole},
 	"PUT /v1/teams/{id}/policy":                  {who: teamRole},
 	"GET /v1/teams/{id}/members":                 {who: teamRole},

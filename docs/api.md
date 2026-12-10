@@ -1177,9 +1177,10 @@ Every input error is `invalid`, and its `field` is `name`,
 
 A **team** is an organisation of accounts on one server. An account is in
 at most one team, with one **role** there: `owner`, `manager` or `member`.
-Every team keeps at least one owner. The instance admin creates teams and
-sets their sign-in provider; an admin who is not in a team reads none of
-its data. A team, member, Team Bot or skill of another team answers
+Every team keeps at least one owner. The instance admin creates teams, lists
+them (each team's ID, name and whether it has a sign-in provider, so the
+admin finds the way back to the provider) and sets their sign-in provider;
+an admin who is not in a team reads none of its data. A team, member, Team Bot or skill of another team answers
 `not_found`, exactly as an unknown one does, whatever the caller's role.
 
 What each role may do is one table, which the server applies to every
@@ -1188,6 +1189,7 @@ route of this section; the column says who may call each route:
 | Route | Owner | Manager | Member | Account in no team | Instance admin, not in the team |
 |---|---|---|---|---|---|
 | `POST /v1/teams` | - | - | - | - | yes |
+| `GET /v1/teams` | - | - | - | - | yes |
 | `GET /v1/team` | yes | yes | yes | `not_found` | `not_found` |
 | `PUT /v1/teams/{id}/policy` | yes | `forbidden` | `forbidden` | `not_found` | `not_found` |
 | `GET /v1/teams/{id}/members` | yes | yes | yes | `not_found` | `not_found` |
@@ -1291,6 +1293,18 @@ Every policy error is `invalid`, and its `field` is `network.mode`,
 - 201: the team, with the default policy. The owner becomes its `owner`.
 - Errors: `forbidden` for a member, `not_found` for an unknown account,
   `conflict` when the account is in a team already, `invalid`.
+
+### `GET /v1/teams` (auth, admin only)
+
+This lists every team, so the admin finds the team whose sign-in provider
+it sets or removes (`PUT` and `DELETE /v1/teams/{id}/sso`) without being in
+the team. It shows nothing else of a team: no member, bot, skill, policy or
+audit event.
+
+- 200: `{"teams":[{"id":"<team id>","name":"Research","has_sso_provider":true}, ...]}`,
+  oldest team first.
+- Errors: `forbidden` for every caller but the instance admin, whatever its
+  team role.
 
 ### `GET /v1/team` (auth)
 

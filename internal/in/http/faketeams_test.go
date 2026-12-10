@@ -11,6 +11,7 @@ import (
 // fakeTeams is a port.Teams, TeamMembers and TeamBots whose answers each
 // test sets. Every use case records its call.
 type fakeTeams struct {
+	teamList    []port.TeamSummary
 	teamOut     port.Team
 	memberOut   port.Member
 	auditEvents []port.Event
@@ -29,6 +30,7 @@ type (
 		p  port.Principal
 		in port.TeamInput
 	}
+	listTeamsCall     struct{ p port.Principal }
 	setTeamPolicyCall struct {
 		p port.Principal
 		t port.Team
@@ -65,6 +67,7 @@ func newFakeTeams() *fakeTeams {
 	created := time.Date(2026, 12, 10, 18, 30, 0, 0, seoul)
 
 	return &fakeTeams{
+		teamList: []port.TeamSummary{{ID: "team-1", Name: "Research", HasSSOProvider: true}},
 		teamOut: port.Team{
 			ID: "team-1", Name: "Research", CreatedAt: created,
 			Policy: port.TeamPolicy{
@@ -105,6 +108,12 @@ func (f *fakeTeams) CreateTeam(_ context.Context, p port.Principal, in port.Team
 	f.recordTeam(createTeamCall{p, in})
 
 	return f.teamOut, f.teamErr
+}
+
+func (f *fakeTeams) ListTeams(_ context.Context, p port.Principal) ([]port.TeamSummary, error) {
+	f.recordTeam(listTeamsCall{p})
+
+	return f.teamList, f.teamErr
 }
 
 func (f *fakeTeams) MyTeam(context.Context, port.Principal) (port.Team, port.Membership, error) {

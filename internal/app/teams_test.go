@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"slices"
 	"strings"
@@ -151,6 +152,39 @@ func TestCreateTeam_onlyTheInstanceAdmin(t *testing.T) {
 		wantKinds(t, audit[:2], port.KindTeamCreated, port.KindTeamMemberAdded)
 		if owner := decode[port.TeamMemberAdded](t, audit, port.KindTeamMemberAdded); owner.Account != tm.p.Account.ID || owner.Role != port.TeamOwner {
 			t.Errorf("first member %+v, want ada as owner", owner)
+		}
+	})
+}
+
+// TestListTeams_onlyTheInstanceAdmin: the instance admin lists every team
+// with its name and whether it has a sign-in provider, and no other account
+// does, whatever its team role, so no one else learns that a team exists.
+func TestListTeams_onlyTheInstanceAdmin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tm := newTeam(t, port.TeamManager)
+		ctx := t.Context()
+
+		for _, p := range []port.Principal{tm.p, tm.bob, tm.person("carol")} {
+			_, err := tm.app.ListTeams(ctx, p)
+			wantCode(t, "the teams listed by "+string(p.Account.ID), err, port.CodeForbidden)
+		}
+
+		got := must(tm.app.ListTeams(ctx, tm.admin))(t, "ListTeams")
+		if want := []port.TeamSummary{{ID: tm.id, Name: "Research"}}; !slices.Equal(got, want) {
+			t.Errorf("teams %+v, want %+v", got, want)
+		}
+
+		err := tm.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+			return tx.PutSSOProvider(ctx, port.SSOProvider{
+				Team: tm.id, Issuer: "https://idp.example.com", ClientID: "dalbang", EmailDomain: "example.com", UpdatedAt: time.Now(),
+				ClientSecret: port.Sealed("age-encryption.org/v1\n-> mlkem768x25519 " + rand.Text()),
+			})
+		})
+		mustDo(t, "PutSSOProvider", err)
+
+		got = must(tm.app.ListTeams(ctx, tm.admin))(t, "ListTeams with a provider")
+		if want := []port.TeamSummary{{ID: tm.id, Name: "Research", HasSSOProvider: true}}; !slices.Equal(got, want) {
+			t.Errorf("teams %+v, want %+v", got, want)
 		}
 	})
 }

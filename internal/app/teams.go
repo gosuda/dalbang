@@ -143,6 +143,46 @@ func (a *agent) CreateTeam(ctx context.Context, p port.Principal, in port.TeamIn
 	return t, nil
 }
 
+// ListTeams checks the caller's role before it reads anything, so no one but
+// the instance admin learns even that a team exists.
+func (a *agent) ListTeams(ctx context.Context, p port.Principal) ([]port.TeamSummary, error) {
+	if err := p.InstanceAdmin(); err != nil {
+		return nil, fmt.Errorf("list teams: %w", err)
+	}
+
+	var summaries []port.TeamSummary
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		teams, err := tx.Teams(ctx)
+		if err != nil {
+			return err
+		}
+
+		summaries = make([]port.TeamSummary, len(teams))
+
+		// shortcut: one point read of the provider per team. An instance
+		// holds a handful of teams and only its admin lists them, so a
+		// bulk read would widen the repo port for nothing.
+		for i, t := range teams {
+			summaries[i] = port.TeamSummary{ID: t.ID, Name: t.Name}
+
+			switch _, err := tx.SSOProvider(ctx, t.ID); {
+			case err == nil:
+				summaries[i].HasSSOProvider = true
+			case !errors.Is(err, port.ErrNotFound):
+				return err
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list teams: %w", err)
+	}
+
+	return summaries, nil
+}
+
 func (a *agent) MyTeam(ctx context.Context, p port.Principal) (port.Team, port.Membership, error) {
 	var (
 		t port.Team

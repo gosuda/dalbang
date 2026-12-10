@@ -48,6 +48,16 @@ func (t Team) Validate() error {
 	return errors.Join(checkName(t.Name), t.Policy.Validate())
 }
 
+// TeamSummary is what the instance admin sees of a team it is not in, in the
+// list that keeps its way back to the team's sign-in provider: who the team
+// is, and whether it has a provider, and nothing of its members, bots,
+// skills, policy or audit log.
+type TeamSummary struct {
+	ID             TeamID
+	Name           string
+	HasSSOProvider bool
+}
+
 // Membership is an account's place in its team.
 type Membership struct {
 	Team    TeamID
@@ -255,6 +265,12 @@ type Teams interface {
 
 	// MyTeam returns p's team and p's membership in it, or ErrNoTeam.
 	MyTeam(ctx context.Context, p Principal) (Team, Membership, error)
+
+	// ListTeams returns every team, oldest first, as a TeamSummary, for the
+	// instance admin alone, so that it finds the way back to the sign-in
+	// provider of a team it is not in. Any other caller fails with
+	// ErrForbidden, whatever its team role.
+	ListTeams(ctx context.Context, p Principal) ([]TeamSummary, error)
 
 	// SetTeamPolicy replaces the name and policy of p's team t.ID with t's;
 	// only an owner may. Network and sudo changes reach each member's

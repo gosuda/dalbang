@@ -289,6 +289,7 @@ var roleTable = []struct {
 	cells [5]string
 }{
 	{"POST /v1/teams", [5]string{"-", "-", "-", "-", "yes"}},
+	{"GET /v1/teams", [5]string{"-", "-", "-", "-", "yes"}},
 	{"GET /v1/team", [5]string{"yes", "yes", "yes", "not_found", "not_found"}},
 	{"PUT /v1/teams/{id}/policy", [5]string{"yes", "forbidden", "forbidden", "not_found", "not_found"}},
 	{"GET /v1/teams/{id}/members", [5]string{"yes", "yes", "yes", "not_found", "not_found"}},

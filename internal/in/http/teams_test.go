@@ -68,6 +68,7 @@ func TestNew_teamRoutes(t *testing.T) {
 		wantCall           any
 	}{
 		{"create", "POST", "/v1/teams", map[string]any{"name": "Research", "owner_id": "account-bo"}, 201, teamJSON(f.teamOut), createTeamCall{p, port.TeamInput{Name: "Research", Owner: "account-bo"}}},
+		{"list", "GET", "/v1/teams", nil, 200, map[string]any{"teams": []any{map[string]any{"id": "team-1", "name": "Research", "has_sso_provider": true}}}, listTeamsCall{p}},
 		{"mine", "GET", "/v1/team", nil, 200, map[string]any{"team": teamJSON(f.teamOut), "membership": self}, nil},
 		{"policy", "PUT", "/v1/teams/team-1/policy", map[string]any{"name": "Lab", "policy": policy}, 200, teamJSON(f.teamOut), setTeamPolicyCall{p, port.Team{ID: "team-1", Name: "Lab", Policy: wantPolicy}}},
 		{"members", "GET", "/v1/teams/team-1/members", nil, 200, map[string]any{"members": []any{memberJSON(f.memberOut)}}, nil},
