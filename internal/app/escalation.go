@@ -343,12 +343,25 @@ func (a *agent) emailDelivery(ctx context.Context, tx port.RepoTx, at port.Atten
 		return delivery{}, err
 	}
 
-	text := at.Body
+	return delivery{owner: owner, email: &port.NoticeEmail{To: account.Email, Subject: at.Title, Text: a.emailText(at)}}, nil
+}
+
+// emailText is the text of at's email: first the server's own line, the
+// link to the bot's chat, then at's body as one quoted line. The body can be
+// a bot's or an MCP server's words (Invariant 5), so it is set apart: none
+// of its lines can pass for the server's.
+func (a *agent) emailText(at port.Attention) string {
+	var lines []string
+
 	if a.notices.origin != "" {
-		text = strings.TrimSpace(text + "\n\nOpen the chat: " + a.notices.origin + "/?bot=" + url.QueryEscape(string(at.Bot)))
+		lines = append(lines, "Open the chat: "+a.notices.origin+"/?bot="+url.QueryEscape(string(at.Bot)))
 	}
 
-	return delivery{owner: owner, email: &port.NoticeEmail{To: account.Email, Subject: at.Title, Text: text}}, nil
+	if body := strings.Join(strings.Fields(at.Body), " "); body != "" {
+		lines = append(lines, "The notification says:", "> "+body)
+	}
+
+	return strings.Join(lines, "\n\n")
 }
 
 // pushDelivery is the push rung of at to the live subscriptions of owner.

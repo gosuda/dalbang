@@ -171,6 +171,57 @@ func TestAttention_routinePausedByALimit(t *testing.T) {
 	})
 }
 
+// TestAttention_routinePauseEndsWithThePause: the attention of a limit's
+// pause is resolved when that pause ends, whether its owner edits the
+// routine, a later firing finds the limit clear, or the routine is deleted,
+// so no push says a running routine is paused.
+func TestAttention_routinePauseEndsWithThePause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 200)
+		b.model.Script(model.Text("one"), model.Text("two"))
+		b.post("Spend")
+		synctest.Wait()
+		b.post("Spend more")
+		synctest.Wait()
+
+		attentionOf := map[port.RoutineID]port.AttentionID{}
+		routines := map[string]port.Routine{}
+		keys := map[string]port.WebhookKey{}
+
+		for _, name := range []string{"Edited", "Deleted", "Resumed"} {
+			r, k := b.createRoutine(webhookOnly(name))
+			wantSkipped(t, b.fire(k[0], "go"), port.SkippedForBudget)
+			routines[name], keys[name] = r, k[0]
+		}
+
+		for _, at := range raised(b, port.AttentionRoutinePaused) {
+			attentionOf[port.RoutineID(at.Subject)] = at.Attention
+		}
+
+		if len(attentionOf) != 3 {
+			t.Fatalf("raised %+v, want one attention for each paused routine", raised(b, port.AttentionRoutinePaused))
+		}
+
+		if _, _, err := b.app.UpdateRoutine(t.Context(), b.p, routines["Edited"].ID, webhookOnly("Edited")); err != nil {
+			t.Fatalf("UpdateRoutine: %v", err)
+		}
+
+		if err := b.app.DeleteRoutine(t.Context(), b.p, routines["Deleted"].ID); err != nil {
+			t.Fatalf("DeleteRoutine: %v", err)
+		}
+
+		_, end := port.UsageMonth(time.Now())
+		time.Sleep(time.Until(end))
+		b.model.Script(model.Text("a new month"))
+		wantRunning(t, b.fire(keys["Resumed"], "go"))
+		synctest.Wait()
+
+		for _, r := range routines {
+			wantResolved(t, b, attentionOf[r.ID])
+		}
+	})
+}
+
 // TestAttention_routineRunFailed: a run that fails, on its task or before
 // one on its source, raises the run's attention.
 func TestAttention_routineRunFailed(t *testing.T) {

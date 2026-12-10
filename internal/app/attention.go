@@ -233,19 +233,28 @@ func (r *runner) raiseMessage(ctx context.Context, tx port.RepoTx, text string) 
 	return append(replaced, raised), err
 }
 
-// raisePaused raises the attention of row 22 for routine r of bot's, which
-// a limit paused.
-func (a *agent) raisePaused(ctx context.Context, tx port.RepoTx, r port.Routine) ([]fact, error) {
-	body, byLimit := pausedBodies[r.Paused]
-	if !byLimit {
-		return nil, nil
+// logPaused logs, as actor, routine.pause_changed of routine r, whose pause
+// has just changed, with the attention of row 22: it resolves the one an
+// earlier pause raised, since that pause ended, and raises one when a limit
+// paused r.
+func (a *agent) logPaused(ctx context.Context, tx port.RepoTx, actor string, r port.Routine) error {
+	facts, err := resolve(ctx, tx, about{bot: r.Bot, kind: port.AttentionRoutinePaused, subject: string(r.ID)})
+	if err != nil {
+		return err
 	}
 
-	raised, err := a.raise(ctx, tx, r.Bot, notice{
-		kind: port.AttentionRoutinePaused, subject: string(r.ID), title: func(name string) string { return name + ": " + r.Name + " is paused" }, body: body,
-	})
+	if body, byLimit := pausedBodies[r.Paused]; byLimit {
+		raised, err := a.raise(ctx, tx, r.Bot, notice{
+			kind: port.AttentionRoutinePaused, subject: string(r.ID), title: func(name string) string { return name + ": " + r.Name + " is paused" }, body: body,
+		})
+		if err != nil {
+			return err
+		}
 
-	return []fact{raised}, err
+		facts = append(facts, raised)
+	}
+
+	return appendEvents(ctx, tx, actor, append([]fact{pauseChanged(r)}, facts...)...)
 }
 
 // routineEnded returns routine.run_finished for run of bot's, and for a

@@ -1520,7 +1520,9 @@ the clients that are connected notify of it.
   subscription of a revoked or lapsed session is deleted and gets nothing.
 - **emailed**: 10 minutes after the raise, an email to the account's own
   address, for the kinds that wait on a person. A card a background task
-  raised lapses after 30 minutes, so the email leaves 20 to act.
+  raised lapses after 30 minutes, so the email leaves 20 to act. The email
+  opens with the server's link to the bot's chat; the body, whose words a
+  bot or an MCP server may have chosen, follows as one quoted line.
 
 Each rung is taken once, logged as `attention.escalated` before the push or
 email goes out: a server that stops between the two loses that one send
@@ -1543,8 +1545,9 @@ nothing:
   [`POST /v1/attentions/{id}/acknowledge`](#post-v1attentionsidacknowledge-auth).
 - **resolved**: what it was about ended: a card was decided or lapsed, a
   form or question closed, as one a restart cut short does when its task
-  resumes, a memory entry was decided, or a newer message of the bot
-  replaced an unread one.
+  resumes, a memory entry was decided, a routine's pause ended or the
+  routine was deleted, or a newer message of the bot replaced an unread
+  one.
 
 Either way the server logs `attention.ended`, and every device dismisses
 the notification it showed. An acknowledgement decides nothing: a card still

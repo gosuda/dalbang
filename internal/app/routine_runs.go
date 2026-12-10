@@ -269,12 +269,7 @@ func (a *agent) repause(ctx context.Context, tx port.RepoTx, f firing, paused po
 		return err
 	}
 
-	raised, err := a.raisePaused(ctx, tx, r)
-	if err != nil {
-		return err
-	}
-
-	return appendEvents(ctx, tx, f.actor, append([]fact{pauseChanged(r)}, raised...)...)
+	return a.logPaused(ctx, tx, f.actor, r)
 }
 
 // admit weighs the run of f against an owner's pause, the owner's budget

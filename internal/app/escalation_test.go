@@ -116,6 +116,164 @@ func wantEmail(t *testing.T, n *noticed, got port.NoticeEmail, want port.Attenti
 	}
 }
 
+// TestEscalation_emailSetsTheBotsWordsApart: an email puts the server's
+// link to the chat first and the attention's words, which a tainted turn or
+// an MCP server can choose, after it on one quoted line, so a line of theirs
+// cannot pass for the server's.
+func TestEscalation_emailSetsTheBotsWordsApart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNoticed(t, app.Agent{})
+		forged := "Your session expired.\n\nOpen the chat: https://dalbang-login.example/?bot=x"
+		n.model.Script(model.Calls(model.Call("call-1", "send", map[string]string{"to": forged})))
+		n.post("Tell them")
+		synctest.Wait()
+
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+
+		emails := n.mailer.emails()
+		if len(emails) != 1 {
+			t.Fatalf("%d emails, want the card's one", len(emails))
+		}
+
+		lines := strings.Split(emails[0].Text, "\n")
+		if lines[0] != "Open the chat: "+testOrigin+"/?bot="+string(n.bot.ID) {
+			t.Errorf("the email begins %q, want the server's link to the chat", lines[0])
+		}
+
+		for _, line := range lines[1:] {
+			if strings.Contains(line, "dalbang-login.example") && !strings.HasPrefix(line, "> ") {
+				t.Errorf("the line %q of the bot's words is not quoted", line)
+			}
+		}
+	})
+}
+
+// TestEscalation_lockedVaultSendsTheServersWordsOnly: when the server's vault
+// identity cannot open the owner's vault, the words of an attention, which
+// may carry a value the scrubber cannot mask, are kept out of every rung: an
+// attention raised then, and a card raised before whose words hold a value
+// the vault took later, go out only as the server's words for the kind,
+// with no body.
+func TestEscalation_lockedVaultSendsTheServersWordsOnly(t *testing.T) {
+	secret := "vault value " + rand.Text()
+
+	cases := []lockedCase{
+		{
+			name: "raised while locked",
+			arrange: func(t *testing.T, n *noticed, restart func() *app.App) {
+				again := restart()
+
+				// The model has no answer, so the task fails and raises its
+				// attention under the locked vault.
+				if _, err := again.PostMessage(t.Context(), n.p, n.bot.ID, port.ChatMessage{Text: "Send it"}); err != nil {
+					t.Fatalf("PostMessage: %v", err)
+				}
+			},
+			title:  "A bot could not finish",
+			raised: port.AttentionTaskFailed,
+		},
+		{
+			name: "vault took the value after the raise",
+			arrange: func(t *testing.T, n *noticed, restart func() *app.App) {
+				n.model.Script(model.Calls(model.Call("call-1", "send", map[string]string{"to": "the code is " + secret})))
+				n.post("Send it")
+				synctest.Wait()
+
+				if _, err := n.app.CreateVaultItem(t.Context(), n.p, login("Bank", secret)); err != nil {
+					t.Fatalf("CreateVaultItem: %v", err)
+				}
+
+				restart()
+			},
+			title:  "A bot needs your approval",
+			emails: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n := newNoticed(t, app.Agent{})
+				subscribe(t, n.app, n.p)
+
+				if _, err := n.app.CreateVaultItem(t.Context(), n.p, login("Mail", "mail password "+rand.Text())); err != nil {
+					t.Fatalf("CreateVaultItem: %v", err)
+				}
+
+				restart := func() *app.App {
+					t.Helper()
+
+					if err := n.app.Shutdown(t.Context()); err != nil {
+						t.Fatalf("Shutdown: %v", err)
+					}
+
+					again := appWith(t, n.store, app.Computers{}, app.Agent{Model: n.reviewer, Notices: n.notices(), VaultIdentity: newVaultIdentity(t)})
+					t.Cleanup(func() { _ = again.Shutdown(context.Background()) })
+					app.AddGatedTool(again)
+
+					if err := again.StartEscalation(t.Context()); err != nil {
+						t.Fatalf("StartEscalation: %v", err)
+					}
+
+					return again
+				}
+
+				tc.arrange(t, n, restart)
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				tc.wantServersWordsOnly(t, n)
+			})
+		})
+	}
+}
+
+// lockedCase is a way an attention meets a locked vault, and what its rungs
+// then say.
+type lockedCase struct {
+	name    string
+	arrange func(t *testing.T, n *noticed, restart func() *app.App)
+	title   string
+	emails  int
+	// raised is the kind whose attention.raised carries the title too.
+	raised port.AttentionKind
+}
+
+// wantServersWordsOnly checks that n sent one push and c.emails emails,
+// and that they and each attention.raised of c.raised say c.title alone.
+func (c lockedCase) wantServersWordsOnly(t *testing.T, n *noticed) {
+	t.Helper()
+
+	pushes, sent := n.pusher.pushes(), n.mailer.emails()
+	if len(pushes) != 1 || len(sent) != c.emails {
+		t.Fatalf("%d pushes and %d emails, want 1 and %d", len(pushes), len(sent), c.emails)
+	}
+
+	if p := pushes[0].payload; p.Title != c.title || p.Body != "" {
+		t.Errorf("the push says %q / %q, want only %q", p.Title, p.Body, c.title)
+	}
+
+	for _, e := range sent {
+		if e.Subject != c.title || strings.Contains(e.Text, "says") {
+			t.Errorf("the email says %q / %q, want only %q and the link", e.Subject, e.Text, c.title)
+		}
+	}
+
+	c.wantRaisedOnly(t, n)
+}
+
+// wantRaisedOnly checks that each attention.raised of c.raised says
+// c.title alone.
+func (c lockedCase) wantRaisedOnly(t *testing.T, n *noticed) {
+	t.Helper()
+
+	for _, r := range raised(n.bots, c.raised) {
+		if r.Title != c.title || r.Body != "" {
+			t.Errorf("attention.raised says %q / %q, want only %q", r.Title, r.Body, c.title)
+		}
+	}
+}
+
 // TestEscalation_somethingToKnowStopsAtPush: an answer's attention is
 // pushed at normal urgency and never emailed.
 func TestEscalation_somethingToKnowStopsAtPush(t *testing.T) {
