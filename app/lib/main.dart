@@ -15,8 +15,21 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final ssoReturns = platformSsoReturns();
   // Read before the first frame, so a sign-in return leaves the address
-  // before anything else can see it.
-  final opened = await ssoReturns.opened();
+  // before anything else can see it. A platform that cannot say how the
+  // app was opened still starts it: the sign-in is started again.
+  SsoResult? opened;
+  try {
+    opened = await ssoReturns.opened();
+  } on Exception catch (e, stack) {
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: e,
+        stack: stack,
+        library: 'dalbang',
+        context: ErrorDescription('while reading how the app was opened'),
+      ),
+    );
+  }
   runApp(
     DalbangApp(
       gateway: const HttpGateway(),

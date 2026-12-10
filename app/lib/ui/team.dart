@@ -29,18 +29,26 @@ class TeamScreen extends StatelessWidget {
       listenable: workspace,
       builder: (context, _) => ListView(
         padding: const EdgeInsets.all(16),
-        children: switch (workspace.team) {
-          final view? => [_TeamView(workspace: workspace, view: view)],
-          null => [
-            const Text('You are in no team.'),
-            const SizedBox(height: 16),
-            _JoinForm(workspace: workspace),
-            if (workspace.account case Account(admin: true, :final id)) ...[
-              const SizedBox(height: 32),
-              _CreateTeamForm(workspace: workspace, me: id),
+        children: [
+          ...switch (workspace.team) {
+            final view? => [_TeamView(workspace: workspace, view: view)],
+            null => [
+              const Text('You are in no team.'),
+              const SizedBox(height: 16),
+              _JoinForm(workspace: workspace),
             ],
+          },
+          // The admin creates teams whether or not it is in one; an account
+          // in a team owns no second one, so then the owner is another's.
+          if (workspace.account case Account(admin: true, :final id)) ...[
+            const SizedBox(height: 32),
+            _CreateTeamForm(
+              workspace: workspace,
+              me: id,
+              owner: workspace.team == null ? id : '',
+            ),
           ],
-        },
+        ],
       ),
     ),
   );
@@ -53,8 +61,7 @@ class _TeamView extends StatelessWidget {
   final TeamView view;
 
   Future<void> _push(BuildContext context, Widget screen) =>
-      Navigator.of(context)
-          .push(MaterialPageRoute<void>(builder: (_) => screen));
+      pushPage(context, workspace, screen);
 
   @override
   Widget build(BuildContext context) {
@@ -389,10 +396,17 @@ class _JoinFormState extends State<_JoinForm> {
 /// The admin reads none of a team it is not in, so the new team's sign-in
 /// provider is set here, while its ID is known.
 class _CreateTeamForm extends StatefulWidget {
-  const _CreateTeamForm({required this.workspace, required this.me});
+  const _CreateTeamForm({
+    required this.workspace,
+    required this.me,
+    required this.owner,
+  });
 
   final Workspace workspace;
+
+  /// The admin's own account ID, and the owner the form starts with.
   final String me;
+  final String owner;
 
   @override
   State<_CreateTeamForm> createState() => _CreateTeamFormState();
@@ -400,7 +414,7 @@ class _CreateTeamForm extends StatefulWidget {
 
 class _CreateTeamFormState extends State<_CreateTeamForm> {
   final _name = TextEditingController();
-  late final _owner = TextEditingController(text: widget.me);
+  late final _owner = TextEditingController(text: widget.owner);
   final _created = Loaded<Team>();
 
   @override
@@ -450,12 +464,12 @@ class _CreateTeamFormState extends State<_CreateTeamForm> {
             subtitle: const Text('Set the sign-in provider its members use.'),
             trailing: const Icon(Icons.key_outlined),
             onTap: () => unawaited(
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => SsoProviderScreen(
-                    teams: widget.workspace.api,
-                    teamId: created.id,
-                  ),
+              pushPage(
+                context,
+                widget.workspace,
+                SsoProviderScreen(
+                  teams: widget.workspace.api,
+                  teamId: created.id,
                 ),
               ),
             ),

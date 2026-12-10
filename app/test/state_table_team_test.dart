@@ -153,18 +153,25 @@ void main() {
     await h.close();
   });
 
-  testWidgets('30 Team Bot no longer shared: the chat is archived, says so, '
-      'and keeps its history', (tester) async {
-    const chat = Bot(
-      id: 'chat-1',
+  testWidgets('30 Team Bot no longer shared: the chat its owner stops '
+      'sharing is archived, says so, and keeps its history', (tester) async {
+    const teamBot = Bot(
+      id: 'tb-1',
       name: 'Helper',
       model: ModelRef('xai', 'grok-5'),
-      status: BotStatus.archived,
+      status: BotStatus.active,
+      teamId: 'team-1',
+    );
+    Bot chat(BotStatus status) => Bot(
+      id: 'chat-1',
+      name: 'Helper',
+      model: const ModelRef('xai', 'grok-5'),
+      status: status,
       teamBotId: 'tb-1',
     );
     api
-      ..botList = [scout, other, chat]
-      ..teamBotList = [];
+      ..botList = [scout, other, chat(BotStatus.active)]
+      ..teamBotList = [teamBot];
     final h = ShellHarness(tester, api, notifier);
     await h.open();
     api.emit(
@@ -177,6 +184,12 @@ void main() {
       time: DateTime.utc(2026, 12, 1),
     );
     await tester.pump();
+    expect(h.badge('Helper'), isNull);
+
+    api
+      ..teamBotList = []
+      ..botList = [scout, other, chat(BotStatus.archived)];
+    await tester.pump(poll);
 
     expect(h.badge('Helper'), 'Archived');
     expect(h.badge('Scout'), isNull);

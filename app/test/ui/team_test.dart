@@ -221,6 +221,27 @@ void main() {
     expect(find.text('Sign-in provider'), findsOneWidget);
   });
 
+  testWidgets('an admin in a team still creates teams, each for another '
+      'owner', (tester) async {
+    inTeam(TeamRole.owner);
+    api.account = const Account(
+      id: 'acc-1',
+      email: 'ada@example.com',
+      name: 'Ada',
+      admin: true,
+    );
+    await openTeam(tester);
+    final owner = find.widgetWithText(TextField, 'Owner account ID');
+    expect(tester.widget<TextField>(owner).controller!.text, isEmpty);
+    await tester.enterText(find.widgetWithText(TextField, 'Team name'), 'Lab');
+    await tester.enterText(owner, 'acc-z');
+    await tester.tap(find.text('Create the team'));
+    await tester.pumpAndSettle();
+
+    expect(api.teamCalls, ['create Lab acc-z']);
+    expect(find.text('Created Lab'), findsOneWidget);
+  });
+
   group('policy', () {
     Future<void> openPolicy(WidgetTester tester, {TeamPolicy? policy}) async {
       inTeam(TeamRole.owner);

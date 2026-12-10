@@ -3,6 +3,20 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api.dart';
 import '../state/workspace.dart';
 import 'act.dart';
+import 'live_view.dart';
+
+/// pushPage pushes screen as the shell pushes its pages, under the live
+/// view's control bar, so "I'm done" stays while the person holds the
+/// screen.
+Future<void> pushPage(
+  BuildContext context,
+  Workspace workspace,
+  Widget screen,
+) => Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (_) => ControlBar(screen: workspace.screen, child: screen),
+  ),
+);
 
 /// TeamBotsScreen lists the team's Team Bots, each with a way to chat with
 /// it, and the account's own bots, each shared with the team or not.
@@ -115,10 +129,10 @@ class BotSettingsScreen extends StatelessWidget {
             child: TextButton.icon(
               icon: const Icon(Icons.smart_toy_outlined),
               label: const Text('Team Bots'),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => TeamBotsScreen(workspace: workspace),
-                ),
+              onPressed: () => pushPage(
+                context,
+                workspace,
+                TeamBotsScreen(workspace: workspace),
               ),
             ),
           ),
