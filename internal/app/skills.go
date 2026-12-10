@@ -128,19 +128,71 @@ func (a *agent) DeleteSkill(ctx context.Context, p port.Principal, id port.Skill
 	return nil
 }
 
-// PublishSkill refuses every publish with port.ErrNoTeams once the skill is
-// p's: no team exists to publish to.
-func (a *agent) PublishSkill(ctx context.Context, p port.Principal, id port.SkillID, _ port.TeamID) (port.Skill, error) {
-	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		_, err := ownedSkill(ctx, tx, p, id)
+// PublishSkill authorizes the team before it reads the skill, so a team
+// that is not p's fails the same whatever the skill.
+func (a *agent) PublishSkill(ctx context.Context, p port.Principal, id port.SkillID, team port.TeamID) (port.Skill, error) {
+	var s port.Skill
 
-		return err
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		if team != "" {
+			if _, err := authorizeTeam(ctx, tx, p, teamAct{team, port.PublishSkill}); err != nil {
+				return err
+			}
+		}
+
+		var err error
+		if s, err = ownedSkill(ctx, tx, p, id); err != nil {
+			return err
+		}
+
+		s.Team = team
+
+		return tx.UpdateSkill(ctx, s)
 	})
 	if err != nil {
 		return port.Skill{}, fmt.Errorf("publish skill: %w", err)
 	}
 
-	return port.Skill{}, fmt.Errorf("publish skill %s: %w", id, port.ErrNoTeams)
+	return s, nil
+}
+
+func (a *agent) ListTeamSkills(ctx context.Context, p port.Principal) ([]port.Skill, error) {
+	var skills []port.Skill
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		m, err := myTeam(ctx, tx, p, port.ViewTeam)
+		if err != nil {
+			return err
+		}
+
+		skills, err = tx.TeamSkills(ctx, m.Team)
+
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list team skills: %w", err)
+	}
+
+	return skills, nil
+}
+
+// teamSkillsFor returns the skills the other members of account's team
+// published to it, none for an account in no team.
+func (a *agent) teamSkillsFor(ctx context.Context, account port.AccountID) ([]port.Skill, error) {
+	var skills []port.Skill
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		m, ok, err := membershipOf(ctx, tx, account)
+		if err != nil || !ok {
+			return err
+		}
+
+		skills, err = tx.TeamSkills(ctx, m.Team)
+
+		return err
+	})
+
+	return slices.DeleteFunc(skills, func(s port.Skill) bool { return s.Owner == account }), err
 }
 
 // keepSkillFiles validates in and puts the bytes of its files in the blob
@@ -272,23 +324,28 @@ var loadSkillTool = typedTool[loadSkillArgs]{
 			return toolResult{}, err
 		}
 
-		if a.File == "" {
-			return textResult(skillText(s)), nil
-		}
-
-		i := slices.IndexFunc(s.Files, func(f port.SkillFile) bool { return f.Path == a.File })
-		if i < 0 {
-			return toolResult{}, fmt.Errorf("the skill %s has no file %s", s.Name, a.File)
-		}
-
-		data, err := env.r.a.repo.Blob(ctx, s.Files[i].Blob)
-		if err != nil {
-			return toolResult{}, err
-		}
-
-		return textResult(string(data)), nil
+		return env.r.a.skillPart(ctx, s, a.File)
 	},
 	describe: func(a loadSkillArgs) (string, string) { return "Load a skill", string(a.Name) },
+}
+
+// skillPart returns the instructions of s, or with file, that file's text.
+func (a *agent) skillPart(ctx context.Context, s port.Skill, file string) (toolResult, error) {
+	if file == "" {
+		return textResult(skillText(s)), nil
+	}
+
+	i := slices.IndexFunc(s.Files, func(f port.SkillFile) bool { return f.Path == file })
+	if i < 0 {
+		return toolResult{}, fmt.Errorf("the skill %s has no file %s", s.Name, file)
+	}
+
+	data, err := a.repo.Blob(ctx, s.Files[i].Blob)
+	if err != nil {
+		return toolResult{}, err
+	}
+
+	return textResult(string(data)), nil
 }
 
 // skillText is a loaded skill as the model reads it.
@@ -306,4 +363,92 @@ func skillText(s port.Skill) string {
 	}
 
 	return b.String()
+}
+
+type listTeamSkillsArgs struct{}
+
+func (listTeamSkillsArgs) JSONSchema() json.RawMessage {
+	return json.RawMessage(`{"type": "object", "properties": {}, "additionalProperties": false}`)
+}
+
+func (listTeamSkillsArgs) Validate() error { return nil }
+
+// listTeamSkillsTool names the skills other members published to the
+// person's team. Their text is another person's, not the person's own
+// words, so reading it taints the turn (Invariant 5).
+var listTeamSkillsTool = typedTool[listTeamSkillsArgs]{
+	Name:        "list_team_skills",
+	Description: "List the skills other members published to the person's team: each one's id, name and when to load it with load_team_skill.",
+	Effect:      port.EffectRead,
+	Untrusted:   true,
+	run: func(ctx context.Context, env *taskEnv, _ listTeamSkillsArgs) (toolResult, error) {
+		skills, err := env.r.a.teamSkillsFor(ctx, env.owner)
+		if err != nil {
+			return toolResult{}, err
+		}
+
+		if len(skills) == 0 {
+			return textResult("No other member published a skill to the team."), nil
+		}
+
+		var b strings.Builder
+		for _, s := range skills {
+			fmt.Fprintf(&b, "- %s %s: %s\n", s.ID, s.Name, s.Description)
+		}
+
+		return textResult(b.String()), nil
+	},
+}
+
+type loadTeamSkillArgs struct {
+	ID   port.SkillID `json:"id"`
+	File string       `json:"file,omitempty"`
+}
+
+func (loadTeamSkillArgs) JSONSchema() json.RawMessage {
+	return json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"id": {"type": "string", "description": "The skill's id, as list_team_skills gives it."},
+			"file": {"type": "string", "description": "A file of the skill to read, by the path its instructions list; leave it out for the instructions."}
+		},
+		"required": ["id"],
+		"additionalProperties": false
+	}`)
+}
+
+func (a loadTeamSkillArgs) Validate() error {
+	if a.ID == "" {
+		return &port.InvalidError{Field: "id", Reason: "must be an id list_team_skills gives"}
+	}
+
+	if a.File != "" && port.CheckSkillPath(a.File) != nil {
+		return &port.InvalidError{Field: "file", Reason: "must be a path the skill lists, such as templates/report.md"}
+	}
+
+	return nil
+}
+
+// loadTeamSkillTool loads a skill another member published to the team, by
+// its ID, since names are unique only in each owner's library. Its text
+// taints the turn, as list_team_skills's does.
+var loadTeamSkillTool = typedTool[loadTeamSkillArgs]{
+	Name:        "load_team_skill",
+	Description: "Load a skill another member published to the person's team, by its id: its instructions and the paths of its files, or with file, that file's text.",
+	Effect:      port.EffectRead,
+	Untrusted:   true,
+	run: func(ctx context.Context, env *taskEnv, a loadTeamSkillArgs) (toolResult, error) {
+		skills, err := env.r.a.teamSkillsFor(ctx, env.owner)
+		if err != nil {
+			return toolResult{}, err
+		}
+
+		i := slices.IndexFunc(skills, func(s port.Skill) bool { return s.ID == a.ID })
+		if i < 0 {
+			return toolResult{}, fmt.Errorf("the team has no skill %s; list_team_skills names them", a.ID)
+		}
+
+		return env.r.a.skillPart(ctx, skills[i], a.File)
+	},
+	describe: func(a loadTeamSkillArgs) (string, string) { return "Load a team skill", string(a.ID) },
 }

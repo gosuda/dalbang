@@ -48,7 +48,9 @@ type taskEnv struct {
 	// model is the bot's model, which also gives Auto Review's verdicts.
 	model port.ModelRef
 	caps  port.ModelCapabilities
-	view  view
+	// memory is the memory the task's turns read and write.
+	memory memoryOf
+	view   view
 	// screenAnswers is whether every result of a computer call must hold a
 	// screenshot, as the model's built-in tool takes nothing else.
 	screenAnswers bool

@@ -167,7 +167,9 @@ This creates an account from an invite and signs it in.
 - Errors:
   - `not_found`: an unknown code.
   - `expired`: the invite has expired.
-  - `conflict`: the invite is used already, or the email has an account.
+  - `conflict`: the invite is used already, or the email has an account,
+    or the invite places into a team where its creator may no longer
+    give its `team_role`.
   - `forbidden`: the invite names another email. Letter case is ignored.
   - `invalid`.
 
@@ -1310,8 +1312,8 @@ invite.
 
 - Request: `{"code":"..."}`.
 - 200: the caller's member answer.
-- Errors: as `POST /v1/invites/accept`, and `conflict` when the caller is
-  in a team already.
+- Errors: as `POST /v1/invites/accept`, `conflict` when the caller is in
+  a team already, and `not_found` for an invite onto the server alone.
 
 ### `GET /v1/teams/{id}/audit?after=<seq>&limit=<n>` (auth)
 
@@ -1333,8 +1335,11 @@ vault, rules and approval cards; its transcript is private to its owner,
 even from the Team Bot's owner. Its name, avatar, model and instructions are
 the Team Bot's, and follow each change of them. A chat's memory is the Team
 Bot's: what a chat's turns propose waits as `pending` for the Team Bot's
-owner, whose own turns write memory at once. Skills published to the team
-are offered to every member's bots.
+owner, whose own turns write memory at once; a chat's turns get
+`remember` and not `update_memory` or `forget`. Skills other members
+published to the team are offered to every member's bots through
+`list_team_skills` and `load_team_skill`; their text is another person's,
+so reading it taints the turn as outside content does.
 
 #### `POST /v1/bots/{id}/share` (auth)
 
@@ -1349,7 +1354,9 @@ are offered to every member's bots.
 #### `POST /v1/team/bots/{id}/chat` (auth)
 
 - 200: the caller's chat with the Team Bot, or the Team Bot itself for its
-  owner. The first call creates the chat and answers 201.
+  owner. The first call creates the chat and answers 201. A chat archived
+  when the Team Bot stopped being shared, or its owner left the team, comes
+  back active with its history.
 - Errors: `not_found`, `conflict` for an archived Team Bot.
 
 #### `GET /v1/team/skills` (auth)
@@ -1385,6 +1392,7 @@ random verifier and sends its challenge first.
 
 - 204. Links stay, so the same people sign in again if a provider is set
   again.
+- Errors: `forbidden`, `not_found` (no such team, or it has no provider).
 
 #### `POST /v1/sso/start`
 

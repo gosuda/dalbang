@@ -120,6 +120,10 @@ func (f *fakeLibrary) PublishSkill(_ context.Context, p port.Principal, id port.
 	return f.skill, f.err
 }
 
+func (f *fakeLibrary) ListTeamSkills(context.Context, port.Principal) ([]port.Skill, error) {
+	return []port.Skill{f.skill}, f.err
+}
+
 func (f *fakeLibrary) ListPages(context.Context, port.Principal) ([]port.Page, error) {
 	return []port.Page{f.page}, f.err
 }

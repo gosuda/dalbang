@@ -40,8 +40,9 @@ type (
 	}
 
 	inviteRequestBody struct {
-		Email string    `json:"email"`
-		Role  port.Role `json:"role"`
+		Email    string        `json:"email"`
+		Role     port.Role     `json:"role"`
+		TeamRole port.TeamRole `json:"team_role"`
 	}
 
 	inviteAcceptanceBody struct {

@@ -249,15 +249,18 @@ func (tb toolbox) specs() []port.ToolSpec {
 	return specs
 }
 
-// toolsFor returns the tools a task of owner's on a model with caps gets:
+// toolsFor returns the tools a task of b's on a model with caps gets:
 // those whose backend the server has, the computer only for a model that
 // can see the screen, the shell that runs commands as root only when
-// owner's team allows them, and those of owner's MCP servers.
-func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.ModelCapabilities) (toolbox, error) {
+// b's owner's team allows them, the team's skills for a member of a team,
+// and those of b's owner's MCP servers. A chat with a Team Bot only
+// proposes to the Team Bot's memory, so it gets remember alone of the
+// memory tools.
+func (a *agent) toolsFor(ctx context.Context, b port.Bot, caps port.ModelCapabilities) (toolbox, error) {
 	tb := toolbox{tools: map[port.ToolName]tool{}}
 
 	if a.computers.backend() == nil {
-		policy, err := a.computers.policy(ctx, owner)
+		policy, err := a.computers.policy(ctx, b.Owner)
 		if err != nil {
 			return toolbox{}, err
 		}
@@ -269,8 +272,12 @@ func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.Mo
 		tb.add(fetchTool)
 	}
 
-	for _, t := range memoryTools {
-		tb.add(t)
+	if b.TeamBot != "" {
+		tb.add(rememberTool)
+	} else {
+		for _, t := range memoryTools {
+			tb.add(t)
+		}
 	}
 
 	if a.keys.server != nil {
@@ -278,8 +285,10 @@ func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.Mo
 		tb.add(secureFormTool)
 	}
 
-	tb.add(listSkillsTool)
-	tb.add(loadSkillTool)
+	if err := a.addSkillTools(ctx, &tb, b.Owner); err != nil {
+		return toolbox{}, err
+	}
+
 	tb.add(publishPageTool)
 	a.mu.Lock()
 	for _, t := range a.extra {
@@ -287,7 +296,26 @@ func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.Mo
 	}
 	a.mu.Unlock()
 
-	return tb, a.addMCPTools(ctx, &tb, owner)
+	return tb, a.addMCPTools(ctx, &tb, b.Owner)
+}
+
+// addSkillTools adds the tools of owner's skills, and of its team's when
+// owner is in a team.
+func (a *agent) addSkillTools(ctx context.Context, tb *toolbox, owner port.AccountID) error {
+	tb.add(listSkillsTool)
+	tb.add(loadSkillTool)
+
+	inTeam, err := a.inTeam(ctx, owner)
+	if err != nil {
+		return err
+	}
+
+	if inTeam {
+		tb.add(listTeamSkillsTool)
+		tb.add(loadTeamSkillTool)
+	}
+
+	return nil
 }
 
 // addComputerTools adds the tools that use the computer. A media tool is
