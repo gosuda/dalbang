@@ -60,6 +60,20 @@ final class Workspace extends ChangeNotifier {
   /// answers, and on a server without its vault identity, which has none.
   List<McpServer>? mcpServers;
 
+  /// The account's channels, as last read and moved since by the streams'
+  /// state changes; null until the first read answers.
+  List<Channel>? channels;
+
+  /// Why the last read of the channels failed; null once one answers.
+  String? channelsError;
+
+  /// The newest state change of each channel the streams gave, with its
+  /// place in the order of all of them, so a read begun before a change
+  /// does not undo it.
+  final _channelChanges = <String, (int, ChannelStateChanged)>{};
+  var _channelChangeCount = 0;
+  final _channelRead = Reread();
+
   /// The since of the cold-boot fallback the person dismissed.
   DateTime? coldBootSeen;
 
@@ -75,12 +89,14 @@ final class Workspace extends ChangeNotifier {
     _serverTimer = Timer.periodic(_serverPoll, (_) {
       unawaited(_readServer());
       unawaited(readMcpServers());
+      unawaited(readChannels());
     });
     await Future.wait([
       loadBots(),
       readComputer(),
       _readServer(),
       readMcpServers(),
+      readChannels(),
     ]);
   }
 
@@ -94,6 +110,7 @@ final class Workspace extends ChangeNotifier {
       }
       bots = list;
       list.forEach(_follow);
+      _spreadChannels();
     } on Exception catch (e) {
       botsError = e;
     }
@@ -114,7 +131,7 @@ final class Workspace extends ChangeNotifier {
       memoryApi: api,
       mcpApi: api,
       marks: marks,
-      notice: _notice,
+      notice: _onEvent,
     )..addListener(notifyListeners);
     feeds[bot.id] = feed;
     feed.inFront = _inFront(bot.id);
@@ -142,10 +159,11 @@ final class Workspace extends ChangeNotifier {
   set foreground(bool value) {
     _foreground = value;
     _updateFront();
-    // A sign-in finishes in the browser, so the servers are read again
-    // when the person comes back.
+    // A sign-in or an X link finishes in the browser, so the servers and
+    // channels are read again when the person comes back.
     if (value) {
       unawaited(readMcpServers());
+      unawaited(readChannels());
     }
   }
 
@@ -179,12 +197,16 @@ final class Workspace extends ChangeNotifier {
     }
   }
 
-  /// _notice applies what event does to the notifications. A dismissal
+  /// _onEvent applies event to the channels, and what it does to the
+  /// notifications. A dismissal
   /// applies whether or not the bot's chat is in front, so a card decided
   /// or a form closed while the person reads the chat leaves no notice
   /// behind; a notice shows only for a recent event this device has not
   /// shown.
-  void _notice(BotFeed feed, BotEvent event, {required bool unseen}) {
+  void _onEvent(BotFeed feed, BotEvent event, {required bool unseen}) {
+    if (event.payload case final ChannelStateChanged change) {
+      _channelChanged(change);
+    }
     final recent = clock.now().difference(event.time) <= _noticeAge;
     switch (noticeFor(feed, event.payload)) {
       case ShowNotice(:final notice) when unseen && recent:
@@ -276,6 +298,95 @@ final class Workspace extends ChangeNotifier {
       }
     } on Exception {
       // As _readServer: the next poll reads it again.
+    }
+  }
+
+  /// readChannels reads the account's channels. A state change the streams
+  /// gave after the read began stands over what it answers. A failed read
+  /// keeps the last list shown; the next poll reads it again.
+  Future<void> readChannels() => _channelRead.run(() async {
+    final begun = _channelChangeCount;
+    try {
+      final read = await api.channels();
+      channels = [
+        for (final channel in read)
+          switch (_channelChanges[channel.id]) {
+            (final at, final change) when at > begun => channel.withState(
+              change.state,
+              change.problem,
+            ),
+            _ => channel,
+          },
+      ];
+      channelsError = null;
+    } on Exception catch (e) {
+      channelsError = e.toString();
+    }
+    _spreadChannels();
+  });
+
+  /// _channelChanged moves a listed channel to its new state, and reads the
+  /// channels again for one the list does not hold yet.
+  void _channelChanged(ChannelStateChanged change) {
+    _channelChanges[change.channelId] = (++_channelChangeCount, change);
+    final list = channels;
+    if (list == null || !list.any((c) => c.id == change.channelId)) {
+      unawaited(readChannels());
+      return;
+    }
+    channels = [
+      for (final c in list)
+        c.id == change.channelId
+            ? c.withState(change.state, change.problem)
+            : c,
+    ];
+    _spreadChannels();
+  }
+
+  /// putChannel keeps the channel a change or a Test answered. Its state
+  /// stands over a read begun before it, as a stream's change does.
+  void putChannel(Channel channel) {
+    _channelChanges[channel.id] = (
+      ++_channelChangeCount,
+      ChannelStateChanged(
+        channelId: channel.id,
+        kind: channel.kind,
+        state: channel.state,
+        problem: channel.problem,
+      ),
+    );
+    channels = [
+      for (final c in channels ?? const <Channel>[])
+        if (c.id != channel.id) c,
+      channel,
+    ];
+    _spreadChannels();
+  }
+
+  /// _spreadChannels gives each bot's feed its channels.
+  void _spreadChannels() {
+    if (_disposed) {
+      return;
+    }
+    for (final MapEntry(key: id, value: feed) in feeds.entries) {
+      feed.channels = [
+        for (final c in channels ?? const <Channel>[])
+          if (c.botId == id) c,
+      ];
+    }
+    notifyListeners();
+  }
+
+  /// linkX starts a link of the person's X account to bot id and opens X's
+  /// sign-in in the browser. The window opens inside the person's tap, as
+  /// connectMcp's does.
+  Future<void> linkX(String botId) async {
+    final window = browser.open();
+    try {
+      await window.show(await api.linkX(botId));
+    } on Object {
+      window.close();
+      rethrow;
     }
   }
 

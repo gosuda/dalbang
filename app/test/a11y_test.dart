@@ -4,6 +4,7 @@
 import 'package:clock/clock.dart';
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/state/workspace.dart';
+import 'package:dalbang/ui/channels.dart';
 import 'package:dalbang/ui/files.dart';
 import 'package:dalbang/ui/mcp.dart';
 import 'package:dalbang/ui/memory.dart';
@@ -287,6 +288,46 @@ void main() {
       semantics.dispose();
     });
   }
+
+  testWidgets('the channels screen', (tester) async {
+    final semantics = tester.ensureSemantics();
+    api.channelList = const [
+      Channel(
+        id: 'ch-1',
+        botId: 'bot-1',
+        spec: TeamsSettings(
+          appId: '00000000-0000-0000-0000-000000000001',
+          tenantId: '00000000-0000-0000-0000-000000000002',
+          clientSecretItem: 'i1',
+        ),
+        enabled: true,
+        state: ChannelState.failed,
+        problem: ChannelProblem.credentials,
+      ),
+      Channel(
+        id: 'ch-x',
+        botId: 'bot-1',
+        spec: XAccount(userId: '2244994945', username: 'ada'),
+        enabled: true,
+        state: ChannelState.ready,
+      ),
+    ];
+    final workspace = Workspace(
+      api: api,
+      marks: memoryMarks(),
+      browser: FakeBrowser(),
+    );
+    addTearDown(workspace.dispose);
+    await workspace.readChannels();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChannelsScreen(workspace: workspace, bot: scout),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await meetsGuidelines(tester);
+    semantics.dispose();
+  });
 
   testWidgets('the keyboard alone signs in', (tester) async {
     final gateway = FakeGateway(api);

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'account_wire.dart';
 import 'automation_wire.dart';
+import 'channel_wire.dart';
 import 'library_wire.dart';
 import 'safety_wire.dart';
 import 'screen_wire.dart';
@@ -13,6 +14,7 @@ import 'wire.dart';
 
 export 'account_wire.dart';
 export 'automation_wire.dart';
+export 'channel_wire.dart';
 export 'library_wire.dart';
 export 'safety_wire.dart';
 export 'screen_wire.dart';
@@ -207,6 +209,33 @@ abstract interface class McpApi {
   });
 }
 
+abstract interface class ChannelsApi {
+  /// The caller's channels, by bot, then kind.
+  Future<List<Channel>> channels();
+
+  /// Adds a channel to the bot and checks it; a failed check comes back
+  /// failed.
+  Future<Channel> createChannel(String botId, ChannelInput input);
+
+  /// Replaces the channel's settings and checks it again.
+  Future<Channel> updateChannel(String id, ChannelInput input);
+
+  /// Deletes the channel; an X channel's deletion unlinks the X account.
+  Future<void> deleteChannel(String id);
+
+  /// Signs in to the channel's service with its vault items, sending
+  /// nothing, and answers the channel ready or failed.
+  Future<Channel> testChannel(String id);
+
+  /// Starts a link of the caller's X account to the bot, and answers the
+  /// address of X's sign-in, to open in a browser.
+  Future<Uri> linkX(String botId);
+
+  /// The address Bot Framework posts a Teams channel's activities to: the
+  /// messaging endpoint of its registration.
+  Uri teamsEndpoint(String channelId);
+}
+
 abstract interface class PagesApi {
   /// The pages of the caller's bots, oldest first.
   Future<List<PublishedPage>> pages();
@@ -252,6 +281,7 @@ abstract interface class Api
         RoutinesApi,
         SkillsApi,
         McpApi,
+        ChannelsApi,
         PagesApi,
         ScreenApi {
   /// Ends the session on the server; a session that has ended already
