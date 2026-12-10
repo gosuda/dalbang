@@ -105,6 +105,26 @@ func wantRealtimeSetup(t *testing.T, setup port.RealtimeSetup, instructions, mem
 	}
 }
 
+// The realtime model is told the agent's answers with vault values masked.
+func TestConverse_realtimeNotesOnlyScrubbedText(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 0, nil)
+		value := b.vaultValue()
+
+		call := b.converse(port.VoiceRealtime)
+		defer call.end()
+
+		b.model.Script(model.Text("Your key is " + value + "."))
+		b.session().Push(toolCall("call-1", "ask_agent", `{"message":"What is my key"}`))
+		synctest.Wait()
+
+		notes := sentOf[port.RealtimeNote](b.session())
+		if len(notes) != 1 || !strings.Contains(notes[0].Text, "[secret]") || strings.Contains(notes[0].Text, value) {
+			t.Errorf("notes %+v, want the answer with the value masked", notes)
+		}
+	})
+}
+
 // A line the person interrupted is logged cut at what they heard, and the
 // model forgets the rest; a line played to its end is logged whole; what
 // the person said is logged as theirs.

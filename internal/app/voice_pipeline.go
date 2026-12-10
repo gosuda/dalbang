@@ -177,11 +177,11 @@ func (c *conversation) intent(ctx context.Context, words string) (voiceCommand, 
 		return nil, nil
 	}
 
-	release, reached, err := c.reserve(ctx)
-	if err != nil || reached {
+	// The intent call takes no spending slot: a turn of the task holds it
+	// while it thinks, which is when the person says to stop it.
+	if reached, err := c.budgetReached(ctx); err != nil || reached {
 		return nil, err
 	}
-	defer release()
 
 	card, waits := c.waiting()
 	req := port.ModelRequest{
@@ -244,29 +244,6 @@ func (c *conversation) askIntent(ctx context.Context, req port.ModelRequest) ([]
 	}
 
 	return calls, usage, nil
-}
-
-// reserve takes the owner's spending slot, as a task's model call does, so
-// the month passes the budget by one call at most; release gives it back.
-// It reports a reached budget instead, holding nothing.
-func (c *conversation) reserve(ctx context.Context) (release func(), reached bool, err error) {
-	if c.a.budget == 0 {
-		return func() {}, false, nil
-	}
-
-	slot := c.a.spendingSlot(c.bot.Owner)
-	if err := slot.Acquire(ctx, 1); err != nil {
-		return nil, false, context.Cause(ctx)
-	}
-
-	reached, err = c.budgetReached(ctx)
-	if err != nil || reached {
-		slot.Release(1)
-
-		return nil, reached, err
-	}
-
-	return func() { slot.Release(1) }, false, nil
 }
 
 // speaker speaks a pipeline conversation's replies one at a time, each on

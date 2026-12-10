@@ -284,6 +284,74 @@ func TestConverse_denyWithNoCardPostsTheWords(t *testing.T) {
 	})
 }
 
+// Under a budget, saying stop while a turn of the task thinks stops the
+// task at once: the intent call does not wait for the turn's answer.
+func TestConverse_stopWhileTheTaskThinks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 1_000_000, nil)
+		wait := make(chan struct{})
+		defer close(wait)
+
+		b.model.Script(model.Answer{Wait: wait, Events: model.Text("Found one.").Events})
+
+		call := b.converse(port.VoicePipeline)
+		defer call.end()
+
+		call.say("Find a flight")
+		task := payloads[port.MessagePosted](b.rig, port.KindMessagePosted)[0].Task
+
+		b.intents.Intend(command("stop_task"))
+		call.say("Stop")
+
+		if s := b.status(task); s.State != port.TaskDone || !s.Stopped {
+			t.Errorf("the task is %+v while its turn thinks, want done and stopped", s)
+		}
+	})
+}
+
+// Once the month's budget is reached, the words are posted with no intent
+// call, so a conversation spends nothing past it.
+func TestConverse_noIntentCallPastTheBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 100, nil)
+		call := b.converse(port.VoicePipeline)
+		defer call.end()
+
+		b.waitingOnCard(call, "Sending.")
+		b.intents.Intend(command("stop_task"))
+		call.say("Stop")
+
+		if asked := b.intents.Asked(); len(asked) != 0 {
+			t.Errorf("%d intent calls past the budget, want none", len(asked))
+		}
+
+		posted := payloads[port.MessagePosted](b.rig, port.KindMessagePosted)
+		if !slices.ContainsFunc(posted, func(m port.MessagePosted) bool { return m.Text == "Stop" }) {
+			t.Errorf("message.posted %+v, want the words posted", posted)
+		}
+	})
+}
+
+// A vault value in an answer is masked before the answer is spoken; the
+// speech endpoint never gets it.
+func TestConverse_speaksOnlyScrubbedText(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 0, nil)
+		value := b.vaultValue()
+		b.model.Script(model.Text("Your key is " + value + "."))
+
+		call := b.converse(port.VoicePipeline)
+		defer call.end()
+
+		call.say("What is my key")
+
+		spoken := strings.Join(b.speech.Spoken(), " ")
+		if !strings.Contains(spoken, "[secret]") || strings.Contains(spoken, value) {
+			t.Errorf("the speech endpoint was asked to speak %q, want the value masked", spoken)
+		}
+	})
+}
+
 // A conversation ends with ErrUnauthenticated when its session ends.
 func TestConverse_endsWithTheSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

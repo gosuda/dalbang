@@ -231,6 +231,8 @@ type voiceSocket struct {
 	frames bytes.Buffer
 	// +checklocks:mu
 	texts []map[string]any
+	// +checklocks:mu
+	readErr error
 }
 
 func dialVoiceSocket(t *testing.T, c *leakClient, bot port.BotID, mode port.VoiceMode) *voiceSocket {
@@ -257,6 +259,10 @@ func (v *voiceSocket) read() {
 	for {
 		typ, data, err := v.conn.Read(context.Background())
 		if err != nil {
+			v.mu.Lock()
+			v.readErr = err
+			v.mu.Unlock()
+
 			return
 		}
 
@@ -274,6 +280,17 @@ func (v *voiceSocket) read() {
 func (v *voiceSocket) close() {
 	_ = v.conn.CloseNow()
 	v.reading.Wait()
+}
+
+// closedWith waits for the server to close the socket and returns the
+// status it closed with.
+func (v *voiceSocket) closedWith() websocket.StatusCode {
+	v.reading.Wait()
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	return websocket.CloseStatus(v.readErr)
 }
 
 func (v *voiceSocket) got() []byte {

@@ -46,8 +46,10 @@ type UsageRecord struct {
 // month, as the deployment sets it; 0 means no budget. It counts Input and
 // Output of every UsageRecord, cached input included, since every token
 // counts against the provider's bill and its rate limits alike. An
-// account's month can pass it by the tokens of one model call, the one that
-// crossed it, and by no more.
+// account's month can pass it by the tokens of one task's model call, the
+// one that crossed it, and of the voice conversations' calls under way
+// then, and by no more: a task's calls take turns, and a conversation
+// checks the budget before each of its own.
 type TokenBudget int64
 
 // Validate rejects a negative budget.

@@ -691,8 +691,9 @@ The values never enter the chat, the model's context or any event.
     the month turns, the caller's tasks then fail with problem `budget`.
     The model calls of one account's tasks, Auto Review's included, run
     one at a time, each checked against the budget first, so a month can
-    pass the budget by the tokens of the one call that crossed it, and by
-    no more.
+    pass the budget by the tokens of the one call that crossed it, and of
+    the [voice](#voice) conversations' calls under way then, which check
+    the budget before each of their own, and by no more.
 
 ## Files
 
@@ -1417,6 +1418,13 @@ conversation on a server without a realtime model is refused the same way.
 **Audio.** Every recording, audio frame and spoken reply is 16-bit signed
 little-endian PCM, one channel, 24000 samples a second: 48000 bytes a
 second. Clients record and play it as it is.
+
+**Vault values.** The words the server makes of speech, a dictation, a
+voice memo, an utterance, a hand-off of the realtime model or a line of
+its transcript, have the caller's vault values masked as `[secret]` before
+they are returned, posted or logged, and a reply is spoken from text so
+masked. Audio is not masked: what the person says reaches the speech
+endpoint or the realtime model as they said it.
 
 **Voice may deny or stop, never allow.** Saying to stop stops the bot's task
 as [`POST /v1/tasks/{id}/stop`](#post-v1tasksidstop-auth) does. Saying to

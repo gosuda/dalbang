@@ -526,7 +526,7 @@ func (c *conversation) denyCard(ctx context.Context, id port.ApprovalID) error {
 			return err
 		}
 
-		return appendEvents(ctx, tx, voiceStream(c.id), decidedFact(c.bot.ID, rec.Card, decision))
+		return appendEvents(ctx, tx, voiceStream(c.id), decidedFact(b.ID, rec.Card, decision))
 	})
 	if err != nil {
 		return err
