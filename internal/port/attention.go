@@ -119,9 +119,12 @@ type Attention struct {
 	// MCP question or memory entry; the task that failed or answered; the
 	// routine paused; the routine run that failed.
 	Subject string
-	// Title and Body are the notification's words, as the state table's
-	// Notification column gives them, scrubbed of the owner's vault values
-	// before they were stored. A push and an email carry them as they are.
+	// Title is the state table's Notification words for the row, cut to
+	// fit. Body is what the person needs to judge it without opening the
+	// app, cut to fit, and may be empty: a card's target, a failure's fix,
+	// the rest of a message's first paragraph. Both are scrubbed of the
+	// owner's vault values before they are stored, and a push and an email
+	// carry them as they are.
 	Title string
 	Body  string
 	Stage AttentionStage
@@ -133,9 +136,13 @@ type Attention struct {
 	End *AttentionEnd
 }
 
+// The bounds keep every attention that passes Check inside one push:
+// JSON escapes a rune to at most 6 bytes, so the words take at most 3120
+// of MaxPushPayload's 3993, and the IDs and the rest of AttentionPush 330.
 const (
-	maxAttentionTitleRunes = 200
-	maxAttentionBodyRunes  = 1000
+	MaxAttentionTitleRunes = 120
+	MaxAttentionBodyRunes  = 400
+	maxAttentionIDBytes    = 64
 )
 
 // Check reports whether a's fields agree: a known kind, a stage on its
@@ -145,8 +152,8 @@ func (a Attention) Check() error {
 	_, more := NextStage(a.Kind, a.Stage)
 
 	switch {
-	case a.ID == "" || a.Bot == "" || a.Subject == "":
-		return errors.New("an attention names its ID, bot and subject")
+	case slices.ContainsFunc([]string{string(a.ID), string(a.Bot), a.Subject}, outOfIDBounds):
+		return fmt.Errorf("an attention names its ID, bot and subject, each in 1 to %d bytes", maxAttentionIDBytes)
 	case !slices.Contains(a.Kind.Ladder(), a.Stage):
 		return fmt.Errorf("stage %q is not on the ladder of attention kind %q", a.Stage, a.Kind)
 	case more == a.NextAt.IsZero():
@@ -158,15 +165,19 @@ func (a Attention) Check() error {
 	}
 }
 
+func outOfIDBounds(id string) bool {
+	return id == "" || len(id) > maxAttentionIDBytes
+}
+
 // checkWords reports a title that is not one line of bounded text, or a
 // body that is not bounded text.
 func (a Attention) checkWords() error {
-	if strings.TrimSpace(a.Title) == "" || strings.ContainsAny(a.Title, "\n\t") || checkText("title", a.Title, maxAttentionTitleRunes) != nil {
-		return fmt.Errorf("an attention's title is one line of at most %d characters", maxAttentionTitleRunes)
+	if strings.TrimSpace(a.Title) == "" || strings.ContainsAny(a.Title, "\n\t") || checkText("title", a.Title, MaxAttentionTitleRunes) != nil {
+		return fmt.Errorf("an attention's title is one line of at most %d characters", MaxAttentionTitleRunes)
 	}
 
-	if checkText("body", a.Body, maxAttentionBodyRunes) != nil {
-		return fmt.Errorf("an attention's body is text of at most %d characters", maxAttentionBodyRunes)
+	if checkText("body", a.Body, MaxAttentionBodyRunes) != nil {
+		return fmt.Errorf("an attention's body is text of at most %d characters", MaxAttentionBodyRunes)
 	}
 
 	return nil
@@ -312,6 +323,11 @@ type AttentionEnded struct {
 }
 
 func (AttentionEnded) kindVersion() (EventKind, int) { return KindAttentionEnded, 1 }
+
+// Push returns the plaintext of a's pushes.
+func (a Attention) Push() AttentionPush {
+	return AttentionPush{Attention: a.ID, Bot: a.Bot, Kind: a.Kind, Subject: a.Subject, Title: a.Title, Body: a.Body}
+}
 
 // AttentionPush is the JSON plaintext of every Web Push, which the web
 // app's service worker shows as a notification and which opens the bot's

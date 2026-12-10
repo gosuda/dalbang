@@ -189,8 +189,9 @@ refused before any redirect:
 1. The app makes a code verifier of 43 to 128 unreserved characters and
    opens `<server>/app-sign-in?response_type=code&client_id=dalbang&redirect_uri=<uri>&code_challenge=<S256 challenge>&code_challenge_method=S256&state=<state>`
    in the system browser. The server answers that path with the web app.
-2. The web app checks the query. A missing or refused `redirect_uri` shows
-   an error and redirects nowhere. Any other bad parameter, such as a
+2. The web app checks the query and ignores parameters it does not know,
+   such as the `nonce` and `scope` AppAuth may add. A missing or refused
+   `redirect_uri` shows an error and redirects nowhere. Any other bad parameter, such as a
    `code_challenge_method` other than `S256` or a `client_id` other than
    `dalbang`, redirects to `redirect_uri` with `error=invalid_request`
    and the `state`.
@@ -226,7 +227,8 @@ format (RFC 6749 section 4.1.3), so AppAuth can call it, and needs no auth.
 
 - Request: `Content-Type: application/x-www-form-urlencoded`, with
   `grant_type=authorization_code`, `code`, `redirect_uri`,
-  `client_id=dalbang` and `code_verifier`.
+  `client_id=dalbang` and `code_verifier`. Other parameters are
+  ignored.
 - 200:
   `{"access_token":"...","token_type":"Bearer","expires_in":3600,"refresh_token":"...","access_expires_at":"...","refresh_expires_at":"..."}`,
   a [session](#accounts-and-sessions) with OAuth's two extra fields. The
@@ -1510,7 +1512,10 @@ the clients that are connected notify of it.
 **The rungs.**
 
 - **notified**: at the raise, `attention.raised` reaches every connected
-  client, and a desktop app or open web app shows a notification.
+  client. A client notifies from the row's own signal, as the
+  [state table](state-table.md) says, keyed by `subject_id`;
+  `attention.raised` tells it which attention that notification is, so it
+  can acknowledge it and dismiss it on `attention.ended`.
 - **pushed**: 1 minute after the raise, a Web Push to every subscription of
   the account whose session is still live (see [Web Push](#web-push)). A
   subscription of a revoked or lapsed session is deleted and gets nothing.
@@ -1567,9 +1572,14 @@ JSON object, at most 3993 bytes:
  "title": "Scout needs your approval: Send an email", "body": "To ada@example.com"}
 ```
 
-The service worker shows `title` and `body`, tags the notification with
-`attention_id`, and on a tap opens `/?bot=<bot_id>` and acknowledges. A
-notification offers no action that decides anything.
+The service worker shows `title` and `body` and tags the notification
+with `attention_id`. A tap opens `/?bot=<bot_id>`; the service worker holds
+no token, so the page it opens acknowledges, by the rule above, once the
+chat is in front. A notification offers no action that decides anything.
+
+Web Push reaches browsers only. A desktop or mobile app that is not running
+gets no push rung: on a phone, the email rung is what reaches it while the
+native push decision is open.
 
 The server sends pushes only to push services whose every address is
 public. One that answers 404 or 410 has forgotten the subscription, which
@@ -1578,7 +1588,8 @@ the server then deletes.
 ### `POST /v1/push-subscriptions` (auth)
 
 - Request: `{"endpoint":"https://...","keys":{"p256dh":"...","auth":"..."}}`,
-  the fields of the browser's `PushSubscription.toJSON()`. `endpoint` is
+  the fields of the browser's `PushSubscription.toJSON()` without its
+  `expirationTime`, which the client leaves out. `endpoint` is
   an https URL of at most 2048 bytes; `p256dh` is an uncompressed P-256
   point and `auth` 16 bytes, each unpadded base64url.
 - 201: `{"id":"...","created_at":"..."}`. A subscription with the same

@@ -1,6 +1,7 @@
 package port_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -106,7 +107,9 @@ func TestAttention_check(t *testing.T) {
 		"no next with a rung":    func(a *port.Attention) { a.NextAt = time.Time{} },
 		"a next on the last":     func(a *port.Attention) { a.Stage = port.StageEmailed },
 		"two-line title":         func(a *port.Attention) { a.Title = "Scout\nneeds you" },
-		"long body":              func(a *port.Attention) { a.Body = strings.Repeat("가", 1001) },
+		"long body":              func(a *port.Attention) { a.Body = strings.Repeat("가", 401) },
+		"long title":             func(a *port.Attention) { a.Title = strings.Repeat("가", 121) },
+		"long subject":           func(a *port.Attention) { a.Subject = strings.Repeat("s", 65) },
 		"no subject":             func(a *port.Attention) { a.Subject = "" },
 		"anonymous acknowledged": func(a *port.Attention) { a.End = &port.AttentionEnd{Outcome: port.AttentionAcknowledged} },
 		"resolution by someone": func(a *port.Attention) {
@@ -165,6 +168,30 @@ func TestAttentionEvents_wire(t *testing.T) {
 		if !sameJSONText(t, e.Payload, c.json) {
 			t.Errorf("%T: payload %s, want %s", c.payload, e.Payload, c.json)
 		}
+	}
+}
+
+// TestAttention_fitsOnePush: the largest attention Check accepts, in the
+// runes JSON escapes longest, still fits one push.
+func TestAttention_fitsOnePush(t *testing.T) {
+	id := func(c string) string { return strings.Repeat(c, 64) }
+	lineSeparator := string(rune(0x2028))
+	a := port.Attention{
+		ID: port.AttentionID(id("a")), Bot: port.BotID(id("b")), Kind: port.AttentionMemoryEntry, Subject: id("s"),
+		Title: strings.Repeat("<", port.MaxAttentionTitleRunes), Body: strings.Repeat(lineSeparator, port.MaxAttentionBodyRunes),
+		Stage: port.StageNotified, RaisedAt: time.Now(), NextAt: time.Now().Add(time.Minute),
+	}
+	if err := a.Check(); err != nil {
+		t.Fatal(err)
+	}
+
+	var plain bytes.Buffer
+	if err := port.WriteJSON(&plain, a.Push()); err != nil {
+		t.Fatal(err)
+	}
+
+	if plain.Len() > port.MaxPushPayload {
+		t.Errorf("the largest attention's push is %d bytes, over %d", plain.Len(), port.MaxPushPayload)
 	}
 }
 
