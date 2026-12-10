@@ -74,13 +74,37 @@ final class ComputerStatus {
   final ComputerFailure? failure;
 }
 
+/// What the server does about notification email for the caller, as
+/// docs/api.md defines it.
+enum EmailState {
+  /// The caller's address is confirmed, and the server mails it.
+  available,
+
+  /// The address is not confirmed, and the server can mail the link that
+  /// confirms it: until it is, the server mails the address nothing else.
+  unconfirmed,
+
+  /// The server mails the caller nothing and cannot confirm the address.
+  unavailable,
+}
+
+/// The caller's account, as far as the client shows it.
+final class Account {
+  const Account({required this.email});
+
+  factory Account.decode(JsonObject o) => Account(email: o.string('email'));
+
+  /// The address the caller signs in with and the server mails.
+  final String email;
+}
+
 /// What a deployment offers, and the health of its disk.
 final class ServerStatus {
   const ServerStatus({
     required this.voice,
     required this.diskNearlyFull,
     this.pushKey,
-    this.email = false,
+    this.email = EmailState.unavailable,
   });
 
   /// decode reads the status; push_key is present exactly when push is
@@ -98,7 +122,7 @@ final class ServerStatus {
         final other => throw ProtocolException('disk $other'),
       },
       pushKey: push ? o.string('push_key') : null,
-      email: _available(o, 'email'),
+      email: o.oneOf('email', EmailState.values, (s) => s.name),
     );
   }
 
@@ -109,8 +133,9 @@ final class ServerStatus {
   /// when the server offers no Web Push.
   final String? pushKey;
 
-  /// Whether the server emails the attentions no device acknowledged.
-  final bool email;
+  /// Whether the server emails the attentions no device acknowledged to the
+  /// caller, or could once the caller confirmed the address.
+  final EmailState email;
 }
 
 bool _available(JsonObject o, String key) => switch (o.string(key)) {

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api.dart';
 import '../state/notifier.dart';
 import 'approval_card.dart';
+import 'email_settings.dart';
 
 /// SettingsScreen shows this month's usage, the approval rules, and the
 /// device's notifications.
@@ -175,6 +176,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           ..._rulesView(),
           const SizedBox(height: 24),
+          Text('Email', style: textTheme.titleLarge),
+          EmailSection(api: widget.api),
+          const SizedBox(height: 24),
           Text('This device', style: textTheme.titleLarge),
           if (notifier != null)
             SwitchListTile(
@@ -215,7 +219,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final reason = switch ((push, status, key)) {
       (null, _, _) =>
         'Push reaches browsers only. This app notifies while it runs'
-            '${status?.email ?? false ? '; when it does not, the server emails you' : ''}.',
+            '${_whenItDoesNotRun(status?.email)}.',
       (_, null, _) when read.hasError =>
         'Cannot read whether this server sends push: ${read.error}',
       (_, null, _) => 'Reading what this server offers…',
@@ -282,6 +286,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ];
   }
 }
+
+/// _whenItDoesNotRun is what an app that is no browser tells the person about
+/// the time it does not run, which only email reaches.
+String _whenItDoesNotRun(EmailState? email) => switch (email) {
+  EmailState.available => '; when it does not, the server emails you',
+  EmailState.unconfirmed =>
+    '; confirm your email address below, and when it does not, the server '
+        'emails you',
+  _ => '',
+};
 
 /// scopeText writes a scope for a person: its tool, effect and target.
 String scopeText(RuleScope scope) => [

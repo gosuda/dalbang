@@ -22,9 +22,9 @@ The surfaces:
   [attention](api.md#attention) the row raised, until a device
   acknowledges it. The email goes only to a confirmed address, one that the
   operator or an invite named, or that its holder confirmed with a link
-  ([Email confirmation](api.md#email-confirmation)); an account whose holder
-  chose its address and has not confirmed it gets none, and its notifications
-  end at the push.
+  ([Email confirmation](api.md#email-confirmation), rows 32 and 33); an
+  account whose holder chose its address and has not confirmed it gets none,
+  and its notifications end at the push.
   A client with the bot's chat in front acknowledges at once and notifies
   nothing. "Dismiss" removes a notification the row's earlier state sent,
   as `attention.ended` does on every device.
@@ -65,6 +65,8 @@ English wording; the meaning, not the words, is what a test checks.
 | 29 | App sign-in to approve | The web app opened at `/app-sign-in` with a query that passes the checks of [App sign-in](api.md#app-sign-in) | The approval replaces the app, after sign-in when the browser holds no session: "Sign in the dalbang app on this device?", naming the redirect, with Allow and Cancel | - | - | - |
 | 30 | Attention ended elsewhere | `attention.ended` for an attention this device did not acknowledge | - | - | - | Dismiss; a message's end dismisses the unread notice only while it shows that message, not a later answer |
 | 31 | Link to another server | A `dalbang://open` link whose `server` is not the app's ([Links](api.md#links)) | A dialog over the app: "Open <host>? This app is connected to <other host>.", with Switch and Cancel | - | - | - |
+| 32 | Email address unconfirmed | `GET /v1/server/status` answers `"email": "unconfirmed"` | - | - ; Settings says under Email "Not confirmed: dalbang sends no notification email to <address>, so a notification ends at the push." with Send confirmation, which calls `POST /v1/email-confirmations` and then says "Sent to <address>. Open the link in it within an hour." | - | - |
+| 33 | Email confirmation link | The web app opened at `/confirm-email` with a token in its fragment ([Email confirmation](api.md#email-confirmation)) | The page replaces the app, with no sign-in: "Confirm this email address for dalbang notifications?", with Confirm and Cancel. Confirm sends the token to `POST /v1/email-confirmations/confirm`, and the page then says "Confirmed <address>. dalbang emails you when a bot needs you and nothing else reached you." The refusals read by `code`: `not_found` "This link was used already, or is not one.", `expired` "This link has lapsed. Ask for a new one in Settings.", `conflict` "This link was for an address the account no longer has. Ask for a new one in Settings." | - | - | - |
 
 The cause words of row 17 are those of `failure.cause`: `provisioning`
 reads "being set up", `booting` "starting", `resetting` "resetting" and

@@ -340,7 +340,7 @@ void main() {
         'email': 'available',
       }),
     );
-    expect((pushing.pushKey, pushing.email), ('BKey', true));
+    expect((pushing.pushKey, pushing.email), ('BKey', EmailState.available));
     final silent = ServerStatus.decode(
       const JsonObject({
         'voice': 'unavailable',
@@ -349,7 +349,50 @@ void main() {
         'email': 'unavailable',
       }),
     );
-    expect((silent.pushKey, silent.email), (null, false));
+    expect((silent.pushKey, silent.email), (null, EmailState.unavailable));
+  });
+
+  test('the status says whether the caller gets email, or could', () {
+    EmailState emailOf(String email) => ServerStatus.decode(
+      JsonObject({
+        'voice': 'unavailable',
+        'disk': 'ok',
+        'push': 'unavailable',
+        'email': email,
+      }),
+    ).email;
+
+    expect([
+      for (final wire in ['available', 'unconfirmed', 'unavailable'])
+        emailOf(wire),
+    ], EmailState.values);
+  });
+
+  test('an account is read by its address', () {
+    final account = Account.decode(
+      const JsonObject({
+        'id': 'acc-1',
+        'email': 'ada@example.com',
+        'name': 'Ada',
+        'role': 'admin',
+        'created_at': '2026-12-01T09:30:00Z',
+      }),
+    );
+    expect(account.email, 'ada@example.com');
+    expect(() => Account.decode(const JsonObject({})), breaksTheContract);
+  });
+
+  test('the confirmation link is read from the fragment of its page', () {
+    final page = Uri.parse('https://dalbang.test/confirm-email');
+
+    expect(emailLinkToken(page.replace(fragment: 'tok-1')), 'tok-1');
+    expect(emailLinkToken(page), '');
+    expect(emailLinkToken(page.replace(query: 'token=tok-1')), '');
+    expect(
+      emailLinkToken(Uri.parse('https://dalbang.test/app-sign-in#tok-1')),
+      isNull,
+    );
+    expect(emailLinkToken(Uri.parse('https://dalbang.test/#tok-1')), isNull);
   });
 
   test('attention events decode their kind, subject and end', () {

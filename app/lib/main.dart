@@ -12,6 +12,7 @@ import 'state/device_marks.dart';
 import 'state/last_server.dart';
 import 'state/notifier.dart';
 import 'ui/app_sign_in.dart';
+import 'ui/email_confirmation.dart';
 import 'ui/local_files.dart';
 import 'ui/shell.dart';
 import 'ui/sign_in.dart';
@@ -45,7 +46,8 @@ Future<void> main() async {
 
 /// DalbangApp is the client: first run or sign in, then the shell. A web
 /// build opened at /app-sign-in instead asks whether to sign in an app
-/// (row 29), and a native build follows dalbang:// links (row 31).
+/// (row 29), one opened at /confirm-email asks whether to confirm an email
+/// address (row 33), and a native build follows dalbang:// links (row 31).
 class DalbangApp extends StatefulWidget {
   const DalbangApp({
     super.key,
@@ -105,6 +107,13 @@ class _DalbangAppState extends State<DalbangApp> {
     _ => null,
   };
 
+  /// The token of the confirmation link the page was opened at, empty for
+  /// the page without one; null for any other page.
+  late final String? _emailToken = switch (widget.page?.address) {
+    final address? => emailLinkToken(address),
+    null => null,
+  };
+
   /// The server the app is signed in to, and its session.
   (Uri, Api)? _session;
 
@@ -147,6 +156,12 @@ class _DalbangAppState extends State<DalbangApp> {
     title: 'dalbang',
     theme: ThemeData(colorSchemeSeed: Colors.indigo),
     home: switch (_appSignIn) {
+      null when _emailToken != null => EmailConfirmationScreen(
+        gateway: widget.gateway,
+        server: parseServerAddress(widget.page!.address.origin)!,
+        token: _emailToken,
+        leave: widget.page!.leave,
+      ),
       null when _restoring != null => const _Splash(),
       null => _signIn(_serverToAsk),
       AppSignInRequest request => SignInScreen(

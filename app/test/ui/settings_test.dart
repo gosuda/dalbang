@@ -170,12 +170,30 @@ void main() {
       voice: false,
       diskNearlyFull: false,
       pushKey: 'BKey',
-      email: true,
+      email: EmailState.available,
     );
     await open(tester);
     expect(pushSwitch(tester).onChanged, isNull);
     expect(find.textContaining('Push reaches browsers only'), findsOneWidget);
     expect(find.textContaining('the server emails you'), findsOneWidget);
+  });
+
+  testWidgets('an app whose address is unconfirmed says to confirm it', (
+    tester,
+  ) async {
+    api.status = const ServerStatus(
+      voice: false,
+      diskNearlyFull: false,
+      email: EmailState.unconfirmed,
+    );
+    await open(tester);
+
+    expect(find.textContaining('Push reaches browsers only'), findsOneWidget);
+    expect(
+      find.textContaining('confirm your email address below'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Not confirmed'), findsOneWidget);
   });
 
   testWidgets('a server without push disables the switch, and says why', (

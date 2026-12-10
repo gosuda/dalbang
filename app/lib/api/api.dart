@@ -15,6 +15,7 @@ import 'wire.dart';
 export 'account_wire.dart';
 export 'app_sign_in.dart';
 export 'automation_wire.dart';
+export 'email_confirmation.dart';
 export 'library_wire.dart';
 export 'safety_wire.dart';
 export 'screen_wire.dart';
@@ -66,6 +67,10 @@ abstract interface class Gateway {
   /// Exchanges the code of an app sign-in in the system browser for a
   /// session. It is the one request that carries the code's verifier.
   Future<Api> exchangeAppCode(Uri server, AppCode code);
+
+  /// Follows the link of a confirmation email, which needs no session, and
+  /// returns the address it confirmed.
+  Future<String> confirmEmail(Uri server, String token);
 }
 
 abstract interface class BotsApi {
@@ -107,6 +112,18 @@ abstract interface class ServerApi {
   Future<ServerStatus> serverStatus();
 
   Future<Usage> usage();
+}
+
+abstract interface class AccountApi {
+  /// The caller's account.
+  Future<Account> me();
+
+  /// Replaces the caller's address, which is also what the caller signs in
+  /// with, given the caller's password. The new address is unconfirmed.
+  Future<Account> changeEmail(String email, String password);
+
+  /// Mails the caller's address the link that confirms it.
+  Future<void> sendEmailConfirmation();
 }
 
 abstract interface class RulesApi {
@@ -269,6 +286,7 @@ abstract interface class Api
         ChatApi,
         ComputerApi,
         ServerApi,
+        AccountApi,
         RulesApi,
         VaultApi,
         FilesApi,

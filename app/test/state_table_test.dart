@@ -1527,6 +1527,126 @@ void main() {
     expect(find.widgetWithText(TextField, 'Server address'), findsOneWidget);
   });
 
+  testWidgets('32 email address unconfirmed: Settings says so and offers the '
+      'link; no other surface shows anything', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.status = const ServerStatus(
+      voice: true,
+      diskNearlyFull: false,
+      email: EmailState.unconfirmed,
+    );
+    await h.open();
+
+    expect(h.badge('Scout'), isNull);
+    expect(h.badge('Other'), isNull);
+    expect(find.textContaining('confirm'), findsNothing);
+    await h.noOverlay();
+    expect(notifier.shown, isEmpty);
+
+    await tester.tap(find.text('Settings'));
+    await h.settleRoute();
+
+    expect(find.text('ada@example.com'), findsOneWidget);
+    expect(
+      find.text(
+        'Not confirmed: dalbang sends no notification email to this address, '
+        'so a notification ends at the push.',
+      ),
+      findsOneWidget,
+    );
+    expect(api.emailCalls, isEmpty);
+
+    await tester.tap(find.text('Send confirmation'));
+    await tester.pumpAndSettle();
+
+    expect(api.emailCalls, ['sendEmailConfirmation']);
+    expect(
+      find.text('Sent to ada@example.com. Open the link in it within an hour.'),
+      findsOneWidget,
+    );
+    await h.close();
+  });
+
+  testWidgets('32 an address that is confirmed shows no offer to confirm', (
+    tester,
+  ) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.status = const ServerStatus(
+      voice: true,
+      diskNearlyFull: false,
+      email: EmailState.available,
+    );
+    await h.open();
+    await tester.tap(find.text('Settings'));
+    await h.settleRoute();
+
+    expect(find.textContaining('Confirmed. dalbang emails'), findsOneWidget);
+    expect(find.text('Send confirmation'), findsNothing);
+    await h.close();
+  });
+
+  testWidgets('33 email confirmation link: the page asks, only Confirm '
+      'confirms, and the refusals read by their code', (tester) async {
+    DalbangApp appAt(Object key, FakeGateway gateway, List<Uri> left) =>
+        DalbangApp(
+          key: ValueKey(key),
+          gateway: gateway,
+          notifier: notifier,
+          marks: (_) => memoryMarks(),
+          local: FakeLocalFiles(),
+          browser: FakeBrowser(),
+          page: LaunchPage(
+            Uri.parse('https://dalbang.test/confirm-email#tok-1'),
+            left.add,
+          ),
+        );
+
+    final gateway = FakeGateway(api);
+    final left = <Uri>[];
+    await tester.pumpWidget(appAt('confirmed', gateway, left));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Confirm this email address for dalbang notifications?'),
+      findsOneWidget,
+    );
+    expect(gateway.calls, isEmpty);
+    expect(find.byType(Sidebar), findsNothing);
+    expect(find.byType(LiveViewChip), findsNothing);
+    expect(notifier.shown, isEmpty);
+
+    await tester.tap(find.text('Confirm'));
+    await tester.pumpAndSettle();
+
+    expect(gateway.calls, ['confirmEmail https://dalbang.test/ tok-1']);
+    expect(find.text('Confirmed ada@example.com.'), findsOneWidget);
+    expect(
+      find.textContaining('dalbang emails you when a bot needs you'),
+      findsOneWidget,
+    );
+
+    for (final (code, said) in [
+      (ErrorCode.notFound, 'This link was used already, or is not one.'),
+      (
+        ErrorCode.expired,
+        'This link has lapsed. Ask for a new one in Settings.',
+      ),
+      (
+        ErrorCode.conflict,
+        'This link was for an address the account no longer has. Ask for a '
+            'new one in Settings.',
+      ),
+    ]) {
+      final refused = FakeGateway(api)..failure = ApiException(code, 'refused');
+      await tester.pumpWidget(appAt(code, refused, left));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+
+      expect(find.text(said), findsOneWidget, reason: '$code');
+    }
+  });
+
   testWidgets('the page a push opens puts the bot in front after sign-in, '
       'which acknowledges', (tester) async {
     tester.view.physicalSize = const Size(1600, 1000);

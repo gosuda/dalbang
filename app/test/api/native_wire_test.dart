@@ -19,7 +19,7 @@ void main() {
   test('the status offers Web Push with its key, and email', () {
     final status = ServerStatus.decode(recorded('server_status'));
     expect(status.pushKey, '<push_key>');
-    expect(status.email, isTrue);
+    expect(status.email, EmailState.available);
   });
 
   test('the token answer is a session', () {

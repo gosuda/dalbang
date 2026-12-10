@@ -783,7 +783,10 @@ void main() {
     expect(failed.failure!.fix, 'free disk');
     final status = await api.serverStatus();
     expect((status.voice, status.diskNearlyFull), (false, true));
-    expect((status.pushKey, status.email), ('BPushKey', false));
+    expect(
+      (status.pushKey, status.email),
+      ('BPushKey', EmailState.unavailable),
+    );
     final usage = await api.usage();
     expect(
       (usage.input, usage.cachedInput, usage.output),
@@ -1256,6 +1259,112 @@ void main() {
 
       expect(await const HttpGateway().restore(), isNull);
       expect(server.seen, isEmpty);
+    });
+  });
+
+  group('the account and its email', () {
+    const account = {
+      'id': 'acc-1',
+      'email': 'ada@example.com',
+      'name': 'Ada',
+      'role': 'admin',
+      'created_at': '2026-12-01T09:30:00Z',
+    };
+
+    test('the account is read, and its address changed with the '
+        'password', () async {
+      final api = await signedIn(server);
+      Object? change;
+      server.routes['GET /v1/me'] = onToken(1, account);
+      server.routes['PUT /v1/me/email'] = (r, body) {
+        change = body;
+        return answer(r, 200, {...account, 'email': 'ada@lovelace.example'});
+      };
+
+      expect((await api.me()).email, 'ada@example.com');
+      expect(
+        (await api.changeEmail('ada@lovelace.example', 'pw')).email,
+        'ada@lovelace.example',
+      );
+      expect(change, {'email': 'ada@lovelace.example', 'password': 'pw'});
+    });
+
+    test('a refused change keeps its code and field', () async {
+      final api = await signedIn(server);
+      server.routes['PUT /v1/me/email'] = (r, _) => answer(r, 400, {
+        'code': 'invalid',
+        'message': 'is not this account password',
+        'field': 'password',
+      });
+
+      await expectLater(
+        api.changeEmail('ada@lovelace.example', 'no'),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => (e.code, e.field),
+            'code and field',
+            (ErrorCode.invalid, 'password'),
+          ),
+        ),
+      );
+    });
+
+    test('asking for the link takes a session and no body', () async {
+      final api = await signedIn(server);
+      Object? sent = 'not called';
+      server.routes['POST /v1/email-confirmations'] = (r, body) {
+        sent = body;
+        return answer(r, 204, null);
+      };
+
+      await api.sendEmailConfirmation();
+
+      expect(sent, isNull);
+      expect(
+        server.seen,
+        contains('POST /v1/email-confirmations Bearer access-1'),
+      );
+    });
+
+    test(
+      'following the link needs no session, and answers the address',
+      () async {
+        Object? sent;
+        server.routes['POST /v1/email-confirmations/confirm'] = (r, body) {
+          sent = body;
+          return answer(r, 200, {'email': 'ada@example.com'});
+        };
+
+        expect(
+          await const HttpGateway().confirmEmail(server.uri, 'tok-1'),
+          'ada@example.com',
+        );
+        expect(sent, {'token': 'tok-1'});
+        expect(server.seen, ['POST /v1/email-confirmations/confirm -']);
+      },
+    );
+
+    test('a link the server refuses keeps its code', () async {
+      for (final (status, code) in [
+        (404, 'not_found'),
+        (410, 'expired'),
+        (409, 'conflict'),
+      ]) {
+        server.routes['POST /v1/email-confirmations/confirm'] = (r, _) =>
+            answer(r, status, {'code': code, 'message': code});
+
+        await expectLater(
+          const HttpGateway().confirmEmail(server.uri, 'tok-1'),
+          throwsA(
+            isA<ApiException>().having(
+              (e) => e.code,
+              'code',
+              ErrorCode.parse(code),
+            ),
+          ),
+          reason: code,
+        );
+      }
     });
   });
 }

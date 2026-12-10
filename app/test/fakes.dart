@@ -100,6 +100,18 @@ final class FakeGateway implements Gateway {
   Future<Api> exchangeAppCode(Uri server, AppCode code) => _answer(
     'exchangeAppCode $server ${code.code} ${code.verifier} ${code.redirect}',
   );
+
+  /// The address confirmEmail confirms.
+  var confirmedEmail = 'ada@example.com';
+
+  @override
+  Future<String> confirmEmail(Uri server, String token) async {
+    calls.add('confirmEmail $server $token');
+    if (failure case final failure?) {
+      throw failure;
+    }
+    return confirmedEmail;
+  }
 }
 
 const notServed = ApiException(ErrorCode.notFound, 'not found');
@@ -296,6 +308,52 @@ final class FakeApi implements Api {
 
   @override
   Future<ServerStatus> serverStatus() async => status;
+
+  /// What GET /v1/me answers: the caller's account, or what it throws.
+  var account = const Account(email: 'ada@example.com');
+  Exception? accountFailure;
+
+  /// What changeEmail and sendEmailConfirmation throw, if anything.
+  Exception? changeFailure;
+  Exception? confirmationFailure;
+
+  /// What the screens asked of the email calls, with what they sent.
+  final emailCalls = <String>[];
+
+  @override
+  Future<Account> me() async {
+    if (accountFailure case final failure?) {
+      throw failure;
+    }
+    return account;
+  }
+
+  /// changeEmail changes the address as the server does: the new one is
+  /// unconfirmed, so a status that said available says unconfirmed.
+  @override
+  Future<Account> changeEmail(String email, String password) async {
+    emailCalls.add('changeEmail $email $password');
+    if (changeFailure case final failure?) {
+      throw failure;
+    }
+    status = ServerStatus(
+      voice: status.voice,
+      diskNearlyFull: status.diskNearlyFull,
+      pushKey: status.pushKey,
+      email: status.email == EmailState.available
+          ? EmailState.unconfirmed
+          : status.email,
+    );
+    return account = Account(email: email);
+  }
+
+  @override
+  Future<void> sendEmailConfirmation() async {
+    emailCalls.add('sendEmailConfirmation');
+    if (confirmationFailure case final failure?) {
+      throw failure;
+    }
+  }
 
   @override
   Future<Usage> usage() async {

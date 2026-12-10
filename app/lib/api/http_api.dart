@@ -103,6 +103,22 @@ final class HttpGateway implements Gateway {
     }
   }
 
+  @override
+  Future<String> confirmEmail(Uri server, String token) async {
+    final client = http.Client();
+    try {
+      final answer = await _request(
+        client,
+        'POST',
+        server.resolve('v1/email-confirmations/confirm'),
+        body: {'token': token},
+      );
+      return _object(answer).string('email');
+    } finally {
+      client.close();
+    }
+  }
+
   /// restore signs in again with the session this device kept, by trading
   /// its refresh token for a new session of the same server. It returns null
   /// when the device kept none, or when the server refuses the token, which
@@ -230,6 +246,25 @@ final class HttpApi implements Api {
   @override
   Future<Usage> usage() async =>
       Usage.decode(_object(await _call('GET', 'v1/usage')));
+
+  @override
+  Future<Account> me() async =>
+      Account.decode(_object(await _call('GET', 'v1/me')));
+
+  @override
+  Future<Account> changeEmail(String email, String password) async =>
+      Account.decode(
+        _object(
+          await _call('PUT', 'v1/me/email', {
+            'email': email,
+            'password': password,
+          }),
+        ),
+      );
+
+  @override
+  Future<void> sendEmailConfirmation() =>
+      _call('POST', 'v1/email-confirmations');
 
   @override
   Future<List<Rule>> rules() async => [
