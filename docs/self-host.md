@@ -13,10 +13,30 @@ Every command here was run on 2026-12-09 on the reference host: linux/amd64, ker
 | | macOS on Apple Silicon | Unverified. Computers run on Linux only: `serve` refuses `computers.image` on any other OS (`cmd/dalbang/computers_other.go`), so a Mac serves the API without desktops |
 | Virtualization | `kvm`, the default: the user that runs dalbang needs read and write access to `/dev/kvm` | Verified. The desktop boots on both backends ([spikes](spikes.md)) |
 | | `systrap`, for a host without KVM: `kernel.yama.ptrace_scope` must be 0 or 1 | Verified with `ptrace_scope` 1, outside a container. In a container, see [Troubleshooting](#troubleshooting) |
-| Memory | Each computer is capped at 6 GiB. With Chromium open and idle, a desktop took at most 1.02 GB RSS on kvm and 1.89 GB on systrap | [Spikes](spikes.md), boot row; the cap is `computerMemory` in `cmd/dalbang/computers_linux.go` |
+| Memory | Each computer is capped at 6 GiB. A running computer with Chromium open on a blank page takes about 450 MiB of host memory on kvm and 425 MiB on systrap; see [Capacity](#capacity). With Chromium open and idle after the spike's pages, a desktop took at most 1.02 GB RSS on kvm and 1.89 GB on systrap. A hibernated computer takes no memory | Measured here; [spikes](spikes.md), boot row; the cap is `computerMemory` in `cmd/dalbang/computers_linux.go` |
 | Disk | The image archive takes 514 MB, and the layer cache that the first wake builds from it takes 1.5 GB in the data directory. Each computer has a home and a workspace volume (32 MB together when fresh), and a hibernated computer with Chromium open keeps a checkpoint of about 335 MB | Measured here; checkpoint size from the [spikes](spikes.md), hibernate row |
 | Tools | Go 1.27.4 or newer to build, and Flutter 3.50.2 for the web client. Docker with buildx to build the desktop image. jq and curl for this guide | |
 | Network | Outbound HTTPS to the model provider. In ACME mode, inbound ports 80 and 443 | |
+
+## Capacity
+
+How many computers one host runs at once depends on its memory: a hibernated computer takes only disk, and the idle timeout hibernates each computer nobody uses. Plan with the PSS of a running computer, which counts each page that computers share, such as the image's layers in the page cache, once across them:
+
+| Backend | RSS per computer | PSS per computer | Running computers per 16 GiB, 2 GiB kept for the host |
+|---|---|---|---|
+| kvm | 624-626 MiB | 447-449 MiB | about 32 |
+| systrap | 1103-1115 MiB | 417-424 MiB | about 33 |
+
+The last column is (16 GiB - 2 GiB) / PSS. It holds for desktops that sit at a blank page; a computer whose bot browses grows with its pages, up to its 6 GiB cap, so a host that must never refuse a wake needs 6 GiB for each computer that runs at once.
+
+Method, on 2026-12-10, on the reference host (Intel Xeon Gold 6138, 80 threads, 754 GiB, kernel 7.0.0-44) with gvx main 04efe8f: `TestCapacity_memoryPerComputer` in [`internal/out/gvx/e2e_capacity_test.go`](../internal/out/gvx/e2e_capacity_test.go) boots four computers at once on one host, opens Chromium on `about:blank` in each and waits until its DevTools answer, lets them sit for 30 s, then reads `Computer.Memory` of each: the RSS and PSS of the worker process and every process under it, each address space counted once. Run it with:
+
+```sh
+DALBANG_E2E=1 DALBANG_IMAGE=dalbang-desktop.oci.tar DALBANG_PLATFORM=kvm \
+  go test -run TestCapacity_memoryPerComputer -v ./internal/out/gvx/
+```
+
+`DALBANG_CAPACITY_N` sets how many computers it boots. Unverified: these figures on linux/arm64 and on macOS (hvf), which need that hardware.
 
 ## Install
 

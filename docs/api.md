@@ -201,7 +201,7 @@ can poll `GET /v1/computer`.
 | Route | Does | Allowed from |
 |---|---|---|
 | `GET /v1/computer` | Reads the status. | Any state. |
-| `POST /v1/computer/wake` | Brings the computer to `ready`. A wake that finds another change under way waits for it. | `absent`, `hibernated`, `ready` (as is). |
+| `POST /v1/computer/wake` | Brings the computer to `ready`. A wake that finds another change under way waits for it. A wake of a `destroyed` computer provisions a new one with empty files. | `absent`, `hibernated`, `destroyed`, `ready` (as is). |
 | `POST /v1/computer/hibernate` | Saves the computer and stops it. | `ready`, `hibernated` (as is). |
 | `POST /v1/computer/reset` | Drops the root filesystem and boots cold. Files under `/home/ubuntu` and `/workspace` stay. | `ready`, `hibernated`. |
 | `POST /v1/computer/recover` | Redoes the step that failed. | `failed`. |
@@ -414,7 +414,8 @@ built-in rule `builtin-ask-gated`, when one of its commands installs
 packages (such as `apt install`, `pip install`, `npm i`), deletes
 recursively by force (`rm -rf`), pushes with git, or when the line
 downloads with `curl` or `wget` and runs a shell or interpreter; the match
-reads the words of the line. A `computer` call is `external` when it holds
+reads the words of the line. A `shell` command with `as_root`, which only
+a team whose policy sets `root_commands` gets, is always `gated`. A `computer` call is `external` when it holds
 any input action, and `read` when it only takes screenshots and waits. A
 `browser` call that navigates is `external`, and one that shows the active
 tab or reads the page is `write`. So `tool.called` reports the effect of
@@ -1234,13 +1235,20 @@ A **member** answer:
   connection whose TLS server name or HTTP `Host` is that name and resolves,
   on the server, to the address the connection goes to; other connections
   match only prefixes. At most 200 rules, each once.
-- `root_commands` lets the team's bots run shell commands as root. Every
-  such command asks a person first, whatever the rules and Auto Review say.
+- `root_commands` lets the team's bots run shell commands as root: the
+  `shell` tool then takes `as_root`. Every such command asks a person
+  first, whatever the rules and Auto Review say, and its card never offers
+  `always_allow`. A computer that started while the team allowed no root
+  commands runs none until it starts again.
 - `retention.messages_days` deletes, every day, the transcript messages
   older than the period of every bot of the team's members, with the images
   only they named and the events of those bots' streams.
   `retention.computers_days` destroys a member's computer and its files once
-  no task of the member's bots has started for the period. Each is `0`
+  no task of the member's bots has started, and the computer has not
+  changed state, for the period, and never while a task of the member's is
+  open; a pass runs when the server starts and every day after. The
+  computer becomes `destroyed`, and its next wake provisions a new one
+  with empty files. Each is `0`
   (keep) or 30 to 365. Deleted data cannot come back.
 - `action_recording` sends a record of every tool call of the team's bots,
   how it ended and the decision that allowed or refused it, to the
@@ -1423,7 +1431,7 @@ sends. Payloads by kind:
 | `team.policy_changed` | `{"name","policy"}`, the whole new policy |
 | `team.sso_changed` | `{"issuer","client_id","email_domain"}`, all absent when the provider was removed |
 | `bot.sharing_changed` | `{"bot_id","shared"}` |
-| `retention.swept` | `{"messages","events","computers"}`: counts, and the accounts whose computers were destroyed |
+| `retention.swept` | `{"messages","events","computers"}`: counts, and the accounts whose computers were destroyed. The computers' pass logs one for each computer it destroys, with `computers` naming that member and both counts 0 |
 
 ## MCP servers
 
