@@ -149,7 +149,8 @@ class _BotTile extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 backgroundColor: switch (badge) {
                   BotBadge.needsAttention => scheme.tertiaryContainer,
-                  BotBadge.failed => scheme.errorContainer,
+                  BotBadge.failed ||
+                  BotBadge.channelFailed => scheme.errorContainer,
                   BotBadge.blocked ||
                   BotBadge.routinePaused => scheme.secondaryContainer,
                   BotBadge.unread => scheme.primaryContainer,

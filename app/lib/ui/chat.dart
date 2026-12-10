@@ -15,10 +15,18 @@ import 'secure_form.dart';
 /// ChatView shows a bot's chat under the banners of its state, renders
 /// each answer as Markdown as it arrives, and takes new messages.
 class ChatView extends StatefulWidget {
-  const ChatView({super.key, required this.workspace, required this.feed});
+  const ChatView({
+    super.key,
+    required this.workspace,
+    required this.feed,
+    required this.openChannels,
+  });
 
   final Workspace workspace;
   final BotFeed feed;
+
+  /// Opens the bot's channel settings, for a failed channel's banner.
+  final VoidCallback openChannels;
 
   @override
   State<ChatView> createState() => _ChatViewState();
@@ -78,6 +86,7 @@ class _ChatViewState extends State<ChatView> {
           ?taskBanner(task),
           ...routineBanners(feed),
           ...memoryBanners(feed),
+          ...channelBanners(feed),
         ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -146,6 +155,7 @@ class _ChatViewState extends State<ChatView> {
           ),
         ),
       ],
+      OpenChannels() => [('Open settings', widget.openChannels)],
       DecideMemory(:final entry) => [
         for (final (label, verdict) in [
           ('Approve', MemoryVerdict.approve),
@@ -217,6 +227,7 @@ class _ChatViewState extends State<ChatView> {
       decide: (decision) => widget.feed.decide(card, decision),
     ),
     final DeniedEntry entry => _deniedView(entry.denied),
+    ChannelTaskEntry(:final started) => _channelTaskView(started),
     final FormEntry form => SecureFormPrompt(
       key: ValueKey(form.request.formId),
       botName: widget.feed.bot.name,
@@ -232,6 +243,29 @@ class _ChatViewState extends State<ChatView> {
       browser: widget.workspace.browser,
     ),
   };
+
+  /// _channelTaskView stands above a task a channel's message started. The
+  /// sender's name is the service's words, so it shows as neither the
+  /// person's message nor the bot's.
+  Widget _channelTaskView(ChannelTaskStarted started) {
+    final theme = Theme.of(context);
+    final service = serviceWords(started.kind);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(channelTaskText(started)),
+            Text(
+              "The sender's name is $service's words, not your bot's or yours.",
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   /// _deniedView says a call did not run because Auto Review denied it,
   /// with the review model's reason, so the person sees why the bot was

@@ -398,6 +398,53 @@ final class HttpApi implements Api {
   });
 
   @override
+  Future<List<Channel>> channels() async => [
+    for (final channel in _object(
+      await _call('GET', 'v1/channels'),
+    ).objects('channels'))
+      Channel.decode(channel),
+  ];
+
+  @override
+  Future<Channel> createChannel(String botId, ChannelInput input) async =>
+      Channel.decode(
+        _object(
+          await _call(
+            'POST',
+            'v1/bots/${_segment(botId)}/channels',
+            input.toJson(),
+          ),
+        ),
+      );
+
+  @override
+  Future<Channel> updateChannel(String id, ChannelInput input) async =>
+      Channel.decode(
+        _object(
+          await _call('PUT', 'v1/channels/${_segment(id)}', input.toJson()),
+        ),
+      );
+
+  @override
+  Future<void> deleteChannel(String id) =>
+      _call('DELETE', 'v1/channels/${_segment(id)}');
+
+  @override
+  Future<Channel> testChannel(String id) async => Channel.decode(
+    _object(await _call('POST', 'v1/channels/${_segment(id)}/test')),
+  );
+
+  @override
+  Future<Uri> linkX(String botId) async => signInAddress(
+    _object(await _call('POST', 'v1/bots/${_segment(botId)}/x-link'))
+        .string('sign_in_url'),
+  );
+
+  @override
+  Uri teamsEndpoint(String channelId) =>
+      _server.resolve('v1/channels/${_segment(channelId)}/teams/activities');
+
+  @override
   Future<List<PublishedPage>> pages() async => [
     for (final page in _object(await _call('GET', 'v1/pages')).objects('pages'))
       PublishedPage.decode(page),
