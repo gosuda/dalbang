@@ -240,8 +240,9 @@ func wantServerStatus(t *testing.T, p *serveProcess, c credentialsBody) {
 	p.expect(t, get("/v1/server/status"), nethttp.StatusUnauthorized)
 
 	got := decodeAnswer[map[string]any](t, p.expect(t, get("/v1/server/status").as(session.AccessToken), nethttp.StatusOK))
-	if disk := got["disk"]; len(got) != 2 || got["voice"] != "unavailable" || disk != "ok" && disk != "nearly_full" {
-		t.Errorf("GET /v1/server/status = %v, want voice unavailable and the disk ok or nearly_full", got)
+	if disk := got["disk"]; len(got) != 4 || got["voice"] != "unavailable" || disk != "ok" && disk != "nearly_full" ||
+		got["push"] != "unavailable" || got["email"] != "unavailable" {
+		t.Errorf("GET /v1/server/status = %v, want voice, push and email unavailable on loopback without [mail], and the disk ok or nearly_full", got)
 	}
 }
 

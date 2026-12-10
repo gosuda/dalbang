@@ -85,7 +85,12 @@ func (a *agent) DecideMemoryEntry(ctx context.Context, p port.Principal, id port
 		e.State, e.UpdatedAt = d.State, d.At
 		decided := fact{botStream(e.Bot), port.MemoryDecided{Entry: id, State: d.State}}
 
-		return appendEvents(ctx, tx, sessionStream(p.SessionID), decided)
+		ended, err := resolve(ctx, tx, about{bot: e.Bot, kind: port.AttentionMemoryEntry, subject: string(id)})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, sessionStream(p.SessionID), append([]fact{decided}, ended...)...)
 	})
 	if err != nil {
 		return port.MemoryEntry{}, fmt.Errorf("decide memory entry: %w", err)

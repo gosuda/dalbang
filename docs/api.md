@@ -845,10 +845,9 @@ in.
     it the computers, has less than 10 GiB or less than a tenth of its size
     free to the server's user, so a hibernate or a first wake may fail; `ok`
     otherwise. The server measures it on every request.
-  - `push` is `available` when the server is served over https, through
-    built-in ACME or behind a reverse proxy with `public_origin` set, since
-    browsers offer Web Push only to secure origins; `unavailable`
-    otherwise.
+  - `push` is `available` when `public_origin` is an https origin, with
+    built-in ACME or behind a reverse proxy, since browsers offer Web Push
+    only to secure origins; `unavailable` otherwise.
   - `push_key` is present exactly when `push` is `available`: the
     server's VAPID public key, the uncompressed P-256 point in unpadded
     base64url, to pass to `PushManager.subscribe` as

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/out/anthropic"
@@ -17,6 +18,7 @@ import (
 	mcpout "gosuda.org/dalbang/internal/out/mcp"
 	"gosuda.org/dalbang/internal/out/media"
 	"gosuda.org/dalbang/internal/out/responses"
+	"gosuda.org/dalbang/internal/out/webpush"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -34,6 +36,10 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 	}
 
 	ag := app.Agent{Model: models, Web: fetch.New(), Mail: imap.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget, MCP: c.mcp()}
+
+	if ag.Notices, err = c.notices(); err != nil {
+		return app.Agent{}, err
+	}
 
 	// checkAutoReviewModel has parsed it; empty leaves each bot's own model.
 	if ref, err := parseModel(c.AutoReviewModel); err == nil {
@@ -63,6 +69,30 @@ func (c config) mcp() app.MCP {
 	}
 
 	return ag
+}
+
+// notices builds the escalation's channels: Web Push, which reaches push
+// services at public addresses only and which browsers offer only on an
+// https origin, and the relay's notification email, when mail has a host.
+func (c config) notices() (app.Notices, error) {
+	// listen.resolve has checked the origin.
+	origin, _ := c.Listen.http().Origin()
+	n := app.Notices{Origin: origin}
+
+	if c.Mail.mailer != nil {
+		n.Mailer = c.Mail.mailer
+	}
+
+	if strings.HasPrefix(origin, "https://") {
+		pusher, err := webpush.New(webpush.Transport(egress.System()), origin)
+		if err != nil {
+			return app.Notices{}, err
+		}
+
+		n.Pusher = pusher
+	}
+
+	return n, nil
 }
 
 // models builds the adapter of each provider with a key, and offers their

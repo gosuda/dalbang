@@ -39,6 +39,9 @@ type Agent struct {
 	// MCP reaches the MCP servers accounts connect; the zero MCP reaches
 	// none.
 	MCP MCP
+	// Notices escalates the attentions the bots raise by Web Push and
+	// email; the zero Notices sends neither.
+	Notices Notices
 	// VaultIdentity is the server's identity, from its configuration, which
 	// wraps every account's vault key. Nil leaves out the vault, whose use
 	// cases then fail with ErrUnavailable, and sealed checkpoints, so a
@@ -68,6 +71,7 @@ type agent struct {
 	browsers    port.BrowserDialer
 	budget      port.TokenBudget
 	mcp         mcpLink
+	notices     *notices
 	keys        keyring
 	// digestKey keys the CallDigest of every frozen call. A digest binds a
 	// card only for the life of the process that raised it, so a key of its
@@ -105,8 +109,14 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		return nil, fmt.Errorf("agent: Auto Review's model %s/%s is not offered", ag.ReviewModel.Provider, ag.ReviewModel.ID)
 	}
 
+	n, err := newNotices(ag.Notices)
+	if err != nil {
+		return nil, fmt.Errorf("agent: %w", err)
+	}
+
 	a := &agent{
 		repo:        repo,
+		notices:     n,
 		computers:   c,
 		model:       ag.Model,
 		reviewModel: ag.ReviewModel,
@@ -249,7 +259,7 @@ func (a *App) ResumeTasks(ctx context.Context) error {
 // then the bots' runners, then hibernates every Ready computer as
 // computers.Shutdown does.
 func (a *App) Shutdown(ctx context.Context) error {
-	return errors.Join(a.watch.stop(ctx), a.agent.shutdown(ctx), a.computers.Shutdown(ctx))
+	return errors.Join(a.watch.stop(ctx), a.notices.stopEscalation(ctx), a.agent.shutdown(ctx), a.computers.Shutdown(ctx))
 }
 
 // bell wakes every waiter at once each time it rings.

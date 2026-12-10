@@ -236,6 +236,12 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
 | `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers, MCP servers and email triggers need it; without it the vault and MCP server routes answer 503, and a routine with an email trigger is refused. The config never holds the identity itself |
 | `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |
+| `mail.host` | none | The SMTP submission relay that sends notification email, the last rung of an escalation. Without it the server sends none |
+| `mail.port` | `465`, or `587` with `starttls` | The relay's port |
+| `mail.tls` | `implicit` | `implicit` TLS from the first byte, or `starttls`. Either way the relay's certificate is verified, and a relay that offers no STARTTLS is refused |
+| `mail.username` | none | The relay's sign-in, sent only over TLS |
+| `mail.password_env` | none | The name of the environment variable that holds the relay's password. The config never holds the password itself |
+| `mail.from` | none | The address notification emails come from |
 
 The server listens only on loopback until TLS is configured. As an example, this `dalbang.toml` serves a public host name with ACME, reads the xAI key from `XAI_API_KEY`, offers one xAI model and makes images with xAI. The capabilities are the operator's to state; the values here are an example, not a provider's published limits:
 

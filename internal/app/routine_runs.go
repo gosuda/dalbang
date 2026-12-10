@@ -239,7 +239,7 @@ func (a *agent) startOrSkip(ctx context.Context, tx port.RepoTx, f firing, run *
 	}
 
 	if !f.test() {
-		if err := repause(ctx, tx, f, paused); err != nil {
+		if err := a.repause(ctx, tx, f, paused); err != nil {
 			return "", err
 		}
 	}
@@ -258,7 +258,7 @@ func (a *agent) startOrSkip(ctx context.Context, tx port.RepoTx, f firing, run *
 
 // repause gives f's routine the pause paused, and logs the change, when it
 // has another.
-func repause(ctx context.Context, tx port.RepoTx, f firing, paused port.PauseCause) error {
+func (a *agent) repause(ctx context.Context, tx port.RepoTx, f firing, paused port.PauseCause) error {
 	r := f.routine
 	if paused == r.Paused {
 		return nil
@@ -269,7 +269,12 @@ func repause(ctx context.Context, tx port.RepoTx, f firing, paused port.PauseCau
 		return err
 	}
 
-	return appendEvents(ctx, tx, f.actor, pauseChanged(r))
+	raised, err := a.raisePaused(ctx, tx, r)
+	if err != nil {
+		return err
+	}
+
+	return appendEvents(ctx, tx, f.actor, append([]fact{pauseChanged(r)}, raised...)...)
 }
 
 // admit weighs the run of f against an owner's pause, the owner's budget
@@ -394,7 +399,12 @@ func (a *agent) storeEnded(ctx context.Context, tx port.RepoTx, f firing, run po
 		return err
 	}
 
-	return appendEvents(ctx, tx, f.actor, runFinished(f.bot.ID, run))
+	facts, err := a.routineEnded(ctx, tx, f.bot.ID, run)
+	if err != nil {
+		return err
+	}
+
+	return appendEvents(ctx, tx, f.actor, facts...)
 }
 
 func runFinished(bot port.BotID, run port.RoutineRun) fact {
@@ -429,7 +439,12 @@ func (r *runner) endRun(ctx context.Context, tx port.RepoTx, status port.TaskSta
 
 	run.Outcome, run.Failure, run.EndedAt = end.Outcome, end.Failure, end.At
 
-	return appendEvents(ctx, tx, botStream(r.bot), runFinished(r.bot, run))
+	facts, err := r.a.routineEnded(ctx, tx, r.bot, run)
+	if err != nil {
+		return err
+	}
+
+	return appendEvents(ctx, tx, botStream(r.bot), facts...)
 }
 
 // taskFixes tells a routine's owner what to do about each problem that

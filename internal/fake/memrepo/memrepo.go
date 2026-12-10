@@ -339,6 +339,14 @@ func (t *tx) SessionByAccess(_ context.Context, h port.TokenHash) (port.SessionR
 	})
 }
 
+func (t *tx) Session(_ context.Context, id port.SessionID) (port.SessionRecord, error) {
+	return t.sessionBy(func(d *data) (port.SessionID, bool) {
+		_, ok := d.sessions[id]
+
+		return id, ok
+	})
+}
+
 func (t *tx) SessionByRefresh(_ context.Context, h port.TokenHash) (port.SessionRecord, error) {
 	return t.sessionBy(func(d *data) (port.SessionID, bool) {
 		id, ok := d.refresh[h]

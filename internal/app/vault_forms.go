@@ -95,7 +95,12 @@ func (a *agent) closeForm(ctx context.Context, p port.Principal, id port.SecureF
 			return err
 		}
 
-		return appendEvents(ctx, tx, sessionStream(p.SessionID), fact{botStream(bot), c})
+		ended, err := resolve(ctx, tx, about{bot: bot, kind: port.AttentionSecureForm, subject: string(id)})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, sessionStream(p.SessionID), append([]fact{{botStream(bot), c}}, ended...)...)
 	})
 	if err != nil {
 		return err
@@ -222,7 +227,14 @@ func (r *runner) askSecureForm(ctx context.Context, req port.SecureFormRequest) 
 			return err
 		}
 
-		return appendEvents(ctx, tx, botStream(r.bot), fact{botStream(r.bot), req})
+		raised, err := r.a.raise(ctx, tx, r.bot, notice{
+			kind: port.AttentionSecureForm, subject: string(req.ID), title: func(name string) string { return name + " asks for " + string(req.Name) }, body: req.Reason,
+		})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), fact{botStream(r.bot), req}, raised)
 	})
 	if err != nil {
 		return port.SecureFormClosure{}, err
@@ -309,7 +321,12 @@ func (r *runner) closeForms(ctx context.Context, tx port.RepoTx, outcome port.Se
 			return err
 		}
 
-		facts = append(facts, fact{botStream(r.bot), c})
+		ended, err := resolve(ctx, tx, about{bot: r.bot, kind: port.AttentionSecureForm, subject: string(req.ID)})
+		if err != nil {
+			return err
+		}
+
+		facts = append(append(facts, fact{botStream(r.bot), c}), ended...)
 	}
 
 	return appendEvents(ctx, tx, botStream(r.bot), facts...)

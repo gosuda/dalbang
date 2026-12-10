@@ -13,6 +13,15 @@ type ServerStatus struct {
 	// Disk is the state of the disk that holds the computers' volumes and
 	// checkpoints.
 	Disk DiskState
+	// Push says whether browsers may subscribe to Web Push, which takes an
+	// https origin.
+	Push Availability
+	// PushKey is the server's VAPID public key (PushKey.Public), set
+	// exactly when Push is Available.
+	PushKey string
+	// Email says whether the operator configured an SMTP relay for
+	// notification email.
+	Email Availability
 }
 
 // Availability says whether a deployment capability can serve.
