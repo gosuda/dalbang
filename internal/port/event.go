@@ -67,6 +67,13 @@ type Event struct {
 	Time        time.Time
 	Actor       string // who caused it, in the form of Stream
 	Payload     json.RawMessage
+	// Team is the team an event of AuditKinds or ActionKinds concerned when
+	// it was appended, empty for none, and Recorded whether that team's
+	// Action Recording was on then. The telemetry export reads them rather
+	// than the team as it stands, which can change before the export
+	// catches up.
+	Team     TeamID
+	Recorded bool
 }
 
 // EventPayload is the body of one event kind at its current version. Only

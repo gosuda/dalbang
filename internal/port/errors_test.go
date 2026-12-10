@@ -30,7 +30,7 @@ func TestClassify_codeSurvivesWrapping(t *testing.T) {
 		{port.ErrNoSpeech, "unavailable"},
 		{port.ErrNoRealtime, "unavailable"},
 		{&port.TransitionError{From: port.StateBooting, To: port.StateResetting}, "conflict"},
-		{port.ErrNoTeams, "forbidden"},
+		{port.ErrNoTeam, "not_found"},
 		{&port.RoutineLimitError{Limit: port.LimitRoutinesPerBot}, "conflict"},
 		{&port.RoutineLimitError{Limit: port.LimitRunGap}, "rate_limited"},
 		{&port.RoutineLimitError{Limit: port.LimitRunsPerHour}, "rate_limited"},

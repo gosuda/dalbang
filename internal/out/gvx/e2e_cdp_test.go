@@ -93,8 +93,7 @@ type cdpTarget struct {
 }
 
 // cdpGet reads a JSON endpoint of the CDP server. It keeps no idle
-// connection: each is a net.dial tunnel, and gvx cannot checkpoint a guest
-// while one is open.
+// connection: each is a net.dial tunnel.
 func cdpGet(ctx context.Context, comp *gvx.Computer, path string, out any) error {
 	tr := guestTransport(comp)
 	tr.DisableKeepAlives = true

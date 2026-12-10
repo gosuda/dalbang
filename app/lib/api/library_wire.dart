@@ -30,6 +30,7 @@ final class Skill {
     required this.description,
     required this.instructions,
     required this.files,
+    this.teamId,
   });
 
   factory Skill.decode(JsonObject o) => Skill(
@@ -38,6 +39,7 @@ final class Skill {
     description: o.string('description'),
     instructions: o.string('instructions'),
     files: [for (final f in o.objects('files')) SkillFile.decode(f)],
+    teamId: o.optString('team_id'),
   );
 
   final String id;
@@ -45,6 +47,9 @@ final class Skill {
   final String description;
   final String instructions;
   final List<SkillFile> files;
+
+  /// The team the skill is published to; null while it is private.
+  final String? teamId;
 }
 
 /// A skill as a person writes it. An update replaces every file, so it

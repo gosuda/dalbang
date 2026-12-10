@@ -40,8 +40,9 @@ type (
 	}
 
 	inviteRequestBody struct {
-		Email string    `json:"email"`
-		Role  port.Role `json:"role"`
+		Email    string        `json:"email"`
+		Role     port.Role     `json:"role"`
+		TeamRole port.TeamRole `json:"team_role"`
 	}
 
 	inviteAcceptanceBody struct {
@@ -96,6 +97,8 @@ type (
 		Role      port.Role      `json:"role"`
 		ExpiresAt time.Time      `json:"expires_at"`
 		CreatedBy port.AccountID `json:"created_by"`
+		Team      port.TeamID    `json:"team_id,omitempty"`
+		TeamRole  port.TeamRole  `json:"team_role,omitempty"`
 	}
 
 	versionBody struct {
@@ -141,6 +144,10 @@ type (
 		Instructions string         `json:"instructions"`
 		Status       port.BotStatus `json:"status"`
 		CreatedAt    time.Time      `json:"created_at"`
+		Team         port.TeamID    `json:"team_id,omitempty"`
+		TeamBot      port.BotID     `json:"team_bot_id,omitempty"`
+		// ReadOutside is the server's own taint state, which no answer shows.
+		ReadOutside bool `json:"-"`
 	}
 
 	botsBody struct {

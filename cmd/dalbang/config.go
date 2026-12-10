@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,10 +17,9 @@ import (
 
 	"filippo.io/age"
 	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/net/http/httpguts"
 
 	httpin "gosuda.org/dalbang/internal/in/http"
-	"gosuda.org/dalbang/internal/out/realtime"
-	"gosuda.org/dalbang/internal/out/speech"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -44,6 +45,22 @@ type config struct {
 	Speech             speechSettings   `toml:"speech"`
 	Computers          computers        `toml:"computers"`
 	Vault              vault            `toml:"vault"`
+	Telemetry          telemetry        `toml:"telemetry"`
+}
+
+// telemetry turns on the export of the audit log and Action Recording to
+// the operator's OpenTelemetry collector. The headers, which often carry
+// the collector's credential, come only from the environment variable
+// headers_env names, in the form of OTEL_EXPORTER_OTLP_HEADERS:
+// key=value pairs separated by commas, each part percent-encoded.
+type telemetry struct {
+	// Endpoint is the collector's OTLP/HTTP logs URL, such as
+	// https://collector.example.com:4318/v1/logs; empty, nothing is
+	// exported.
+	Endpoint   string `toml:"endpoint"`
+	HeadersEnv string `toml:"headers_env"`
+	// headers is what resolve read from HeadersEnv.
+	headers map[string]string
 }
 
 // vault is the server's identity, which wraps every account's vault key: an
@@ -65,6 +82,14 @@ type computers struct {
 	Image string `toml:"image"`
 	// Platform is the gvx backend: kvm or systrap.
 	Platform string `toml:"platform"`
+	// LANAllowlist is the private ranges, as CIDR prefixes, that every
+	// computer may reach where its team's network mode admits them: a NAS
+	// or an intranet. Empty by default, which isolates the computers from
+	// every private address.
+	LANAllowlist []string `toml:"lan_allowlist"`
+
+	// lan is LANAllowlist, parsed and checked by resolve.
+	lan port.LANAllowlist
 }
 
 // listen says where the API listens and how it gets TLS; internal/in/http
@@ -76,6 +101,9 @@ type listen struct {
 	ACMECacheDir string      `toml:"acme_cache_dir"`
 	ACMEHTTPAddr string      `toml:"acme_http_addr"`
 	PublicOrigin string      `toml:"public_origin"`
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For counts, as
+	// CIDR prefixes; empty, the API counts the address of the connection.
+	TrustedProxies []string `toml:"trusted_proxies"`
 }
 
 type providers struct {
@@ -133,30 +161,15 @@ type mediaModels struct {
 	Video string `toml:"video"`
 }
 
-// speechSettings is the speech endpoint every voice use case needs, and
-// the realtime model a realtime conversation needs besides: an OpenAI or
-// xAI model, paid for and reached with its provider's api_key and
-// base_url. Without base_url the server takes no voice.
-type speechSettings struct {
-	BaseURL            string         `toml:"base_url"`
-	APIKey             string         `toml:"api_key"`
-	APIKeyEnv          string         `toml:"api_key_env"`
-	Dialect            speech.Dialect `toml:"dialect"`
-	TranscriptionModel string         `toml:"transcription_model"`
-	SpeechModel        string         `toml:"speech_model"`
-	Voice              string         `toml:"voice"`
-	RealtimeModel      string         `toml:"realtime_model"`
-	RealtimeVoice      string         `toml:"realtime_voice"`
-	// RealtimeTranscriptionModel transcribes the person in a realtime
-	// conversation: OpenAI's transcribes nothing without one, and xAI's
-	// adds live updates with grok-transcribe.
-	RealtimeTranscriptionModel string `toml:"realtime_transcription_model"`
-}
-
 // setting is a key that an environment variable may set.
 type setting struct {
 	key string
 	set func(value string) error
+}
+
+// textSetting is the setting of key, a string the variable gives as it is.
+func textSetting(key string, field *string) setting {
+	return setting{key, func(v string) error { *field = v; return nil }}
 }
 
 // settings lists every key of c but the model tables, which only the file
@@ -164,24 +177,25 @@ type setting struct {
 // a list separated by commas or spaces there. A variable that gives a
 // provider's key replaces the way the file gives it.
 func (c *config) settings() []setting {
-	text := func(key string, field *string) setting {
-		return setting{key, func(v string) error { *field = v; return nil }}
-	}
-
 	settings := []setting{
-		text("data_dir", &c.DataDir),
+		textSetting("data_dir", &c.DataDir),
 		{"listen.mode", func(v string) error { c.Listen.Mode = httpin.Mode(v); return nil }},
-		text("listen.addr", &c.Listen.Addr),
+		textSetting("listen.addr", &c.Listen.Addr),
 		{"listen.acme_hosts", func(v string) error {
 			c.Listen.ACMEHosts = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 
 			return nil
 		}},
-		text("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
-		text("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
-		text("listen.public_origin", &c.Listen.PublicOrigin),
-		text("default_model", &c.DefaultModel),
-		text("auto_review_model", &c.AutoReviewModel),
+		textSetting("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
+		textSetting("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
+		textSetting("listen.public_origin", &c.Listen.PublicOrigin),
+		{"listen.trusted_proxies", func(v string) error {
+			c.Listen.TrustedProxies = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+
+			return nil
+		}},
+		textSetting("default_model", &c.DefaultModel),
+		textSetting("auto_review_model", &c.AutoReviewModel),
 		{"monthly_token_budget", func(v string) error {
 			budget, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {
@@ -191,29 +205,27 @@ func (c *config) settings() []setting {
 
 			return nil
 		}},
-		text("speech.base_url", &c.Speech.BaseURL),
-		{"speech.api_key", func(v string) error { c.Speech.APIKey, c.Speech.APIKeyEnv = v, ""; return nil }},
-		{"speech.api_key_env", func(v string) error { c.Speech.APIKey, c.Speech.APIKeyEnv = "", v; return nil }},
-		{"speech.dialect", func(v string) error { c.Speech.Dialect = speech.Dialect(v); return nil }},
-		text("speech.transcription_model", &c.Speech.TranscriptionModel),
-		text("speech.speech_model", &c.Speech.SpeechModel),
-		text("speech.voice", &c.Speech.Voice),
-		text("speech.realtime_model", &c.Speech.RealtimeModel),
-		text("speech.realtime_voice", &c.Speech.RealtimeVoice),
-		text("speech.realtime_transcription_model", &c.Speech.RealtimeTranscriptionModel),
-		text("media.image", &c.Media.Image),
-		text("media.video", &c.Media.Video),
-		text("computers.image", &c.Computers.Image),
-		text("computers.platform", &c.Computers.Platform),
+		textSetting("media.image", &c.Media.Image),
+		textSetting("media.video", &c.Media.Video),
+		textSetting("computers.image", &c.Computers.Image),
+		textSetting("computers.platform", &c.Computers.Platform),
+		{"computers.lan_allowlist", func(v string) error {
+			c.Computers.LANAllowlist = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+
+			return nil
+		}},
 		{"vault.identity_file", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = v, ""; return nil }},
 		{"vault.identity_env", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = "", v; return nil }},
+		textSetting("telemetry.endpoint", &c.Telemetry.Endpoint),
+		textSetting("telemetry.headers_env", &c.Telemetry.HeadersEnv),
 	}
+	settings = append(settings, c.Speech.settings()...)
 
 	for _, n := range c.Providers.named() {
 		settings = append(settings,
 			setting{"providers." + n.name + ".api_key", func(v string) error { n.p.APIKey, n.p.APIKeyEnv = v, ""; return nil }},
 			setting{"providers." + n.name + ".api_key_env", func(v string) error { n.p.APIKey, n.p.APIKeyEnv = "", v; return nil }},
-			text("providers."+n.name+".base_url", &n.p.BaseURL),
+			textSetting("providers."+n.name+".base_url", &n.p.BaseURL),
 		)
 	}
 
@@ -325,15 +337,16 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	if err := errors.Join(c.checkListed("default_model", c.DefaultModel, false), c.checkListed("auto_review_model", c.AutoReviewModel, true)); err != nil {
+	if err := errors.Join(c.Telemetry.resolve(lookupEnv), c.checkListed("default_model", c.DefaultModel, false), c.checkListed("auto_review_model", c.AutoReviewModel, true)); err != nil {
 		return config{}, err
 	}
 
 	return c, c.Media.check()
 }
 
-// resolve defaults the platform to kvm when computers are on, and refuses a
-// platform without an image, which would silently run no computers.
+// resolve defaults the platform to kvm when computers are on, refuses a
+// platform or a LAN list without an image, which would silently run no
+// computers, and checks the LAN list before the server starts.
 func (c *computers) resolve() error {
 	switch {
 	case c.Image != "" && c.Platform == "":
@@ -341,7 +354,17 @@ func (c *computers) resolve() error {
 	case c.Image == "" && c.Platform != "":
 		return fmt.Errorf("computers.platform (%s) is set but computers.image (%s) is not; set the image to run computers",
 			envName("computers.platform"), envName("computers.image"))
+	case c.Image == "" && len(c.LANAllowlist) > 0:
+		return fmt.Errorf("computers.lan_allowlist (%s) is set but computers.image (%s) is not; set the image to run computers",
+			envName("computers.lan_allowlist"), envName("computers.image"))
 	}
+
+	lan, err := port.ParseLANAllowlist(c.LANAllowlist)
+	if invalid, ok := errors.AsType[*port.InvalidError](err); ok {
+		return fmt.Errorf("computers.lan_allowlist (%s): %s", envName("computers.lan_allowlist"), invalid.Reason)
+	}
+
+	c.lan = lan
 
 	return nil
 }
@@ -440,6 +463,8 @@ func (l listen) http() httpin.Config {
 		ACMECacheDir: l.ACMECacheDir,
 		ACMEHTTPAddr: l.ACMEHTTPAddr,
 		PublicOrigin: l.PublicOrigin,
+
+		TrustedProxies: l.TrustedProxies,
 	}
 }
 
@@ -619,141 +644,75 @@ func (ps *providers) checkModels(paid []port.Provider) error {
 	return nil
 }
 
-// resolve reads the speech key, defaults the dialect to openai, and checks
-// the endpoint and the realtime model as their adapters will use them. A
-// speech setting without base_url is refused, since it would be ignored.
-func (s *speechSettings) resolve(lookupEnv func(string) (string, bool), ps *providers) error {
-	if err := s.readKey(lookupEnv); err != nil {
-		return err
-	}
-
-	if s.BaseURL == "" {
-		if set := s.setKeys(); len(set) > 0 {
-			return fmt.Errorf("%s set but speech.base_url (%s) is not; set the speech endpoint, which every voice use case needs",
-				strings.Join(set, ", "), envName("speech.base_url"))
-		}
-
-		return nil
-	}
-
-	if s.Dialect == "" {
-		s.Dialect = speech.DialectOpenAI
-	}
-
-	if err := s.speechConfig().Validate(); err != nil {
-		return explainField(err, func(field string) string { return "speech." + field })
-	}
-
-	return s.resolveRealtime(ps)
-}
-
-// resolveRealtime checks the realtime model as its adapter will use it,
-// with its provider's key and base URL.
-func (s *speechSettings) resolveRealtime(ps *providers) error {
-	if s.RealtimeModel == "" {
-		if s.RealtimeVoice != "" || s.RealtimeTranscriptionModel != "" {
-			return fmt.Errorf("speech.realtime_voice and speech.realtime_transcription_model need speech.realtime_model (%s)",
-				envName("speech.realtime_model"))
-		}
-
-		return nil
-	}
-
-	ref, err := parseModel(s.RealtimeModel)
-	if err != nil {
-		return fmt.Errorf("speech.realtime_model (%s): %w", envName("speech.realtime_model"), err)
-	}
-
-	return explainField(s.realtimeConfig(ref, ps.of(ref.Provider)).Validate(), func(field string) string {
-		switch field {
-		case "api_key", "base_url":
-			return "providers." + string(ref.Provider) + "." + field
-		case "transcription_model":
-			return "speech.realtime_transcription_model"
-		default:
-			return "speech.realtime_model"
-		}
-	})
-}
-
-// setKeys names the speech keys that are set, but the key.
-func (s *speechSettings) setKeys() []string {
-	var set []string
-
-	for _, k := range []struct{ key, value string }{
-		{"speech.dialect", string(s.Dialect)},
-		{"speech.transcription_model", s.TranscriptionModel},
-		{"speech.speech_model", s.SpeechModel},
-		{"speech.voice", s.Voice},
-		{"speech.realtime_model", s.RealtimeModel},
-		{"speech.realtime_voice", s.RealtimeVoice},
-		{"speech.realtime_transcription_model", s.RealtimeTranscriptionModel},
-	} {
-		if k.value != "" {
-			set = append(set, fmt.Sprintf("%s (%s) is", k.key, envName(k.key)))
-		}
-	}
-
-	return set
-}
-
-// readKey reads api_key_env; a local endpoint may take no key at all.
-func (s *speechSettings) readKey(lookupEnv func(string) (string, bool)) error {
+// resolve checks the endpoint and reads the headers. Its errors never
+// quote the headers' value.
+func (t *telemetry) resolve(lookupEnv func(string) (string, bool)) error {
 	switch {
-	case s.APIKeyEnv == "":
+	case t.Endpoint == "" && t.HeadersEnv != "":
+		return fmt.Errorf("telemetry.headers_env (%s) is set but telemetry.endpoint (%s) is not; set the collector's endpoint",
+			envName("telemetry.headers_env"), envName("telemetry.endpoint"))
+	case t.Endpoint == "":
 		return nil
-	case s.APIKey != "":
-		return errors.New("speech sets both api_key and api_key_env; keep one")
+	case !collectorURL(t.Endpoint):
+		return fmt.Errorf("telemetry.endpoint (%s) must be the collector's https logs URL, such as https://collector.example.com:4318/v1/logs, "+
+			"or an http URL of a loopback host", envName("telemetry.endpoint"))
+	case t.HeadersEnv == "":
+		return nil
 	}
 
-	key, ok := lookupEnv(s.APIKeyEnv)
-	if !ok || key == "" {
-		return fmt.Errorf("speech.api_key_env names %s, which is not set; set it to the speech endpoint's API key", s.APIKeyEnv)
+	value, ok := lookupEnv(t.HeadersEnv)
+	if !ok || value == "" {
+		return fmt.Errorf("telemetry.headers_env names %s, which is not set; set it to the collector's headers as key=value pairs", t.HeadersEnv)
 	}
-	s.APIKey = key
+
+	var err error
+	if t.headers, err = parseHeaders(value); err != nil {
+		return fmt.Errorf("telemetry.headers_env names %s, whose value %w", t.HeadersEnv, err)
+	}
 
 	return nil
 }
 
-func (s *speechSettings) speechConfig() speech.Config {
-	return speech.Config{
-		Dialect:            s.Dialect,
-		BaseURL:            s.BaseURL,
-		APIKey:             s.APIKey,
-		TranscriptionModel: s.TranscriptionModel,
-		SpeechModel:        s.SpeechModel,
-		Voice:              s.Voice,
+// collectorURL reports whether endpoint is an https URL, or plain http to a
+// loopback host, since the headers can carry a credential.
+func collectorURL(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return false
 	}
+
+	return u.Scheme == "https" || u.Scheme == "http" && loopbackHost(u.Hostname())
 }
 
-// realtimeConfig is the realtime model ref of provider p.
-func (s *speechSettings) realtimeConfig(ref port.ModelRef, p *provider) realtime.Config {
-	return realtime.Config{
-		Model:              ref,
-		APIKey:             p.APIKey,
-		BaseURL:            p.BaseURL,
-		Voice:              s.RealtimeVoice,
-		TranscriptionModel: s.RealtimeTranscriptionModel,
+// parseHeaders reads key=value pairs separated by commas, each key and
+// value percent-encoded, as OTEL_EXPORTER_OTLP_HEADERS has them. Its errors
+// never quote the value.
+func parseHeaders(value string) (map[string]string, error) {
+	headers := map[string]string{}
+	errMalformed := errors.New("must be key=value pairs separated by commas, each part percent-encoded")
+
+	for pair := range strings.SplitSeq(value, ",") {
+		rawKey, rawValue, ok := strings.Cut(pair, "=")
+		key, keyErr := url.PathUnescape(strings.TrimSpace(rawKey))
+		val, valErr := url.PathUnescape(strings.TrimSpace(rawValue))
+
+		if !ok || key == "" || keyErr != nil || valErr != nil || !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(val) {
+			return nil, errMalformed
+		}
+
+		headers[key] = val
 	}
+
+	return headers, nil
 }
 
-// explainField names the setting and its environment variable behind an
-// adapter's field error, key giving the setting of each field. The value is
-// never quoted, since it may hold a secret.
-func explainField(err error, key func(field string) string) error {
-	named := func(field string, err error) error {
-		k := key(field)
-
-		return fmt.Errorf("%s (%s): %w", k, envName(k), err)
+// loopbackHost reports whether host is localhost or a loopback address.
+func loopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
 	}
 
-	if f, ok := errors.AsType[*speech.FieldError](err); ok {
-		return named(f.Field, f.Err)
-	}
+	a, err := netip.ParseAddr(host)
 
-	if f, ok := errors.AsType[*realtime.FieldError](err); ok {
-		return named(f.Field, f.Err)
-	}
-
-	return err
+	return err == nil && a.IsLoopback()
 }

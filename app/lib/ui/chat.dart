@@ -251,9 +251,11 @@ class _ChatViewState extends State<ChatView> {
             coldBootSeen: workspace.coldBootSeen,
           ),
           ...mcpBanners(workspace.mcpServers),
+          ...workspace.teamBanners,
+          if (workspace.chatUnshared(feed.bot)) unsharedBanner(feed.bot),
           ?taskBanner(task),
           ...routineBanners(feed),
-          ...memoryBanners(feed),
+          ...memoryBanners(feed, name: workspace.personName),
         ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -322,6 +324,9 @@ class _ChatViewState extends State<ChatView> {
         ),
       ],
       DismissColdBoot() => [('Dismiss', workspace.dismissColdBoot)],
+      DismissLostTeam() => [('Dismiss', workspace.dismissLostTeam)],
+      DismissLimits() => [('Dismiss', workspace.dismissLimits)],
+      DismissRetention() => [('Dismiss', workspace.dismissRetention)],
       SignInMcp(:final serverId) => [
         (
           'Sign in',
@@ -583,7 +588,7 @@ class _BannerView extends StatelessWidget {
                 ),
               ),
               for (final (label, onPressed) in buttons)
-                if (banner.action is DismissColdBoot)
+                if (banner.action is DismissBanner)
                   IconButton(
                     tooltip: label,
                     icon: const Icon(Icons.close),

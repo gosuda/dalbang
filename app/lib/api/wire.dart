@@ -191,19 +191,36 @@ final class Bot {
     required this.name,
     required this.model,
     required this.status,
+    this.teamId,
+    this.teamBotId,
   });
 
-  factory Bot.decode(JsonObject o) => Bot(
-    id: o.string('id'),
-    name: o.string('name'),
-    model: ModelRef.decode(o.object('model')),
-    status: o.oneOf('status', BotStatus.values, (s) => s.name),
-  );
+  factory Bot.decode(JsonObject o) {
+    final bot = Bot(
+      id: o.string('id'),
+      name: o.string('name'),
+      model: ModelRef.decode(o.object('model')),
+      status: o.oneOf('status', BotStatus.values, (s) => s.name),
+      teamId: o.optString('team_id'),
+      teamBotId: o.optString('team_bot_id'),
+    );
+    if (bot.teamId != null && bot.teamBotId != null) {
+      throw const ProtocolException('a chat with a Team Bot is shared');
+    }
+    return bot;
+  }
 
   final String id;
   final String name;
   final ModelRef model;
   final BotStatus status;
+
+  /// The team the bot is shared with, which makes it a Team Bot.
+  final String? teamId;
+
+  /// The Team Bot this bot is the caller's chat with. A chat's settings are
+  /// the Team Bot's, so the client offers no change of them.
+  final String? teamBotId;
 }
 
 /// The settings of a new bot. No route uploads an image yet, so a bot is

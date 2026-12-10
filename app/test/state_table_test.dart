@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes.dart';
+import 'team_fakes.dart';
 import 'harness.dart';
 import 'secrets.dart';
 
@@ -46,6 +47,7 @@ void main() {
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
         voice: FakeVoice().devices,
+        ssoReturns: FakeSsoReturns(),
       ),
     );
     await tester.enterText(
@@ -1303,7 +1305,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('29 realtime unavailable: no realtime switch, and the '
+  testWidgets('34 realtime unavailable: no realtime switch, and the '
       'conversation runs in pipeline', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
@@ -1322,7 +1324,7 @@ void main() {
   const notAnswering =
       'The speech service is not answering. Typing still works.';
 
-  testWidgets('30 voice not answering, in a conversation: the message and '
+  testWidgets('35 voice not answering, in a conversation: the message and '
       'Retry, which opens it again', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
@@ -1347,7 +1349,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('30 voice not answering, in the composer: the message and '
+  testWidgets('35 voice not answering, in the composer: the message and '
       'Retry, which sends the recording again', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.speechFailure = const ApiException(ErrorCode.unavailable, notAnswering);
@@ -1376,7 +1378,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('31 voice conversation: the state, Stop speaking while a '
+  testWidgets('36 voice conversation: the state, Stop speaking while a '
       'reply plays, Stop now while its task runs', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
@@ -1422,7 +1424,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('32 spoken line: in the chat as who said it, Interrupted when '
+  testWidgets('37 spoken line: in the chat as who said it, Interrupted when '
       'cut; no badge, no notice', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
@@ -1454,7 +1456,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('33 card waiting in a conversation: attention, the card that '
+  testWidgets('38 card waiting in a conversation: attention, the card that '
       'voice cannot allow, the strip, no notice; Denied by voice', (
     tester,
   ) async {
@@ -1498,7 +1500,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('33 card waiting once the voice socket ended: no say deny, as '
+  testWidgets('38 card waiting once the voice socket ended: no say deny, as '
       'nothing listens', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();

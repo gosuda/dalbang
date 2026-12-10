@@ -16,6 +16,8 @@ import (
 	"gosuda.org/dalbang/internal/out/imap"
 	mcpout "gosuda.org/dalbang/internal/out/mcp"
 	"gosuda.org/dalbang/internal/out/media"
+	"gosuda.org/dalbang/internal/out/oidc"
+	"gosuda.org/dalbang/internal/out/otel"
 	"gosuda.org/dalbang/internal/out/realtime"
 	"gosuda.org/dalbang/internal/out/responses"
 	"gosuda.org/dalbang/internal/out/speech"
@@ -35,26 +37,22 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 		return app.Agent{}, err
 	}
 
-	ag := app.Agent{Model: models, Web: fetch.New(), Mail: imap.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget, MCP: c.mcp()}
+	ag := app.Agent{
+		Model: models, Web: fetch.New(), Mail: imap.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget,
+		MCP: c.mcp(), SSO: c.sso(),
+	}
+
+	if c.Telemetry.Endpoint != "" {
+		ag.Telemetry = otel.New(c.Telemetry.Endpoint, c.Telemetry.headers, http.DefaultTransport, buildVersion())
+	}
 
 	// checkAutoReviewModel has parsed it; empty leaves each bot's own model.
 	if ref, err := parseModel(c.AutoReviewModel); err == nil {
 		ag.ReviewModel = ref
 	}
 
-	if c.Speech.BaseURL != "" {
-		if ag.Speech, err = speech.New(http.DefaultTransport, c.Speech.speechConfig()); err != nil {
-			return app.Agent{}, err
-		}
-	}
-
-	// resolve has checked the realtime model; empty offers none.
-	if ref, err := parseModel(c.Speech.RealtimeModel); err == nil {
-		rt, err := realtime.New(c.Speech.realtimeConfig(ref, c.Providers.of(ref.Provider)))
-		if err != nil {
-			return app.Agent{}, err
-		}
-		ag.Realtime = rt
+	if ag.Speech, ag.Realtime, err = c.voice(); err != nil {
+		return app.Agent{}, err
 	}
 
 	mediaModels := c.mediaModels(logger)
@@ -65,6 +63,34 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 	}
 
 	return ag, nil
+}
+
+// voice builds the speech endpoint and the realtime model of c; nil for
+// each that c leaves out.
+func (c config) voice() (port.Speech, port.Realtime, error) {
+	var (
+		sp port.Speech
+		rt port.Realtime
+	)
+
+	if c.Speech.BaseURL != "" {
+		s, err := speech.New(http.DefaultTransport, c.Speech.speechConfig())
+		if err != nil {
+			return nil, nil, err
+		}
+		sp = s
+	}
+
+	// resolve has checked the realtime model; empty offers none.
+	if ref, err := parseModel(c.Speech.RealtimeModel); err == nil {
+		r, err := realtime.New(c.Speech.realtimeConfig(ref, c.Providers.of(ref.Provider)))
+		if err != nil {
+			return nil, nil, err
+		}
+		rt = r
+	}
+
+	return sp, rt, nil
 }
 
 // mcp builds the client of the MCP servers accounts connect, which reaches
@@ -80,6 +106,20 @@ func (c config) mcp() app.MCP {
 	}
 
 	return ag
+}
+
+// sso builds the client of the providers teams sign in with, which
+// reaches public addresses only, with the callback and the web client at
+// the API's public origin; without one, no sign-in can return, and the
+// server offers no single sign-on.
+func (c config) sso() app.SSO {
+	// listen.resolve has checked the origin.
+	origin, err := c.Listen.http().Origin()
+	if err != nil || origin == "" {
+		return app.SSO{}
+	}
+
+	return app.SSO{OIDC: oidc.New(oidc.Transport(egress.System())), RedirectURI: origin + "/v1/sso/callback", WebReturn: origin + "/"}
 }
 
 // models builds the adapter of each provider with a key, and offers their

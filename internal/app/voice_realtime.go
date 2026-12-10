@@ -178,12 +178,19 @@ func (t *talker) receive(ctx context.Context, outputs chan<- realtimeOutput) {
 // realtimeInstructions are the bot's instructions and what a turn reads of
 // its memory, then how to talk.
 func (c *conversation) realtimeInstructions(ctx context.Context) (string, error) {
-	var entries []port.MemoryEntry
+	var (
+		mem     memoryOf
+		entries []port.MemoryEntry
+	)
 
 	err := c.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
-		entries, err = tx.MemoryEntries(ctx, c.bot.ID)
+		if mem, err = memoryOfBot(ctx, tx, c.bot); err != nil {
+			return err
+		}
+
+		entries, err = tx.MemoryEntries(ctx, mem.bot)
 
 		return err
 	})
@@ -191,7 +198,7 @@ func (c *conversation) realtimeInstructions(ctx context.Context) (string, error)
 		return "", fmt.Errorf("read the bot's memory: %w", err)
 	}
 
-	memory, err := recallFrom(entries)
+	memory, err := recallFrom(entries, mem.header)
 	if err != nil {
 		return "", err
 	}

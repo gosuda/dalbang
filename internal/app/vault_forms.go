@@ -238,14 +238,8 @@ func (r *runner) askSecureForm(ctx context.Context, req port.SecureFormRequest) 
 // awaitForm waits for the closure of req, which closes as expired when it
 // lapses first, and moves the task back to Working.
 func (r *runner) awaitForm(ctx context.Context, req port.SecureFormRequest) (port.SecureFormClosure, error) {
-	// A request without an expiry never lapses: its nil channel never fires.
-	var lapse <-chan time.Time
-	if !req.ExpiresAt.IsZero() {
-		timer := time.NewTimer(time.Until(req.ExpiresAt))
-		defer timer.Stop()
-
-		lapse = timer.C
-	}
+	timer := time.NewTimer(time.Until(req.ExpiresAt))
+	defer timer.Stop()
 
 	for {
 		rec, err := r.form(ctx, req.ID)
@@ -257,7 +251,7 @@ func (r *runner) awaitForm(ctx context.Context, req port.SecureFormRequest) (por
 			return *rec.Closure, r.move(ctx, port.TaskStatus{State: port.TaskWorking}, botStream(r.bot))
 		}
 
-		if err := r.awaitFormChange(ctx, lapse); err != nil {
+		if err := r.awaitFormChange(ctx, timer.C); err != nil {
 			return port.SecureFormClosure{}, err
 		}
 	}

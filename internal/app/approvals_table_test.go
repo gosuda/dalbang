@@ -242,8 +242,9 @@ var rulePatterns = []port.TargetPattern{
 
 // cardLifetime is the reference for how long a card waits before it lapses
 // and denies its call, by what started its task: background work's card
-// lapses after 30 minutes, and a chat request's never does, so it is absent.
-var cardLifetime = map[port.TaskOrigin]time.Duration{port.OriginBackground: 30 * time.Minute}
+// lapses after 30 minutes, and a chat request's after 30 days, the shortest
+// retention period.
+var cardLifetime = map[port.TaskOrigin]time.Duration{port.OriginChat: 30 * 24 * time.Hour, port.OriginBackground: 30 * time.Minute}
 
 // countCommands is a guest that counts the shell commands it runs.
 func countCommands(n *atomic.Int32) func(context.Context, port.ExecSpec) (int, error) {
@@ -286,6 +287,11 @@ func drawTableCase(rng *rand.Rand, owner port.AccountID) tableCase {
 		review:   []string{"allow", "ask", "deny", "malformed", "unavailable"}[rng.IntN(5)],
 		decision: []port.Verdict{"", port.VerdictAllowOnce, port.VerdictAlwaysAllow, port.VerdictDeny}[rng.IntN(4)],
 		delay:    time.Duration(rng.IntN(41)) * time.Minute,
+	}
+
+	// One draw in four waits days, to either side of a chat card's 30.
+	if rng.IntN(4) == 0 {
+		c.delay = time.Duration(28+rng.IntN(5)) * 24 * time.Hour
 	}
 
 	switch rng.IntN(4) {
@@ -506,19 +512,19 @@ func (tr *tableRun) wantCard(reviewed, offer bool, raised time.Time) {
 }
 
 // wantExpiry checks that a card raised at raised or after it lapses at
-// expires exactly when cardLifetime says, never for a chat request.
+// expires exactly when cardLifetime says.
 func (tr *tableRun) wantExpiry(expires, raised time.Time) {
 	tr.t.Helper()
 
-	lifetime, lapses := cardLifetime[tr.c.origin]
-	if expires.IsZero() == lapses || lapses && (expires.Before(raised.Add(lifetime)) || expires.After(time.Now().Add(lifetime))) {
-		tr.t.Fatalf("%s: the card lapses at %v, want a lapse %v after it was raised at %v: %v", tr.what, expires, lifetime, raised, lapses)
+	lifetime := cardLifetime[tr.c.origin]
+	if expires.Before(raised.Add(lifetime)) || expires.After(time.Now().Add(lifetime)) {
+		tr.t.Fatalf("%s: the card lapses at %v, want a lapse %v after it was raised at %v", tr.what, expires, lifetime, raised)
 	}
 }
 
 // wantRunAfterCard decides the card as the case says and checks that the
 // call ran exactly when the person allowed it before the card lapsed, and
-// that a card nobody decided is still undecided when it cannot lapse.
+// that a card nobody decided is still undecided when it has not lapsed yet.
 func (tr *tableRun) wantRunAfterCard(offer bool) {
 	tr.t.Helper()
 
@@ -527,15 +533,15 @@ func (tr *tableRun) wantRunAfterCard(offer bool) {
 	time.Sleep(tr.c.delay)
 	synctest.Wait()
 
-	lifetime, lapses := cardLifetime[tr.c.origin]
-	lapsed := lapses && tr.c.delay >= lifetime
+	lifetime := cardLifetime[tr.c.origin]
+	lapsed := tr.c.delay >= lifetime
 	allowed := tr.decide(card, offer, lapsed)
 
 	time.Sleep(time.Hour)
 	synctest.Wait()
 
 	wantRun := allowed && !lapsed
-	wantDecided := tr.c.decision != "" || lapses
+	wantDecided := tr.c.decision != "" || tr.c.delay+time.Hour >= lifetime
 	rec := tr.b.card(card.ID)
 
 	if (tr.ran.Load() == 1) != wantRun || (rec.Decision != nil) != wantDecided || wantDecided && rec.Decision.Verdict.Allows() != wantRun {

@@ -22,6 +22,9 @@ var StoreBundle = storeBundle
 // WorkerEnv lets the external tests check what reaches a worker.
 var WorkerEnv = workerEnv
 
+// SandboxConfig lets the external tests check the gvx config of a worker.
+var SandboxConfig = sandboxConfig
+
 // SetLaunch makes h start its computers with launch instead of Start. gvx
 // opens the platform before the image, so no real worker can be held at
 // start long enough for a test to race a second start against it.

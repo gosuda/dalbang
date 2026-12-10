@@ -38,6 +38,16 @@ func (a *agent) PostVoiceMemo(ctx context.Context, p port.Principal, bot port.Bo
 		return port.VoiceMemo{}, fmt.Errorf("post voice memo: %w", err)
 	}
 
+	// Another account's bot answers as an unknown one, before its recording
+	// costs a transcription.
+	if err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		_, err := ownedBot(ctx, tx, p, bot)
+
+		return err
+	}); err != nil {
+		return port.VoiceMemo{}, fmt.Errorf("post voice memo: %w", err)
+	}
+
 	words, err := a.hear(ctx, p.Account.ID, rec.Audio)
 	if err != nil {
 		return port.VoiceMemo{}, fmt.Errorf("post voice memo: %w", err)

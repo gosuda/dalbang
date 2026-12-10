@@ -8,17 +8,23 @@ import 'package:dalbang/ui/files.dart';
 import 'package:dalbang/ui/mcp.dart';
 import 'package:dalbang/ui/memory.dart';
 import 'package:dalbang/ui/pages.dart';
+import 'package:dalbang/ui/policy.dart';
 import 'package:dalbang/ui/routine_editor.dart';
 import 'package:dalbang/ui/routines.dart';
 import 'package:dalbang/ui/skills.dart';
 import 'package:dalbang/ui/settings.dart';
 import 'package:dalbang/ui/sign_in.dart';
+import 'package:dalbang/ui/sso_provider.dart';
+import 'package:dalbang/ui/team.dart';
+import 'package:dalbang/ui/team_bots.dart';
+import 'package:dalbang/ui/team_list.dart';
 import 'package:dalbang/ui/vault.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes.dart';
+import 'team_fakes.dart';
 import 'harness.dart';
 
 Future<void> meetsGuidelines(WidgetTester tester) async {
@@ -37,6 +43,10 @@ void main() {
     useMemoryPrefs();
     api = FakeApi()
       ..botList = [scout, other]
+      ..teamList = const [
+        TeamSummary(id: 'team-1', name: 'Research', hasSsoProvider: true),
+        TeamSummary(id: 'team-2', name: 'Lab', hasSsoProvider: false),
+      ]
       ..status = const ServerStatus(
         voice: VoiceSupport.none,
         diskNearlyFull: true,
@@ -282,6 +292,9 @@ void main() {
         api: api,
         notifier: FakeNotifier(),
         signOut: () async {},
+        browser: FakeBrowser(),
+        ssoReturns: FakeSsoReturns(),
+        inTeam: true,
       ),
     ),
     ('vault', (api) => VaultScreen(vault: api)),
@@ -318,8 +331,58 @@ void main() {
     ),
     ('files', (api) => FilesScreen(files: api, local: FakeLocalFiles())),
     (
+      'team, in no team',
+      (api) => TeamScreen(
+        workspace: Workspace(
+          api: api,
+          marks: memoryMarks(),
+          browser: FakeBrowser(),
+        )..account = api.account,
+      ),
+    ),
+    (
+      'Team Bots',
+      (api) => TeamBotsScreen(
+        workspace: Workspace(
+          api: api,
+          marks: memoryMarks(),
+          browser: FakeBrowser(),
+        )..teamBots = const [],
+      ),
+    ),
+    (
+      'policy',
+      (api) => PolicyScreen(
+        workspace: Workspace(
+          api: api,
+          marks: memoryMarks(),
+          browser: FakeBrowser(),
+        ),
+        team: research,
+      ),
+    ),
+    (
+      'teams',
+      (api) => TeamListScreen(
+        workspace: Workspace(
+          api: api,
+          marks: memoryMarks(),
+          browser: FakeBrowser(),
+        ),
+      ),
+    ),
+    (
+      'sign-in provider',
+      (api) => SsoProviderScreen(teams: api, teamId: research.id),
+    ),
+    (
       'sign-in',
-      (api) => SignInScreen(gateway: FakeGateway(api), onSignedIn: (_, _) {}),
+      (api) => SignInScreen(
+        gateway: FakeGateway(api),
+        onSignedIn: (_, _) {},
+        browser: FakeBrowser(),
+        ssoReturns: FakeSsoReturns(),
+      ),
     ),
   ]) {
     testWidgets('the $name screen', (tester) async {
@@ -339,6 +402,8 @@ void main() {
         home: SignInScreen(
           gateway: gateway,
           onSignedIn: (_, server) => signedIn.add(server),
+          browser: FakeBrowser(),
+          ssoReturns: FakeSsoReturns(),
         ),
       ),
     );
@@ -347,10 +412,11 @@ void main() {
     tester.testTextInput.enterText('https://dalbang.test');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    // Change server, then the Sign in, Invite and Organisation segments,
+    // then the email.
+    for (var i = 0; i < 5; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    }
     await tester.pump();
     tester.testTextInput.enterText('ada@example.com');
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);

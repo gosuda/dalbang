@@ -9,11 +9,11 @@ import (
 const (
 	maxFailures   = 5
 	failureWindow = 15 * time.Minute
-	// maxTracked bounds the memory a spray of distinct emails can take.
+	// maxTracked bounds the memory a spray of distinct keys can take.
 	maxTracked = 4096
 )
 
-// limiter refuses a key once it has failed maxFailures times within
+// limiter refuses a key once it has failed limit times within
 // failureWindow, until the oldest of those failures leaves the window.
 //
 // It tracks at most maxTracked keys. A key it does not track always gets a
@@ -21,10 +21,13 @@ const (
 // is taken, the newcomer evicts the key whose count is worth least, the one
 // with the fewest failures inside the window. A key locked by its failures
 // therefore loses its count only once every other slot holds as many, which
-// costs a spray maxFailures failures for each of maxTracked keys within one
+// costs a spray limit failures for each of maxTracked keys within one
 // window.
 type limiter struct {
 	mu sync.Mutex
+	// limit is how many failures a key may have inside failureWindow.
+	// +checklocks:mu
+	limit int
 	// +checklocks:mu
 	failures map[string][]time.Time // oldest first, never empty
 }
@@ -36,8 +39,8 @@ type try struct {
 	key string
 }
 
-func newLimiter() *limiter {
-	return &limiter{failures: map[string][]time.Time{}}
+func newLimiter(limit int) *limiter {
+	return &limiter{limit: limit, failures: map[string][]time.Time{}}
 }
 
 // admit reports whether key may try now, and the try to hand to succeeded.
@@ -51,17 +54,17 @@ func (l *limiter) admit(key string) (try, bool) {
 		delete(l.failures, l.cheapest(now))
 	}
 
-	recent, ok := charge(l.failures[key], now)
+	recent, ok := charge(l.failures[key], now, l.limit)
 	l.failures[key] = recent
 
 	return try{key: key}, ok
 }
 
 // charge drops the failures that left the window and, while fewer than
-// maxFailures remain, counts one more at now.
-func charge(failures []time.Time, now time.Time) ([]time.Time, bool) {
+// limit remain, counts one more at now.
+func charge(failures []time.Time, now time.Time, limit int) ([]time.Time, bool) {
 	failures = slices.DeleteFunc(failures, func(t time.Time) bool { return now.Sub(t) >= failureWindow })
-	if len(failures) >= maxFailures {
+	if len(failures) >= limit {
 		return failures, false
 	}
 
@@ -85,7 +88,7 @@ func (l *limiter) succeeded(t try) {
 func (l *limiter) cheapest(now time.Time) string {
 	var (
 		victim string
-		fewest = maxFailures + 1
+		fewest = l.limit + 1
 		last   time.Time
 	)
 
