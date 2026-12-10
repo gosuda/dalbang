@@ -17,7 +17,8 @@ enum BotBadge {
   blocked('Blocked'),
   channelFailed('Channel failed'),
   routinePaused('Routine paused'),
-  unread('Unread');
+  unread('Unread'),
+  archived('Archived');
 
   const BotBadge(this.label);
 
@@ -27,8 +28,9 @@ enum BotBadge {
 /// botBadge picks the badge of the most pressing of the bot's states: a
 /// card, form, MCP question or memory entry that waits for the person, then a failed task
 /// or routine run, then a stuck task, then a failed channel, then a routine
-/// a limit paused, then an unread answer.
-BotBadge? botBadge(BotFeed feed) => switch (feed) {
+/// a limit paused, then an unread answer, then a chat whose Team Bot its team
+/// no longer shares (unshared, row 38).
+BotBadge? botBadge(BotFeed feed, {bool unshared = false}) => switch (feed) {
   _
       when feed.openCards.isNotEmpty ||
           feed.openForms.isNotEmpty ||
@@ -42,26 +44,46 @@ BotBadge? botBadge(BotFeed feed) => switch (feed) {
     BotBadge.channelFailed,
   _ when feed.limitPaused.isNotEmpty => BotBadge.routinePaused,
   _ when feed.unread => BotBadge.unread,
+  _ when unshared => BotBadge.archived,
   _ => null,
 };
 
 /// The computer chip at the top of the sidebar.
 final class ComputerChip {
-  const ComputerChip(this.label, {required this.diskWarning});
+  const ComputerChip(
+    this.label, {
+    required this.diskWarning,
+    this.policyMark = false,
+  });
 
   /// "Waking" or "Failed", or null when the computer's state needs no word.
   final String? label;
 
   /// The server's disk is nearly full.
   final bool diskWarning;
+
+  /// The team's policy limits the computer (row 39).
+  final bool policyMark;
 }
 
-ComputerChip computerChip(ComputerStatus? computer, ServerStatus? server) =>
-    ComputerChip(switch (computer?.state) {
-      ComputerState.provisioning || ComputerState.booting => 'Waking',
-      ComputerState.failed => 'Failed',
-      _ => null,
-    }, diskWarning: server?.diskNearlyFull ?? false);
+ComputerChip computerChip(
+  ComputerStatus? computer,
+  ServerStatus? server, {
+  TeamPolicy? policy,
+}) => ComputerChip(
+  switch (computer?.state) {
+    ComputerState.provisioning || ComputerState.booting => 'Waking',
+    ComputerState.failed => 'Failed',
+    _ => null,
+  },
+  diskWarning: server?.diskNearlyFull ?? false,
+  policyMark: policy != null && limitsComputer(policy),
+);
+
+/// limitsComputer says whether policy keeps a computer from what an account
+/// in no team has: every public site, and no root commands.
+bool limitsComputer(TeamPolicy policy) =>
+    policy.network.mode != NetworkMode.allowAll || policy.rootCommands;
 
 /// What a banner's buttons do.
 sealed class BannerAction {
@@ -76,8 +98,28 @@ final class RecoverComputer extends BannerAction {
   const RecoverComputer();
 }
 
-final class DismissColdBoot extends BannerAction {
+/// A banner whose one button closes it.
+sealed class DismissBanner extends BannerAction {
+  const DismissBanner();
+}
+
+final class DismissColdBoot extends DismissBanner {
   const DismissColdBoot();
+}
+
+/// Close row 37's banner.
+final class DismissLostTeam extends DismissBanner {
+  const DismissLostTeam();
+}
+
+/// Close row 39's banner until the policy's limits change.
+final class DismissLimits extends DismissBanner {
+  const DismissLimits();
+}
+
+/// Close row 40's banner until the retention changes.
+final class DismissRetention extends DismissBanner {
+  const DismissRetention();
 }
 
 /// Sign in to the MCP server serverId.
@@ -237,6 +279,55 @@ List<ChatBanner> routineBanners(BotFeed feed) => [
     ),
 ];
 
+/// lostTeamBanner is row 37's: the account is no longer in team.
+ChatBanner lostTeamBanner(String team) => ChatBanner(
+  'You are no longer in $team. Your shared bots and skills are private '
+  'again, and your chats with its Team Bots are archived.',
+  action: const DismissLostTeam(),
+);
+
+/// limitsBanner is row 39's, or null for a policy that limits nothing.
+ChatBanner? limitsBanner(TeamPolicy policy) {
+  final network = switch (policy.network.mode) {
+    NetworkMode.allowAll => null,
+    NetworkMode.allowlistOnly =>
+      "Your team's computers reach only the sites your team lists.",
+    NetworkMode.defaultsAndAllowlist =>
+      "Your team's computers reach only common package and code sites and "
+          'the sites your team lists.',
+    NetworkMode.denyListed =>
+      "Your team's computers reach every site but those your team blocks.",
+  };
+  final lines = [
+    ?network,
+    if (policy.rootCommands) 'Bots may ask to run commands as root.',
+  ];
+  return lines.isEmpty
+      ? null
+      : ChatBanner(lines.join(' '), action: const DismissLimits());
+}
+
+/// retentionBanner is row 40's, or null for a team that keeps everything.
+ChatBanner? retentionBanner(Retention retention) {
+  final lines = [
+    if (retention.messagesDays > 0)
+      'Your team deletes messages older than ${retention.messagesDays} days.',
+    if (retention.computersDays > 0)
+      'Your team deletes a computer unused for ${retention.computersDays} '
+          'days, with its files.',
+  ];
+  return lines.isEmpty
+      ? null
+      : ChatBanner(lines.join(' '), action: const DismissRetention());
+}
+
+/// unsharedBanner is row 38's, on a chat whose Team Bot its team no longer
+/// shares; a chat bears its Team Bot's name.
+ChatBanner unsharedBanner(Bot chat) => ChatBanner(
+  '${chat.name} is no longer shared with your team, so this chat is '
+  'archived. Its history stays.',
+);
+
 /// The words of row 23 for each cause of a failed run.
 String runCauseWords(RunCause cause) => switch (cause) {
   RunCause.model => 'the model refused or kept cutting its answer short',
@@ -249,11 +340,16 @@ String runCauseWords(RunCause cause) => switch (cause) {
 };
 
 /// memoryBanners are the banners of a bot's chat for its memory entries
-/// that wait for the owner's decision.
-List<ChatBanner> memoryBanners(BotFeed feed) => [
+/// that wait for the owner's decision. name gives each proposer's name: a
+/// Team Bot's entries come from the members of its team.
+List<ChatBanner> memoryBanners(
+  BotFeed feed, {
+  String Function(String accountId)? name,
+}) => [
   for (final entry in feed.pendingMemory)
     ChatBanner(
-      "${entry.proposedBy} proposed a ${memoryKindWords(entry.kind)} for "
+      "${name?.call(entry.proposedBy) ?? entry.proposedBy} proposed a "
+      "${memoryKindWords(entry.kind)} for "
       "${feed.bot.name}'s memory: ${entry.text}",
       action: DecideMemory(entry),
     ),
@@ -418,6 +514,7 @@ String memoryNoticeId(String entryId) => 'memory:$entryId';
 String questionNoticeId(String elicitationId) => 'question:$elicitationId';
 String channelNoticeId(String channelId) => 'channel:$channelId';
 String channelTaskNoticeId(String taskId) => 'channel-task:$taskId';
+const teamNoticeId = 'team';
 const computerNoticeId = 'computer';
 
 /// noticeFor is what payload, from feed's bot, does to the notifications.
@@ -526,10 +623,15 @@ NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
 /// The time left on a card or form that lapses at expiresAt.
 Duration? timeLeft(DateTime? expiresAt) => expiresAt?.difference(clock.now());
 
-/// clockText writes d as m:ss, or h:mm:ss from an hour on.
+/// clockText writes d as m:ss, h:mm:ss from an hour on, and as days and
+/// hours from a day on, which a chat card that lapses in 30 days needs.
 String clockText(Duration d) {
   final seconds = (d.inMilliseconds / 1000).ceil();
   String two(int n) => n.toString().padLeft(2, '0');
   final (h, m, s) = (seconds ~/ 3600, seconds ~/ 60 % 60, seconds % 60);
-  return h > 0 ? '$h:${two(m)}:${two(s)}' : '$m:${two(s)}';
+  return switch (h) {
+    >= 24 => '${h ~/ 24} d ${h % 24} h',
+    > 0 => '$h:${two(m)}:${two(s)}',
+    _ => '$m:${two(s)}',
+  };
 }

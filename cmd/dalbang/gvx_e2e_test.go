@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"io/fs"
 	"log/slog"
+	"maps"
 	nethttp "net/http"
 	"os"
 	"path/filepath"
@@ -193,6 +194,71 @@ func TestMeeting_onGVX(t *testing.T) {
 
 	if strings.Contains(results["tab"], "meet.google.com") {
 		t.Errorf("after the failed join the browser shows %q, want the meeting tab closed", results["tab"])
+	}
+}
+
+// TestRootShell_onGVX: on a real desktop whose owner's team allows root
+// commands, the shell runs as the desktop user unless the call says
+// as_root, and a root command asks the owner first, without Auto Review,
+// then runs as root.
+func TestRootShell_onGVX(t *testing.T) {
+	if os.Getenv("DALBANG_E2E") != "1" {
+		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the root shell on a real guest")
+	}
+
+	dir := gvxDataDir(t)
+	comps, err := config{DataDir: dir, Computers: computers{Image: os.Getenv("DALBANG_IMAGE"), Platform: os.Getenv("DALBANG_PLATFORM")}}.
+		computers(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	if err != nil {
+		t.Fatalf("computers: %v", err)
+	}
+
+	m := scripted()
+	s := startInProcess(t, dir, comps, withModel(m))
+	_, ada := s.claim(t)
+	team := decodeAnswer[teamBody](t, s.expect(t, post("/v1/teams", map[string]string{"name": "Ops", "owner_id": string(s.me(t, ada).ID)}).as(ada.AccessToken), nethttp.StatusCreated)).ID
+
+	policy := port.DefaultTeamPolicy
+	policy.RootCommands = true
+	s.expect(t, request{method: nethttp.MethodPut, path: "/v1/teams/" + string(team) + "/policy", bearer: ada.AccessToken, body: map[string]any{"name": "Ops", "policy": policy}}, nethttp.StatusOK)
+
+	bot := s.createBot(t, ada)
+	events := watchBot(t, s, bot, ada)
+	m.Script(
+		model.Calls(model.Call("user", "shell", map[string]any{"command": "id -un"})),
+		allowReview,
+		model.Calls(model.Call("root", "shell", map[string]any{"command": "id -un; echo \"$HOME\"", "as_root": true})),
+		model.Text("Done."),
+	)
+
+	// The scripted model searches the web, so each shell call asks; only
+	// the root one skips Auto Review.
+	task := s.post(t, ada, bot, "who runs the shell?")
+	reviewed := map[port.ToolCallID]bool{}
+
+	events.until(t, func(e eventFrame) bool {
+		if e.Kind == port.KindApprovalRequested {
+			card := decodePayload[port.ApprovalCard](t, e)
+			reviewed[card.Call] = card.Review != nil
+			s.decide(t, ada, card, port.VerdictAllowOnce)
+		}
+
+		return isTaskEnd(t, e, task)
+	})
+
+	if want := map[port.ToolCallID]bool{"user": true, "root": false}; !maps.Equal(reviewed, want) {
+		t.Errorf("cards by call, reviewed or not: %v, want %v", reviewed, want)
+	}
+
+	reqs := m.Requests()
+	results, _ := toolResults(reqs[len(reqs)-1])
+
+	if user := results["user"]; !strings.Contains(user, "\nubuntu\n") {
+		t.Errorf("a shell call without as_root printed %q, want the desktop user ubuntu", user)
+	}
+
+	if root := results["root"]; !strings.Contains(root, "\nroot\n/root\n") {
+		t.Errorf("the allowed root command printed %q, want root with HOME /root", root)
 	}
 }
 

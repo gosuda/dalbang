@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"gosuda.org/dalbang/internal/app/approval"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -49,7 +48,9 @@ type taskEnv struct {
 	// model is the bot's model, which also gives Auto Review's verdicts.
 	model port.ModelRef
 	caps  port.ModelCapabilities
-	view  view
+	// memory is the memory the task's turns read and write.
+	memory memoryOf
+	view   view
 	// screenAnswers is whether every result of a computer call must hold a
 	// screenshot, as the model's built-in tool takes nothing else.
 	screenAnswers bool
@@ -120,13 +121,23 @@ func (env *taskEnv) run(ctx context.Context, spec port.ExecSpec) (int, string, e
 	return status, out.text(s), runErr
 }
 
+// errNoRootCommands refuses a root command on a computer that started under
+// a policy without root commands: a computer keeps the policy it started
+// with.
+var errNoRootCommands = fmt.Errorf("the computer started while your team allowed no root commands; it runs commands as root once your team allows them and the computer is reset: %w", port.ErrForbidden)
+
 // exec runs spec in /home/ubuntu and returns its exit status and its output
 // as it came, which only the server reads: run masks what reaches the model.
-// The output is nil when the computer could not be had.
+// The output is nil when the computer could not be had. A command as root
+// runs only on a computer that started under a policy that allows it.
 func (env *taskEnv) exec(ctx context.Context, spec port.ExecSpec) (int, *cappedBuffer, error) {
 	_, r, err := env.computer(ctx)
 	if err != nil {
 		return 0, nil, err
+	}
+
+	if spec.User == rootUser && !r.policy.RootCommands {
+		return 0, nil, errNoRootCommands
 	}
 
 	out := &cappedBuffer{limit: maxGuestOutput}
@@ -238,97 +249,9 @@ func packFile(w io.Writer, name string, data []byte) error {
 	return tw.Close()
 }
 
-type shellArgs struct {
-	Command        string `json:"command"`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
-	// Variable names a command variable of the vault that the command gets
-	// in its environment.
-	Variable port.VaultItemName `json:"variable,omitempty"`
-}
-
-func (shellArgs) JSONSchema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"A bash command line, run as the desktop user in /home/ubuntu."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"Kill the command after this many seconds; 60 when left out."},"variable":{"type":"string","description":"The name of a command variable in the vault. The command gets its value in the environment variable the vault names, and you never see it; the owner allows such a command first."}},"required":["command"],"additionalProperties":false}`)
-}
-
-func (a shellArgs) Validate() error {
-	switch {
-	case strings.TrimSpace(a.Command) == "" || strings.ContainsRune(a.Command, 0):
-		return &port.InvalidError{Field: "command", Reason: "must be a command line without NUL bytes"}
-	case a.TimeoutSeconds < 0 || time.Duration(a.TimeoutSeconds)*time.Second > maxShellTimeout:
-		return &port.InvalidError{Field: "timeout_seconds", Reason: "must be 1 to 600"}
-	case a.Variable != "":
-		return a.Variable.Validate()
-	default:
-		return nil
-	}
-}
-
-var shellTool = typedTool[shellArgs]{
-	Name:        "shell",
-	Description: "Run a bash command on the computer and get its exit status and output.",
-	// A command can open a connection, and carry out what it reads.
-	Effect: port.EffectExternal,
-	// Its output can carry the text of files and pages.
-	Untrusted: true,
-	effect: func(a shellArgs) port.EffectClass {
-		if approval.ShellAsksFirst(a.Command) {
-			return port.EffectGated
-		}
-
-		return port.EffectExternal
-	},
-	describe: func(a shellArgs) (string, string) { return "Run a command", a.Command },
-	runGranted: func(ctx context.Context, env *taskEnv, a shellArgs, g granted) (toolResult, error) {
-		timeout := defaultShellTimeout
-		if a.TimeoutSeconds > 0 {
-			timeout = time.Duration(a.TimeoutSeconds) * time.Second
-		}
-
-		spec := port.ExecSpec{Argv: []string{"bash", "-lc", a.Command}}
-
-		if a.Variable != "" {
-			secret, err := env.commandVariable(ctx, a.Variable, g)
-			if err != nil {
-				return toolResult{}, err
-			}
-
-			spec = secretShell(a.Command, secret)
-		}
-
-		cmdCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-
-		status, out, err := env.run(cmdCtx, spec)
-
-		switch {
-		case ctx.Err() == nil && errors.Is(cmdCtx.Err(), context.DeadlineExceeded):
-			return toolResult{}, fmt.Errorf("the command ran past its %v timeout and was killed; its output so far:\n%s", timeout, out)
-		case err != nil:
-			return toolResult{}, err
-		default:
-			return textResult(fmt.Sprintf("exit status %d\n%s", status, out)), nil
-		}
-	},
-	vaultItem: func(a shellArgs) port.VaultItemName { return a.Variable },
-}
-
 // systemPath is where a command that gets a command variable finds its
 // programs: the image's root-owned folders only.
 const systemPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-
-// secretShell is the spec of command run with secret in its environment.
-// The person allowed command alone, so nothing the desktop user can write
-// runs with the secret first: bash reads no start-up file, as a login shell
-// would ~/.bash_profile, ~/.bash_login or ~/.profile and a shell would the
-// file BASH_ENV or ENV names, and programs come from systemPath, never from
-// ~/.local/bin.
-func secretShell(command string, secret port.SecretVar) port.ExecSpec {
-	return port.ExecSpec{
-		Argv:    []string{"/bin/bash", "--noprofile", "--norc", "-c", command},
-		Env:     []string{"PATH=" + systemPath, "BASH_ENV=", "ENV="},
-		Secrets: []port.SecretVar{secret},
-	}
-}
 
 // checkFilePath accepts an absolute path inside one of fileRoots, after
 // cleaning. The file tools check it again once the guest resolved the path,

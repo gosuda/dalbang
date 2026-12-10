@@ -61,6 +61,11 @@ English wording; the meaning, not the words, is what a test checks.
 | 34 | Channel failed | `GET /v1/channels` answers a channel with `state` `failed` and its `problem`; or `channel.state_changed` to `failed` | Bot "Channel failed" | "<bot>'s <service> channel stopped: <problem>. Fix: open the channel's settings, correct it and press Test.", with Open settings | - | "<bot>: the <service> channel stopped" |
 | 35 | Channel working again | `channel.state_changed` to `ready` for a channel this device showed failed | Clears "Channel failed" | The banner of row 34 goes | - | Dismiss |
 | 36 | Task from a channel | `channel.task_started` | - | Above the task: "This task answers a <service> message from <from>. Replies wait for you as drafts on a card." The sender reads as the service's words, not the bot's or the person's | - | "<bot>: new <service> message from <from>" |
+| 37 | Removed from the team | `GET /v1/team` answers `not_found` where it answered a team before | - | "You are no longer in <team>. Your shared bots and skills are private again, and your chats with its Team Bots are archived." Dismissible | - | "You were removed from <team>" |
+| 38 | Team Bot no longer shared | A chat's `GET /v1/bots` entry has `status` `archived` and its `team_bot_id`'s Team Bot is not in `GET /v1/team/bots` | Bot "Archived" | On the chat: "<team bot> is no longer shared with your team, so this chat is archived. Its history stays." | - | - |
+| 39 | Team policy limits the computer | `GET /v1/team` answers a policy whose `network.mode` is not `allow_all`, or whose `root_commands` is true | Computer chip policy mark | On every bot's chat, by mode: "Your team's computers reach only the sites your team lists." (`allowlist_only`), "...only common package and code sites and the sites your team lists." (`defaults_and_allowlist`) or "...every site but those your team blocks." (`deny_listed`); with `root_commands`: "Bots may ask to run commands as root." Dismissible until the policy changes | - | - |
+| 40 | Team deletes old data | `GET /v1/team` answers `retention.messages_days` or `retention.computers_days` above 0 | - | On every bot's chat: "Your team deletes messages older than <n> days" and/or "Your team deletes a computer unused for <n> days, with its files". Dismissible until the policy changes | - | - |
+| 41 | Single sign-on failed | The client opens on a return with `sso_error` `unauthenticated`, `expired` or `unavailable` | The sign-in screen replaces the app: no sidebar | By code: "Your organisation's sign-in did not let you in. Ask your team's owner to invite you, or sign in with your password and link your account.", "The sign-in took too long. Start it again." or "Your organisation's sign-in could not be reached. Try again later." | - | - |
 
 The cause words of row 17 are those of `failure.cause`: `provisioning`
 reads "being set up", `booting` "starting", `resetting` "resetting" and
@@ -71,9 +76,9 @@ model refused or kept cutting its answer short", `computer` "the computer
 was not there", `step_limit` "it used every step a task may take", `budget`
 "this month's token budget is used up", `internal` "something went wrong on
 the server", `source` "the watched page or mailbox could not be read" and
-`credentials` "the mailbox would not sign in". A memory entry can be
-proposed only by a member of a team that shares the bot, so row 25 is
-reached once teams exist; its client test feeds the signal all the same.
+`credentials` "the mailbox would not sign in". A memory entry waits
+in row 25 when a member's chat with a Team Bot proposes it, for the Team
+Bot's owner.
 An open voice screen has the bot's chat in front, so row 33 sends no
 notification.
 

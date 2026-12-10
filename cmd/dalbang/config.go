@@ -43,6 +43,7 @@ type config struct {
 	Computers          computers        `toml:"computers"`
 	Vault              vault            `toml:"vault"`
 	X                  xAccount         `toml:"x"`
+	Telemetry          telemetry        `toml:"telemetry"`
 }
 
 // vault is the server's identity, which wraps every account's vault key: an
@@ -64,6 +65,14 @@ type computers struct {
 	Image string `toml:"image"`
 	// Platform is the gvx backend: kvm or systrap.
 	Platform string `toml:"platform"`
+	// LANAllowlist is the private ranges, as CIDR prefixes, that every
+	// computer may reach where its team's network mode admits them: a NAS
+	// or an intranet. Empty by default, which isolates the computers from
+	// every private address.
+	LANAllowlist []string `toml:"lan_allowlist"`
+
+	// lan is LANAllowlist, parsed and checked by resolve.
+	lan port.LANAllowlist
 }
 
 // listen says where the API listens and how it gets TLS; internal/in/http
@@ -75,6 +84,9 @@ type listen struct {
 	ACMECacheDir string      `toml:"acme_cache_dir"`
 	ACMEHTTPAddr string      `toml:"acme_http_addr"`
 	PublicOrigin string      `toml:"public_origin"`
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For counts, as
+	// CIDR prefixes; empty, the API counts the address of the connection.
+	TrustedProxies []string `toml:"trusted_proxies"`
 }
 
 type providers struct {
@@ -143,6 +155,16 @@ func textSetting(key string, field *string) setting {
 	return setting{key, func(v string) error { *field = v; return nil }}
 }
 
+// listSetting is the setting of key that sets a list, which the variable
+// separates by commas or spaces.
+func listSetting(key string, field *[]string) setting {
+	return setting{key, func(v string) error {
+		*field = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+
+		return nil
+	}}
+}
+
 // settings lists every key of c but the model tables, which only the file
 // sets. A key's environment variable is envName of it, and acme_hosts takes
 // a list separated by commas or spaces there. A variable that gives a
@@ -152,14 +174,11 @@ func (c *config) settings() []setting {
 		textSetting("data_dir", &c.DataDir),
 		{"listen.mode", func(v string) error { c.Listen.Mode = httpin.Mode(v); return nil }},
 		textSetting("listen.addr", &c.Listen.Addr),
-		{"listen.acme_hosts", func(v string) error {
-			c.Listen.ACMEHosts = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
-
-			return nil
-		}},
+		listSetting("listen.acme_hosts", &c.Listen.ACMEHosts),
 		textSetting("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
 		textSetting("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
 		textSetting("listen.public_origin", &c.Listen.PublicOrigin),
+		listSetting("listen.trusted_proxies", &c.Listen.TrustedProxies),
 		textSetting("default_model", &c.DefaultModel),
 		textSetting("auto_review_model", &c.AutoReviewModel),
 		{"monthly_token_budget", func(v string) error {
@@ -175,12 +194,14 @@ func (c *config) settings() []setting {
 		textSetting("media.video", &c.Media.Video),
 		textSetting("computers.image", &c.Computers.Image),
 		textSetting("computers.platform", &c.Computers.Platform),
+		listSetting("computers.lan_allowlist", &c.Computers.LANAllowlist),
 		{"vault.identity_file", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = v, ""; return nil }},
 		{"vault.identity_env", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = "", v; return nil }},
 	}
 
 	settings = append(settings, c.Speech.settings()...)
 	settings = append(settings, c.X.settings()...)
+	settings = append(settings, c.Telemetry.settings()...)
 
 	for _, n := range c.Providers.named() {
 		settings = append(settings,
@@ -298,7 +319,7 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	if err := errors.Join(c.checkListed("default_model", c.DefaultModel, false), c.checkListed("auto_review_model", c.AutoReviewModel, true)); err != nil {
+	if err := errors.Join(c.Telemetry.resolve(lookupEnv), c.checkListed("default_model", c.DefaultModel, false), c.checkListed("auto_review_model", c.AutoReviewModel, true)); err != nil {
 		return config{}, err
 	}
 
@@ -307,8 +328,9 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 	return c, err
 }
 
-// resolve defaults the platform to kvm when computers are on, and refuses a
-// platform without an image, which would silently run no computers.
+// resolve defaults the platform to kvm when computers are on, refuses a
+// platform or a LAN list without an image, which would silently run no
+// computers, and checks the LAN list before the server starts.
 func (c *computers) resolve() error {
 	switch {
 	case c.Image != "" && c.Platform == "":
@@ -316,7 +338,17 @@ func (c *computers) resolve() error {
 	case c.Image == "" && c.Platform != "":
 		return fmt.Errorf("computers.platform (%s) is set but computers.image (%s) is not; set the image to run computers",
 			envName("computers.platform"), envName("computers.image"))
+	case c.Image == "" && len(c.LANAllowlist) > 0:
+		return fmt.Errorf("computers.lan_allowlist (%s) is set but computers.image (%s) is not; set the image to run computers",
+			envName("computers.lan_allowlist"), envName("computers.image"))
 	}
+
+	lan, err := port.ParseLANAllowlist(c.LANAllowlist)
+	if invalid, ok := errors.AsType[*port.InvalidError](err); ok {
+		return fmt.Errorf("computers.lan_allowlist (%s): %s", envName("computers.lan_allowlist"), invalid.Reason)
+	}
+
+	c.lan = lan
 
 	return nil
 }
@@ -415,6 +447,8 @@ func (l listen) http() httpin.Config {
 		ACMECacheDir: l.ACMECacheDir,
 		ACMEHTTPAddr: l.ACMEHTTPAddr,
 		PublicOrigin: l.PublicOrigin,
+
+		TrustedProxies: l.TrustedProxies,
 	}
 }
 

@@ -183,6 +183,14 @@ const VoiceIntentInstructions = voiceIntentInstructions
 // PKCEChallenge is the S256 code challenge an X link sends.
 var PKCEChallenge = pkceChallenge
 
+// RootShellScope decodes args for the shell tool a team that allows root
+// commands gets, and returns what rules know of the call.
+func RootShellScope(args string) (port.CallScope, error) {
+	p, err := rootShellTool.prepare(json.RawMessage(args))
+
+	return p.scope, err
+}
+
 // MCPCallTimeout bounds one MCP tool call, the person's answers included.
 const MCPCallTimeout = mcpCallTimeout
 

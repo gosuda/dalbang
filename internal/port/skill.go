@@ -12,19 +12,6 @@ import (
 // SkillID identifies a skill; like every ID here it is opaque.
 type SkillID string
 
-// TeamID identifies a team of accounts; like every ID here it is opaque.
-// Teams arrive with Wave 9: until then no team exists, so nothing is
-// published to one.
-type TeamID string
-
-// ErrNoTeams refuses to publish to a team on a server that has no teams. It
-// has the code of ErrForbidden but is not one: no other account would be
-// allowed, so its text names why.
-var ErrNoTeams error = &codeError{
-	code: CodeForbidden,
-	text: "this server has no teams yet, so a skill stays in its owner's private library",
-}
-
 // SkillName is a skill's name as a bot asks for it: lowercase letters and
 // digits in words joined by single hyphens, at most 64 bytes, unique in its
 // owner's library.
@@ -70,7 +57,7 @@ type Skill struct {
 	Instructions string
 	Files        []SkillFile
 	// Team is the team the skill is published to, and empty while it is
-	// private, as every skill is until teams exist.
+	// private. Its owner is a member of that team, which storage enforces.
 	Team      TeamID
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -154,7 +141,9 @@ func CheckSkillPath(p string) error {
 
 // SkillStore keeps the skills of accounts' libraries. Each names a stored
 // account, and CreateSkill refuses a skill of a missing one with a storage
-// failure. Skill names are unique per owner.
+// failure. Skill names are unique per owner. A skill published to a team
+// needs an owner in that team: a create or update that breaks this fails
+// with ErrConflict.
 type SkillStore interface {
 	// CreateSkill stores s. It fails with ErrConflict when s.ID is taken or
 	// its owner has a skill of its name.
@@ -199,9 +188,14 @@ type Skills interface {
 }
 
 // SkillPublishing shares skills with teams. A skill that is not p's fails as
-// for Skills.
+// for Skills, and a team that is not p's as an unknown one does, with
+// ErrNotFound.
 type SkillPublishing interface {
-	// PublishSkill publishes p's skill to team. Until teams exist it fails
-	// with ErrNoTeams.
+	// PublishSkill publishes p's skill to team, which must be p's own, or
+	// makes it private again when team is empty.
 	PublishSkill(ctx context.Context, p Principal, id SkillID, team TeamID) (Skill, error)
+
+	// ListTeamSkills returns the skills published to p's team, by owner,
+	// then by name, or ErrNoTeam.
+	ListTeamSkills(ctx context.Context, p Principal) ([]Skill, error)
 }

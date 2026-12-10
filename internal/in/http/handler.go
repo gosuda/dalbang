@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"log/slog"
 	nethttp "net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,7 +30,9 @@ type handler struct {
 	// publicOrigin is the one origin whose pages may open a WebSocket;
 	// empty, none may.
 	publicOrigin string
-	version      string
+	// trusted are the proxies whose X-Forwarded-For counts.
+	trusted []netip.Prefix
+	version string
 	// site answers GET and HEAD on the paths no route and no /v1/ path
 	// takes: the web client, served from the API's own origin.
 	site   nethttp.Handler
@@ -60,7 +63,13 @@ func New(app port.App, cfg Config, b Build, logger *slog.Logger) (nethttp.Handle
 		return nil, err
 	}
 
-	return h.serve(slices.Concat(h.appRoutes(), h.agentRoutes(), h.vaultRoutes(), h.fileRoutes(), h.memoryRoutes(), h.routineRoutes(), h.skillRoutes(), h.pageRoutes(), h.mcpRoutes(), h.voiceRoutes(), h.channelRoutes())), nil
+	routes := slices.Concat(h.appRoutes(), h.agentRoutes(), h.vaultRoutes(), h.fileRoutes(), h.memoryRoutes(), h.routineRoutes(),
+		h.skillRoutes(), h.pageRoutes(), h.mcpRoutes(), h.voiceRoutes(), h.channelRoutes(), h.ssoRoutes(), h.teamRoutes(), h.teamBotRoutes())
+	if err := checkAccess(routes); err != nil {
+		return nil, err
+	}
+
+	return h.serve(routes), nil
 }
 
 func newHandler(app port.App, cfg Config, b Build, logger *slog.Logger) (*handler, error) {
@@ -69,7 +78,12 @@ func newHandler(app port.App, cfg Config, b Build, logger *slog.Logger) (*handle
 		return nil, err
 	}
 
-	return &handler{app: app, publicOrigin: origin, version: b.Version, site: b.Site, logger: logger}, nil
+	trusted, err := cfg.proxies()
+	if err != nil {
+		return nil, err
+	}
+
+	return &handler{app: app, publicOrigin: origin, trusted: trusted, version: b.Version, site: b.Site, logger: logger}, nil
 }
 
 func (h *handler) appRoutes() []route {

@@ -11,6 +11,7 @@ enum Place {
   skills('Skills', Icons.menu_book_outlined),
   mcp('MCP servers', Icons.hub_outlined),
   pages('Pages', Icons.article_outlined),
+  team('Team', Icons.groups_outlined),
   settings('Settings', Icons.settings_outlined);
 
   const Place(this.label, this.icon);
@@ -71,7 +72,10 @@ class Sidebar extends StatelessWidget {
                   for (final bot in bots)
                     _BotTile(
                       bot: bot,
-                      badge: botBadge(workspace.feeds[bot.id]!),
+                      badge: botBadge(
+                        workspace.feeds[bot.id]!,
+                        unshared: workspace.chatUnshared(bot),
+                      ),
                       selected: bot.id == selected,
                       onTap: () => openBot(bot),
                     ),
@@ -154,6 +158,7 @@ class _BotTile extends StatelessWidget {
                   BotBadge.blocked ||
                   BotBadge.routinePaused => scheme.secondaryContainer,
                   BotBadge.unread => scheme.primaryContainer,
+                  BotBadge.archived => scheme.surfaceContainerHighest,
                 },
               ),
             ),
@@ -165,8 +170,8 @@ class _BotTile extends StatelessWidget {
 }
 
 /// ComputerChipView is the chip of the account's computer, which every bot
-/// shares: waking, failed, and a warning mark while the server's disk is
-/// nearly full.
+/// shares: waking, failed, a warning mark while the server's disk is
+/// nearly full, and a policy mark while the team's policy limits it.
 class ComputerChipView extends StatelessWidget {
   const ComputerChipView({super.key, required this.workspace});
 
@@ -174,7 +179,11 @@ class ComputerChipView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final chip = computerChip(workspace.computer, workspace.server);
+    final chip = computerChip(
+      workspace.computer,
+      workspace.server,
+      policy: workspace.team?.team.policy,
+    );
     final label = chip.label;
     return Padding(
       padding: const EdgeInsets.all(12),
@@ -200,6 +209,14 @@ class ComputerChipView extends StatelessWidget {
                 Icons.warning_amber,
                 semanticLabel: 'The server disk is nearly full',
                 color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          if (chip.policyMark)
+            const Tooltip(
+              message: "Your team's policy limits this computer",
+              child: Icon(
+                Icons.policy_outlined,
+                semanticLabel: "Your team's policy limits this computer",
               ),
             ),
         ],

@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	gvxsdk "z.gfire.dev/gvx/pkg/gvx"
+	"z.gfire.dev/gvx/pkg/hostlockdown"
 )
 
 // maxConfigBytes bounds the config the worker reads before it validates it.
@@ -56,7 +58,12 @@ func RunWorker(stdin io.Reader, out io.Writer) error {
 		return fmt.Errorf("gvx: worker: listen on control socket: %w", err)
 	}
 
-	sb, err := openSandbox(ctx, cfg, ln, out)
+	dns, err := hostDNSServers(os.DirFS("/"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return errors.Join(fmt.Errorf("gvx: worker: read the host's DNS servers: %w", err), ln.Close())
+	}
+
+	sb, err := openSandbox(ctx, sandboxConfig(cfg, dns, ln, out), cfg.RestoreDir)
 	if err != nil {
 		return err
 	}
@@ -156,16 +163,61 @@ func readConfig(r io.Reader) (Config, error) {
 	return cfg, nil
 }
 
-// openSandbox boots or restores the sandbox; gvx applies the host lockdown
-// inside New and Restore, after it has opened the image, volumes and listener.
-func openSandbox(ctx context.Context, cfg Config, ln net.Listener, out io.Writer) (*gvxsdk.Sandbox, error) {
-	sbCfg := gvxsdk.Config{
-		Platform:    gvxsdk.PlatformType(cfg.Platform),
-		NetworkMode: gvxsdk.NetModeNAT,
-		IsolateLAN:  true,
-		OCIImage:    cfg.Image,
-		OCICacheDir: cfg.LayerCacheDir,
-		VolumeDir:   cfg.VolumeDir,
+// openSandbox boots the sandbox, or restores it from restoreDir; gvx
+// applies the host lockdown inside New and Restore, after it has opened the
+// image, volumes and listener. A checkpoint records neither the UDP egress
+// filter nor the stream interceptor, so Restore gets the same config as
+// New.
+func openSandbox(ctx context.Context, sbCfg gvxsdk.Config, restoreDir string) (*gvxsdk.Sandbox, error) {
+	if restoreDir != "" {
+		sb, err := gvxsdk.Restore(ctx, sbCfg, gvxsdk.RestoreOptions{Dir: restoreDir})
+		if err != nil {
+			return nil, fmt.Errorf("gvx: worker: restore from %s: %w", restoreDir, err)
+		}
+
+		return sb, nil
+	}
+
+	sb, err := gvxsdk.New(ctx, sbCfg)
+	if err != nil {
+		return nil, fmt.Errorf("gvx: worker: boot: %w", err)
+	}
+
+	return sb, nil
+}
+
+// sandboxConfig is the gvx config of cfg's computer, serving control on ln
+// and resolving through the host's DNS servers dns. Every guest TCP
+// connection goes through the egress interceptor, which asks cfg.Network
+// and cfg.LAN; gvx refuses a NAT policy beside an interceptor
+// (pkg/gvx/config.go), so Admits refuses the non-public ranges LAN
+// isolation lets through.
+//
+// gvx has one switch for the LAN, IsolateLAN, and no way to exempt a range
+// from it: with it on, resolveOutboundTarget refuses the gateway and every
+// private, link-local and multicast address before the dial, so the
+// interceptor never sees a listed address. A computer of a server with an
+// operator list therefore runs with it off, and the interceptor is then the
+// only check of the private ranges: Admits refuses every private address
+// the list does not hold, the loopback the gateway maps to included.
+func sandboxConfig(cfg Config, dns []netip.AddrPort, ln net.Listener, out io.Writer) gvxsdk.Config {
+	servers := make([]string, len(dns))
+	for i, s := range dns {
+		servers[i] = s.String()
+	}
+
+	check := egress{policy: cfg.Network, lan: cfg.LAN, lookup: resolver{servers: dns, dial: hostlockdown.DialContext}.lookup}
+
+	return gvxsdk.Config{
+		Platform:          gvxsdk.PlatformType(cfg.Platform),
+		NetworkMode:       gvxsdk.NetModeNAT,
+		IsolateLAN:        cfg.LAN.Empty(),
+		HostDNSServers:    servers,
+		UDPEgressFilter:   refuseUDPEgress,
+		StreamInterceptor: check.intercept,
+		OCIImage:          cfg.Image,
+		OCICacheDir:       cfg.LayerCacheDir,
+		VolumeDir:         cfg.VolumeDir,
 		Mounts: []gvxsdk.Mount{
 			{Kind: gvxsdk.MountVolume, VolumeName: homeVolume, GuestPath: homeDir},
 			{Kind: gvxsdk.MountVolume, VolumeName: workspaceVolume, GuestPath: workspaceDir},
@@ -180,23 +232,14 @@ func openSandbox(ctx context.Context, cfg Config, ln net.Listener, out io.Writer
 		// No token: on a Unix socket gvx admits only peers of the same uid.
 		ControlListener: ln,
 	}
-
-	if cfg.RestoreDir != "" {
-		sb, err := gvxsdk.Restore(ctx, sbCfg, gvxsdk.RestoreOptions{Dir: cfg.RestoreDir})
-		if err != nil {
-			return nil, fmt.Errorf("gvx: worker: restore from %s: %w", cfg.RestoreDir, err)
-		}
-
-		return sb, nil
-	}
-
-	sb, err := gvxsdk.New(ctx, sbCfg)
-	if err != nil {
-		return nil, fmt.Errorf("gvx: worker: boot: %w", err)
-	}
-
-	return sb, nil
 }
+
+// refuseUDPEgress drops every guest UDP flow that would leave the sandbox,
+// whatever its address. The guest needs none: gvx answers DNS queries to its
+// resolver at 10.0.2.3:53 without asking the filter, Chromium runs with QUIC
+// off, and WebRTC does not work under gVisor. The egress interceptor checks
+// guest TCP.
+func refuseUDPEgress(netip.AddrPort) bool { return false }
 
 // serve runs the guest and the control server until the guest ends. A guest
 // killed by ctx is not an error; any other non-zero status is, and a Stop

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"gosuda.org/dalbang/internal/out/realtime"
@@ -28,6 +29,36 @@ type speechSettings struct {
 	// conversation: OpenAI's transcribes nothing without one, and xAI's
 	// adds live updates with grok-transcribe.
 	RealtimeTranscriptionModel string `toml:"realtime_transcription_model"`
+}
+
+// voice builds the speech endpoint and the realtime model, each only when
+// the config sets it: a nil answer offers none.
+func (c config) voice() (port.Speech, port.Realtime, error) {
+	var (
+		sp port.Speech
+		rt port.Realtime
+	)
+
+	if c.Speech.BaseURL != "" {
+		s, err := speech.New(http.DefaultTransport, c.Speech.speechConfig())
+		if err != nil {
+			return nil, nil, err
+		}
+
+		sp = s
+	}
+
+	// resolve has checked the realtime model; empty offers none.
+	if ref, err := parseModel(c.Speech.RealtimeModel); err == nil {
+		r, err := realtime.New(c.Speech.realtimeConfig(ref, c.Providers.of(ref.Provider)))
+		if err != nil {
+			return nil, nil, err
+		}
+
+		rt = r
+	}
+
+	return sp, rt, nil
 }
 
 // settings lists the speech keys that an environment variable may set.

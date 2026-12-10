@@ -4,6 +4,17 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Dalbang records your voice to dictate, send voice memos and talk with your bots.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dalbang sign-in return</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>dalbang</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleExecutable</key>
