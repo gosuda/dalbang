@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"gosuda.org/dalbang/internal/fake/speechserver"
 	"gosuda.org/dalbang/internal/out/speech"
@@ -401,6 +403,109 @@ func TestSpeech_refusals(t *testing.T) {
 
 // TestConfig_Validate refuses what would fail every call or be silently
 // ignored, naming the field.
+// pacedEndpoint is an endpoint that answers after wait, then sends 100 ms
+// of audio after each delay in reads, then ends its answer if ends, and
+// otherwise sends nothing more until the request is given up. With no
+// reads and no ends, it never answers.
+type pacedEndpoint struct {
+	wait  time.Duration
+	reads []time.Duration
+	ends  bool
+}
+
+func (e pacedEndpoint) RoundTrip(r *http.Request) (*http.Response, error) {
+	ctx := r.Context()
+
+	if e.reads == nil && !e.ends {
+		<-ctx.Done()
+
+		return nil, context.Cause(ctx)
+	}
+
+	select {
+	case <-time.After(e.wait):
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+
+	body := &pacedBody{ctx: ctx, reads: e.reads, ends: e.ends}
+
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: body, Request: r}, nil
+}
+
+type pacedBody struct {
+	ctx   context.Context
+	reads []time.Duration
+	ends  bool
+}
+
+func (b *pacedBody) Read(p []byte) (int, error) {
+	if len(b.reads) == 0 {
+		if b.ends {
+			return 0, io.EOF
+		}
+
+		<-b.ctx.Done()
+
+		return 0, context.Cause(b.ctx)
+	}
+
+	select {
+	case <-time.After(b.reads[0]):
+	case <-b.ctx.Done():
+		return 0, context.Cause(b.ctx)
+	}
+
+	b.reads = b.reads[1:]
+
+	return min(len(p), port.AudioSampleRate/5), nil
+}
+
+func (*pacedBody) Close() error { return nil }
+
+// An endpoint that sends nothing for 15 seconds while it speaks, before
+// its answer or within it, or for 2 minutes while it transcribes, is not
+// answering: the call fails as unavailable then, rather than hold its
+// caller for as long as the connection lasts. One that speaks slowly but
+// keeps sending is waited for.
+func TestSpeech_endpointThatStopsSending(t *testing.T) {
+	steady := []time.Duration{14 * time.Second, 14 * time.Second, 14 * time.Second}
+	cases := map[string]struct {
+		endpoint   pacedEndpoint
+		transcribe bool
+		after      time.Duration
+		fails      bool
+	}{
+		"speech never answers":         {after: 15 * time.Second, fails: true},
+		"speech stops within its body": {endpoint: pacedEndpoint{reads: []time.Duration{time.Second}}, after: 16 * time.Second, fails: true},
+		"speech slow but steady":       {endpoint: pacedEndpoint{wait: 14 * time.Second, reads: steady, ends: true}, after: 56 * time.Second},
+		"transcription never answers":  {transcribe: true, after: 2 * time.Minute, fails: true},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, err := speech.New(c.endpoint, config(speech.DialectOpenAI, "https://speech.example", ""))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				start := time.Now()
+
+				if c.transcribe {
+					_, err = s.Transcribe(t.Context(), randomAudio(10))
+				} else {
+					_, err = speak(t, s, t.Context(), "Hello.")
+				}
+
+				if took := time.Since(start); errors.Is(err, port.ErrUnavailable) != c.fails || (err == nil) == c.fails || took != c.after {
+					t.Errorf("the call ended with %v after %s, want it to fail as unavailable: %t, after %s", err, took, c.fails, c.after)
+				}
+			})
+		})
+	}
+}
+
 func TestConfig_Validate(t *testing.T) {
 	good := config(speech.DialectOpenAI, "https://api.openai.com", "")
 

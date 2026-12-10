@@ -47,6 +47,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -69,6 +70,15 @@ var ErrProtocol = errors.New("speech: endpoint protocol violation")
 var _ port.Speech = (*Speech)(nil)
 
 const (
+	// speechQuiet is the longest a speech call waits for its answer or the
+	// next of its audio: an endpoint silent for longer is not answering,
+	// and the reply being spoken would wait as long as the connection
+	// lasts. A sentence's first audio takes a second or two.
+	speechQuiet = 15 * time.Second
+	// transcriptionQuiet is the same for a transcription, whose answer
+	// comes only once the whole recording is transcribed: five minutes of
+	// speech on a local server's CPU.
+	transcriptionQuiet = 2 * time.Minute
 	// maxTranscript bounds a transcription answer. Five minutes of speech is
 	// a few kilobytes of text; xAI adds a timed entry per word.
 	maxTranscript = 4 << 20
@@ -181,7 +191,7 @@ func (s *Speech) Transcribe(ctx context.Context, audio port.Audio) (string, erro
 		return "", err
 	}
 
-	resp, err := s.post(ctx, s.route(), contentType, form)
+	resp, err := s.post(ctx, request{route: s.route(), contentType: contentType, body: form, quiet: transcriptionQuiet})
 	if err != nil {
 		return "", err
 	}
@@ -222,7 +232,7 @@ func (s *Speech) Speak(ctx context.Context, text string) iter.Seq2[port.Audio, e
 			return
 		}
 
-		resp, err := s.post(ctx, s.speechRoute(), "application/json", body)
+		resp, err := s.post(ctx, request{route: s.speechRoute(), contentType: "application/json", body: body, quiet: speechQuiet})
 		if err != nil {
 			yield(nil, err)
 
@@ -399,13 +409,93 @@ func (s *Speech) speechRequest(text string) ([]byte, error) {
 	return body, nil
 }
 
-// post sends body to route. A failure that waiting may cure wraps
-// port.ErrUnavailable, and a call that ends with ctx fails with its cause.
-func (s *Speech) post(ctx context.Context, route *url.URL, contentType string, body []byte) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, route.String(), bytes.NewReader(body))
+// request is one call to the endpoint: body, of contentType, to route,
+// given up when the endpoint sends nothing for quiet.
+type request struct {
+	route       *url.URL
+	contentType string
+	body        []byte
+	quiet       time.Duration
+}
+
+// post sends r. A failure that waiting may cure wraps port.ErrUnavailable,
+// and a call that ends with ctx fails with its cause. An endpoint that
+// sends nothing for r.quiet, before its answer or within its body, is
+// given up as unavailable; the answer's body ends the call when it is
+// closed.
+func (s *Speech) post(ctx context.Context, r request) (*http.Response, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	quiet := r.quiet
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.route.String(), bytes.NewReader(r.body))
 	if err != nil {
+		cancel(nil)
+
 		return nil, fmt.Errorf("speech: build the request: %w", err)
 	}
+
+	silent := time.AfterFunc(quiet, func() {
+		cancel(fmt.Errorf("speech: %s sent nothing for %s: %w", where(req), quiet, port.ErrUnavailable))
+	})
+
+	resp, err := s.send(req, r.contentType)
+	if err != nil {
+		silent.Stop()
+		cancel(nil)
+
+		return nil, err
+	}
+
+	silent.Reset(quiet)
+	gaveUp := func() error {
+		if ctx.Err() == nil {
+			return nil
+		}
+
+		return context.Cause(ctx)
+	}
+	resp.Body = &watchedBody{ReadCloser: resp.Body, silent: silent, quiet: quiet, cancel: cancel, gaveUp: gaveUp}
+
+	return resp, nil
+}
+
+// watchedBody is an answer's body that holds off its call's quiet timer
+// while bytes come, and ends the call when it is closed. A read the call
+// gave up on fails with why, gaveUp's error.
+type watchedBody struct {
+	io.ReadCloser
+	silent *time.Timer
+	quiet  time.Duration
+	cancel context.CancelCauseFunc
+	gaveUp func() error
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.silent.Reset(b.quiet)
+	}
+
+	if err != nil {
+		if why := b.gaveUp(); why != nil {
+			err = why
+		}
+	}
+
+	return n, err
+}
+
+func (b *watchedBody) Close() error {
+	b.silent.Stop()
+	b.cancel(nil)
+
+	return b.ReadCloser.Close()
+}
+
+// send sends req, whose body is of contentType, and returns its 2xx
+// answer.
+func (s *Speech) send(req *http.Request, contentType string) (*http.Response, error) {
+	ctx := req.Context()
 
 	req.Header.Set("Content-Type", contentType)
 	if s.cfg.APIKey != "" {
@@ -434,8 +524,9 @@ func (s *Speech) post(ctx context.Context, route *url.URL, contentType string, b
 	return nil, fmt.Errorf("speech: %s answered %d", where(req), resp.StatusCode)
 }
 
-// readError reports a body that broke off: with ctx's cause when ctx ended,
-// and as unavailable otherwise, since the connection dropped.
+// readError reports a body that broke off: with ctx's cause when ctx
+// ended, and as unavailable otherwise, since the connection dropped or the
+// endpoint went silent.
 func (s *Speech) readError(ctx context.Context, resp *http.Response, err error) error {
 	if ctx.Err() != nil {
 		return context.Cause(ctx)

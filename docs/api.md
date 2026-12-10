@@ -1524,7 +1524,9 @@ endpoint, or without a realtime model for `realtime`, sends an error frame
 with code `unavailable` and a message that names the fix, then closes with
 status 1013. So does a speech endpoint or realtime model that stops
 answering, and a realtime conversation whose account has used up the
-month's token budget.
+month's token budget. A speech endpoint that sends nothing for 15 seconds
+while it speaks a sentence, before its audio or within it, or for 2
+minutes while it transcribes, has stopped answering.
 
 ## `GET /v1/bots/{id}/events` (WebSocket)
 
