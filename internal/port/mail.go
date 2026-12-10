@@ -53,7 +53,10 @@ type MailBatch struct {
 type MailMessage struct {
 	UID uint32
 	// From is the sender's address, as the message's From header names it.
-	From    UntrustedText
+	From UntrustedText
+	// ReplyTo is the first address the message's Reply-To header names,
+	// where its sender asks replies to go; empty when it names none.
+	ReplyTo UntrustedText
 	Subject UntrustedText
 	// MessageID is the Message-ID header as the sender wrote it, which a
 	// reply names in In-Reply-To; empty when the header is missing or is

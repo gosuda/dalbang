@@ -1869,7 +1869,9 @@ A reply is a draft. The bot writes it with `reply_message`, or on X with
 `confirm_post`, and both are `gated`: each raises a card whose action
 names the service and whose target holds the recipient and the whole text,
 and the reply leaves only on the person's allow, from the card. No rule
-and no review lets a reply leave without one. On X a reply only ever says
+and no review lets a reply leave without one. A reply to mail goes to the
+first address its `Reply-To` names, or to its sender when it names none,
+and the card shows that address. On X a reply only ever says
 "Got it. Your bot is on it; its answers wait in dalbang.": every X reply is
 public, so the bot's answers stay in its chat.
 

@@ -513,18 +513,30 @@ func (a *agent) storeMail(ctx context.Context, id port.ChannelID, after mailCurs
 
 // mailInbound is message m of the folder of source, of UIDVALIDITY
 // validity, as a channel message, made as port.ChannelInbound asks: its ID
-// holds all three, as a UID names a message only within its folder, and its
-// sender's address is the conversation a reply goes to.
+// holds all three, as a UID names a message only within its folder, and the
+// conversation a reply goes to is the address its Reply-To names, or its
+// sender's when it names none, as RFC 5322 3.6.2 asks of a reply.
 func mailInbound(source string, validity uint32, m port.MailMessage) port.ChannelInbound {
-	from := strings.ToLower(strings.TrimSpace(string(m.From)))
+	from := mailAddress(m.From)
+
+	to := from
+	if m.ReplyTo != "" {
+		to = mailAddress(m.ReplyTo)
+	}
 
 	return port.ChannelInbound{
 		ExternalID: fmt.Sprintf("%s.%d.%d", source, validity, m.UID),
 		From:       port.ChannelSender(from),
 		Text:       port.ChannelText(string(m.Text)),
-		ReplyTo:    port.ChannelAddress{Conversation: from, Thread: m.MessageID, Subject: subjectLine(string(m.Subject))},
+		ReplyTo:    port.ChannelAddress{Conversation: to, Thread: m.MessageID, Subject: subjectLine(string(m.Subject))},
 		ReceivedAt: time.Now(),
 	}
+}
+
+// mailAddress is address in the canonical form approval rules match a
+// recipient in.
+func mailAddress(address port.UntrustedText) string {
+	return strings.ToLower(strings.TrimSpace(string(address)))
 }
 
 // maxSubjectRunes is RFC 5322's cap of a line, which a subject must keep.

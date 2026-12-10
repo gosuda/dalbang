@@ -304,9 +304,10 @@ func (in ChannelInput) Validate() error {
 //     timestamp;
 //   - Teams: Conversation is the conversation, Thread the activity
 //     replied to, ServiceURL the https URL the activity came from;
-//   - mailbox: Conversation is the sender's address in canonical form,
-//     which approval rules match as a recipient, Thread the message's
-//     Message-ID and Subject its subject;
+//   - mailbox: Conversation is the address the message's Reply-To names,
+//     or its sender's when it names none, in canonical form, which approval
+//     rules match as a recipient, Thread the message's Message-ID and
+//     Subject its subject;
 //   - X: Conversation is the post replied to.
 //
 // Every part is one line, so none can add a header or a field to the reply.

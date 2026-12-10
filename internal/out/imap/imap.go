@@ -203,6 +203,10 @@ func message(buf *imapclient.FetchMessageBuffer) port.MailMessage {
 		if len(env.From) > 0 {
 			msg.From = port.UntrustedText(env.From[0].Addr())
 		}
+
+		if len(env.ReplyTo) > 0 {
+			msg.ReplyTo = port.UntrustedText(env.ReplyTo[0].Addr())
+		}
 	}
 
 	if len(buf.BodySection) > 0 {
