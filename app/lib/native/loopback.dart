@@ -22,11 +22,17 @@ final class LoopbackRedirect {
 
   /// code waits up to wait for the browser's redirect and returns its code.
   /// The first request is the only one: one at another path, with another
-  /// state, or with an error ends the sign-in. The listener closes either
-  /// way.
+  /// state, or with an error ends the sign-in, as does a close before any.
+  /// The listener closes either way.
   Future<String> code(String state, {required Duration wait}) async {
     try {
-      final request = await _server.first.timeout(wait);
+      final request = await _server
+          .cast<HttpRequest?>()
+          .firstWhere((_) => true, orElse: () => null)
+          .timeout(wait);
+      if (request == null) {
+        throw const AppSignInFailed('access_denied');
+      }
       final query = request.uri.queryParameters;
       final foreign =
           request.method != 'GET' ||
@@ -72,11 +78,14 @@ final class LoopbackSignIn implements NativeSignIn {
 
   final Future<void> Function(Uri url) _openBrowser;
 
+  /// authorize closes its listener once cancel completes, so a sign-in the
+  /// person gave up on holds no port, and a tab finished later reaches none.
   @override
-  Future<AppCode> authorize(Uri server) async {
+  Future<AppCode> authorize(Uri server, {required Future<void> cancel}) async {
     final verifier = randomToken(verifierLength);
     final state = randomToken(32);
     final listener = await LoopbackRedirect.bind();
+    unawaited(cancel.then((_) => listener.close()));
     try {
       await _openBrowser(
         appSignInPage(

@@ -86,6 +86,9 @@ final class FakeApi implements Api {
   var botList = <Bot>[];
   var modelList = <ModelRef>[];
   Exception? createFailure;
+
+  /// What acknowledgeAttention throws, if anything.
+  Exception? acknowledgeFailure;
   Exception? decideFailure;
   Exception? formFailure;
   final created = <BotSettings>[];
@@ -689,7 +692,12 @@ final class FakeApi implements Api {
   }
 
   @override
-  Future<void> acknowledgeAttention(String id) async => acknowledged.add(id);
+  Future<void> acknowledgeAttention(String id) async {
+    if (acknowledgeFailure case final failure?) {
+      throw failure;
+    }
+    acknowledged.add(id);
+  }
 
   @override
   Future<void> subscribePush(PushSubscriptionInput subscription) async =>

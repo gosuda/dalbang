@@ -168,11 +168,30 @@ void main() {
           .onPressed,
       isNotNull,
     );
+    expect(browser.cancelled, isTrue);
     browser.pending!.complete();
     await tester.pumpAndSettle();
     expect(gateway.calls.where((c) => c.startsWith('exchange')), isEmpty);
     expect(signedIn, isEmpty);
     expect(find.textContaining('cancelled'), findsNothing);
+  });
+
+  testWidgets('a browser sign-in of a screen that went away exchanges no '
+      'code and signs nothing in', (tester) async {
+    final browser = FakeNativeSignIn()..pending = Completer();
+    await open(tester, server: 'https://dalbang.test', appSignIn: browser);
+    await tester.tap(find.text('Sign in with your browser'));
+    await tester.pump();
+
+    // A link to another server replaces the screen, as main.dart does.
+    await tester.pumpWidget(const MaterialApp(home: Text('Another sign-in')));
+    expect(browser.cancelled, isTrue);
+
+    browser.pending!.complete();
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('exchange')), isEmpty);
+    expect(signedIn, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('a native build still sets up a new server in the app', (
@@ -198,9 +217,14 @@ final class FakeNativeSignIn implements NativeSignIn {
   /// While set, the browser comes back only once it completes.
   Completer<void>? pending;
 
+  /// Whether the screen gave up the sign-in it asked for last.
+  var cancelled = false;
+
   @override
-  Future<AppCode> authorize(Uri server) async {
+  Future<AppCode> authorize(Uri server, {required Future<void> cancel}) async {
     servers.add(server);
+    cancelled = false;
+    unawaited(cancel.then((_) => cancelled = true));
     await pending?.future;
     if (failure case final failure?) {
       throw failure;

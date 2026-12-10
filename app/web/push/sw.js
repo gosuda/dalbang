@@ -11,12 +11,35 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// The notice of each kind, as the page names it (attentionNoticeId in
+// app/lib/state/surfaces.dart): its prefix, and the field of the push its
+// key comes from. A push then replaces the page's notification of the same
+// subject rather than showing a second, and the page closes it by that tag
+// when the attention ends.
+const notices = {
+  approval: ['card', 'subject_id'],
+  secure_form: ['form', 'subject_id'],
+  mcp_question: ['question', 'subject_id'],
+  memory_entry: ['memory', 'subject_id'],
+  task_failed: ['task', 'subject_id'],
+  routine_paused: ['routine', 'subject_id'],
+  routine_failed: ['run', 'subject_id'],
+  message: ['unread', 'bot_id'],
+};
+
+// noticeTag is the tag of push's notice; a kind this worker does not know
+// keeps its attention's own.
+function noticeTag(push) {
+  const notice = notices[push.kind];
+  return notice ? notice[0] + ':' + push[notice[1]] : push.attention_id;
+}
+
 self.addEventListener('push', (event) => {
   const push = event.data.json();
   event.waitUntil(
     self.registration.showNotification(push.title, {
       body: push.body,
-      tag: push.attention_id,
+      tag: noticeTag(push),
       data: { bot_id: push.bot_id },
     }),
   );

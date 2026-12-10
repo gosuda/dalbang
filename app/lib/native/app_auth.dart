@@ -9,8 +9,10 @@ import 'native_sign_in.dart';
 final class AppAuthSignIn implements NativeSignIn {
   const AppAuthSignIn();
 
+  /// authorize cannot take the browser back from AppAuth: a cancel leaves
+  /// it, and the screen exchanges no code it brings back.
   @override
-  Future<AppCode> authorize(Uri server) async {
+  Future<AppCode> authorize(Uri server, {required Future<void> cancel}) async {
     final AuthorizationResponse answer;
     try {
       answer = await const FlutterAppAuth().authorize(

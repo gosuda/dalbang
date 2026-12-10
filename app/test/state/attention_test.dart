@@ -245,4 +245,124 @@ void main() {
     expect(api.acknowledged, ['att-1']);
     await h.close();
   });
+
+  testWidgets("N4 a task's second answer keeps the unread notice, in the "
+      "order the server logs it", (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    for (final event in const <EventPayload>[
+      MessagePosted(
+        taskId: 'task-1',
+        from: Speaker.assistant,
+        text: 'Let me check the flights',
+      ),
+      AttentionRaised(
+        attentionId: 'att-m1',
+        kind: AttentionKind.message,
+        subjectId: 'task-1',
+      ),
+      MessagePosted(
+        taskId: 'task-1',
+        from: Speaker.assistant,
+        text: 'Booked the 9am flight',
+      ),
+      // The second answer resolves the first's attention, then raises
+      // its own.
+      AttentionEnded(attentionId: 'att-m1', subjectId: 'task-1'),
+      AttentionRaised(
+        attentionId: 'att-m2',
+        kind: AttentionKind.message,
+        subjectId: 'task-1',
+      ),
+    ]) {
+      await h.emit(event);
+    }
+    expect(notifier.shown.keys, ['unread:bot-1']);
+
+    await h.emit(
+      const AttentionEnded(attentionId: 'att-m2', subjectId: 'task-1'),
+    );
+    expect(notifier.shown, isEmpty);
+    await h.close();
+  });
+
+  testWidgets('N3 a notice tapped while the app is hidden is acknowledged '
+      'only once the app comes in front', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.emit(card);
+    await h.emit(raised);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    notifier.openings.open(const Opening('bot-1', noticeId: 'card:ap-1'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.acknowledged, isEmpty);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.acknowledged, ['att-1']);
+    await h.close();
+  });
+
+  testWidgets('N3 an acknowledgement that failed is sent again when the '
+      'chat comes in front again', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.emit(card);
+    await h.emit(raised);
+    api.acknowledgeFailure = Exception('offline');
+    await h.select('Scout');
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.acknowledged, isEmpty);
+
+    api.acknowledgeFailure = null;
+    await h.select('Other');
+    await h.select('Scout');
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.acknowledged, ['att-1']);
+    await h.close();
+  });
+
+  testWidgets('the notices a session showed go when it ends', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.emit(card);
+    await h.emit(
+      const MessagePosted(
+        taskId: 'task-1',
+        from: Speaker.assistant,
+        text: 'Found two flights.',
+      ),
+    );
+    expect(notifier.shown.keys, ['card:ap-1', 'unread:bot-1']);
+
+    await h.close();
+    expect(notifier.shown, isEmpty);
+  });
+
+  testWidgets("a page's new session takes over the browser's subscription "
+      'when the shell starts', (tester) async {
+    final push = FakeWebPush()
+      ..subscription = PushSubscriptionInput(
+        endpoint: Uri.parse('https://push.example/kept'),
+        p256dh: 'p256dh-kept',
+        auth: 'auth-kept',
+      );
+    api.status = const ServerStatus(
+      voice: false,
+      diskNearlyFull: false,
+      pushKey: 'BKey',
+    );
+    final h = ShellHarness(tester, api, FakeNotifier(webPush: push));
+    await h.open();
+    expect(api.pushSubscriptions, [
+      {
+        'endpoint': 'https://push.example/kept',
+        'keys': {'p256dh': 'p256dh-kept', 'auth': 'auth-kept'},
+      },
+    ]);
+    expect(push.keys, isEmpty);
+    await h.close();
+  });
 }

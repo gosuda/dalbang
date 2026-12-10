@@ -12,11 +12,11 @@ import 'notifier.dart';
 /// with the tray on the three desktops.
 Future<Notifier> notifier() async {
   final plugin = FlutterLocalNotificationsPlugin();
+  final desktop = Platform.isMacOS || Platform.isWindows || Platform.isLinux;
   final system = SystemNotifier(
     plugin,
-    tray: Platform.isMacOS || Platform.isWindows || Platform.isLinux
-        ? DesktopTray.create()
-        : null,
+    tray: desktop ? DesktopTray.create() : null,
+    reveal: desktop ? DesktopTray.showWindow : null,
   );
   final bool? ready;
   try {
@@ -87,10 +87,15 @@ Opening? openingOf(String? payload) {
 /// numbers notifications, so each notice id gets the next number while it
 /// shows.
 final class SystemNotifier implements Notifier {
-  SystemNotifier(this._plugin, {this._tray});
+  SystemNotifier(this._plugin, {this._tray, this._reveal});
 
   final FlutterLocalNotificationsPlugin _plugin;
   final DesktopTray? _tray;
+
+  /// Shows and focuses the app's window, which a desktop's tray can hide
+  /// and a tap on a notification does not bring back by itself; null on a
+  /// phone, whose system opens the app.
+  final void Function()? _reveal;
   final _numbers = <String, int>{};
   var _next = 1;
 
@@ -175,9 +180,11 @@ final class SystemNotifier implements Notifier {
     unawaited(_deliver(_plugin.cancel(id: number)));
   }
 
-  /// tapped opens the chat of the notice the person tapped.
+  /// tapped brings the window up and opens the chat of the notice the
+  /// person tapped.
   void tapped(String? payload) {
     if (openingOf(payload) case final opening?) {
+      _reveal?.call();
       openings.open(opening);
     }
   }

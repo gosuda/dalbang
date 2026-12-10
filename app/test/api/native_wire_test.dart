@@ -53,9 +53,9 @@ void main() {
     final raised = payload('attention_raised')! as AttentionRaised;
     expect(raised.attentionId, '<attention_id>');
     expect(raised.kind, AttentionKind.approval);
-    final ended = payload('attention_ended')! as AttentionEnded;
-    expect(ended.attentionId, raised.attentionId);
-    expect(ended.subjectId, raised.subjectId);
+    // The recorded IDs are placeholders, so whether the end names the
+    // raised attention is cmd/dalbang/native_test.go's to check.
+    expect(payload('attention_ended'), isA<AttentionEnded>());
   });
 }
 

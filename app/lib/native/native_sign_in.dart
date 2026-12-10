@@ -5,5 +5,9 @@ import '../api/api.dart';
 /// It returns the code and the verifier, which only the token exchange
 /// sends.
 abstract interface class NativeSignIn {
-  Future<AppCode> authorize(Uri server);
+  /// authorize opens the sign-in of server in the browser and waits for
+  /// the code it brings back. Once cancel completes, as when the person
+  /// gives up or the screen that asked goes away, it stops waiting where
+  /// the platform lets it, and fails with AppSignInFailed.
+  Future<AppCode> authorize(Uri server, {required Future<void> cancel});
 }

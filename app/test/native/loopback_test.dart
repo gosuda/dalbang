@@ -117,6 +117,28 @@ void main() {
     await failed;
   });
 
+  test('a sign-in given up closes its port at once and fails', () async {
+    final cancel = Completer<void>();
+    Uri? page;
+    final signIn = LoopbackSignIn((url) async => page = url);
+    final authorizing = signIn.authorize(
+      Uri.parse('https://dalbang.test/'),
+      cancel: cancel.future,
+    );
+    await pumpEventQueue();
+    final port = AppRedirect.parse(page!.queryParameters['redirect_uri']!)!
+        .port;
+
+    cancel.complete();
+    await expectLater(
+      authorizing,
+      throwsA(
+        isA<AppSignInFailed>().having((e) => e.error, 'error', 'access_denied'),
+      ),
+    );
+    await expectClosed(port!);
+  });
+
   test('a redirect that never comes closes the port after the wait', () async {
     final listener = await LoopbackRedirect.bind();
     final port = listener.redirect.port;
@@ -135,13 +157,17 @@ void main() {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final seen = <String>[];
       String? challenge;
+      String? redirect;
       server.listen((request) async {
         final body = await utf8.decodeStream(request);
         seen.add('${request.method} ${request.uri} $body');
         if (request.uri.path == '/v1/app-sign-in/token') {
           final form = Uri.splitQueryString(body);
           final good =
+              request.headers.contentType?.mimeType ==
+                  'application/x-www-form-urlencoded' &&
               challengeOf(form['code_verifier']!) == challenge &&
+              form['redirect_uri'] == redirect &&
               form['grant_type'] == 'authorization_code' &&
               form['code'] == 'c-1' &&
               form['client_id'] == 'dalbang';
@@ -176,7 +202,8 @@ void main() {
       final signIn = LoopbackSignIn((page) async {
         browser.add(page);
         challenge = page.queryParameters['code_challenge'];
-        final back = Uri.parse(page.queryParameters['redirect_uri']!);
+        redirect = page.queryParameters['redirect_uri'];
+        final back = Uri.parse(redirect!);
         unawaited(
           get(
             back.replace(
@@ -188,7 +215,10 @@ void main() {
           ),
         );
       });
-      final code = await signIn.authorize(origin);
+      final code = await signIn.authorize(
+        origin,
+        cancel: Completer<void>().future,
+      );
       await const HttpGateway().exchangeAppCode(origin, code);
 
       final page = browser.single;

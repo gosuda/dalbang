@@ -63,8 +63,30 @@ final class _BrowserNotifier implements Notifier {
     _shown[notice.id] = shown;
   }
 
+  /// dismiss closes the page's notification of id and the one a push
+  /// showed for it, which the service worker tags alike.
   @override
-  void dismiss(String id) => _shown.remove(id)?.close();
+  void dismiss(String id) {
+    _shown.remove(id)?.close();
+    if (webPush != null) {
+      unawaited(_closePushed(id));
+    }
+  }
+
+  static Future<void> _closePushed(String tag) async {
+    final registration = await web.window.navigator.serviceWorker
+        .getRegistration(_scope)
+        .toDart;
+    if (registration == null) {
+      return;
+    }
+    final shown = await registration
+        .getNotifications(web.GetNotificationOptions(tag: tag))
+        .toDart;
+    for (final notification in shown.toDart) {
+      notification.close();
+    }
+  }
 }
 
 /// The service worker that shows pushes. Its own scope keeps it apart from

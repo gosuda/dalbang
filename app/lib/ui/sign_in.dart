@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../api/api.dart';
@@ -56,6 +58,7 @@ class _SignInScreenState extends State<SignInScreen> {
 
   @override
   void dispose() {
+    _cancelAttempt();
     for (final c in [_server, _secret, _name, _email, _password]) {
       c.dispose();
     }
@@ -101,8 +104,21 @@ class _SignInScreenState extends State<SignInScreen> {
   }
 
   /// Counts the sign-ins started, so one the person cancelled while the
-  /// browser had it ends without a session.
+  /// browser had it, or one of a screen that went away, ends without a
+  /// session.
   var _attempt = 0;
+
+  /// Completes when the browser sign-in under way is given up.
+  Completer<void>? _cancel;
+
+  /// _cancelAttempt ends the sign-in under way: a browser it waits for
+  /// stops, and a code it brings back later is never exchanged.
+  void _cancelAttempt() {
+    _attempt++;
+    if (_cancel case final cancel? when !cancel.isCompleted) {
+      cancel.complete();
+    }
+  }
 
   Future<void> _submit() async {
     final server = _probed;
@@ -119,7 +135,7 @@ class _SignInScreenState extends State<SignInScreen> {
       final api = await switch (_mode) {
         _Mode.signIn when appSignIn != null =>
           appSignIn
-              .authorize(server)
+              .authorize(server, cancel: (_cancel = Completer()).future)
               .then(
                 (code) => attempt == _attempt
                     ? widget.gateway.exchangeAppCode(server, code)
@@ -145,6 +161,9 @@ class _SignInScreenState extends State<SignInScreen> {
           password: _password.text,
         ),
       };
+      if (!mounted || attempt != _attempt) {
+        return;
+      }
       _password.clear();
       _secret.clear();
       widget.onSignedIn(api, server);
@@ -164,10 +183,9 @@ class _SignInScreenState extends State<SignInScreen> {
   }
 
   /// _cancelBrowser gives up the sign-in the browser has: the person
-  /// closed its tab, or changed their mind. A code it brings back later is
-  /// never exchanged.
+  /// closed its tab, or changed their mind.
   void _cancelBrowser() => setState(() {
-    _attempt++;
+    _cancelAttempt();
     _busy = false;
   });
 

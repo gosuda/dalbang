@@ -94,8 +94,13 @@ final class Workspace extends ChangeNotifier {
   /// once while its notice shows, and again once that is gone.
   final _notified = <String, String>{};
 
-  /// The task of the answer each bot's unread notice shows.
-  final _unreadTask = <String, String>{};
+  /// How many answers each bot has posted, so a message's attention knows
+  /// whether the unread notice still shows its answer or a later one.
+  final _answers = <String, int>{};
+
+  /// The notices of the openings taken while the app was not in front,
+  /// which count as seen once it comes in front.
+  final _tappedAway = <String>{};
 
   /// start loads the bots and begins following the computer and server,
   /// and takes what the person opened from outside the window.
@@ -123,11 +128,25 @@ final class Workspace extends ChangeNotifier {
     }
     select(opening.botId);
     closePages?.call();
+    if (opening.noticeId case final noticeId?) {
+      _tappedAway.add(noticeId);
+    }
+    _acknowledgeTapped();
+  }
+
+  /// _acknowledgeTapped acknowledges the attentions of the notices the
+  /// person tapped, once the app is in front of them: a tap that reaches an
+  /// app whose window stays hidden shows the person nothing.
+  void _acknowledgeTapped() {
+    if (!_foreground) {
+      return;
+    }
     for (final MapEntry(key: id, value: attention) in _attentions.entries) {
-      if (attention.noticeId == opening.noticeId) {
+      if (_tappedAway.contains(attention.noticeId)) {
         _acknowledge(id);
       }
     }
+    _tappedAway.clear();
   }
 
   /// _renewPush subscribes this session to the pushes of the browser's
@@ -206,6 +225,7 @@ final class Workspace extends ChangeNotifier {
   /// Whether the app is in front of the person on this device.
   set foreground(bool value) {
     _foreground = value;
+    _acknowledgeTapped();
     _updateFront();
     // A sign-in finishes in the browser, so the servers are read again
     // when the person comes back.
@@ -261,7 +281,7 @@ final class Workspace extends ChangeNotifier {
         _attentions[attentionId] = _Attention(
           botId,
           attentionNoticeId(kind, subjectId, botId),
-          kind == AttentionKind.message ? subjectId : null,
+          kind == AttentionKind.message ? _answers[botId] ?? 0 : null,
         );
         if (feed.inFront) {
           _ackTimer?.cancel();
@@ -271,7 +291,8 @@ final class Workspace extends ChangeNotifier {
       case AttentionEnded(:final attentionId):
         final attention = _attentions.remove(attentionId);
         if (attention != null &&
-            (attention.task == null || _unreadTask[botId] == attention.task)) {
+            (attention.answers == null ||
+                _answers[botId] == attention.answers)) {
           _dismiss(attention.noticeId);
         }
         return;
@@ -282,15 +303,16 @@ final class Workspace extends ChangeNotifier {
       MessagePosted(:final taskId) => 'message:$taskId',
       _ => null,
     };
-    switch (noticeFor(feed, event.payload)) {
+    final change = noticeFor(feed, event.payload);
+    if (subject != null && change is ShowNotice) {
+      _answers[botId] = (_answers[botId] ?? 0) + 1;
+    }
+    switch (change) {
       case ShowNotice(:final notice)
           when unseen &&
               recent &&
               _notified[notice.id] != (subject ?? notice.id):
         _notified[notice.id] = subject ?? notice.id;
-        if (event.payload case MessagePosted(:final taskId)) {
-          _unreadTask[botId] = taskId;
-        }
         notifier?.show(notice);
       case DismissNotice(:final id):
         _dismiss(id);
@@ -473,8 +495,17 @@ final class Workspace extends ChangeNotifier {
     }
   }
 
+  /// dispose also takes away every notice this session showed: once it
+  /// ends, as on sign-out or a switch of server, no event of it can end
+  /// them, and a tap would open a bot of an account the app left.
   @override
   void dispose() {
+    for (final id in [
+      ..._notified.keys,
+      if (computer?.state == ComputerState.failed) computerNoticeId,
+    ]) {
+      _dismiss(id);
+    }
     _disposed = true;
     _ackTimer?.cancel();
     notifier?.openings.removeListener(_takeOpening);
@@ -489,11 +520,12 @@ final class Workspace extends ChangeNotifier {
 }
 
 /// An attention this device knows: the bot it is about, the notice of its
-/// row, and for a message, the task the message answers.
+/// row, and for a message, how many answers its bot had posted when it was
+/// raised: its own answer is the last of them.
 final class _Attention {
-  const _Attention(this.botId, this.noticeId, this.task);
+  const _Attention(this.botId, this.noticeId, this.answers);
 
   final String botId;
   final String noticeId;
-  final String? task;
+  final int? answers;
 }

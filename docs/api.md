@@ -1588,7 +1588,10 @@ JSON object, at most 3993 bytes:
 ```
 
 The service worker shows `title` and `body` and tags the notification
-with `attention_id`. A tap opens `/?bot=<bot_id>`; the service worker holds
+as the app tags its own notice of the same subject, such as `card:<subject_id>`
+for an approval or `unread:<bot_id>` for a message, so a push replaces a
+notification the open page showed rather than adding a second; an open page
+closes it by that tag on `attention.ended`. A tap opens `/?bot=<bot_id>`; the service worker holds
 no token, so the page it opens acknowledges, by the rule above, once the
 chat is in front. A notification offers no action that decides anything.
 

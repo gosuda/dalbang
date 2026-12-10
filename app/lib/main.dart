@@ -9,6 +9,7 @@ import 'native/links.dart';
 import 'native/native_sign_in.dart';
 import 'state/browser.dart';
 import 'state/device_marks.dart';
+import 'state/last_server.dart';
 import 'state/notifier.dart';
 import 'ui/app_sign_in.dart';
 import 'ui/local_files.dart';
@@ -28,6 +29,7 @@ Future<void> main() async {
       links: device.links,
       appSignIn: device.appSignIn,
       page: device.page,
+      lastServer: device.page == null ? await LastServer.load() : null,
     ),
   );
 }
@@ -46,6 +48,7 @@ class DalbangApp extends StatefulWidget {
     this.links = const Stream.empty(),
     this.appSignIn,
     this.page,
+    this.lastServer,
   });
 
   final Gateway gateway;
@@ -66,6 +69,10 @@ class DalbangApp extends StatefulWidget {
 
   /// The page a web build was opened at; null on a native one.
   final LaunchPage? page;
+
+  /// The server a native build last signed in to; null on the web, whose
+  /// page names its server.
+  final LastServer? lastServer;
 
   @override
   State<DalbangApp> createState() => _DalbangAppState();
@@ -119,7 +126,7 @@ class _DalbangAppState extends State<DalbangApp> {
     title: 'dalbang',
     theme: ThemeData(colorSchemeSeed: Colors.indigo),
     home: switch (_appSignIn) {
-      null => _signIn(widget.page?.address.origin ?? ''),
+      null => _signIn(_serverToAsk),
       AppSignInRequest request => SignInScreen(
         gateway: widget.gateway,
         initialServer: widget.page!.address.origin,
@@ -147,6 +154,7 @@ class _DalbangAppState extends State<DalbangApp> {
     appSignIn: widget.appSignIn,
     onSignedIn: (api, server) {
       _session = (server, api);
+      unawaited(widget.lastServer?.remember(server));
       if (_pending case final link? when sameServer(link.server, server)) {
         if (link.botId case final bot?) {
           widget.notifier?.openings.open(Opening(bot));
@@ -170,9 +178,14 @@ class _DalbangAppState extends State<DalbangApp> {
     signOut: () async {
       await api.signOut();
       _session = null;
-      _showSignIn(widget.page?.address.origin ?? '');
+      _showSignIn(_serverToAsk);
     },
   );
+
+  /// The server whose sign-in shows without a link: the page's own on the
+  /// web, the last one signed in to on a native build.
+  String get _serverToAsk =>
+      widget.page?.address.origin ?? widget.lastServer?.address ?? '';
 
   void _showSignIn(String server) => unawaited(
     _navigator.currentState!.pushAndRemoveUntil(

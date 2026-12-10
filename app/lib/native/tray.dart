@@ -67,15 +67,18 @@ final class DesktopTray {
 
   static void _toggleWindow() {
     final window = WindowManager.instance.getCurrent();
-    if (window == null) {
-      return;
-    }
-    if (window.isVisible) {
+    if (window != null && window.isVisible) {
       window.hide();
     } else {
-      window
-        ..show()
-        ..focus();
+      showWindow();
     }
+  }
+
+  /// showWindow shows and focuses the app's window, as a tapped
+  /// notification needs while the tray hides it.
+  static void showWindow() {
+    WindowManager.instance.getCurrent()
+      ?..show()
+      ..focus();
   }
 }
