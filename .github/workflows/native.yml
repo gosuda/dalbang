@@ -35,10 +35,10 @@ jobs:
           git clone --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_REVISION"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-      - name: Install the GTK, X11 and Xi headers that the runner and the tray need
+      - name: Install the GTK, X11, Xi and libsecret headers that the runner, the tray and the session keeper need
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev
+          sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev libsecret-1-dev
       - name: Build
         shell: bash
         working-directory: app

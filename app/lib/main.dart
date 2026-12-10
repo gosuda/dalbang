@@ -19,9 +19,18 @@ import 'ui/sign_in.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final device = await platformDevice();
+  final lastServer = device.page == null ? await LastServer.load() : null;
+  final gateway = HttpGateway(keep: device.sessions);
+  // The restore starts before the first frame. Its failure is the app's to
+  // handle once it listens; ignore keeps one that comes sooner from being
+  // reported as unhandled.
+  final restoring = device.sessions == null
+      ? null
+      : (gateway.restore()..ignore());
   runApp(
     DalbangApp(
-      gateway: const HttpGateway(),
+      gateway: gateway,
+      restoring: restoring,
       notifier: device.notifier,
       marks: DeviceMarks.new,
       local: const DeviceFiles(),
@@ -29,7 +38,7 @@ Future<void> main() async {
       links: device.links,
       appSignIn: device.appSignIn,
       page: device.page,
-      lastServer: device.page == null ? await LastServer.load() : null,
+      lastServer: lastServer,
     ),
   );
 }
@@ -49,6 +58,7 @@ class DalbangApp extends StatefulWidget {
     this.appSignIn,
     this.page,
     this.lastServer,
+    this.restoring,
   });
 
   final Gateway gateway;
@@ -74,6 +84,11 @@ class DalbangApp extends StatefulWidget {
   /// page names its server.
   final LastServer? lastServer;
 
+  /// The restore of the session the device kept, which a native build starts
+  /// before its first frame; null when nothing restores, as on the web. The
+  /// app shows no sign-in until it ends.
+  final Future<(Uri, Api)?>? restoring;
+
   @override
   State<DalbangApp> createState() => _DalbangAppState();
 }
@@ -96,10 +111,16 @@ class _DalbangAppState extends State<DalbangApp> {
   /// The link whose server's sign-in shows, so its bot opens once signed in.
   OpenLink? _pending;
 
+  /// The restore of the kept session, until it ends; null when none runs.
+  Future<void>? _restoring;
+
   @override
   void initState() {
     super.initState();
     _links = widget.links.listen(_onLink);
+    if (widget.restoring case final restoring?) {
+      _restoring = _restore(restoring);
+    }
     switch (_appSignIn) {
       case AppSignInRefused(:final back):
         widget.page!.leave(back);
@@ -126,6 +147,7 @@ class _DalbangAppState extends State<DalbangApp> {
     title: 'dalbang',
     theme: ThemeData(colorSchemeSeed: Colors.indigo),
     home: switch (_appSignIn) {
+      null when _restoring != null => const _Splash(),
       null => _signIn(_serverToAsk),
       AppSignInRequest request => SignInScreen(
         gateway: widget.gateway,
@@ -152,22 +174,50 @@ class _DalbangAppState extends State<DalbangApp> {
     gateway: widget.gateway,
     initialServer: server,
     appSignIn: widget.appSignIn,
-    onSignedIn: (api, server) {
-      _session = (server, api);
-      unawaited(widget.lastServer?.remember(server));
-      if (_pending case final link? when sameServer(link.server, server)) {
-        if (link.botId case final bot?) {
-          widget.notifier?.openings.open(Opening(bot));
-        }
-      }
-      _pending = null;
-      unawaited(
-        _navigator.currentState!.pushReplacement(
-          MaterialPageRoute<void>(builder: (_) => _shell(api, server)),
-        ),
-      );
-    },
+    onSignedIn: (api, server) => _enter(api, server),
   );
+
+  /// _restore waits for the session the device kept and enters it. It asks to
+  /// sign in when the device kept none, when the server refused the session
+  /// and when the server cannot be reached; in the last case the kept
+  /// session waits for the next launch.
+  Future<void> _restore(Future<(Uri, Api)?> restoring) async {
+    (Uri, Api)? kept;
+    try {
+      kept = await restoring;
+    } on Exception {
+      // Signing in is what is left to ask.
+    }
+    // The navigator exists once the first frame is out.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) {
+      return;
+    }
+    _restoring = null;
+    if (kept case (final server, final api)) {
+      _enter(api, server);
+    } else {
+      _showSignIn(_serverToAsk);
+    }
+  }
+
+  /// _enter is the app signed in to server: it remembers the server, opens
+  /// the bot of the link that asked for this sign-in, and shows the shell.
+  void _enter(Api api, Uri server) {
+    _session = (server, api);
+    unawaited(widget.lastServer?.remember(server));
+    if (_pending case final link? when sameServer(link.server, server)) {
+      if (link.botId case final bot?) {
+        widget.notifier?.openings.open(Opening(bot));
+      }
+    }
+    _pending = null;
+    unawaited(
+      _navigator.currentState!.pushReplacement(
+        MaterialPageRoute<void>(builder: (_) => _shell(api, server)),
+      ),
+    );
+  }
 
   Widget _shell(Api api, Uri server) => Shell(
     api: api,
@@ -201,6 +251,11 @@ class _DalbangAppState extends State<DalbangApp> {
   void _onLink(Uri uri) {
     final link = parseOpenLink(uri);
     if (link == null || _appSignIn != null) {
+      return;
+    }
+    if (_restoring case final restoring?) {
+      // The restore decides whether the app has a session to leave.
+      unawaited(restoring.then((_) => _onLink(uri)));
       return;
     }
     if (_navigator.currentState == null) {
@@ -249,11 +304,25 @@ class _DalbangAppState extends State<DalbangApp> {
     try {
       await api.signOut();
     } on Exception {
-      // The session stays valid on the server until it lapses; this app
-      // forgets it either way and signs in to the other server.
+      // The session stays valid on the server until it lapses, and the
+      // device keeps it until another sign-in replaces it; this app signs in
+      // to the other server either way.
     }
     _session = null;
     _pending = link;
     _showSignIn(link.server.toString());
   }
+}
+
+/// _Splash covers the launch while the kept session restores, so the sign-in
+/// does not show before the shell does.
+class _Splash extends StatelessWidget {
+  const _Splash();
+
+  @override
+  Widget build(BuildContext context) => const Scaffold(
+    body: Center(
+      child: CircularProgressIndicator(semanticsLabel: 'Signing in'),
+    ),
+  );
 }

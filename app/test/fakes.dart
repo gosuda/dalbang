@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/api/session_keep.dart';
 import 'package:dalbang/state/browser.dart';
 import 'package:dalbang/state/notifier.dart';
 import 'package:dalbang/state/device_marks.dart';
@@ -20,6 +21,29 @@ void useMemoryPrefs() => SharedPreferencesAsyncPlatform.instance =
 /// memoryMarks are read marks over the in-memory preferences.
 DeviceMarks memoryMarks() =>
     DeviceMarks(Uri.parse('https://dalbang.test/'), SharedPreferencesAsync());
+
+/// MemoryKeep is a SessionKeep in memory, for a test to look into.
+final class MemoryKeep implements SessionKeep {
+  MemoryKeep([this.kept]);
+
+  KeptSession? kept;
+
+  /// While set, a save completes only once it does, as a slow keychain
+  /// would.
+  Future<void>? saving;
+
+  @override
+  Future<KeptSession?> read() async => kept;
+
+  @override
+  Future<void> save(KeptSession session) async {
+    await saving;
+    kept = session;
+  }
+
+  @override
+  Future<void> forget() async => kept = null;
+}
 
 /// FakeGateway records each sign-in and answers with api, or throws
 /// failure.

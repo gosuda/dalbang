@@ -210,7 +210,14 @@ refused before any redirect:
    and its verifier.
 6. From then on the app is a client like any other: it refreshes with
    [`POST /v1/sessions/refresh`](#post-v1sessionsrefresh) and signs out with
-   [`DELETE /v1/sessions/current`](#delete-v1sessionscurrent-auth).
+   [`DELETE /v1/sessions/current`](#delete-v1sessionscurrent-auth). It keeps
+   the refresh token, with the address of the server that issued it, in the
+   system's secure storage and nowhere else, replaces it with each refresh,
+   and deletes it when the person signs out or the server refuses it. A later
+   launch refreshes that session instead of opening the browser. It asks for
+   a sign-in when the device keeps none, the server refuses the token, or the
+   server cannot be reached; only a refusal deletes the kept session. The web
+   app keeps no session.
 
 ### `POST /v1/app-sign-in/codes` (auth)
 

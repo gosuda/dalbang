@@ -1,3 +1,4 @@
+import '../api/session_keep.dart';
 import '../state/notifier.dart';
 import 'device_io.dart'
     if (dart.library.js_interop) 'device_web.dart'
@@ -20,6 +21,7 @@ final class Device {
     required this.links,
     this.appSignIn,
     this.page,
+    this.sessions,
   });
 
   final Notifier notifier;
@@ -34,6 +36,10 @@ final class Device {
 
   /// The page of a web build; null on a native one.
   final LaunchPage? page;
+
+  /// Where a native build keeps its session between launches, in the
+  /// system's secure storage; null on the web, whose page keeps none.
+  final SessionKeep? sessions;
 }
 
 Future<Device> platformDevice() => platform.device();
