@@ -275,7 +275,9 @@ func MeetingPlatformOf(rawURL string) (MeetingPlatform, bool) {
 }
 
 // MeetingDialer connects to the meeting side of a running computer's
-// browser, implemented by internal/out/cdp. ctx bounds the Meeting.
+// browser, implemented by internal/out/cdp. ctx bounds the dial; the
+// Meeting lasts until Close, so what a cut-short call leaves to clean up
+// can still be cleaned up on it.
 type MeetingDialer interface {
 	DialMeeting(ctx context.Context, guest GuestDialer) (Meeting, error)
 }

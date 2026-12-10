@@ -1,9 +1,11 @@
 package cdp_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -145,6 +147,46 @@ func TestMeeting_notAdmitted(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestMeeting_cutJoinClosesItsTab: a join whose context ends while it
+// waits in the lobby still closes the tab it opened, on the connection it
+// dialed with that context, so the host cannot admit the bot afterwards
+// and the next join is not refused.
+func TestMeeting_cutJoinClosesItsTab(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		page := &fakeMeetingPage{state: "prejoin", afterJoin: "lobby"}
+		fc := newFakeMeeting(t, page)
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		var dialer port.MeetingDialer = cdp.Dialer{}
+
+		m, err := dialer.DialMeeting(ctx, fc)
+		if err != nil {
+			t.Fatalf("DialMeeting: %v", err)
+		}
+
+		defer func() { _ = m.Close() }()
+
+		var (
+			joining sync.WaitGroup
+			joinErr error
+		)
+
+		joining.Go(func() { joinErr = m.JoinMeeting(ctx, meetURL, "Dal Bot") })
+		time.Sleep(time.Minute)
+		cancel()
+		joining.Wait()
+
+		if !errors.Is(joinErr, context.Canceled) {
+			t.Errorf("JoinMeeting cut short = %v, want context.Canceled", joinErr)
+		}
+
+		if page.sent("Target.closeTarget") != 1 || fc.page("session-"+meetingID) != nil {
+			t.Errorf("the tab of a join cut short in the lobby is still open; the join ended with %q", joinErr)
+		}
+	})
 }
 
 // TestMeeting_unknownPageIsTyped: a page that shows no state its table

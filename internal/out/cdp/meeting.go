@@ -56,10 +56,11 @@ var (
 	ErrCaptionsLost = errors.New("cdp: the meeting page dropped caption lines before they were read")
 )
 
-// DialMeeting connects to the browser the way DialBrowser does. It
-// implements port.MeetingDialer.
+// DialMeeting connects to the browser the way DialBrowser does, but the
+// connection lasts until Close, so a join that ctx cuts short still
+// closes its tab on it. It implements port.MeetingDialer.
 func (Dialer) DialMeeting(ctx context.Context, guest port.GuestDialer) (port.Meeting, error) {
-	b, err := dial(ctx, guest)
+	b, err := dial(ctx, context.WithoutCancel(ctx), guest)
 	if err != nil {
 		return nil, err
 	}

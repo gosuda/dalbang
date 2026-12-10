@@ -585,6 +585,10 @@ type Meetings struct {
 	in bool
 	// +checklocks:mu
 	open int
+	// held, while set, keeps every JoinMeeting waiting until it closes.
+	//
+	// +checklocks:mu
+	held chan struct{}
 }
 
 // Join is one meeting joined: its URL and the name it joined as.
@@ -592,8 +596,27 @@ type Join struct{ URL, Name string }
 
 var _ port.MeetingDialer = (*Meetings)(nil)
 
-// ErrNotJoined fails a read or a leave outside a meeting.
-var ErrNotJoined = errors.New("the browser is in no meeting")
+// ErrNotJoined fails a read or a leave outside a meeting, as the browser
+// does.
+var ErrNotJoined = fmt.Errorf("the browser is in no meeting: %w", port.ErrNotFound)
+
+// Hold keeps every JoinMeeting waiting, as a meeting page that loads
+// slowly would, until Release or the end of its context.
+func (m *Meetings) Hold() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.held = make(chan struct{})
+}
+
+// Release lets the joins that Hold keeps go on.
+func (m *Meetings) Release() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	close(m.held)
+	m.held = nil
+}
 
 // Say adds a caption line.
 func (m *Meetings) Say(speaker, text string) {
@@ -631,7 +654,27 @@ func (m *Meetings) DialMeeting(context.Context, port.GuestDialer) (port.Meeting,
 
 type meeting struct{ m *Meetings }
 
-func (c *meeting) JoinMeeting(_ context.Context, rawURL, name string) error {
+// JoinMeeting refuses a browser in a meeting already. As the browser
+// does, it looks before it opens the meeting and marks the browser in it
+// only once the page has loaded, so two joins that both look first both
+// join.
+func (c *meeting) JoinMeeting(ctx context.Context, rawURL, name string) error {
+	c.m.mu.Lock()
+	held, in := c.m.held, c.m.in
+	c.m.mu.Unlock()
+
+	if in {
+		return fmt.Errorf("the browser is in a meeting already: %w", port.ErrConflict)
+	}
+
+	if held != nil {
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
+
 	c.m.mu.Lock()
 	defer c.m.mu.Unlock()
 

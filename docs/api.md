@@ -1605,8 +1605,12 @@ under it. Joining is `gated`: the others in the meeting see the bot join,
 so it asks first. The bot joins with camera and microphone off and turns
 the platform's captions on, then reads them with `read_captions`, a
 `read` tool whose lines are outside content, so they taint the turn.
-`leave_meeting` leaves and closes the tab. Meetings run captions-only:
-the computer has no WebRTC, so the bot neither hears nor speaks.
+`leave_meeting` leaves and closes the tab. Only a join wakes the computer
+and opens its browser; `read_captions` and `leave_meeting` find no
+meeting where no browser runs. One join runs at a time on a computer, and
+a join cut short, as when its task stops, closes the tab it opened.
+Meetings run captions-only: the computer has no WebRTC, so the bot neither
+hears nor speaks.
 
 ## `GET /v1/bots/{id}/events` (WebSocket)
 

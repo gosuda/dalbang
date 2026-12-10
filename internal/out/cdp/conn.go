@@ -8,10 +8,15 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/chromedp/cdproto/target"
 	"github.com/coder/websocket"
 )
+
+// writeTimeout bounds one write to the browser; a write it does not take
+// by then ends the connection.
+const writeTimeout = 10 * time.Second
 
 // eventBuffer is how many events a subscription holds unread. Its reader
 // keeps up, so a subscription that overflows ends instead of stalling the
@@ -309,7 +314,7 @@ type session struct {
 // Call sends one command and decodes its result into result. ctx bounds the
 // wait; a reply that comes after it is dropped.
 func (s session) Call(ctx context.Context, method string, params, result any) error {
-	// The WebSocket closes itself when the context of a write has ended.
+	// A call whose ctx has ended sends nothing.
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
@@ -326,7 +331,15 @@ func (s session) Call(ctx context.Context, method string, params, result any) er
 		return fmt.Errorf("cdp: encode %s: %w", method, err)
 	}
 
-	if err := s.conn.ws.Write(ctx, websocket.MessageText, frame); err != nil {
+	// The write runs on its own deadline, not ctx: the WebSocket closes the
+	// whole connection when a write's context ends, and the calls after
+	// this one, such as a cleanup, still need it.
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	err = s.conn.ws.Write(writeCtx, websocket.MessageText, frame)
+
+	cancel()
+
+	if err != nil {
 		return errors.Join(s.conn.failure(), fmt.Errorf("cdp: send %s: %w", method, err))
 	}
 

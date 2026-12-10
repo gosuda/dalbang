@@ -79,7 +79,15 @@ var joinMeetingTool = typedTool[joinMeetingArgs]{
 			return toolResult{}, err
 		}
 
-		err = env.meeting(ctx, func(ctx context.Context, m port.Meeting) error { return m.JoinMeeting(ctx, a.URL, name) })
+		// One join at a time on the computer: two that both found no meeting
+		// would each open one, and the browser would then be in two.
+		joins := &env.r.a.computers.machine(env.owner).meetingJoins
+		if !joins.TryLock() {
+			return toolResult{}, fmt.Errorf("another task is joining a meeting on the computer: %w", port.ErrConflict)
+		}
+		defer joins.Unlock()
+
+		err = env.meeting(ctx, true, func(ctx context.Context, m port.Meeting) error { return m.JoinMeeting(ctx, a.URL, name) })
 		if err != nil {
 			return toolResult{}, err
 		}
@@ -110,7 +118,7 @@ var readCaptionsTool = typedTool[readCaptionsArgs]{
 	run: func(ctx context.Context, env *taskEnv, a readCaptionsArgs) (toolResult, error) {
 		var lines []port.Caption
 
-		err := env.meeting(ctx, func(ctx context.Context, m port.Meeting) error {
+		err := env.meeting(ctx, false, func(ctx context.Context, m port.Meeting) error {
 			var err error
 
 			lines, err = m.Captions(ctx, a.After)
@@ -139,7 +147,7 @@ var leaveMeetingTool = typedTool[leaveMeetingArgs]{
 	Description: "Leave the meeting the computer's browser is in and close its tab.",
 	Effect:      port.EffectWrite,
 	run: func(ctx context.Context, env *taskEnv, _ leaveMeetingArgs) (toolResult, error) {
-		if err := env.meeting(ctx, func(ctx context.Context, m port.Meeting) error { return m.LeaveMeeting(ctx) }); err != nil {
+		if err := env.meeting(ctx, false, func(ctx context.Context, m port.Meeting) error { return m.LeaveMeeting(ctx) }); err != nil {
 			return toolResult{}, err
 		}
 
@@ -159,17 +167,45 @@ func (a *agent) addMeetingTools(tb *toolbox) {
 	}
 }
 
-// meeting runs use on the meeting side of the browser of the account's
-// computer, woken first when it is not Ready.
-func (env *taskEnv) meeting(ctx context.Context, use func(context.Context, port.Meeting) error) error {
-	_, r, err := env.computer(ctx)
-	if err != nil {
-		return err
-	}
+// errNoMeeting fails a read or a leave on a computer that is not Ready,
+// or whose browser does not answer: neither can be in a meeting.
+var errNoMeeting = fmt.Errorf("the computer's browser is in no meeting: %w", port.ErrNotFound)
 
-	m, err := dialOpening(ctx, r.comp, env.r.a.ch.Meetings.DialMeeting)
-	if err != nil {
-		return fmt.Errorf("connect to the browser's meetings: %w", err)
+// meeting runs use on the meeting side of the browser of the account's
+// computer. Only a join, open, wakes the computer and opens its browser,
+// as the browser tool does; a read or a leave only connects, and finds no
+// meeting where no browser answers.
+func (env *taskEnv) meeting(ctx context.Context, open bool, use func(context.Context, port.Meeting) error) error {
+	dial := env.r.a.ch.Meetings.DialMeeting
+
+	var (
+		m   port.Meeting
+		err error
+	)
+
+	if open {
+		_, r, err := env.computer(ctx)
+		if err != nil {
+			return err
+		}
+
+		if m, err = dialOpening(ctx, r.comp, dial); err != nil {
+			return fmt.Errorf("connect to the browser's meetings: %w", err)
+		}
+	} else {
+		mach := env.r.a.computers.machine(env.owner)
+
+		mach.mu.Lock()
+		r := mach.run
+		mach.mu.Unlock()
+
+		if r == nil {
+			return errNoMeeting
+		}
+
+		if m, err = dial(ctx, r.comp); err != nil {
+			return errNoMeeting
+		}
 	}
 
 	return errors.Join(use(ctx, m), m.Close())
