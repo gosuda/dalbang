@@ -24,10 +24,10 @@
     "kind_version": 1,
     "payload": {
       "attention_id": "<attention_id>",
-      "body": "git push origin main",
+      "body": "<body>",
       "kind": "approval",
       "subject_id": "<subject_id>",
-      "title": "Dal needs your approval: Run a command"
+      "title": "<title>"
     },
     "seq": 1,
     "time": "2026-01-02T03:04:05Z",
@@ -35,11 +35,11 @@
   },
   "push": {
     "attention_id": "<attention_id>",
-    "body": "git push origin main",
+    "body": "<body>",
     "bot_id": "<bot_id>",
     "kind": "approval",
     "subject_id": "<subject_id>",
-    "title": "Dal needs your approval: Run a command"
+    "title": "<title>"
   },
   "push_subscription_request": {
     "endpoint": "<endpoint>",

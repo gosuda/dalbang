@@ -297,8 +297,9 @@ func wireStable(key string, v any) any {
 // stableTimes are the keys whose values are times.
 var stableTimes = []string{"time", "created_at", "access_expires_at", "refresh_expires_at", "expires_at"}
 
-// stableLeaf replaces identifiers, tokens and keys by their key's name,
-// times by one fixed time, and seq by 1.
+// stableLeaf replaces identifiers, tokens, keys and the words a person
+// reads by their key's name, times by one fixed time, and seq by 1, so the
+// file holds the fields and kinds of value, not wording.
 func stableLeaf(key string, v any) any {
 	if _, ok := v.(float64); ok && key == "seq" {
 		return 1
@@ -312,7 +313,7 @@ func stableLeaf(key string, v any) any {
 	case slices.Contains(stableTimes, key):
 		return "2026-01-02T03:04:05Z"
 	case key == "id" || strings.HasSuffix(key, "_id") || strings.HasSuffix(key, "_token") ||
-		slices.Contains([]string{"push_key", "endpoint", "p256dh", "auth"}, key):
+		slices.Contains([]string{"push_key", "endpoint", "p256dh", "auth", "title", "body"}, key):
 		return "<" + key + ">"
 	default:
 		return v
