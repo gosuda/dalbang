@@ -22,14 +22,18 @@ const channelMessageTool port.ToolName = "channel_message"
 // port.ChannelMessage.Check for its channel, which it never will.
 var errUnfit = &port.InvalidError{Field: "message", Reason: "must be a message its channel can keep: a sender, text and reply address of the channel's shape"}
 
+// errChannelOff refuses a message of a disabled channel, which receives
+// nothing.
+var errChannelOff = errors.New("the channel is disabled")
+
 // receive stores in, received on channel id, as a waiting message with
 // every secret the scrubber knows masked in its sender, text and subject,
 // and
 // starts a task for the bot's oldest waiting message when the bot has none
 // open. A message stored before fails with ErrConflict, one past the
 // channel's MaxWaitingChannelMessages with ErrRateLimited, one that does
-// not fit the channel with errUnfit, and one of an archived bot with
-// errArchived.
+// not fit the channel with errUnfit, one of a disabled channel with
+// errChannelOff, and one of an archived bot with errArchived.
 func (a *agent) receive(ctx context.Context, id port.ChannelID, in port.ChannelInbound) error {
 	var bot port.BotID
 
@@ -37,6 +41,10 @@ func (a *agent) receive(ctx context.Context, id port.ChannelID, in port.ChannelI
 		rec, err := tx.Channel(ctx, id)
 		if err != nil {
 			return err
+		}
+
+		if !rec.Channel.Enabled {
+			return errChannelOff
 		}
 
 		// Storage keeps no secret a service echoed: the owner's vault
@@ -270,7 +278,7 @@ func (a *agent) ReceiveTeamsActivity(ctx context.Context, id port.ChannelID, aut
 	switch {
 	case errors.Is(err, port.ErrConflict):
 		return nil
-	case errors.Is(err, errArchived), errors.Is(err, port.ErrNotFound):
+	case errors.Is(err, errArchived), errors.Is(err, errChannelOff), errors.Is(err, port.ErrNotFound):
 		return fmt.Errorf("receive a Teams activity: %w", port.ErrUnauthenticated)
 	case err != nil:
 		return fmt.Errorf("receive a Teams activity: %w", err)

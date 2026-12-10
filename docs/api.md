@@ -1474,7 +1474,12 @@ A **channel** answer:
   service refused the tokens, secret or sign-in), `vault_item` (an item
   the channel names is gone, or no longer of the kind or origins it needs)
   or `unreachable` (the service could not be reached, or broke its
-  protocol). The server never quotes the service's own words.
+  protocol). A Slack channel is `ready` while its Socket Mode connection
+  is open, and `failed` while none can open. Create and update store the
+  channel before they check it, and the listener follows what is stored,
+  even when the check is cut short; changing or deleting a vault item
+  restarts the listeners of the channels that sign in with it. The server
+  never quotes the service's own words.
 - A disabled channel receives nothing. Its waiting messages are still
   answered. An X channel is always enabled; deleting it unlinks the X
   account.
@@ -1527,7 +1532,9 @@ The settings screen's Test button. This opens the channel's vault items
 and signs in to its service with them: Slack with both tokens, Teams by
 trading the secret for a token, a mailbox to IMAP and to SMTP, sending
 nothing, and X by reading the deployment's mentions. A change of state logs
-`channel.state_changed`.
+`channel.state_changed`. The channel's listener starts again when it had
+stopped or the channel was `failed`; a working Slack connection stays
+open.
 
 - 200: the channel, `ready` or `failed` with its `problem`.
 - Errors: `not_found`.

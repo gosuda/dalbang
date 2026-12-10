@@ -97,8 +97,11 @@ type Slack interface {
 	// the app's bot user: a direct message or a mention. It acknowledges an
 	// envelope only once deliver returned nil or an error wrapping
 	// ErrConflict, so a message deliver could not store comes again. It
-	// returns when ctx ends, with its cause, or when Slack refuses a token.
-	ListenSlack(ctx context.Context, t SlackTokens, deliver func(context.Context, ChannelInbound) error) error
+	// calls status with nil each time a connection opens, and with the
+	// failure each time one could not open or Slack turned the app's Socket
+	// Mode off, so the channel's state follows the connection. It returns
+	// when ctx ends, with its cause, or when Slack refuses a token.
+	ListenSlack(ctx context.Context, t SlackTokens, status func(context.Context, error), deliver func(context.Context, ChannelInbound) error) error
 
 	// PostSlack posts text to the conversation and thread of to.
 	PostSlack(ctx context.Context, t SlackTokens, to ChannelAddress, text string) error

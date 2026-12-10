@@ -49,6 +49,16 @@ type Slack struct {
 	mu sync.Mutex
 	// +checklocks:mu
 	down error
+	// broken closes when Fail breaks the connections open.
+	//
+	// +checklocks:mu
+	broken chan struct{}
+	// held, while set, keeps CheckSlack waiting until it closes.
+	//
+	// +checklocks:mu
+	held chan struct{}
+	// +checklocks:mu
+	connections int
 	// +checklocks:mu
 	posts []Sent
 }
@@ -62,15 +72,47 @@ var _ port.Slack = (*Slack)(nil)
 
 // NewSlack returns a Slack that accepts appToken and botToken.
 func NewSlack(appToken, botToken string) *Slack {
-	return &Slack{AppToken: appToken, BotToken: botToken, inbox: make(chan delivery)}
+	return &Slack{AppToken: appToken, BotToken: botToken, inbox: make(chan delivery), broken: make(chan struct{})}
 }
 
-// Fail makes every call fail with err until Fail(nil).
+// Fail makes every call fail with err until Fail(nil), and breaks the
+// connections open, so none opens again while it fails.
 func (s *Slack) Fail(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.down = err
+
+	if err != nil {
+		close(s.broken)
+		s.broken = make(chan struct{})
+	}
+}
+
+// Hold keeps every CheckSlack waiting, as a slow Slack would, until
+// Release or the end of its context.
+func (s *Slack) Hold() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.held = make(chan struct{})
+}
+
+// Release lets the CheckSlack calls that Hold keeps go on.
+func (s *Slack) Release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	close(s.held)
+	s.held = nil
+}
+
+// Connections returns how many Socket Mode connections opened.
+func (s *Slack) Connections() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.connections
 }
 
 func (s *Slack) signIn(t port.SlackTokens) error {
@@ -88,23 +130,91 @@ func (s *Slack) signIn(t port.SlackTokens) error {
 	}
 }
 
-func (s *Slack) CheckSlack(_ context.Context, t port.SlackTokens) error { return s.signIn(t) }
+func (s *Slack) CheckSlack(ctx context.Context, t port.SlackTokens) error {
+	s.mu.Lock()
+	held := s.held
+	s.mu.Unlock()
 
-// ListenSlack hands deliver each message Deliver gets, until ctx ends.
-func (s *Slack) ListenSlack(ctx context.Context, t port.SlackTokens, deliver func(context.Context, port.ChannelInbound) error) error {
-	if err := s.signIn(t); err != nil {
-		return err
+	if held != nil {
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
 	}
 
+	return s.signIn(t)
+}
+
+// ListenSlack hands deliver each message Deliver gets, until ctx ends. A
+// connection Fail breaks is opened again a second later, and status hears
+// each that opens or fails to.
+func (s *Slack) ListenSlack(ctx context.Context, t port.SlackTokens, status func(context.Context, error), deliver func(context.Context, port.ChannelInbound) error) error {
+	for {
+		broken, err := s.open(t)
+
+		switch {
+		case errors.Is(err, port.ErrChannelCredentials):
+			return err
+		case err != nil:
+			status(ctx, err)
+
+			if err := pause(ctx, time.Second); err != nil {
+				return err
+			}
+
+			continue
+		}
+
+		status(ctx, nil)
+
+		if err := s.hold(ctx, broken, deliver); err != nil {
+			return err
+		}
+	}
+}
+
+// open opens a connection with t, and returns what closes when Fail
+// breaks it.
+func (s *Slack) open(t port.SlackTokens) (<-chan struct{}, error) {
+	if err := s.signIn(t); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.connections++
+
+	return s.broken, nil
+}
+
+// hold delivers on a connection until it breaks, returning nil, or ctx
+// ends.
+func (s *Slack) hold(ctx context.Context, broken <-chan struct{}, deliver func(context.Context, port.ChannelInbound) error) error {
 	for {
 		select {
 		case d := <-s.inbox:
 			if err := d.answer(ctx, deliver); err != nil {
 				return err
 			}
+		case <-broken:
+			return nil
 		case <-ctx.Done():
 			return context.Cause(ctx)
 		}
+	}
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	wait := time.NewTimer(d)
+	defer wait.Stop()
+
+	select {
+	case <-wait.C:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
 	}
 }
 

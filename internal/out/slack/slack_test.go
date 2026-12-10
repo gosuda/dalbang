@@ -59,6 +59,23 @@ type inbox struct {
 	got []port.ChannelInbound
 	// +checklocks:mu
 	failWith []error
+	// +checklocks:mu
+	statuses []error
+}
+
+func (b *inbox) status(_ context.Context, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.statuses = append(b.statuses, err)
+}
+
+// heard returns what status heard, in order.
+func (b *inbox) heard() []error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return slices.Clone(b.statuses)
 }
 
 func (b *inbox) deliver(_ context.Context, in port.ChannelInbound) error {
@@ -92,7 +109,7 @@ func (r *rig) listen(t *testing.T, b *inbox) {
 
 	var listening sync.WaitGroup
 
-	listening.Go(func() { _ = r.client.ListenSlack(ctx, r.tokens, b.deliver) })
+	listening.Go(func() { _ = r.client.ListenSlack(ctx, r.tokens, b.status, b.deliver) })
 
 	t.Cleanup(func() {
 		cancel()
@@ -280,6 +297,41 @@ func TestListenSlack_linkDisabledWaits(t *testing.T) {
 	})
 }
 
+// TestListenSlack_reportsWhatOpens: status hears each connection's hello,
+// and a failure only when the app's Socket Mode is off or no connection
+// opens: a connection that broke after its hello and opened again at once
+// is no failure of the channel's.
+func TestListenSlack_reportsWhatOpens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		b := &inbox{}
+		r.listen(t, b)
+		synctest.Wait()
+
+		r.slack.Close()
+		time.Sleep(time.Second)
+		synctest.Wait()
+
+		if got := b.heard(); len(got) != 2 || got[0] != nil || got[1] != nil {
+			t.Fatalf("status heard %v after a connection broke and one opened again, want two hellos", got)
+		}
+
+		r.slack.Disconnect("link_disabled")
+		synctest.Wait()
+
+		if got := b.heard(); len(got) != 3 || got[2] == nil {
+			t.Fatalf("status heard %v after link_disabled, want a failure last", got)
+		}
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		if got := b.heard(); got[len(got)-1] != nil {
+			t.Fatalf("status heard %v once a connection opened again, want a hello last", got)
+		}
+	})
+}
+
 // TestSlack_refusedTokens: a token Slack refuses fails with
 // ErrChannelCredentials, ListenSlack returns on it, and no error quotes
 // the token, though the server's answer does.
@@ -295,7 +347,7 @@ func TestSlack_refusedTokens(t *testing.T) {
 			"CheckSlack, bot token": r.client.CheckSlack(t.Context(), bad),
 			"CheckSlack, app token": r.client.CheckSlack(t.Context(), appOnly),
 			"PostSlack":             r.client.PostSlack(t.Context(), bad, to, "hi"),
-			"ListenSlack":           r.client.ListenSlack(t.Context(), appOnly, (&inbox{}).deliver),
+			"ListenSlack":           r.client.ListenSlack(t.Context(), appOnly, (&inbox{}).status, (&inbox{}).deliver),
 		}
 
 		for name, err := range errs {

@@ -139,9 +139,13 @@ func (a *agent) UpdateVaultItem(ctx context.Context, p port.Principal, id port.V
 		return port.VaultItem{}, fmt.Errorf("update vault item: %w", err)
 	}
 
+	a.relisten(ctx, p.Account.ID, id)
+
 	return item, nil
 }
 
+// DeleteVaultItem deletes p's saved item id, and restarts the listeners
+// of the channels that sign in with it, so none listens on with its value.
 func (a *agent) DeleteVaultItem(ctx context.Context, p port.Principal, id port.VaultItemID) error {
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		rec, err := ownedItem(ctx, tx, p, id)
@@ -154,6 +158,8 @@ func (a *agent) DeleteVaultItem(ctx context.Context, p port.Principal, id port.V
 	if err != nil {
 		return fmt.Errorf("delete vault item: %w", err)
 	}
+
+	a.relisten(ctx, p.Account.ID, id)
 
 	return nil
 }

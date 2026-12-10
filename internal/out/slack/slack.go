@@ -54,8 +54,9 @@ var refusals = map[string]bool{
 // after it are read on a fresh connection, never out of step.
 var errFrame = errors.New("slack socket mode: malformed or unknown frame")
 
-// errLinkDisabled: the app's Socket Mode was turned off. A new connection
-// is tried after a backoff, as after a failure, so it never spins.
+// errLinkDisabled: the app's Socket Mode was turned off. It fails the
+// channel though the connection opened, and a new connection is tried
+// after a backoff, as after a failure, so it never spins.
 var errLinkDisabled = errors.New("slack socket mode: the app's Socket Mode is off")
 
 // Client is port.Slack.
@@ -171,18 +172,24 @@ func (c *Client) PostSlack(ctx context.Context, t port.SlackTokens, to port.Chan
 
 // ListenSlack implements port.Slack. A connection that ends because Slack
 // asked opens the next at once; one that fails waits a backoff that doubles
-// from a second to a minute and starts over after a clean end.
-func (c *Client) ListenSlack(ctx context.Context, t port.SlackTokens, deliver func(context.Context, port.ChannelInbound) error) error {
+// from a second to a minute and starts over after a clean end. A connection
+// that broke after its hello is no failure of the channel's yet: whether
+// the next one opens is what status hears.
+func (c *Client) ListenSlack(ctx context.Context, t port.SlackTokens, status func(context.Context, error), deliver func(context.Context, port.ChannelInbound) error) error {
 	failures := 0
 
 	for {
-		err := c.listenOnce(ctx, t, deliver)
+		opened, err := c.listenOnce(ctx, t, status, deliver)
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
 
 		if errors.Is(err, port.ErrChannelCredentials) {
 			return err
+		}
+
+		if err != nil && (!opened || errors.Is(err, errLinkDisabled)) {
+			status(ctx, err)
 		}
 
 		failures = next(failures, err)
@@ -226,12 +233,13 @@ func backoff(failures int) time.Duration {
 	return min(time.Second<<min(failures-1, 6), maxBackoff)
 }
 
-// listenOnce holds one Socket Mode connection. It returns nil when Slack
-// asked for a new connection, and an error when the connection failed.
-func (c *Client) listenOnce(ctx context.Context, t port.SlackTokens, deliver func(context.Context, port.ChannelInbound) error) error {
+// listenOnce holds one Socket Mode connection and reports its hello to
+// status. It returns nil when Slack asked for a new connection, and an
+// error when the connection failed; opened says whether the hello came.
+func (c *Client) listenOnce(ctx context.Context, t port.SlackTokens, status func(context.Context, error), deliver func(context.Context, port.ChannelInbound) error) (opened bool, err error) {
 	u, err := c.openURL(ctx, t.App)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -249,7 +257,7 @@ func (c *Client) listenOnce(ctx context.Context, t port.SlackTokens, deliver fun
 			_ = handshake.Body.Close()
 		}
 
-		return fmt.Errorf("slack socket mode: the connection did not open: %w", port.ErrUnavailable)
+		return false, fmt.Errorf("slack socket mode: the connection did not open: %w", port.ErrUnavailable)
 	}
 
 	defer func() { _ = conn.CloseNow() }()
@@ -264,19 +272,29 @@ func (c *Client) listenOnce(ctx context.Context, t port.SlackTokens, deliver fun
 		pings.Wait()
 	}()
 
+	return serve(ctx, conn, status, deliver)
+}
+
+// serve reads conn's frames until it ends, as listenOnce returns.
+func serve(ctx context.Context, conn *websocket.Conn, status func(context.Context, error), deliver func(context.Context, port.ChannelInbound) error) (opened bool, err error) {
 	for {
 		kind, data, err := conn.Read(ctx)
 
 		switch {
 		case err != nil:
-			return fmt.Errorf("slack socket mode: the connection broke: %w", errors.Join(port.ErrUnavailable, context.Cause(ctx)))
+			return opened, fmt.Errorf("slack socket mode: the connection broke: %w", errors.Join(port.ErrUnavailable, context.Cause(ctx)))
 		case kind != websocket.MessageText:
-			return errFrame
+			return opened, errFrame
 		}
 
-		done, err := handle(ctx, conn, data, deliver)
+		hello, done, err := handle(ctx, conn, data, deliver)
+		if hello && !opened {
+			opened = true
+			status(ctx, nil)
+		}
+
 		if done || err != nil {
-			return err
+			return opened, err
 		}
 	}
 }
@@ -315,32 +333,34 @@ type frame struct {
 	Payload    json.RawMessage `json:"payload"`
 }
 
-// handle acts on one frame. done reports that Slack asked for a new
-// connection.
-func handle(ctx context.Context, conn *websocket.Conn, data []byte, deliver func(context.Context, port.ChannelInbound) error) (done bool, err error) {
+// handle acts on one frame. hello reports Slack's hello, which opens the
+// connection, and done that Slack asked for a new connection.
+func handle(ctx context.Context, conn *websocket.Conn, data []byte, deliver func(context.Context, port.ChannelInbound) error) (hello, done bool, err error) {
 	var f frame
 	if err := json.Unmarshal(data, &f); err != nil {
-		return false, errFrame
+		return false, false, errFrame
 	}
 
 	switch f.Type {
 	case "hello":
-		return false, nil
+		return true, false, nil
 	case "disconnect":
-		return disconnect(f.Reason)
+		done, err := disconnect(f.Reason)
+
+		return false, done, err
 	case "events_api", "interactive", "slash_commands":
 		if f.EnvelopeID == "" {
-			return false, errFrame
+			return false, false, errFrame
 		}
 
 		stored, err := store(ctx, f, deliver)
 		if err != nil || !stored {
-			return false, err
+			return false, false, err
 		}
 
-		return false, ack(ctx, conn, f.EnvelopeID)
+		return false, false, ack(ctx, conn, f.EnvelopeID)
 	default:
-		return false, errFrame
+		return false, false, errFrame
 	}
 }
 

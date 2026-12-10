@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +35,7 @@ type listeners struct {
 	// +checklocks:mu
 	readers context.CancelFunc
 	// +checklocks:mu
-	running map[port.ChannelID]listener
+	running map[port.ChannelID]*listener
 }
 
 type listener struct {
@@ -43,7 +44,7 @@ type listener struct {
 }
 
 func newListeners(a *agent) *listeners {
-	return &listeners{a: a, running: map[port.ChannelID]listener{}}
+	return &listeners{a: a, running: map[port.ChannelID]*listener{}}
 }
 
 // listened reports whether c is a channel the server listens on.
@@ -159,6 +160,43 @@ func (l *listeners) restart(ctx context.Context, rec port.ChannelRecord) {
 	}
 }
 
+// runs reports whether a listener of channel id runs.
+func (l *listeners) runs(id port.ChannelID) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	_, ok := l.running[id]
+
+	return ok
+}
+
+// relisten restarts the listeners of owner's channels that sign in with
+// vault item id, which changed or went, so none listens on with what it
+// held. A listener that storage keeps it from restarting goes on until
+// its channel changes, and the log says so.
+func (a *agent) relisten(ctx context.Context, owner port.AccountID, id port.VaultItemID) {
+	var recs []port.ChannelRecord
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		recs, err = tx.Channels(ctx, owner)
+
+		return err
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "the listeners on a changed vault item could not restart", "item", id, "err", err)
+
+		return
+	}
+
+	for _, rec := range recs {
+		if slices.ContainsFunc(itemsOf(rec.Channel.Spec), func(n itemNeed) bool { return n.id == id }) {
+			a.listen.restart(ctx, rec)
+		}
+	}
+}
+
 // stopChannel ends the listener of channel id, if one runs.
 func (l *listeners) stopChannel(id port.ChannelID) {
 	l.mu.Lock()
@@ -184,17 +222,26 @@ func (l *listeners) stopBot(bot port.BotID) {
 }
 
 // spawnLocked starts the listener of rec's channel on ctx without its
-// cancel, so it outlives the call that started it.
+// cancel, so it outlives the call that started it. A listener that ends
+// by itself leaves running, so the channel counts as listened on only
+// while it runs.
 //
 // +checklocks:l.mu
 func (l *listeners) spawnLocked(ctx context.Context, rec port.ChannelRecord) {
 	listenCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	l.running[rec.Channel.ID] = listener{bot: rec.Channel.Bot, cancel: cancel}
+	ln := &listener{bot: rec.Channel.Bot, cancel: cancel}
+	l.running[rec.Channel.ID] = ln
 
 	l.work.Go(func() {
 		defer cancel()
 
 		l.a.listenOn(listenCtx, rec.Channel.ID)
+
+		l.mu.Lock()
+		if l.running[rec.Channel.ID] == ln {
+			delete(l.running, rec.Channel.ID)
+		}
+		l.mu.Unlock()
 	})
 }
 
@@ -312,19 +359,22 @@ func (a *agent) round(ctx context.Context, rec port.ChannelRecord) (port.Channel
 	}
 }
 
-// holdSlack signs in with tokens, marks the channel ready, and holds its
-// Socket Mode connection, storing each message delivered.
+// holdSlack signs in with tokens and holds the channel's Socket Mode
+// connection, storing each message delivered. The channel is ready while a
+// connection is open, and failed while none can open.
 func (a *agent) holdSlack(ctx context.Context, rec port.ChannelRecord, tokens port.SlackTokens) (port.ChannelProblem, error) {
 	if problem := problemOf(a.ch.Slack.CheckSlack(ctx, tokens)); problem != "" {
 		return problem, nil
 	}
 
 	id := rec.Channel.ID
-	if _, err := a.recordState(ctx, id, "", channelStream(id)); err != nil {
-		return "", err
+	status := func(ctx context.Context, err error) {
+		if _, err := a.recordState(ctx, id, problemOf(err), channelStream(id)); err != nil {
+			slog.WarnContext(ctx, "a channel's state could not be stored", "channel", id, "err", err)
+		}
 	}
 
-	err := a.ch.Slack.ListenSlack(ctx, tokens, func(ctx context.Context, in port.ChannelInbound) error {
+	err := a.ch.Slack.ListenSlack(ctx, tokens, status, func(ctx context.Context, in port.ChannelInbound) error {
 		err := a.receive(ctx, id, in)
 		if passedOver(err) {
 			// Slack would deliver it again, and it would never be stored.
@@ -338,9 +388,10 @@ func (a *agent) holdSlack(ctx context.Context, rec port.ChannelRecord, tokens po
 }
 
 // passedOver reports whether err, from receive, refuses a message for good:
-// one that does not fit its channel, or whose bot is archived.
+// one that does not fit its channel, whose channel is disabled, or whose
+// bot is archived.
 func passedOver(err error) bool {
-	return errors.Is(err, errUnfit) || errors.Is(err, errArchived)
+	return errors.Is(err, errUnfit) || errors.Is(err, errChannelOff) || errors.Is(err, errArchived)
 }
 
 // mailMarkOf reads a mailbox channel's cursor, the empty one being the

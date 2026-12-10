@@ -132,6 +132,8 @@ func (a *agent) CreateChannel(ctx context.Context, p port.Principal, bot port.Bo
 		return port.Channel{}, fmt.Errorf("create channel: %w", err)
 	}
 
+	a.listen.restart(ctx, rec)
+
 	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
 	if err != nil {
 		return port.Channel{}, fmt.Errorf("create channel: %w", err)
@@ -181,6 +183,8 @@ func (a *agent) UpdateChannel(ctx context.Context, p port.Principal, id port.Cha
 	if err != nil {
 		return port.Channel{}, fmt.Errorf("update channel: %w", err)
 	}
+
+	a.listen.restart(ctx, rec)
 
 	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
 	if err != nil {
@@ -239,6 +243,13 @@ func (a *agent) TestChannel(ctx context.Context, p port.Principal, id port.Chann
 		return port.Channel{}, fmt.Errorf("test channel: %w", err)
 	}
 
+	// A listener that runs on a channel that was ready keeps its
+	// connection; one that stopped, or failed, starts again.
+	if rec.Channel.State == port.ChannelFailed || !a.listen.runs(id) {
+		rec.Channel = c
+		a.listen.restart(ctx, rec)
+	}
+
 	return c, nil
 }
 
@@ -258,28 +269,23 @@ func ownedChannel(ctx context.Context, tx port.RepoTx, p port.Principal, id port
 	return rec, b, nil
 }
 
-// check checks rec's channel now, records the state the check finds, and
-// restarts its listener as the channel now stands.
+// check checks rec's channel now and records the state the check finds.
+// It runs to its end though ctx ends, within channelCheckTimeout: the
+// change it checks is stored already, so its state must follow.
 func (a *agent) check(ctx context.Context, rec port.ChannelRecord, actor string) (port.Channel, error) {
+	ctx = context.WithoutCancel(ctx)
+
 	problem, err := a.probe(ctx, rec)
 	if err != nil {
 		return port.Channel{}, err
 	}
 
-	c, err := a.recordState(ctx, rec.Channel.ID, problem, actor)
-	if err != nil {
-		return port.Channel{}, err
-	}
-
-	rec.Channel = c
-	a.listen.restart(ctx, rec)
-
-	return c, nil
+	return a.recordState(ctx, rec.Channel.ID, problem, actor)
 }
 
 // probe checks rec's channel: its vault items, and a sign-in to its service
 // with them. It returns the problem it found, empty for none, and fails
-// only on storage or when ctx ends.
+// only on storage.
 func (a *agent) probe(ctx context.Context, rec port.ChannelRecord) (port.ChannelProblem, error) {
 	creds, problem, err := a.credsOf(ctx, rec)
 	if problem != "" || err != nil {
@@ -290,10 +296,6 @@ func (a *agent) probe(ctx context.Context, rec port.ChannelRecord) (port.Channel
 	defer cancel()
 
 	problem = problemOf(a.signIn(checkCtx, rec.Channel.Spec, creds))
-	if ctx.Err() != nil {
-		return "", context.Cause(ctx)
-	}
-
 	if problem != "" {
 		// The log quotes no error: a service's answer can echo what it was
 		// sent.
