@@ -41,6 +41,9 @@ type relay struct {
 	// stall is the verb the relay never answers, as a tarpit does: it
 	// holds the connection until the client closes it.
 	stall string
+	// drop is the verb at which the relay closes the connection without
+	// answering.
+	drop string
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -154,6 +157,10 @@ func (r *relay) serve(conn net.Conn) {
 		line = strings.TrimSuffix(line, "\r\n")
 		verb := strings.ToUpper(strings.SplitN(line, " ", 2)[0])
 		r.record(verb + map[bool]string{true: " (tls)", false: ""}[s.secure])
+
+		if verb == r.drop {
+			return
+		}
 
 		if verb == r.stall {
 			_, _ = io.Copy(io.Discard, s.rw)
@@ -509,6 +516,31 @@ func TestSendNotice_readsTheRelaysAnswer(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), tc.answer[4:]) {
 			t.Errorf("%s answered %q: the error %q quotes the relay", tc.verb, tc.answer, err)
 		}
+	}
+}
+
+// TestSendNotice_acceptedDataSurvivesQuitFailure: a relay that answered the
+// end of the data with 250 took the message (RFC 5321 section 6.1), so a
+// QUIT it refuses or never answers leaves the send a success. A failure would
+// have the caller send the message again, or take back the link that the mail
+// carries.
+func TestSendNotice_acceptedDataSurvivesQuitFailure(t *testing.T) {
+	for name, quit := range map[string]func(*relay){
+		"refused": func(r *relay) { r.answers["QUIT"] = "421 4.3.2 closing the channel" },
+		"dropped": func(r *relay) { r.drop = "QUIT" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSetup(t, noticemail.StartTLS, true, true)
+			quit(s.relay)
+
+			if err := s.mailer.SendNotice(t.Context(), notice()); err != nil {
+				t.Errorf("SendNotice after the relay took the message: %v", err)
+			}
+
+			if got := len(s.relay.messages()); got != 1 {
+				t.Errorf("the relay took %d messages, want 1", got)
+			}
+		})
 	}
 }
 

@@ -265,7 +265,8 @@ type NoticeEmail struct {
 // is not the bot mailbox of the channels, which sends as a bot. A relay that
 // cannot be reached, or refuses for now (4xx), fails with an error wrapping
 // ErrUnavailable; one that refuses the message for good (5xx) fails with
-// another error.
+// another error. SendNotice returns nil once the relay has accepted the
+// message, whatever the relay answers after that.
 type NoticeMailer interface {
 	SendNotice(ctx context.Context, n NoticeEmail) error
 }
