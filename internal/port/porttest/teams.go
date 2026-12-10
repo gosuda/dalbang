@@ -232,6 +232,19 @@ func checkTeamBotSharingAndChats(t *testing.T, repo port.Repo) {
 	deepEqual(t, "chat after an update", read(t, repo, botOf(chat.ID)), chat)
 	deepEqual(t, "chats", read(t, repo, func(ctx context.Context, tx port.RepoTx) ([]port.Bot, error) { return tx.TeamBotChats(ctx, teamBot.ID) }),
 		[]port.Bot{chat})
+
+	// A chat's turn proposes to the Team Bot's memory, and waits for its
+	// owner.
+	commit(t, repo, createTask(newTask("task-chat", chat.ID, port.TaskDone)))
+	proposed := port.MemoryEntry{
+		ID: "mem-chat", Bot: teamBot.ID, Kind: port.MemoryFact, Text: "The team ships on Fridays.",
+		Source: port.MemorySource{Kind: port.SourceChat, Task: "task-chat"}, ProposedBy: "acc-m", State: port.MemoryPending,
+		CreatedAt: created, UpdatedAt: created,
+	}
+	commit(t, repo, createMemory(proposed))
+	active := proposed
+	active.ID, active.State = "mem-chat-active", port.MemoryActive
+	refused(t, repo, "CreateMemoryEntry active from a chat", createMemory(active))
 }
 
 // checkTeamSkillsOfMembersOnly: a skill is published only to its owner's

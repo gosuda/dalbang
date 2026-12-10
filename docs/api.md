@@ -1387,6 +1387,10 @@ random verifier and sends its challenge first.
 
 As `POST /v1/sso/start` without `email`: links the caller to its identity
 at its team's provider. A sign-in through the link then finds the caller.
+The link completes only when the provider says the caller's own email,
+verified; any other answer fails as `unauthenticated`, so a person who
+finishes a sign-in that someone else started cannot be linked to that
+someone's account.
 
 #### `GET /v1/sso/callback?state=<state>&code=<code>`
 

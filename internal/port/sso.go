@@ -239,7 +239,11 @@ type SSOSignIn interface {
 	StartSSO(ctx context.Context, start SSOStart) (string, error)
 
 	// StartSSOLink starts a flow that links p's account to its identity at
-	// the provider of p's team; it needs no email.
+	// the provider of p's team; it needs no email. The link completes only
+	// when the token's verified email is p's, ignoring ASCII letter case:
+	// the redirect back carries no session, so the state alone names the
+	// flow, and whoever finishes the provider's sign-in would otherwise
+	// bind their subject to p's account.
 	StartSSOLink(ctx context.Context, p Principal, start SSOStart) (string, error)
 
 	// FinishSSO completes the flow of state with the provider's code and
