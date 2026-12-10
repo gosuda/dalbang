@@ -88,7 +88,7 @@ func TestNew_serverStatusNamesThePushKey(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeApp()
-	f.status = port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskOK, Push: port.Available, PushKey: "BPushKey", Email: port.Available}
+	f.status = port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskOK, Push: port.Available, PushKey: "BPushKey", Email: port.EmailAvailable}
 	r := newRequest(t, "GET", "/v1/server/status", "")
 	r.Header.Set("Authorization", "Bearer "+f.accessToken)
 

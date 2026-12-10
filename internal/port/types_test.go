@@ -93,6 +93,11 @@ func TestValidate_rejectsTheBadField(t *testing.T) {
 		{"sign-in with a 257-character password", port.Credentials{Email: email, Password: hangul(257)}.Validate(), "password"},
 		{"sign-in with a bad email", port.Credentials{Email: "ada", Password: "x"}.Validate(), "email"},
 
+		{"email change", port.EmailChange{Email: email, Password: "x"}.Validate(), ""},
+		{"email change without password", port.EmailChange{Email: email}.Validate(), "password"},
+		{"email change with a 257-character password", port.EmailChange{Email: email, Password: hangul(257)}.Validate(), "password"},
+		{"email change to a bad email", port.EmailChange{Email: "ada", Password: "x"}.Validate(), "email"},
+
 		{"invite for anyone", port.InviteRequest{Role: port.RoleMember}.Validate(), ""},
 		{"invite for one address", port.InviteRequest{Email: email, Role: port.RoleAdmin}.Validate(), ""},
 		{"invite with a bad email", port.InviteRequest{Email: "ada", Role: port.RoleMember}.Validate(), "email"},

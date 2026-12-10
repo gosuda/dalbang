@@ -21,13 +21,15 @@ type Notices struct {
 	// Pusher sends the push rung; nil skips it. It needs an https Origin,
 	// since browsers offer Web Push only to secure origins.
 	Pusher port.Pusher
-	// Mailer sends the email rung; nil skips it. An account whose address
-	// nobody but its holder named never reaches that rung.
+	// Mailer sends the email rung, and the link that confirms an address; nil
+	// skips the rung. An account whose address is unconfirmed never reaches
+	// that rung.
 	Mailer port.NoticeMailer
 	// Escalation is the ladder's delays; zero fields take the defaults.
 	Escalation port.EscalationOptions
 	// Origin is the server's public origin, which emails link to and push
-	// requires to be https; empty links nothing.
+	// requires to be https; empty links nothing, and then the server cannot
+	// mail the link that confirms an address.
 	Origin string
 }
 
@@ -304,10 +306,10 @@ func (a *agent) climb(ctx context.Context, at port.Attention) error {
 }
 
 // nextAt is when the rung after to is due for at, owned by account. The email
-// rung is never due for an account whose address nobody else named: that
-// ladder stops at the push, so the push has no next time.
+// rung is never due for an account whose address is unconfirmed: that ladder
+// stops at the push, so the push has no next time.
 func nextAt(o port.EscalationOptions, at port.Attention, to port.AttentionStage, account port.Account) time.Time {
-	if after, _ := port.NextStage(at.Kind, to); after == port.StageEmailed && !account.EmailNamed {
+	if after, _ := port.NextStage(at.Kind, to); after == port.StageEmailed && !account.EmailConfirmed {
 		return time.Time{}
 	}
 
@@ -379,16 +381,17 @@ func (a *agent) delivery(ctx context.Context, tx port.RepoTx, at port.Attention,
 
 // emailDelivery is the email rung of at to owner's own address, linking to
 // the bot's chat when the server has an origin. It is the one place that
-// addresses a notification email, and it sends nothing when nobody but the
-// owner named the address: nothing confirms such an address, so the mail
-// could reach anyone, from the operator's relay and under its name.
+// addresses a notification email, and it sends nothing to an address nobody
+// confirmed: it could be anyone's, and the mail would come from the
+// operator's relay and under its name. SendEmailConfirmation mails such an
+// address its link, and nothing else.
 func (a *agent) emailDelivery(ctx context.Context, tx port.RepoTx, at port.Attention, owner port.AccountID) (delivery, error) {
 	account, err := tx.Account(ctx, owner)
 
 	switch {
 	case err != nil:
 		return delivery{}, err
-	case !account.EmailNamed:
+	case !account.EmailConfirmed:
 		return delivery{}, nil
 	}
 

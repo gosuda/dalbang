@@ -148,7 +148,7 @@ curl -sS http://127.0.0.1:8080/v1/sessions -H 'Content-Type: application/json' -
 }'
 ```
 
-An admin then invites everyone else. An invite can be bound to one email address, and the invite code creates the account. The server sends notification email only to an address that an invite names or that the operator gave with the setup token.
+An admin then invites everyone else. An invite can be bound to one email address, and the invite code creates the account. The server sends notification email only to a confirmed address: one that an invite names, that the operator gave with the setup token, or that its holder confirmed with the link the server mails to it, which takes the relay below and `listen.public_origin`.
 
 ### The web client
 
@@ -184,6 +184,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /v1/me` | bearer | none | 200 and the account: `id`, `email`, `name`, `role`, `created_at` |
 | `POST /v1/invites` | bearer, admin | `role` (`admin` or `member`) and an optional `email` | 201 and the invite, with its `code` and `expires_at` |
 | `POST /v1/invites/accept` | none | `code`, `email`, `name`, `password` | 201 and a session for the new account |
+| `PUT /v1/me/email`, `POST /v1/email-confirmations`, `POST /v1/email-confirmations/confirm` | bearer, but none for the last | `email` and `password`; none; `token` | The caller's address, replaced and unconfirmed; the link that confirms it, mailed; the address, confirmed; see [`docs/api.md`](docs/api.md#email-confirmation) |
 | `GET /v1/computer` | bearer | none | 200 and the caller's computer: `state`, `since`, and `detail` or `failure` when they apply |
 | `POST /v1/computer/wake`, `/hibernate`, `/reset`, `/recover` | bearer | none | 200 and the computer once the change is done |
 | `GET /v1/computer/screen` | in the first message | WebSocket | The caller's screen, live, and control of it under a lease. The doc comment on `viewScreen` in [`internal/in/http/screen.go`](internal/in/http/screen.go) is its wire format |
@@ -236,7 +237,7 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
 | `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers, MCP servers and email triggers need it; without it the vault and MCP server routes answer 503, and a routine with an email trigger is refused. The config never holds the identity itself |
 | `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |
-| `mail.host` | none | The SMTP submission relay that sends notification email, the last rung of an escalation, to an address that the operator or an invite named. Without it the server sends none |
+| `mail.host` | none | The SMTP submission relay that sends notification email, the last rung of an escalation, to a confirmed address, and the link that confirms one. Without it the server sends none |
 | `mail.port` | `465`, or `587` with `starttls` | The relay's port |
 | `mail.tls` | `implicit` | `implicit` TLS from the first byte, or `starttls`. Either way the relay's certificate is verified, and a relay that offers no STARTTLS is refused |
 | `mail.username` | none | The relay's sign-in, sent only over TLS |

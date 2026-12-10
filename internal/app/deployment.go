@@ -36,22 +36,33 @@ func (a *App) SetupClaimed(ctx context.Context) (bool, error) {
 	return claimed, nil
 }
 
+// emailState is what the server does about notification email for account.
+func (a *App) emailState(account port.Account) port.EmailState {
+	switch {
+	case a.notices.mailer == nil:
+		return port.EmailUnavailable
+	case account.EmailConfirmed:
+		return port.EmailAvailable
+	case a.notices.origin != "":
+		return port.EmailUnconfirmed
+	default:
+		return port.EmailUnavailable
+	}
+}
+
 // ServerStatus reports voice unavailable on every deployment: this server
 // has no speech endpoint to configure, so it can take no voice. Push is
 // available once StartEscalation made the VAPID key of a server that
-// pushes. Email is available to p when the server has a relay and mails p's
-// address, which it does only when someone else named it.
+// pushes. Email is available to p when the server has a relay and p's
+// address is confirmed, and unconfirmed when p can confirm it: the server
+// can mail the link too, which takes a public origin.
 func (a *App) ServerStatus(ctx context.Context, p port.Principal) (port.ServerStatus, error) {
 	space, err := a.disk.Space()
 	if err != nil {
 		return port.ServerStatus{}, fmt.Errorf("server status: %w", err)
 	}
 
-	status := port.ServerStatus{Voice: port.Unavailable, Disk: space.State(), Push: port.Unavailable, Email: port.Unavailable}
-
-	if a.notices.mailer != nil && p.Account.EmailNamed {
-		status.Email = port.Available
-	}
+	status := port.ServerStatus{Voice: port.Unavailable, Disk: space.State(), Push: port.Unavailable, Email: a.emailState(p.Account)}
 
 	if a.notices.pusher == nil {
 		return status, nil

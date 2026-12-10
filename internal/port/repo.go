@@ -117,6 +117,7 @@ type RepoTx interface {
 	MCPSignInStore
 	PageStore
 	AppCodeStore
+	EmailConfirmationStore
 	PushStore
 	AttentionStore
 	EscalationStore
@@ -151,6 +152,17 @@ type AccountStore interface {
 	// AccountByEmail returns the account whose email matches, ignoring ASCII
 	// letter case, with its password hash.
 	AccountByEmail(ctx context.Context, email string) (Account, PasswordHash, error)
+
+	// ChangeAccountEmail replaces the email of the account id and clears
+	// Account.EmailConfirmed. It fails with ErrNotFound for an unknown id,
+	// and with ErrConflict when another account has the email, ignoring
+	// ASCII letter case: the account's own email in another letter case is
+	// no other account's.
+	ChangeAccountEmail(ctx context.Context, id AccountID, email string) error
+
+	// ConfirmAccountEmail sets Account.EmailConfirmed of the account id. It
+	// fails with ErrNotFound for an unknown id.
+	ConfirmAccountEmail(ctx context.Context, id AccountID) error
 }
 
 // SessionStore keeps sessions, which SessionLookup finds. Each session

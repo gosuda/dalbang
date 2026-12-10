@@ -48,19 +48,19 @@ func checkAccountsByIDAndEmail(t *testing.T, repo port.Repo) {
 	failsWith(t, repo, port.ErrNotFound, onlyErr(accountByEmail("nobody@example.com")))
 }
 
-// checkAccountEmailNamed: an account keeps whether someone else named its
-// email, read by ID and by email, since the server mails only an address
-// that was named.
-func checkAccountEmailNamed(t *testing.T, repo port.Repo) {
-	named := newAccount("acc-named", "named@example.com")
-	named.EmailNamed = true
+// checkAccountEmailConfirmed: an account keeps whether its email is
+// confirmed, read by ID and by email, since the server mails only a
+// confirmed address.
+func checkAccountEmailConfirmed(t *testing.T, repo port.Repo) {
+	confirmed := newAccount("acc-confirmed", "confirmed@example.com")
+	confirmed.EmailConfirmed = true
 	chosen := newAccount("acc-chosen", "chosen@example.com")
 
 	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
-		return errors.Join(tx.CreateAccount(ctx, named, newPasswordHash()), tx.CreateAccount(ctx, chosen, newPasswordHash()))
+		return errors.Join(tx.CreateAccount(ctx, confirmed, newPasswordHash()), tx.CreateAccount(ctx, chosen, newPasswordHash()))
 	})
 
-	for _, want := range []port.Account{named, chosen} {
+	for _, want := range []port.Account{confirmed, chosen} {
 		equalAccount(t, "account by ID", read(t, repo, accountByID(want.ID)), want)
 		equalAccount(t, "account by email", read(t, repo, accountByEmail(want.Email)), want)
 	}

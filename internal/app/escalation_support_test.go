@@ -109,20 +109,34 @@ func (p *fakePusher) pushes() []sentPush {
 	return slices.Clone(p.sent)
 }
 
-// fakeMailer records every notice email.
+// fakeMailer records every notice email, and refuses each with err once
+// failWith set one.
 type fakeMailer struct {
 	mu sync.Mutex
 	// +checklocks:mu
 	sent []port.NoticeEmail
+	// +checklocks:mu
+	err error
 }
 
 func (m *fakeMailer) SendNotice(_ context.Context, n port.NoticeEmail) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.err != nil {
+		return m.err
+	}
+
 	m.sent = append(m.sent, n)
 
 	return nil
+}
+
+func (m *fakeMailer) failWith(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.err = err
 }
 
 func (m *fakeMailer) emails() []port.NoticeEmail {
@@ -161,12 +175,14 @@ func (n *noticed) notices() app.Notices {
 	return app.Notices{Pusher: n.pusher, Mailer: n.mailer, Origin: testOrigin}
 }
 
-// origin is an account the server made one way, and whether the rule lets
-// the server mail its address: it does when someone else named the address.
+// origin is an account the server made one way, with its password, and
+// whether the rule lets the server mail its address: it does when someone
+// else named the address.
 type origin struct {
-	how    string
-	p      port.Principal
-	mailed bool
+	how      string
+	p        port.Principal
+	password string
+	mailed   bool
 }
 
 // enroll makes accounts as the server makes them: the admin of the setup
@@ -183,19 +199,21 @@ func (n *noticed) enroll(t *testing.T) []origin {
 		t.Fatalf("Setup: %v", err)
 	}
 
-	join := func(bound, email string) port.Principal {
-		sess, err := n.app.AcceptInvite(t.Context(), acceptanceOf(invite(t, n.app, admin, bound), email))
+	join := func(how, bound, email string, mailed bool) origin {
+		acceptance := acceptanceOf(invite(t, n.app, admin, bound), email)
+
+		sess, err := n.app.AcceptInvite(t.Context(), acceptance)
 		if err != nil {
 			t.Fatalf("AcceptInvite: %v", err)
 		}
 
-		return authenticate(t, n.app, sess.AccessToken)
+		return origin{how, authenticate(t, n.app, sess.AccessToken), acceptance.Password, mailed}
 	}
 
 	return []origin{
-		{"setup claim", authenticate(t, n.app, admin.AccessToken), true},
-		{"invite naming the address", join("named@example.com", "named@example.com"), true},
-		{"open invite", join("", "chosen@example.com"), false},
+		{"setup claim", authenticate(t, n.app, admin.AccessToken), claim.Password, true},
+		join("invite naming the address", "named@example.com", "named@example.com", true),
+		join("open invite", "", "chosen@example.com", false),
 	}
 }
 
@@ -209,23 +227,46 @@ func (n *noticed) raiseCards(t *testing.T, accounts []origin) map[port.BotID]ori
 	for _, o := range accounts {
 		subscribe(t, n.app, o.p)
 
-		bot, err := n.app.CreateBot(t.Context(), o.p, port.BotSettings{Name: "Dal", Model: testModel})
-		if err != nil {
-			t.Fatalf("%s: CreateBot: %v", o.how, err)
-		}
-
-		owners[bot.ID] = o
-
-		n.model.Script(model.Calls(sendToBob))
-
-		if _, err := n.app.PostMessage(t.Context(), o.p, bot.ID, port.ChatMessage{Text: "Tell Bob"}); err != nil {
-			t.Fatalf("%s: PostMessage: %v", o.how, err)
-		}
-
-		synctest.Wait()
+		owners[n.raiseCard(t, o)] = o
 	}
 
 	return owners
+}
+
+// raiseCard has a new bot of o raise a card from a chat request, and returns
+// the bot.
+func (n *noticed) raiseCard(t *testing.T, o origin) port.BotID {
+	t.Helper()
+
+	bot, err := n.app.CreateBot(t.Context(), o.p, port.BotSettings{Name: "Dal", Model: testModel})
+	if err != nil {
+		t.Fatalf("%s: CreateBot: %v", o.how, err)
+	}
+
+	n.model.Script(model.Calls(sendToBob))
+
+	if _, err := n.app.PostMessage(t.Context(), o.p, bot.ID, port.ChatMessage{Text: "Tell Bob"}); err != nil {
+		t.Fatalf("%s: PostMessage: %v", o.how, err)
+	}
+
+	synctest.Wait()
+
+	return bot.ID
+}
+
+// ladderOf returns the rungs the attention of bot took.
+func (n *noticed) ladderOf(t *testing.T, bot port.BotID) []port.AttentionStage {
+	t.Helper()
+
+	for _, at := range n.attentions() {
+		if at.Bot == bot {
+			return stages(n.bots, at.ID)
+		}
+	}
+
+	t.Fatalf("bot %s raised no attention", bot)
+
+	return nil
 }
 
 // wantSentOnlyTo checks that every account got its push and that the emails

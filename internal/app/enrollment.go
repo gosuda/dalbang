@@ -202,10 +202,11 @@ func admittingInvite(ctx context.Context, tx port.RepoTx, presented port.TokenHa
 	}
 }
 
-// newAccount returns an account whose address was named by someone else when
-// named: the operator who claimed the instance, or an invite that names it.
-func newAccount(email, name string, role port.Role, named bool) port.Account {
-	return port.Account{ID: port.AccountID(rand.Text()), Email: email, Name: name, Role: role, CreatedAt: time.Now(), EmailNamed: named}
+// newAccount returns an account whose address is confirmed when someone but
+// its holder named it: the operator who claimed the instance, or an invite
+// that names it.
+func newAccount(email, name string, role port.Role, confirmed bool) port.Account {
+	return port.Account{ID: port.AccountID(rand.Text()), Email: email, Name: name, Role: role, CreatedAt: time.Now(), EmailConfirmed: confirmed}
 }
 
 // welcome logs what made a new account and its creation, and starts its

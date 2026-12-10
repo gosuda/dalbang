@@ -43,6 +43,7 @@ type App interface {
 	MCPConnections
 	MCPElicitations
 	AppSignIn
+	EmailConfirmations
 	PushSubscriptions
 	Attentions
 

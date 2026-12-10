@@ -135,8 +135,8 @@ func TestRepo_Migrate_marksTheEmailsSomeoneNamed(t *testing.T) {
 			t.Fatalf("read %s after the migration: %v", id, err)
 		}
 
-		if got.EmailNamed != want {
-			t.Errorf("after the migration %s has a named email: %v, want %v", id, got.EmailNamed, want)
+		if got.EmailConfirmed != want {
+			t.Errorf("after the migration %s has a confirmed email: %v, want %v", id, got.EmailConfirmed, want)
 		}
 	}
 }
@@ -203,6 +203,93 @@ func writeOldAccounts(t *testing.T, path string) {
 	} {
 		if _, err := db.ExecContext(t.Context(), q.sql, q.args...); err != nil {
 			t.Fatalf("%s: %v", q.sql, err)
+		}
+	}
+}
+
+// TestRepo_Migrate_keepsTheConfirmedEmailsUnderTheirNewName: the step that
+// lets a holder confirm an address renames the column that recorded who named
+// it, and keeps its values: an address the operator or an invite named stays
+// confirmed and any other stays unconfirmed. Its table takes a link of each.
+func TestRepo_Migrate_keepsTheConfirmedEmailsUnderTheirNewName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	writeNamedAccounts(t, path)
+
+	repo := openRepo(t, path)
+
+	backups, err := filepath.Glob(path + ".*.before-add-email-confirmations.bak")
+	if err != nil || len(backups) != 1 {
+		t.Errorf("backups before the step: %v, %v; want one", backups, err)
+	}
+
+	for id, want := range map[port.AccountID]bool{"acc-named": true, "acc-chosen": false} {
+		var got port.Account
+		if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+
+			got, err = tx.Account(ctx, id)
+
+			return err
+		}); err != nil {
+			t.Fatalf("read %s after the migration: %v", id, err)
+		}
+
+		if got.EmailConfirmed != want {
+			t.Errorf("after the migration %s has a confirmed email: %v, want %v", id, got.EmailConfirmed, want)
+		}
+	}
+
+	rec := port.EmailConfirmationRecord{Hash: port.TokenHash{1}, Account: "acc-chosen", Email: "cy@example.com", ExpiresAt: oldExpiry}
+
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.CreateEmailConfirmation(ctx, rec); err != nil {
+			return err
+		}
+
+		got, err := tx.TakeEmailConfirmation(ctx, rec.Hash)
+		if got != rec {
+			t.Errorf("took %+v, want %+v", got, rec)
+		}
+
+		return err
+	}); err != nil {
+		t.Errorf("a link in the table of the step: %v", err)
+	}
+}
+
+// writeNamedAccounts migrates path to the steps before the one that lets a
+// holder confirm an address, and stores what the dalbang released before it
+// would have: an account whose email was named, and one whose was not.
+func writeNamedAccounts(t *testing.T, path string) {
+	t.Helper()
+
+	old, err := dal.OpenBefore(path, "add-email-confirmations")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	at := oldDecided.Format(time.RFC3339Nano)
+
+	for _, q := range []string{
+		`INSERT INTO accounts (id, email, name, role, password_hash, created_at, email_named) VALUES ('acc-named', 'bob@example.com', 'Bob', 'member', 'hash', ?, 1)`,
+		`INSERT INTO accounts (id, email, name, role, password_hash, created_at, email_named) VALUES ('acc-chosen', 'cy@example.com', 'Cy', 'member', 'hash', ?, 0)`,
+	} {
+		if _, err := db.ExecContext(t.Context(), q, at); err != nil {
+			t.Fatalf("%s: %v", q, err)
 		}
 	}
 }

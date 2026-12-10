@@ -90,10 +90,10 @@ func TestServerStatus_measuresTheDisk(t *testing.T) {
 		}
 	}
 
-	wantStatus("with 5 GiB free", port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskNearlyFull, Push: port.Unavailable, Email: port.Unavailable})
+	wantStatus("with 5 GiB free", port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskNearlyFull, Push: port.Unavailable, Email: port.EmailUnavailable})
 
 	meter.Reading.Free = 500 * gib
-	wantStatus("once 500 GiB are free", port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskOK, Push: port.Unavailable, Email: port.Unavailable})
+	wantStatus("once 500 GiB are free", port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskOK, Push: port.Unavailable, Email: port.EmailUnavailable})
 
 	meter.Err = errors.New("statfs data: input/output error")
 	if got, err := a.ServerStatus(t.Context(), p); !errors.Is(err, meter.Err) {

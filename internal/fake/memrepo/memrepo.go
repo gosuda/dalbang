@@ -62,6 +62,7 @@ func New() *Repo {
 		signIns:   map[port.TokenHash]port.MCPSignIn{},
 		pages:     map[port.PageID]port.Page{},
 		appCodes:  map[port.TokenHash]port.AppCodeRecord{},
+		mailLinks: map[port.TokenHash]port.EmailConfirmationRecord{},
 		pushSubs:  map[port.PushSubscriptionID]port.PushSubscription{},
 		attention: map[port.AttentionID]port.Attention{},
 	}, blobs: map[port.BlobRef][]byte{}}
@@ -136,6 +137,8 @@ type data struct {
 	signIns   map[port.TokenHash]port.MCPSignIn
 	pages     map[port.PageID]port.Page
 	appCodes  map[port.TokenHash]port.AppCodeRecord
+	// mailLinks holds the links that confirm an address, by token hash.
+	mailLinks map[port.TokenHash]port.EmailConfirmationRecord
 	pushKey   []byte
 	pushSubs  map[port.PushSubscriptionID]port.PushSubscription
 	attention map[port.AttentionID]port.Attention
@@ -184,6 +187,7 @@ func (d data) clone() data {
 	d.signIns = maps.Clone(d.signIns)
 	d.pages = maps.Clone(d.pages)
 	d.appCodes = maps.Clone(d.appCodes)
+	d.mailLinks = maps.Clone(d.mailLinks)
 	d.pushSubs = maps.Clone(d.pushSubs)
 	d.attention = maps.Clone(d.attention)
 

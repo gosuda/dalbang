@@ -45,8 +45,8 @@ const (
 	StagePushed AttentionStage = "pushed"
 	// StageEmailed: emailed to the account's own address. A server without a
 	// relay takes the rung and sends nothing, as it does for any rung; an
-	// account whose address nobody but its holder named (Account.EmailNamed)
-	// never reaches it, since its ladder stops at the push.
+	// account whose address is unconfirmed (Account.EmailConfirmed) never
+	// reaches it, since its ladder stops at the push.
 	StageEmailed AttentionStage = "emailed"
 )
 
@@ -135,8 +135,8 @@ type Attention struct {
 	RaisedAt time.Time
 	// NextAt is when the next rung is due, and zero on the last rung. It is
 	// zero on the push too when the email rung would follow and the account's
-	// address is not one the server mails (Account.EmailNamed): that ladder
-	// stops at the push.
+	// address is unconfirmed (Account.EmailConfirmed): that ladder stops at
+	// the push.
 	NextAt time.Time
 	// End is nil while it is open.
 	End *AttentionEnd

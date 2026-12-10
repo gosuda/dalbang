@@ -482,6 +482,21 @@ var schema = []step{
 			JOIN invites i ON i.id = json_extract(e.payload, '$.invite_id')
 			WHERE e.kind = 'invite.accepted' AND i.email <> ''
 		)`},
+	// An address is confirmed when the operator or an invite named it, which
+	// the step above recorded as email_named, or when its holder opened the
+	// link the server mailed to it. The column keeps its values under the
+	// name of what they mean now. Each link names the account and the address
+	// it confirms, and storage keeps only the hash of its token.
+	{name: "add-email-confirmations", sql: `
+		ALTER TABLE accounts RENAME COLUMN email_named TO email_confirmed;
+		CREATE TABLE email_confirmations (
+			hash BLOB PRIMARY KEY CHECK (length(hash) = 32),
+			account TEXT NOT NULL REFERENCES accounts (id),
+			email TEXT NOT NULL COLLATE NOCASE,
+			expires_at TEXT NOT NULL
+		) STRICT, WITHOUT ROWID;
+		CREATE INDEX email_confirmations_by_account ON email_confirmations (account);
+		CREATE INDEX email_confirmations_by_email ON email_confirmations (email)`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

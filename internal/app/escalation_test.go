@@ -102,22 +102,98 @@ func TestEscalation_emailsOnlyAnAddressSomeoneElseNamed(t *testing.T) {
 	})
 }
 
-// TestServerStatus_offersEmailOnlyToAnAddressSomeoneElseNamed: a server with
-// a relay says its email is available only to an account it would mail, so a
-// client that tells a person "the server emails you" says it truly.
-func TestServerStatus_offersEmailOnlyToAnAddressSomeoneElseNamed(t *testing.T) {
+// wantLadder raises a card of holder, lets a day pass, and checks the rungs
+// its attention took and the emails sent so far in all.
+func (n *noticed) wantLadder(t *testing.T, holder origin, rungs []port.AttentionStage, emails int) {
+	t.Helper()
+
+	bot := n.raiseCard(t, holder)
+
+	time.Sleep(24 * time.Hour)
+	synctest.Wait()
+
+	if got := n.ladderOf(t, bot); !slices.Equal(got, rungs) || len(n.mailer.emails()) != emails {
+		t.Errorf("the ladder climbed %v and %d emails went in all, want %v and %d", got, len(n.mailer.emails()), rungs, emails)
+	}
+}
+
+// TestEscalation_emailFollowsTheConfirmationOfTheAddress: the email rung
+// reaches the address of an account once its holder confirmed it with the
+// link, and stops reaching it when the address changes.
+func TestEscalation_emailFollowsTheConfirmationOfTheAddress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := newNoticed(t, app.Agent{})
+		holder := n.enroll(t)[2]
+		subscribe(t, n.app, holder.p)
 
-		for _, o := range n.enroll(t) {
-			want := port.Unavailable
-			if o.mailed {
-				want = port.Available
-			}
+		stopped := []port.AttentionStage{port.StagePushed}
+		climbed := []port.AttentionStage{port.StagePushed, port.StageEmailed}
 
-			status, err := n.app.ServerStatus(t.Context(), o.p)
-			if err != nil || status.Email != want {
-				t.Errorf("%s: email is %q (%v), want %q", o.how, status.Email, err, want)
+		n.wantLadder(t, holder, stopped, 0)
+
+		if err := n.app.SendEmailConfirmation(t.Context(), holder.p); err != nil {
+			t.Fatalf("SendEmailConfirmation: %v", err)
+		}
+
+		if _, err := n.app.ConfirmEmail(t.Context(), tokenOf(t, n.mailer.emails()[0])); err != nil {
+			t.Fatalf("ConfirmEmail: %v", err)
+		}
+
+		n.wantLadder(t, holder, climbed, 2)
+
+		if sent := n.mailer.emails(); sent[1].To != holder.p.Account.Email {
+			t.Errorf("the notification went to %s, want %s", sent[1].To, holder.p.Account.Email)
+		}
+
+		if _, err := n.app.ChangeEmail(t.Context(), holder.p, port.EmailChange{Email: "chosen2@example.com", Password: holder.password}); err != nil {
+			t.Fatalf("ChangeEmail: %v", err)
+		}
+
+		n.wantLadder(t, holder, stopped, 2)
+	})
+}
+
+// TestServerStatus_saysWhatTheServerDoesAboutEmail: a server with a relay
+// says its email is available to an account it would mail, so a client that
+// tells a person "the server emails you" says it truly, and unconfirmed to
+// one whose address its holder can confirm, so the client tells them how to
+// get mail. The link needs a public origin, and without one, or without a
+// relay, nothing is on offer to an unconfirmed address.
+func TestServerStatus_saysWhatTheServerDoesAboutEmail(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNoticed(t, app.Agent{})
+		people := n.enroll(t)
+
+		servers := []struct {
+			name string
+			app  *app.App
+			want func(o origin) port.EmailState
+		}{
+			{"a relay and an origin", n.app, func(o origin) port.EmailState {
+				if o.mailed {
+					return port.EmailAvailable
+				}
+
+				return port.EmailUnconfirmed
+			}},
+			{"a relay and no origin", appWith(t, n.store, app.Computers{}, app.Agent{Notices: app.Notices{Mailer: n.mailer}}), func(o origin) port.EmailState {
+				if o.mailed {
+					return port.EmailAvailable
+				}
+
+				return port.EmailUnavailable
+			}},
+			{"an origin and no relay", appWith(t, n.store, app.Computers{}, app.Agent{Notices: app.Notices{Origin: testOrigin}}), func(origin) port.EmailState {
+				return port.EmailUnavailable
+			}},
+		}
+
+		for _, s := range servers {
+			for _, o := range people {
+				status, err := s.app.ServerStatus(t.Context(), o.p)
+				if want := s.want(o); err != nil || status.Email != want {
+					t.Errorf("%s, %s: email is %q (%v), want %q", s.name, o.how, status.Email, err, want)
+				}
 			}
 		}
 	})
@@ -788,7 +864,7 @@ func TestEscalation_skipsAMissingChannel(t *testing.T) {
 		}
 
 		status, err := b.app.ServerStatus(t.Context(), b.p)
-		if err != nil || status.Push != port.Unavailable || status.PushKey != "" || status.Email != port.Available {
+		if err != nil || status.Push != port.Unavailable || status.PushKey != "" || status.Email != port.EmailAvailable {
 			t.Errorf("ServerStatus %+v (%v), want push unavailable with no key and email available", status, err)
 		}
 	})
@@ -808,7 +884,7 @@ func TestNotices_pushNeedsHTTPS(t *testing.T) {
 		n := newNoticed(t, app.Agent{})
 
 		status, err := n.app.ServerStatus(t.Context(), n.p)
-		if err != nil || status.Push != port.Available || status.Email != port.Available {
+		if err != nil || status.Push != port.Available || status.Email != port.EmailAvailable {
 			t.Fatalf("ServerStatus %+v (%v), want push and email available", status, err)
 		}
 

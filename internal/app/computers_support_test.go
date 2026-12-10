@@ -78,7 +78,7 @@ func newRigWith(t *testing.T, exec computer.Exec, ag app.Agent) *rig {
 func (r *rig) person(id string) port.Principal {
 	r.t.Helper()
 
-	acc := port.Account{ID: port.AccountID(id), Email: id + "@example.com", Name: id, Role: port.RoleMember, CreatedAt: time.Now(), EmailNamed: true}
+	acc := port.Account{ID: port.AccountID(id), Email: id + "@example.com", Name: id, Role: port.RoleMember, CreatedAt: time.Now(), EmailConfirmed: true}
 	err := r.repo.Tx(r.t.Context(), func(ctx context.Context, tx port.RepoTx) error {
 		return tx.CreateAccount(ctx, acc, "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$c29tZWhhc2g")
 	})

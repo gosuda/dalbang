@@ -2,7 +2,8 @@
 
 This is the wire contract of the dalbang server for clients: every route of
 `/v1`, the page route `/p/{id}`, the [app sign-in](#app-sign-in) page
-`/app-sign-in`, the [links](#links), the two WebSockets, the probes, and the error contract. The
+`/app-sign-in`, the [email confirmation](#email-confirmation) page
+`/confirm-email`, the [links](#links), the two WebSockets, the probes, and the error contract. The
 `internal/in/http` package implements it. The screen socket's frame-level
 format is documented once, in the comment on `viewScreen` in
 [internal/in/http/screen.go](../internal/in/http/screen.go); this document
@@ -108,8 +109,9 @@ This claims a new instance and creates its first admin. The setup token comes
 from the operator log.
 
 - Request: `{"token":"...","email":"...","name":"...","password":"..."}`
-- 201: a session. The server counts the admin's address as named by the
-  operator, who holds the token, so it mails it (see [Attention](#attention)).
+- 201: a session. The operator, who holds the token, named the admin's
+  address, so the server counts it as confirmed and mails it (see
+  [Email confirmation](#email-confirmation)).
 - Errors: `unauthenticated` for a wrong token, `setup_claimed`, `invalid`.
 
 ### `POST /v1/sessions`
@@ -149,9 +151,10 @@ This invites one person.
 
 - Request: `{"email":"bo@example.com","role":"member"}`. `email` is
   optional. An empty or absent email lets whoever holds the code accept.
-  The email also decides notification email: the server mails the address
-  an invite names, and none to an account whose holder chose its own address
-  with an invite that names none (see [Attention](#attention)).
+  The email also decides notification email: an invite confirms the address
+  it names, and the holder of an invite that names none chooses an address
+  that stays unconfirmed until its holder confirms it (see
+  [Email confirmation](#email-confirmation)).
 - 201:
   `{"id":"...","code":"...","email":"bo@example.com","role":"member","expires_at":"...","created_by":"<account id>"}`.
   `email` is absent when none was given. The invite lasts 7 days. `code`
@@ -170,6 +173,78 @@ This creates an account from an invite and signs it in.
   - `conflict`: the invite is used already, or the email has an account.
   - `forbidden`: the invite names another email. Letter case is ignored.
   - `invalid`.
+
+## Email confirmation
+
+The server mails notifications only to a **confirmed** address: the first
+admin's, which the operator named with the setup token, the one an invite
+names, and any other once its holder opens a link the server mailed to it. The
+holder of an invite that names none chooses an address that nothing confirms,
+which could be anyone's, so the server mails it that link and nothing else
+(see [Attention](#attention) for what a confirmed address gets).
+
+1. The account asks with
+   [`POST /v1/email-confirmations`](#post-v1email-confirmations-auth). The
+   server stores the hash of a random token of 256 bits, never the token, and
+   mails the account's address one email. Its words are the server's own and
+   name only the server's public origin, never the account or anything a
+   person chose. It holds the link `<public_origin>/confirm-email#<token>`.
+2. The link opens the web app at `/confirm-email`, which reads the token from
+   the fragment, so no server log or Referer header holds it. Opening the
+   link changes nothing, since mail scanners open links: the page asks "Confirm
+   this email address for dalbang notifications?", and only its Confirm sends
+   the token to
+   [`POST /v1/email-confirmations/confirm`](#post-v1email-confirmationsconfirm).
+   The page needs no session: the person may be on a device that holds none.
+3. The link works once and for 1 hour. At most 3 links wait for one account
+   and, counted apart, for one address, whichever accounts asked, so the
+   relay cannot be used to spam: a link counts until it is followed or lapses,
+   also after its account has left the address, which a round of accounts or
+   addresses cannot get around. A server without a mail relay or without
+   `public_origin` cannot mail the link, and answers `email: "unavailable"`
+   to an unconfirmed address.
+
+Changing an address ([`PUT /v1/me/email`](#put-v1meemail-auth)) clears its
+confirmation, and no link mailed for the old address confirms the new one. The
+server logs `account.email_changed` and `account.email_confirmed`.
+
+### `PUT /v1/me/email` (auth)
+
+This replaces the caller's address, which is also what the caller signs in
+with.
+
+- Request: `{"email":"ada@example.com","password":"..."}`. `password` is the
+  caller's own, since the address is where the server sends its notifications.
+- 200: the account, as [`GET /v1/me`](#get-v1me-auth) answers. The address is
+  unconfirmed, whoever named the old one. The address the account has already
+  changes nothing, and its confirmation stays.
+- Errors: `invalid` for a bad email, and with field `password` for a wrong
+  password, which counts as a failed sign-in: after 5 within 15 minutes,
+  `rate_limited` answers every try, the right password too, until the oldest
+  failure leaves the window; `conflict` when another account has the address,
+  in any ASCII letter case.
+
+### `POST /v1/email-confirmations` (auth)
+
+This mails the caller's address the link that confirms it. It takes no body.
+
+- 204, with no body.
+- Errors: `conflict` when the address is confirmed already; `rate_limited`
+  while 3 links wait for the account or for its address; `unavailable` when
+  the server has no relay or no `public_origin`, with a message that names
+  the fix, or when the relay does not take the mail, and then no link waits.
+
+### `POST /v1/email-confirmations/confirm`
+
+This follows a link and needs no session.
+
+- Request: `{"token":"..."}`, the fragment of the link.
+- 200: `{"email":"ada@example.com"}`, the address, now confirmed. A link
+  followed again after it confirmed answers `not_found`.
+- Errors: `not_found` for an unknown or spent link; `expired` for one past its
+  hour; `conflict` for one mailed to an address the account has left;
+  `invalid` for a token that cannot be one. Whatever the answer, the link is
+  spent.
 
 ## App sign-in
 
@@ -868,9 +943,12 @@ in.
     server's VAPID public key, the uncompressed P-256 point in unpadded
     base64url, to pass to `PushManager.subscribe` as
     `applicationServerKey`. Each server makes its own once and keeps it.
-  - `email` is `available` when the operator configured an SMTP relay
-    for notification email and the server mails the caller's address (see
-    [Attention](#attention)), and `unavailable` otherwise.
+  - `email` is `available` when the operator configured an SMTP relay for
+    notification email and the caller's address is confirmed, so the server
+    mails it (see [Attention](#attention)); `unconfirmed` when the address is
+    not, and the server can mail the link that confirms it: it has a relay and
+    a `public_origin` (see [Email confirmation](#email-confirmation)); and
+    `unavailable` otherwise.
 
 ## Images
 
@@ -1540,22 +1618,27 @@ the clients that are connected notify of it.
   the account whose session is still live (see [Web Push](#web-push)). A
   subscription of a revoked or lapsed session is deleted and gets nothing.
 - **emailed**: 10 minutes after the raise, an email to the account's own
-  address, for the kinds that wait on a person, when someone other than the
-  account's holder named that address. A card a background task raised
+  address, for the kinds that wait on a person, when that address is
+  confirmed. A card a background task raised
   lapses after 30 minutes, so the email leaves 20 to act. The email opens
   with the server's link to the bot's chat; the body, whose words a bot or
   an MCP server may have chosen, follows as one quoted line.
 
-**Whose address.** The server mails only an address that someone other than
-the account's holder named: the first admin's, which the operator gave with
-the setup token, or the address of an invite that names one, which whoever
-accepts must type, in any letter case. The holder of an invite that names
-none chooses an address that nothing confirms, which could be anyone's, so
-the server mails it nothing: for that account the ladder ends at `pushed`,
-the server never takes its `emailed` rung and logs none, and
-`GET /v1/server/status` answers it `"email":"unavailable"`. An account that a server made before it kept this
-mark is mailed only if the event log shows that the operator or an invite
-named its address.
+**Whose address.** The server mails only a confirmed address (see
+[Email confirmation](#email-confirmation)): the first admin's, which the
+operator gave with the setup token, the address of an invite that names one,
+which whoever accepts must type, in any letter case, and any address whose
+holder opened the link the server mailed to it. The holder of an invite that
+names none chooses an address that nothing confirms, which could be anyone's,
+so the server mails it only that link: for that account the ladder ends at
+`pushed`, the server never takes its `emailed` rung and logs none, and
+`GET /v1/server/status` answers it `"email":"unconfirmed"`. The ladder is
+settled when the push goes out, and the address is checked again when the
+email would, so a card that waits when its holder confirms keeps the ladder
+it has, and one that waits when the address changes takes its rung and is
+mailed nothing. An account that a server made before it kept this mark is
+mailed only if the event log shows that the operator or an invite named its
+address.
 
 Each rung is taken once, logged as `attention.escalated` before the push or
 email goes out: a server that stops between the two loses that one send
@@ -1625,9 +1708,10 @@ chat is in front. A notification offers no action that decides anything.
 
 Web Push reaches browsers only. A desktop or mobile app that is not running
 gets no push rung: on a phone, the email rung is what reaches it while the
-native push decision is open, when the account's address was named (see
-[Attention](#attention)). Otherwise the account is told only while an app
-runs, or in a browser that subscribed.
+native push decision is open, when the account's address is confirmed (see
+[Attention](#attention); an account whose holder chose its address confirms it
+with [a link](#email-confirmation)). Otherwise the account is told only while
+an app runs, or in a browser that subscribed.
 
 The server sends pushes only to push services whose every address is
 public. One that answers 404 or 410 has forgotten the subscription, which
