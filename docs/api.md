@@ -1,7 +1,8 @@
 # dalbang HTTP API
 
 This is the wire contract of the dalbang server for clients: every route of
-`/v1`, the page route `/p/{id}`, the two WebSockets, the probes, and the error contract. The
+`/v1`, the page route `/p/{id}`, the [app sign-in](#app-sign-in) page
+`/app-sign-in`, the [links](#links), the two WebSockets, the probes, and the error contract. The
 `internal/in/http` package implements it. The screen socket's frame-level
 format is documented once, in the comment on `viewScreen` in
 [internal/in/http/screen.go](../internal/in/http/screen.go); this document
@@ -15,8 +16,10 @@ A server started without its vault identity answers every
 
 - **Bodies.** Every request and response body is one JSON object in UTF-8,
   except the bytes of [images](#images) and [files](#files), a webhook's
-  request body, and the HTML of pages and of the MCP sign-in callback,
-  with `Content-Type: application/json`. A request body must be one object
+  request body, the HTML of pages and of the MCP sign-in callback, and the
+  form body and OAuth answers of
+  [`POST /v1/app-sign-in/token`](#post-v1app-sign-intoken), with
+  `Content-Type: application/json`. A request body must be one object
   with only the documented fields, at most 1 MiB. Field names are snake_case.
 - **Times.** Times are RFC 3339 strings in UTC with up to nanosecond
   precision, such as `"2026-12-08T09:30:15.123456789Z"`.
@@ -163,6 +166,80 @@ This creates an account from an invite and signs it in.
   - `conflict`: the invite is used already, or the email has an account.
   - `forbidden`: the invite names another email. Letter case is ignored.
   - `invalid`.
+
+## App sign-in
+
+The desktop and mobile apps sign in through the system browser, with dalbang
+as the authorization server of its own apps (OAuth 2.0 for native apps, RFC
+8252, with PKCE S256, RFC 7636). The person signs in to the web app in that
+browser as anywhere else, approves the app, and the app exchanges the code
+the browser brings back for a session of its own. The password never passes
+through the app. External identity providers are not part of this flow.
+
+**Redirect URIs.** Exactly two forms are accepted, and anything else is
+refused before any redirect:
+
+| Build | `redirect_uri` |
+|---|---|
+| Android, iOS, macOS (`flutter_appauth`) | `org.gosuda.dalbang:/oauth/callback`. The scheme is not `dalbang:`: AppAuth's Android receiver claims every URI of its scheme, and `dalbang:` belongs to [links](#links). |
+| Windows, Linux | `http://127.0.0.1:<port>/oauth/callback` or `http://[::1]:<port>/oauth/callback`, on the port the app listens on for this one redirect, 1 to 65535 without a leading zero. `localhost` is refused. |
+
+**The flow.**
+
+1. The app makes a code verifier of 43 to 128 unreserved characters and
+   opens `<server>/app-sign-in?response_type=code&client_id=dalbang&redirect_uri=<uri>&code_challenge=<S256 challenge>&code_challenge_method=S256&state=<state>`
+   in the system browser. The server answers that path with the web app.
+2. The web app checks the query. A missing or refused `redirect_uri` shows
+   an error and redirects nowhere. Any other bad parameter, such as a
+   `code_challenge_method` other than `S256` or a `client_id` other than
+   `dalbang`, redirects to `redirect_uri` with `error=invalid_request`
+   and the `state`.
+3. The web app signs the person in if it holds no session, then asks:
+   "Sign in the dalbang app on this device?", naming the redirect: "the
+   dalbang app" for the scheme, "an app on this computer at port <port>" for
+   loopback. Cancel redirects with `error=access_denied` and the `state`.
+4. Allow calls [`POST /v1/app-sign-in/codes`](#post-v1app-sign-incodes-auth)
+   and redirects to `redirect_uri` with `code` and the `state`.
+5. The app checks `state`, then calls
+   [`POST /v1/app-sign-in/token`](#post-v1app-sign-intoken) with the code
+   and its verifier.
+6. From then on the app is a client like any other: it refreshes with
+   [`POST /v1/sessions/refresh`](#post-v1sessionsrefresh) and signs out with
+   [`DELETE /v1/sessions/current`](#delete-v1sessionscurrent-auth).
+
+### `POST /v1/app-sign-in/codes` (auth)
+
+This approves the app sign-in that the browser shows, for the caller's
+account.
+
+- Request: `{"redirect_uri":"...","code_challenge":"..."}`.
+  `code_challenge` is the 43-character unpadded base64url SHA-256 of the
+  verifier.
+- 201: `{"code":"..."}`. The code carries at least 128 random bits, works
+  once, and lapses after 5 minutes. The server keeps only its hash.
+- Errors: `invalid`, field `redirect_uri` or `code_challenge`.
+
+### `POST /v1/app-sign-in/token`
+
+This exchanges a code for a session. It speaks OAuth's token endpoint
+format (RFC 6749 section 4.1.3), so AppAuth can call it, and needs no auth.
+
+- Request: `Content-Type: application/x-www-form-urlencoded`, with
+  `grant_type=authorization_code`, `code`, `redirect_uri`,
+  `client_id=dalbang` and `code_verifier`.
+- 200:
+  `{"access_token":"...","token_type":"Bearer","expires_in":3600,"refresh_token":"...","access_expires_at":"...","refresh_expires_at":"..."}`,
+  a [session](#accounts-and-sessions) with OAuth's two extra fields. The
+  server logs `session.started`.
+- Errors use OAuth's body, `{"error":"<code>"}`, not the
+  [error contract](#errors):
+  - 400 `invalid_grant`: the code is unknown, spent, lapsed, or its
+    verifier or `redirect_uri` does not match. Any exchange spends the
+    code, so a wrong verifier cannot be retried.
+  - 400 `invalid_request`: a missing or malformed parameter.
+  - 400 `unsupported_grant_type`: any other `grant_type`, such as
+    `refresh_token`.
+  - 401 `invalid_client`: a `client_id` other than `dalbang`.
 
 ## Computer
 
@@ -758,7 +835,7 @@ in.
 
 ### `GET /v1/server/status` (auth)
 
-- 200: `{"voice":"unavailable","disk":"ok"}`.
+- 200: `{"voice":"unavailable","disk":"ok","push":"available","push_key":"...","email":"unavailable"}`.
   - `voice` is `available` when the deployment has a speech endpoint
     configured, and `unavailable` otherwise. This server has no speech
     endpoint to configure, so it answers `unavailable`.
@@ -766,6 +843,16 @@ in.
     it the computers, has less than 10 GiB or less than a tenth of its size
     free to the server's user, so a hibernate or a first wake may fail; `ok`
     otherwise. The server measures it on every request.
+  - `push` is `available` when the server is served over https, through
+    built-in ACME or behind a reverse proxy with `public_origin` set, since
+    browsers offer Web Push only to secure origins; `unavailable`
+    otherwise.
+  - `push_key` is present exactly when `push` is `available`: the
+    server's VAPID public key, the uncompressed P-256 point in unpadded
+    base64url, to pass to `PushManager.subscribe` as
+    `applicationServerKey`. Each server makes its own once and keeps it.
+  - `email` is `available` when the operator configured an SMTP relay
+    for notification email, and `unavailable` otherwise.
 
 ## Images
 
@@ -1399,6 +1486,127 @@ header and showing the document in a sandboxed frame.
 - 410 `expired` for an expired access token, whatever the page: refresh
   and retry. An unknown or revoked token counts as none.
 
+## Attention
+
+An **attention** is one thing a person is asked to notice about a bot, as
+the [state table](state-table.md) lists them in its Notification column. The
+server raises it and escalates it rung by rung until a device acknowledges
+it or what it was about ends.
+
+| `kind` | State-table row | `subject_id` | Ladder |
+|---|---|---|---|
+| `approval` | 5 | the approval card | notified, pushed, emailed |
+| `secure_form` | 8 | the Secure Form | notified, pushed, emailed |
+| `mcp_question` | 27 | the MCP question | notified, pushed, emailed |
+| `memory_entry` | 25 | the memory entry | notified, pushed, emailed |
+| `task_failed` | 11, 13 to 16 | the task | notified, pushed |
+| `routine_paused` | 22 | the routine | notified, pushed |
+| `routine_failed` | 23 | the routine run | notified, pushed |
+| `message` | 20 | the task the message answers | notified, pushed |
+
+A failed computer (row 17) belongs to the account, not to a bot, so only
+the clients that are connected notify of it.
+
+**The rungs.**
+
+- **notified**: at the raise, `attention.raised` reaches every connected
+  client, and a desktop app or open web app shows a notification.
+- **pushed**: 1 minute after the raise, a Web Push to every subscription of
+  the account whose session is still live (see [Web Push](#web-push)). A
+  subscription of a revoked or lapsed session is deleted and gets nothing.
+- **emailed**: 10 minutes after the raise, an email to the account's own
+  address, for the kinds that wait on a person. A card a background task
+  raised lapses after 30 minutes, so the email leaves 20 to act.
+
+Each rung is taken once, logged as `attention.escalated` before the push or
+email goes out: a server that stops between the two loses that one send
+rather than repeating it. A rung due while the server was down is sent when
+it starts. A server without Web Push or email skips that rung and goes on to
+the next. The title and body of every rung are the state table's
+Notification words, scrubbed of the owner's vault values.
+
+**The end.** The first of these ends an attention, and later ones change
+nothing:
+
+- **acknowledged**: a device called
+  [`POST /v1/attentions/{id}/acknowledge`](#post-v1attentionsidacknowledge-auth).
+- **resolved**: what it was about ended: a card was decided or lapsed, a
+  form or question closed, a memory entry was decided, or a newer message of
+  the bot replaced an unread one.
+
+Either way the server logs `attention.ended`, and every device dismisses
+the notification it showed. An acknowledgement decides nothing: a card still
+waits for Allow or Deny, and Allow takes a tap on the card in the app.
+
+**When a client acknowledges.** A client acknowledges an attention when the
+person sees its subject: when the bot's chat that shows it is in front of an
+app in the foreground, or when the person taps its notification, or acts on
+it. Receiving or showing a notification is not an acknowledgement.
+
+### `POST /v1/attentions/{id}/acknowledge` (auth)
+
+- 204, with no body, also for an attention that ended already.
+- Errors: `not_found` for an attention that is unknown or not of the
+  caller's bots.
+
+## Web Push
+
+The web app subscribes through its service worker; the desktop apps notify
+through the system and need no subscription. Each subscription belongs to
+the session that made it: signing out, or a session revoked or lapsed, stops
+its pushes.
+
+Each push is encrypted with `aes128gcm` to the subscription's keys (RFC
+8291), signed with the server's VAPID key (RFC 8292), sent with `Urgency:
+high` for the kinds that wait on a person and `normal` for the others,
+and kept by the push service for at most 30 minutes. Its plaintext is one
+JSON object, at most 3993 bytes:
+
+```json
+{"attention_id": "...", "bot_id": "...", "kind": "approval", "subject_id": "...",
+ "title": "Scout needs your approval: Send an email", "body": "To ada@example.com"}
+```
+
+The service worker shows `title` and `body`, tags the notification with
+`attention_id`, and on a tap opens `/?bot=<bot_id>` and acknowledges. A
+notification offers no action that decides anything.
+
+The server sends pushes only to push services whose every address is
+public. One that answers 404 or 410 has forgotten the subscription, which
+the server then deletes.
+
+### `POST /v1/push-subscriptions` (auth)
+
+- Request: `{"endpoint":"https://...","keys":{"p256dh":"...","auth":"..."}}`,
+  the fields of the browser's `PushSubscription.toJSON()`. `endpoint` is
+  an https URL of at most 2048 bytes; `p256dh` is an uncompressed P-256
+  point and `auth` 16 bytes, each unpadded base64url.
+- 201: `{"id":"...","created_at":"..."}`. A subscription with the same
+  `endpoint` is replaced, whoever's it was.
+- Errors: `invalid` (field `endpoint`, `keys.p256dh` or `keys.auth`),
+  `conflict` when the account has 20 subscriptions, `unavailable` when
+  `push` is `unavailable`.
+
+### `DELETE /v1/push-subscriptions/{id}` (auth)
+
+- 204, with no body.
+- Errors: `not_found` for a subscription that is unknown or not the
+  caller's account's.
+
+## Links
+
+| Link | Opens |
+|---|---|
+| `<origin>/?bot=<bot_id>` | The web app on the bot's chat. Emails and Web Push notifications carry this link. |
+| `dalbang://open?server=<origin>&bot=<bot_id>` | The desktop or mobile app on the bot's chat. `server` is the server's https origin, or an http loopback origin; `bot` is optional. |
+| `org.gosuda.dalbang:/oauth/callback` | Reserved for [app sign-in](#app-sign-in). |
+
+A link never changes the app's server address or signs in by itself. A
+`dalbang://open` link that names a server other than the one the app uses
+asks first: "Open <host>? This app is connected to <other host>.", with
+Switch and Cancel; Switch shows that server's sign-in. A link with any other
+path or parameter, or a `server` that is no origin, opens nothing.
+
 ## `GET /v1/bots/{id}/events` (WebSocket)
 
 This socket streams the events of one of the caller's bots. Its origin rule,
@@ -1470,6 +1678,9 @@ client must not rely on any one kind arriving.
 | `memory.decided` | `{"entry_id","state"}`: `state` is `active` (approved) or `rejected`. |
 | `mcp.elicitation_requested` | See [MCP questions](#mcp-questions). |
 | `mcp.elicitation_closed` | See [MCP questions](#mcp-questions). |
+| `attention.raised` | `{"attention_id","kind","subject_id","title","body"}`. See [Attention](#attention). |
+| `attention.escalated` | `{"attention_id","stage"}`: `stage` is `pushed` or `emailed`, the rung taken. |
+| `attention.ended` | `{"attention_id","subject_id","outcome"}`: `outcome` is `acknowledged` or `resolved`. |
 
 #### `task.state_changed`
 

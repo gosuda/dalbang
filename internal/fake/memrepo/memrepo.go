@@ -61,6 +61,9 @@ func New() *Repo {
 		mcp:       map[port.MCPServerID]port.MCPServerRecord{},
 		signIns:   map[port.TokenHash]port.MCPSignIn{},
 		pages:     map[port.PageID]port.Page{},
+		appCodes:  map[port.TokenHash]port.AppCodeRecord{},
+		pushSubs:  map[port.PushSubscriptionID]port.PushSubscription{},
+		attention: map[port.AttentionID]port.Attention{},
 	}, blobs: map[port.BlobRef][]byte{}}
 }
 
@@ -132,6 +135,10 @@ type data struct {
 	mcp       map[port.MCPServerID]port.MCPServerRecord
 	signIns   map[port.TokenHash]port.MCPSignIn
 	pages     map[port.PageID]port.Page
+	appCodes  map[port.TokenHash]port.AppCodeRecord
+	pushKey   []byte
+	pushSubs  map[port.PushSubscriptionID]port.PushSubscription
+	attention map[port.AttentionID]port.Attention
 }
 
 // imageKey is one image an account keeps.
@@ -176,6 +183,9 @@ func (d data) clone() data {
 	d.mcp = maps.Clone(d.mcp)
 	d.signIns = maps.Clone(d.signIns)
 	d.pages = maps.Clone(d.pages)
+	d.appCodes = maps.Clone(d.appCodes)
+	d.pushSubs = maps.Clone(d.pushSubs)
+	d.attention = maps.Clone(d.attention)
 
 	return d
 }

@@ -426,6 +426,49 @@ var schema = []step{
 			updated_at TEXT NOT NULL
 		) STRICT;
 		CREATE INDEX pages_by_bot ON pages (bot)`},
+	// A subscription has no account column: its session names the account,
+	// so the two cannot disagree. An attention's end is its three columns,
+	// all NULL while it is open; next_at is NULL on the ladder's last rung.
+	// Times are RFC 3339 text of varying width, so due attentions are
+	// compared in Go, not by an index on next_at.
+	{name: "create-native-attention", sql: `
+		CREATE TABLE app_codes (
+			hash BLOB PRIMARY KEY CHECK (length(hash) = 32),
+			account TEXT NOT NULL REFERENCES accounts (id),
+			redirect TEXT NOT NULL,
+			challenge TEXT NOT NULL CHECK (length(challenge) = 43),
+			expires_at TEXT NOT NULL
+		) STRICT, WITHOUT ROWID;
+		CREATE TABLE push_key (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			pkcs8 BLOB NOT NULL
+		) STRICT;
+		CREATE TABLE push_subscriptions (
+			id TEXT PRIMARY KEY,
+			session TEXT NOT NULL REFERENCES sessions (id),
+			endpoint TEXT NOT NULL UNIQUE,
+			p256dh BLOB NOT NULL CHECK (length(p256dh) = 65),
+			auth BLOB NOT NULL CHECK (length(auth) = 16),
+			created_at TEXT NOT NULL
+		) STRICT;
+		CREATE INDEX push_subscriptions_by_session ON push_subscriptions (session);
+		CREATE TABLE attentions (
+			id TEXT PRIMARY KEY,
+			bot TEXT NOT NULL REFERENCES bots (id),
+			kind TEXT NOT NULL,
+			subject TEXT NOT NULL,
+			title TEXT NOT NULL,
+			body TEXT NOT NULL,
+			stage TEXT NOT NULL CHECK (stage IN ('notified', 'pushed', 'emailed')),
+			raised_at TEXT NOT NULL,
+			next_at TEXT,
+			outcome TEXT CHECK (outcome IN ('acknowledged', 'resolved')),
+			ended_at TEXT,
+			ended_by TEXT,
+			CHECK ((outcome IS NULL) = (ended_at IS NULL)),
+			CHECK ((ended_by IS NOT NULL) = (outcome IS 'acknowledged'))
+		) STRICT;
+		CREATE INDEX attentions_open_by_bot ON attentions (bot) WHERE outcome IS NULL`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

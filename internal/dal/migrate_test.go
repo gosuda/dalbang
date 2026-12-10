@@ -107,6 +107,61 @@ func writeOldApproval(t *testing.T, path string) {
 	}
 }
 
+// TestRepo_Migrate_addsNativeAttentionToAFilledDatabase: the step of the
+// native apps lands on a database an older dalbang filled, after a backup,
+// and its tables take records of the sessions and bots that were there.
+func TestRepo_Migrate_addsNativeAttentionToAFilledDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+
+	old, err := dal.OpenBefore(path, "create-native-attention")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	account := port.Account{ID: "acc-1", Email: "ada@example.com", Name: "Ada", Role: port.RoleAdmin, CreatedAt: oldDecided}
+	bot := port.Bot{
+		ID: "bot-1", Owner: account.ID, Name: "Scout", Model: port.ModelRef{Provider: port.ProviderXAI, ID: "grok-4.7"},
+		Status: port.BotActive, CreatedAt: oldDecided,
+	}
+	session := port.SessionRecord{ID: "ses-1", AccountID: account.ID, Current: port.SessionHashes{
+		AccessHash: port.TokenHash{1}, AccessExpiresAt: oldExpiry, RefreshHash: port.TokenHash{2}, RefreshExpiresAt: oldExpiry,
+	}}
+	if err := old.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return errors.Join(tx.CreateAccount(ctx, account, "hash"), tx.CreateBot(ctx, bot), tx.CreateSession(ctx, session))
+	}); err != nil {
+		t.Fatalf("fill the older database: %v", err)
+	}
+
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := openRepo(t, path)
+
+	backups, err := filepath.Glob(path + ".*.before-create-native-attention.bak")
+	if err != nil || len(backups) != 1 {
+		t.Errorf("backups before the step: %v, %v; want one", backups, err)
+	}
+
+	attention := port.Attention{
+		ID: "att-1", Bot: bot.ID, Kind: port.AttentionApproval, Subject: "apr-1", Title: "Scout needs your approval: Send an email",
+		Stage: port.StageNotified, RaisedAt: oldDecided, NextAt: oldDecided.Add(time.Minute),
+	}
+	code := port.AppCodeRecord{
+		Hash: port.TokenHash{3}, Account: account.ID, Redirect: port.AppSchemeRedirect,
+		Challenge: port.CodeVerifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").Challenge(), ExpiresAt: oldExpiry,
+	}
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return errors.Join(tx.CreateAttention(ctx, attention), tx.CreateAppCode(ctx, code))
+	}); err != nil {
+		t.Errorf("use the migrated database: %v", err)
+	}
+}
+
 // TestRepo_Migrate_addsAutomationToAFilledDatabase: the automation step
 // lands on a database an older dalbang filled, after a backup, and its
 // tables take records of the bots that were there.

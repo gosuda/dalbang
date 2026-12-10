@@ -16,9 +16,13 @@ The surfaces:
 - **Live-view overlay**: what covers the live view, at all three sizes:
   status chip, side panel and full screen. "I'm done" stays visible above
   any overlay while the person holds the screen.
-- **Notification**: a desktop or Web Push notification, sent only while no
-  client of the account has the bot's chat in front. "Dismiss" removes a
-  notification the row's earlier state sent.
+- **Notification**: a notification on the device, from the system on the
+  desktop apps and from the web app while it is open. Its words go on by
+  Web Push and then email as the server escalates the
+  [attention](api.md#attention) the row raised, until a device
+  acknowledges it. A client with the bot's chat in front acknowledges at
+  once and notifies nothing. "Dismiss" removes a notification the row's
+  earlier state sent, as `attention.ended` does on every device.
 
 A dash means the surface shows nothing for the row. Text in quotes is the
 English wording; the meaning, not the words, is what a test checks.
@@ -53,6 +57,10 @@ English wording; the meaning, not the words, is what a test checks.
 | 26 | Webhook key shown once | `POST /v1/bots/{id}/routines` or `PUT /v1/routines/{id}` answers `webhook_keys` | - | A dialog over the routine editor: "Copy this key now. It is shown only once; requests to <endpoint> carry it as `Authorization: Bearer <key>`.", with Copy and Done; closing it drops the key from the client | - | - |
 | 27 | MCP server asks a question | `mcp.elicitation_requested` with no `mcp.elicitation_closed` for its `elicitation_id`, and no `tool.finished` of its `task_id` after it | Bot "Needs attention" | By `mode`: `form`: "<server> asks: <message>", the form of `fields`, with Submit and Decline; `url`: "<server> asks you to open <host of url>: <message>", with Open, which opens `url` in the browser, Done and Decline. The message reads as the server's words, not the bot's | - | "<bot>: <server> needs your answer" |
 | 28 | MCP question closed elsewhere | `mcp.elicitation_closed`, or the next `tool.finished` of its task, for a question this device did not answer | Clears "Needs attention" | The question shows "Answered on another device", "Declined", "Expired" or "Stopped", by `outcome` | - | Dismiss |
+| 29 | No server yet | The desktop or mobile app holds no server address | The server-address screen replaces the app: "Server address" and Continue, which reads [`GET /v1/server`](api.md#get-v1server) there and goes on to row 1 or to sign-in in the system browser ([App sign-in](api.md#app-sign-in)) | - | - | - |
+| 30 | App sign-in to approve | The web app opened at `/app-sign-in` with a query that passes the checks of [App sign-in](api.md#app-sign-in) | The approval replaces the app, after sign-in when the browser holds no session: "Sign in the dalbang app on this device?", naming the redirect, with Allow and Cancel | - | - | - |
+| 31 | Attention ended elsewhere | `attention.ended` for an attention this device did not acknowledge | - | - | - | Dismiss |
+| 32 | Link to another server | A `dalbang://open` link whose `server` is not the app's ([Links](api.md#links)) | A dialog over the app: "Open <host>? This app is connected to <other host>.", with Switch and Cancel | - | - | - |
 
 The cause words of row 17 are those of `failure.cause`: `provisioning`
 reads "being set up", `booting` "starting", `resetting` "resetting" and
