@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/computer"
 	"gosuda.org/dalbang/internal/fake/model"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -847,6 +848,163 @@ func TestFillForm_checkpointKeepsTheHeldTabsThatAreOpen(t *testing.T) {
 		if rec.Checkpoint == "" || !slices.Equal(rec.HeldTabs, []port.TabID{filled}) {
 			t.Errorf("the saved computer is %+v, want a checkpoint that holds the open filled tab %q alone", rec, filled)
 		}
+	})
+}
+
+// echoes makes the page of tab id show typed beside what a fill wrote into
+// it, as a page does that a fill reached before a checkpoint saved it.
+func (b *tabbedBrowser) echoes(id port.TabID, typed string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	for _, tab := range b.tabs {
+		if tab.id == id {
+			tab.typed = append(tab.typed, typed)
+		}
+	}
+}
+
+// legacySites are the sites a checkpoint of main's names: the checkpoint is
+// from before tabs were kept, so it names no tab.
+var legacySites = []string{"pay.example.com"}
+
+// saveAsLegacy hibernates b's computer and stores its checkpoint as main's
+// dalbang left it: with held sites and no held tab.
+func saveAsLegacy(t *testing.T, b *bots) {
+	t.Helper()
+
+	b.hibernate(b.p)
+
+	rec := b.record(b.p.Account.ID)
+	rec.HeldSites, rec.HeldTabs = slices.Clone(legacySites), nil
+
+	if err := b.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error { return tx.PutComputer(ctx, rec) }); err != nil {
+		t.Fatalf("store the checkpoint of main's dalbang: %v", err)
+	}
+}
+
+// TestFillForm_checkpointThatNamesNoTabHoldsEveryTab: a checkpoint saved
+// before tabs were kept names the sites a fill held and no tab, so the
+// computer it restores holds every tab it has open, the one a fill wrote
+// into and the one beside it alike, and the first read after the restore is
+// refused whatever tab it reads. A tab opened since reads as usual.
+func TestFillForm_checkpointThatNamesNoTabHoldsEveryTab(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, paid := newTabbedBrowser()
+		beside := browser.open("https://example.com/")
+		code := "980"
+		browser.echoes(paid, code)
+
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		b.wake(b.p)
+		saveAsLegacy(t, b)
+
+		first := model.Call("call-first", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(first), model.Text("Read."))
+		b.post("What does the tab in front show?")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		browser.show(paid)
+
+		second := model.Call("call-second", "browser", map[string]string{"action": "read_page"})
+		third := model.Call("call-third", "browser", map[string]string{"action": "active_tab"})
+		b.model.Script(model.Calls(second, third), model.Text("Read."))
+		b.post("What does the filled tab show?")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		browser.show(beside)
+
+		fourth := model.Call("call-fourth", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(fourth), model.Text("Read."))
+		b.post("What does the tab beside it show?")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		browser.open("https://example.org/")
+
+		fresh := model.Call("call-fresh", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(fresh), model.Text("Read."))
+		b.post("What does the new tab show?")
+		b.allowAsAskedAfter(decided)
+
+		for _, id := range []port.ToolCallID{first.ID, second.ID, third.ID, fourth.ID} {
+			if res, _ := lastResult(b.transcript(), id); !res.Failed {
+				t.Errorf("call %s answered %q, want it refused: the checkpoint named no tab, so every tab is held", id, resultText(res))
+			}
+		}
+
+		wantResult(t, b, fresh.ID, "Another site")
+		wantModelNeverSaw(t, b, code)
+	})
+}
+
+// TestFillForm_checkpointThatNamesNoTabKeepsItsSitesThroughAHibernation: a
+// computer restored from a checkpoint that names no tab, and saved again
+// before any read listed the tabs, keeps the sites and still names no tab, so
+// the next restore holds every tab as the first did.
+func TestFillForm_checkpointThatNamesNoTabKeepsItsSitesThroughAHibernation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, paid := newTabbedBrowser()
+		code := "980"
+		browser.echoes(paid, code)
+
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		b.wake(b.p)
+		saveAsLegacy(t, b)
+		b.wake(b.p)
+		b.hibernate(b.p)
+
+		if rec := b.record(b.p.Account.ID); rec.Checkpoint == "" || !slices.Equal(rec.HeldSites, legacySites) || len(rec.HeldTabs) != 0 {
+			t.Fatalf("the saved computer is %+v, want a checkpoint that keeps the sites %q and names no tab", rec, legacySites)
+		}
+
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(read), model.Text("Read."))
+		b.post("What does the page show?")
+		b.allowAsAsked()
+
+		if res, _ := lastResult(b.transcript(), read.ID); !res.Failed {
+			t.Errorf("the read after the second restore answered %q, want it refused", resultText(res))
+		}
+
+		wantModelNeverSaw(t, b, code)
+	})
+}
+
+// TestFillForm_coldBootHoldsNothingOfACheckpointThatNamedNoTab: a checkpoint
+// that names no tab and does not restore leaves a computer that boots cold,
+// with a new browser, so what the earlier restore held, every tab, holds
+// nothing of it: a tab of the new browser reads as usual.
+func TestFillForm_coldBootHoldsNothingOfACheckpointThatNamedNoTab(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, paid := newTabbedBrowser()
+		browser.echoes(paid, "980")
+
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		b.wake(b.p)
+		saveAsLegacy(t, b)
+		b.wake(b.p)
+		b.hibernate(b.p)
+		b.host.FailNext(computer.OpRestore, errors.New("the checkpoint did not restore"))
+
+		browser.closeTab(paid)
+		browser.open("https://example.org/")
+
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(read), model.Text("Read."))
+		b.post("What does the page show?")
+		b.allowAsAsked()
+
+		if s := b.record(b.p.Account.ID).Status; s.State != port.StateReady || s.Detail != port.DetailColdBootFallback {
+			t.Fatalf("the computer is %+v, want Ready by a cold boot", s)
+		}
+
+		wantResult(t, b, read.ID, "Another site")
 	})
 }
 

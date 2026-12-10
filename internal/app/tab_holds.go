@@ -22,12 +22,20 @@ var errNoTab = errors.New("the browser named no tab for the page in front, so th
 // another tab or of the whole browser is no way out: a page that shows the
 // value again, or a step back that restores it, lives in the same tab, and a
 // tab keeps its port.TabID through each of them.
+//
+// A checkpoint saved before tabs were kept names the sites a fill held and no
+// tab (port.ComputerRecord.HeldSites). The computer it restores holds every
+// tab, and holds each read, until a listing of the open tabs names them.
 type tabHolds struct {
 	mu sync.Mutex
 	// fills counts the fills whose hold of each tab stands, so a fill that
 	// wrote nothing gives back its own hold and no other.
 	// +checklocks:mu
 	fills map[port.TabID]int
+	// unnamed are the sites of a restored checkpoint that named no tab; while
+	// there are any, every tab is held.
+	// +checklocks:mu
+	unnamed []string
 }
 
 // hold holds tab for a fill about to write into it, and returns what gives
@@ -68,6 +76,10 @@ func (h *tabHolds) refuses(read ...port.TabID) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	if len(h.unnamed) > 0 {
+		return true
+	}
+
 	if len(read) == 0 || slices.Contains(read, "") {
 		return len(h.fills) > 0
 	}
@@ -81,41 +93,63 @@ func (h *tabHolds) refuses(read ...port.TabID) bool {
 	return false
 }
 
-// tabs returns the held tabs, for a checkpoint to keep.
-func (h *tabHolds) tabs() []port.TabID {
+// held returns the held tabs and whether unnamed sites hold every tab.
+func (h *tabHolds) held() (tabs []port.TabID, unnamed bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	return slices.Sorted(maps.Keys(h.fills))
+	return slices.Sorted(maps.Keys(h.fills)), len(h.unnamed) > 0
+}
+
+// checkpoint returns what a checkpoint keeps of the holds: the held tabs, or,
+// while unnamed sites hold every tab, those sites alone, since a tab named
+// beside them would stand for them on the next restore.
+func (h *tabHolds) checkpoint() (tabs []port.TabID, sites []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if len(h.unnamed) > 0 {
+		return nil, slices.Clone(h.unnamed)
+	}
+
+	return slices.Sorted(maps.Keys(h.fills)), nil
 }
 
 // restore makes tabs, the held tabs a checkpoint kept, all that the computer
-// restored from it holds.
-func (h *tabHolds) restore(tabs []port.TabID) {
+// restored from it holds, or every tab when the checkpoint names sites and
+// no tab.
+func (h *tabHolds) restore(tabs []port.TabID, sites []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	h.fills = make(map[port.TabID]int, len(tabs))
+	h.unnamed = nil
 
 	for _, tab := range tabs {
 		if tab != "" {
 			h.fills[tab] = 1
 		}
 	}
+
+	if len(tabs) == 0 {
+		h.unnamed = slices.Clone(sites)
+	}
 }
 
-// endClosed ends the hold of each tab held when it was called that open does
+// reconcile ends the hold of each tab held when it was called that open does
 // not list, since that tab has closed. A hold taken while open runs stays,
-// and a list that fails ends nothing.
-func (h *tabHolds) endClosed(open func() ([]port.TabID, error)) {
-	held := h.tabs()
-	if len(held) == 0 {
-		return
+// and a list that fails ends nothing. When open lists the tabs while unnamed
+// sites hold every tab, each tab it lists is held from then on, and reconcile
+// reports true, so the read that asked is refused whatever tab it read.
+func (h *tabHolds) reconcile(open func() ([]port.TabID, error)) (settled bool) {
+	held, unnamed := h.held()
+	if len(held) == 0 && !unnamed {
+		return false
 	}
 
 	listed, err := open()
 	if err != nil {
-		return
+		return false
 	}
 
 	h.mu.Lock()
@@ -126,4 +160,18 @@ func (h *tabHolds) endClosed(open func() ([]port.TabID, error)) {
 			delete(h.fills, tab)
 		}
 	}
+
+	if len(h.unnamed) == 0 {
+		return false
+	}
+
+	for _, tab := range listed {
+		if tab != "" {
+			h.fills[tab]++
+		}
+	}
+
+	h.unnamed = nil
+
+	return true
 }

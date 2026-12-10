@@ -216,11 +216,12 @@ var errPageHeld = fmt.Errorf("a fill wrote a value shorter than %d bytes, which 
 // refuseHeld returns errPageHeld when a read of the tabs read falls on a
 // held tab, or on any held tab when read names none (tabHolds.refuses). It
 // first ends the hold of each tab that b no longer lists, since that tab has
-// closed.
+// closed, and holds every tab b lists when a restored checkpoint named no
+// tab, which refuses this read too (tabHolds.reconcile).
 func (m *machine) refuseHeld(ctx context.Context, b port.Browser, read ...port.TabID) error {
-	m.holds.endClosed(func() ([]port.TabID, error) { return b.Tabs(ctx) })
+	settled := m.holds.reconcile(func() ([]port.TabID, error) { return b.Tabs(ctx) })
 
-	if m.holds.refuses(read...) {
+	if settled || m.holds.refuses(read...) {
 		return errPageHeld
 	}
 
