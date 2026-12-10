@@ -93,8 +93,13 @@ final class VoiceSession extends ChangeNotifier {
   var _disposed = false;
 
   /// start opens the conversation. It is called from the person's tap,
-  /// which a browser asks before a page may play sound.
+  /// which a browser asks before a page may play sound. A disposed session
+  /// opens nothing: its dispose has closed what it held, and a retry that
+  /// waited for the old socket to close reaches start after it.
   Future<void> start() async {
+    if (_disposed) {
+      return;
+    }
     state = null;
     taskId = null;
     ended = null;

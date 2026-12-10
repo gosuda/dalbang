@@ -778,6 +778,9 @@ final class FakeVoiceLink implements VoiceLink {
   final audio = <Uint8List>[];
   var closed = false;
 
+  /// What close waits for before it returns, while set.
+  Completer<void>? closing;
+
   /// say sends message as the server would: a JSON object, or the bytes of
   /// a binary frame. A message the reader refuses ends the stream with its
   /// error, as the socket does.
@@ -818,7 +821,10 @@ final class FakeVoiceLink implements VoiceLink {
   }
 
   @override
-  Future<void> close() async => closed = true;
+  Future<void> close() async {
+    closed = true;
+    await closing?.future;
+  }
 }
 
 /// FakeVoice makes the microphones and players of a test, and keeps each

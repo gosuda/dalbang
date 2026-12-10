@@ -495,6 +495,30 @@ void main() {
     await h.close();
   });
 
+  testWidgets('End while Retry waits for the old socket to close opens '
+      'nothing again', (tester) async {
+    final link = await talk(tester);
+    await h.say(link, {
+      'type': 'error',
+      'code': 'unavailable',
+      'message': 'The speech service is not answering.',
+    });
+    final closing = link.closing = Completer<void>();
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('End the conversation'));
+    await tester.pump();
+    closing.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(api.voiceLinks, [link]);
+    expect(h.voice.microphones, hasLength(1));
+    expect(h.voice.microphones.single.disposed, isTrue);
+    await h.close();
+  });
+
   testWidgets('a conversation the server ends offers Retry, which opens it '
       'again', (tester) async {
     final link = await talk(tester);
