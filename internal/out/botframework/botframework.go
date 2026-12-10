@@ -53,6 +53,11 @@ const (
 type Client struct {
 	transport http.RoundTripper
 
+	// fetching lets one fetch of the key set run at a time. It is held
+	// across the network, which mu never is, so a slow fetch holds up no
+	// token whose key is cached.
+	fetching sync.Mutex
+
 	mu sync.Mutex
 	// +checklocks:mu
 	keys map[string]signingKey
@@ -65,7 +70,7 @@ type Client struct {
 var _ port.BotFramework = (*Client)(nil)
 
 // signingKey is one key of Bot Framework's set, with the channels it may
-// sign for. An empty list endorses every channel.
+// sign for. An empty list endorses none.
 type signingKey struct {
 	public       *rsa.PublicKey
 	endorsements []string
@@ -142,7 +147,7 @@ func (a activity) authorizedBy(tc claims, key signingKey) error {
 	switch {
 	case tc.ServiceURL != a.ServiceURL:
 		return unauthenticated("its serviceurl claim is not the activity's serviceUrl")
-	case len(key.endorsements) > 0 && !slices.Contains(key.endorsements, a.ChannelID):
+	case !slices.Contains(key.endorsements, a.ChannelID):
 		return unauthenticated("its key does not endorse the activity's channel")
 	default:
 		return nil
@@ -275,36 +280,58 @@ func decodePart(part string, v any) error {
 // the cached one is older than keysMaxAge or lacks kid, at most once in
 // refetchAfter, whether the fetch works or fails. A refresh that fails
 // keeps the set the client had, so an outage of Bot Framework's metadata
-// does not refuse activities signed by a key it already knew.
+// does not refuse activities signed by a key it already knew, and a kid
+// that set lacks is unauthenticated as it would be after a fetch that
+// worked. The fetch runs to its end though ctx ends: it is the one fetch
+// in refetchAfter, so a caller that hangs up must not spend it.
 func (c *Client) key(ctx context.Context, kid string) (signingKey, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	now := time.Now()
-	k, found := c.keys[kid]
-
-	if done, err := c.cachedLocked(now, found); done {
+	if k, done, err := c.cached(kid); done {
 		return k, err
 	}
 
-	c.triedAt = now
+	c.fetching.Lock()
+	defer c.fetching.Unlock()
 
-	keys, err := c.fetchKeys(ctx)
+	// A fetch that ran while this one waited answers for it.
+	if k, done, err := c.cached(kid); done {
+		return k, err
+	}
+
+	c.mu.Lock()
+	c.triedAt = time.Now()
+	c.mu.Unlock()
+
+	keys, err := c.fetchKeys(context.WithoutCancel(ctx))
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err == nil {
+		c.keys, c.fetchedAt = keys, time.Now()
+	}
+
+	k, found := c.keys[kid]
 
 	switch {
-	case err != nil && found:
+	case found:
 		return k, nil
-	case err != nil:
+	case c.keys != nil:
+		return signingKey{}, unauthenticated("its key is not in Bot Framework's set")
+	default:
 		return signingKey{}, err
 	}
+}
 
-	c.keys, c.fetchedAt = keys, now
+// cached returns the key kid of the cached set when that set answers
+// without a fetch, as cachedLocked says.
+func (c *Client) cached(kid string) (signingKey, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-	if k, found = keys[kid]; !found {
-		return signingKey{}, unauthenticated("its key is not in Bot Framework's set")
-	}
+	k, found := c.keys[kid]
+	done, err := c.cachedLocked(time.Now(), found)
 
-	return k, nil
+	return k, done, err
 }
 
 // cachedLocked reports whether the cached set answers for a key it holds

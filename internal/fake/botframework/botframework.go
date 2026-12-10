@@ -98,6 +98,14 @@ func (s *Service) RotateKey() error {
 	return nil
 }
 
+// Endorse sets the channels the signing key endorses.
+func (s *Service) Endorse(channels ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.endorsements = append([]string(nil), channels...)
+}
+
 // Key returns the signing key and its ID, for a test that signs its own
 // tokens.
 func (s *Service) Key() (*rsa.PrivateKey, string) {
