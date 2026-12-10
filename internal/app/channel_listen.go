@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -397,45 +400,67 @@ func passedOver(err error) bool {
 	return errors.Is(err, errUnfit) || errors.Is(err, errChannelOff) || errors.Is(err, errArchived)
 }
 
-// mailMarkOf reads a mailbox channel's cursor, the empty one being the
-// zero mark of a channel that never read its folder.
-func mailMarkOf(cursor string) (port.MailMark, error) {
-	var m port.MailMark
-	if cursor == "" {
-		return m, nil
+// mailCursor is a mailbox channel's cursor: the mark of the folder read,
+// and the source, from mailSource, that the mark belongs to.
+type mailCursor struct {
+	Source string `json:"source"`
+	port.MailMark
+}
+
+// mailSource names the folder s reads as username: UIDs and UIDVALIDITY
+// mean something only within one folder of one mailbox on one server.
+func mailSource(s port.MailboxChannel, username string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{s.IMAPHost, strconv.Itoa(s.IMAPPort), username, s.Folder}, "\x00")))
+
+	return hex.EncodeToString(sum[:])
+}
+
+// mailCursorOf reads a mailbox channel's cursor for the folder of source.
+// The empty cursor, of a channel that never read its folder, and one of
+// another source, as after the owner moved the channel to another folder,
+// server or login, give the zero mark, so the read only marks the folder.
+func mailCursorOf(cursor, source string) (mailCursor, error) {
+	var c mailCursor
+	if cursor != "" {
+		if err := json.Unmarshal([]byte(cursor), &c); err != nil {
+			return mailCursor{}, fmt.Errorf("the mailbox channel's cursor: %w", err)
+		}
 	}
 
-	if err := json.Unmarshal([]byte(cursor), &m); err != nil {
-		return m, fmt.Errorf("the mailbox channel's cursor: %w", err)
+	if c.Source != source {
+		return mailCursor{Source: source}, nil
 	}
 
-	return m, nil
+	return c, nil
 }
 
 // readChannelMailbox reads the folder of s after the channel's cursor and stores
 // each message, oldest first, moving the cursor past it. The first read
 // only marks where the folder stands, so the mail already there starts
-// nothing, as does a folder whose UIDVALIDITY changed. A message that can
+// nothing, as does a folder whose UIDVALIDITY changed or a channel moved to
+// another folder, server or login. A message that can
 // never be stored, as one whose sender is no address, is passed over; one
 // that cannot be stored now, as when the channel keeps
 // MaxWaitingChannelMessages, holds the cursor before it, so the next read
 // gets it again.
 func (a *agent) readChannelMailbox(ctx context.Context, rec port.ChannelRecord, s port.MailboxChannel, creds channelCreds) (port.ChannelProblem, error) {
-	after, err := mailMarkOf(rec.Cursor)
+	source := mailSource(s, creds.username)
+
+	after, err := mailCursorOf(rec.Cursor, source)
 	if err != nil {
 		return "", err
 	}
 
 	batch, err := a.mail.ReadMail(ctx, port.MailQuery{
-		Host: s.IMAPHost, Port: s.IMAPPort, Username: creds.username, Password: creds.password, Folder: s.Folder, After: after, Max: mailBatch,
+		Host: s.IMAPHost, Port: s.IMAPPort, Username: creds.username, Password: creds.password, Folder: s.Folder, After: after.MailMark, Max: mailBatch,
 	})
 	if err != nil {
 		return problemOf(err), nil
 	}
 
-	mark, held := a.storeMail(ctx, rec.Channel.ID, after, batch)
-	if mark != after {
-		cursor, err := json.Marshal(mark)
+	next, held := a.storeMail(ctx, rec.Channel.ID, after, batch)
+	if next != after {
+		cursor, err := json.Marshal(next)
 		if err == nil {
 			err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 				return tx.SetChannelCursor(ctx, rec.Channel.ID, string(cursor))
@@ -454,35 +479,36 @@ func (a *agent) readChannelMailbox(ctx context.Context, rec port.ChannelRecord, 
 }
 
 // storeMail stores the messages of batch, read after after, oldest first,
-// and returns the mark past the last one stored or passed over, with the
+// and returns the cursor past the last one stored or passed over, with the
 // failure that held the rest, if any.
-func (a *agent) storeMail(ctx context.Context, id port.ChannelID, after port.MailMark, batch port.MailBatch) (port.MailMark, error) {
+func (a *agent) storeMail(ctx context.Context, id port.ChannelID, after mailCursor, batch port.MailBatch) (mailCursor, error) {
 	if len(batch.Messages) == 0 {
-		return batch.Mark, nil
+		return mailCursor{Source: after.Source, MailMark: batch.Mark}, nil
 	}
 
 	mark := after
 
 	for _, m := range batch.Messages {
-		err := a.receive(ctx, id, mailInbound(batch.Mark.Validity, m))
+		err := a.receive(ctx, id, mailInbound(after.Source, batch.Mark.Validity, m))
 		if err != nil && !errors.Is(err, port.ErrConflict) && !passedOver(err) {
 			return mark, err
 		}
 
-		mark = port.MailMark{Validity: batch.Mark.Validity, UID: m.UID}
+		mark.MailMark = port.MailMark{Validity: batch.Mark.Validity, UID: m.UID}
 	}
 
 	return mark, nil
 }
 
-// mailInbound is message m of a folder of UIDVALIDITY validity as a
-// channel message, made as port.ChannelInbound asks: its sender's address
-// is the conversation a reply goes to.
-func mailInbound(validity uint32, m port.MailMessage) port.ChannelInbound {
+// mailInbound is message m of the folder of source, of UIDVALIDITY
+// validity, as a channel message, made as port.ChannelInbound asks: its ID
+// holds all three, as a UID names a message only within its folder, and its
+// sender's address is the conversation a reply goes to.
+func mailInbound(source string, validity uint32, m port.MailMessage) port.ChannelInbound {
 	from := strings.ToLower(strings.TrimSpace(string(m.From)))
 
 	return port.ChannelInbound{
-		ExternalID: fmt.Sprintf("%d.%d", validity, m.UID),
+		ExternalID: fmt.Sprintf("%s.%d.%d", source, validity, m.UID),
 		From:       port.ChannelSender(from),
 		Text:       port.ChannelText(string(m.Text)),
 		ReplyTo:    port.ChannelAddress{Conversation: from, Thread: m.MessageID, Subject: subjectLine(string(m.Subject))},
