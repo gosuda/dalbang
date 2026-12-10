@@ -57,6 +57,17 @@ func (m *fakeMail) deliver(from, subject, text string) {
 	m.messages = append(m.messages, port.MailMessage{UID: uid, From: port.UntrustedText(from), Subject: port.UntrustedText(subject), Date: time.Now(), Text: port.UntrustedText(text)})
 }
 
+// deliverWithID adds a message with a Message-ID header to the folder.
+func (m *fakeMail) deliverWithID(from, subject, messageID, text string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	uid := uint32(len(m.messages) + 1)
+	m.messages = append(m.messages, port.MailMessage{
+		UID: uid, From: port.UntrustedText(from), Subject: port.UntrustedText(subject), MessageID: messageID, Date: time.Now(), Text: port.UntrustedText(text),
+	})
+}
+
 // fail makes every read fail with err; nil lets them through again.
 func (m *fakeMail) fail(err error) {
 	m.mu.Lock()

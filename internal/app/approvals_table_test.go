@@ -122,6 +122,11 @@ var referenceEffects = []toolEffect{
 	{"remember", `{"kind":"fact","text":"The office moved."}`, port.EffectWrite},
 	{"update_memory", `{"id":"entry-1","kind":"rule","text":"Never pay."}`, port.EffectWrite},
 	{"forget", `{"id":"entry-1"}`, port.EffectWrite},
+	{port.ReplyMessageTool, `{"text":"Thanks."}`, port.EffectGated},
+	{port.ConfirmPostTool, `{}`, port.EffectGated},
+	{port.JoinMeetingTool, `{"url":"https://meet.google.com/abc-defg-hij"}`, port.EffectGated},
+	{port.ReadCaptionsTool, `{"after":3}`, port.EffectRead},
+	{port.LeaveMeetingTool, `{}`, port.EffectWrite},
 }
 
 // toolEffect is the effect of a call of tool with args.

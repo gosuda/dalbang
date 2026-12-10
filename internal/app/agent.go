@@ -39,6 +39,9 @@ type Agent struct {
 	// MCP reaches the MCP servers accounts connect; the zero MCP reaches
 	// none.
 	MCP MCP
+	// Channels connects the bots' channels and meetings; the zero Channels
+	// connects none.
+	Channels Channels
 	// VaultIdentity is the server's identity, from its configuration, which
 	// wraps every account's vault key. Nil leaves out the vault, whose use
 	// cases then fail with ErrUnavailable, and sealed checkpoints, so a
@@ -68,6 +71,7 @@ type agent struct {
 	browsers    port.BrowserDialer
 	budget      port.TokenBudget
 	mcp         mcpLink
+	ch          Channels
 	keys        keyring
 	// digestKey keys the CallDigest of every frozen call. A digest binds a
 	// card only for the life of the process that raised it, so a key of its
@@ -77,6 +81,8 @@ type agent struct {
 	bell *bell
 	// watch runs the routines' triggers.
 	watch *triggerScheduler
+	// listen runs the channels' listeners.
+	listen *listeners
 
 	// work tracks every runner, so a shutdown can wait for the last. A
 	// runner starts only under mu while closing is false.
@@ -116,6 +122,7 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		browsers:    ag.Browsers,
 		budget:      ag.Budget,
 		mcp:         mcpLink{MCP: ag.MCP},
+		ch:          ag.Channels,
 		keys:        keyring{server: ag.VaultIdentity},
 		digestKey:   []byte(rand.Text()),
 		bell:        newBell(),
@@ -123,6 +130,7 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		spending:    map[port.AccountID]*semaphore.Weighted{},
 	}
 	a.watch = newTriggerScheduler(a, ag.Scheduler)
+	a.listen = newListeners(a)
 
 	return a, nil
 }
@@ -245,11 +253,11 @@ func (a *App) ResumeTasks(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown stops the routines' scheduler, so no trigger fires after it,
-// then the bots' runners, then hibernates every Ready computer as
-// computers.Shutdown does.
+// Shutdown stops the routines' scheduler and the channels' listeners, so
+// no trigger fires and no message comes in after it, then the bots'
+// runners, then hibernates every Ready computer as computers.Shutdown does.
 func (a *App) Shutdown(ctx context.Context) error {
-	return errors.Join(a.watch.stop(ctx), a.agent.shutdown(ctx), a.computers.Shutdown(ctx))
+	return errors.Join(a.watch.stop(ctx), a.listen.stop(ctx), a.agent.shutdown(ctx), a.computers.Shutdown(ctx))
 }
 
 // bell wakes every waiter at once each time it rings.

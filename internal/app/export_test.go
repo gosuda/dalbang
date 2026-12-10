@@ -146,6 +146,14 @@ func allTools() map[port.ToolName]tool {
 		tools[t.info().spec.Name] = t
 	}
 
+	for _, t := range meetingTools {
+		tools[t.info().spec.Name] = t
+	}
+
+	mail := port.ChannelMessage{ReplyTo: port.ChannelAddress{Conversation: "carol@example.com"}}
+	tools[port.ReplyMessageTool] = replyMessageTool(mail, port.ChannelMailbox)
+	tools[port.ConfirmPostTool] = confirmPostTool(port.ChannelMessage{})
+
 	return tools
 }
 
@@ -167,6 +175,9 @@ func ScopeOf(name port.ToolName, args string) (port.CallScope, error) {
 
 	return p.scope, err
 }
+
+// PKCEChallenge is the S256 code challenge an X link sends.
+var PKCEChallenge = pkceChallenge
 
 // MCPCallTimeout bounds one MCP tool call, the person's answers included.
 const MCPCallTimeout = mcpCallTimeout
