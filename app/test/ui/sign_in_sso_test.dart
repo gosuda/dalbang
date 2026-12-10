@@ -25,31 +25,65 @@ void main() {
     logs = [];
   });
 
+  SignInScreen screen(FakeGateway gateway, {Key? key}) => SignInScreen(
+    key: key,
+    gateway: gateway,
+    browser: browser,
+    ssoReturns: returns,
+    initialServer: 'https://dalbang.test',
+    onSignedIn: (api, uri) => signedIn.add((api, uri)),
+  );
+
+  /// organisation starts an organisation sign-in on the screen in page, or
+  /// on the only one.
+  Future<void> organisation(WidgetTester tester, [Finder? page]) async {
+    Finder inPage(Finder f) =>
+        page == null ? f : find.descendant(of: page, matching: f);
+    await tester.tap(inPage(find.text('Organisation')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      inPage(find.widgetWithText(TextField, 'Email')),
+      'bo@example.com',
+    );
+    await tester.tap(inPage(find.text('Continue with your organisation')));
+    await tester.pumpAndSettle();
+  }
+
   Future<void> start(WidgetTester tester) async {
     tester.view.physicalSize = const Size(800, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(home: screen(gateway)));
+    await tester.pumpAndSettle();
+    await organisation(tester);
+  }
+
+  /// startTwo shows two pages of the client side by side, as two tabs that
+  /// share the origin's returns, and starts a sign-in on each.
+  Future<List<FakeGateway>> startTwo(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1600, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final tabs = [FakeGateway(FakeApi()), FakeGateway(FakeApi())];
     await tester.pumpWidget(
       MaterialApp(
-        home: SignInScreen(
-          gateway: gateway,
-          browser: browser,
-          ssoReturns: returns,
-          initialServer: 'https://dalbang.test',
-          onSignedIn: (api, uri) => signedIn.add((api, uri)),
+        home: Row(
+          children: [
+            for (final (i, tab) in tabs.indexed)
+              Expanded(child: screen(tab, key: ValueKey(i))),
+          ],
         ),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Organisation'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Email'),
-      'bo@example.com',
-    );
-    await tester.tap(find.text('Continue with your organisation'));
-    await tester.pumpAndSettle();
+    for (var i = 0; i < tabs.length; i++) {
+      await organisation(tester, find.byKey(ValueKey(i)));
+    }
+    return tabs;
   }
+
+  List<String> exchanges(FakeGateway gateway) =>
+      gateway.calls.where((c) => c.startsWith('exchangeSso')).toList();
 
   testWidgets('an organisation sign-in asks no password, opens the '
       "provider's page and finishes with the verifier of its challenge", (
@@ -69,7 +103,7 @@ void main() {
       expect(browser.shown, [gateway.ssoPage]);
       expect(signedIn, isEmpty);
 
-      returns.arrive(const SsoGranted('grant-1'));
+      returns.arrive(SsoGranted('grant-1', gateway.challenges.single));
       await tester.pumpAndSettle();
     } finally {
       debugPrint = print;
@@ -93,7 +127,9 @@ void main() {
   testWidgets('a refused return says why, as row 33 does, and exchanges '
       'nothing', (tester) async {
     await start(tester);
-    returns.arrive(const SsoRefused(SsoError.expired));
+    returns.arrive(
+      SsoRefused(SsoError.expired, challenge: gateway.challenges.single),
+    );
     await tester.pumpAndSettle();
 
     expect(
@@ -118,7 +154,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    returns.arrive(const SsoGranted('someone-elses'));
+    returns.arrive(SsoGranted('someone-elses', s256('another verifier')));
     await tester.pumpAndSettle();
     expect(gateway.verifiers, isEmpty);
 
@@ -130,13 +166,60 @@ void main() {
     );
     await tester.tap(find.text('Continue with your organisation'));
     await tester.pumpAndSettle();
+    final challenge = gateway.challenges.single;
     returns
-      ..arrive(const SsoGranted('first'))
-      ..arrive(const SsoGranted('second'));
+      ..arrive(SsoGranted('first', challenge))
+      ..arrive(SsoGranted('second', challenge));
     await tester.pumpAndSettle();
     expect(gateway.calls.where((c) => c.startsWith('exchangeSso')), [
       'exchangeSso https://dalbang.test/ first',
     ]);
+  });
+
+  testWidgets('of two tabs with sign-ins under way, each exchanges only the '
+      'return that names its challenge, and a return naming none ends '
+      'neither', (tester) async {
+    final tabs = await startTwo(tester);
+
+    returns.arrive(SsoGranted('grant-1', tabs[1].challenges.single));
+    await tester.pumpAndSettle();
+    expect(exchanges(tabs[0]), isEmpty);
+    expect(exchanges(tabs[1]), ['exchangeSso https://dalbang.test/ grant-1']);
+    expect(s256(tabs[1].verifiers.single), tabs[1].challenges.single);
+
+    returns.arrive(const SsoRefused(SsoError.unauthenticated));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('did not let you in'), findsNothing);
+
+    returns.arrive(SsoGranted('grant-0', tabs[0].challenges.single));
+    await tester.pumpAndSettle();
+    expect(exchanges(tabs[0]), ['exchangeSso https://dalbang.test/ grant-0']);
+    expect(s256(tabs[0].verifiers.single), tabs[0].challenges.single);
+    expect(exchanges(tabs[1]), hasLength(1));
+  });
+
+  testWidgets("one tab's refused return says why there alone, and the other "
+      'tab still finishes its own', (tester) async {
+    final tabs = await startTwo(tester);
+
+    returns.arrive(
+      SsoRefused(SsoError.expired, challenge: tabs[0].challenges.single),
+    );
+    await tester.pumpAndSettle();
+    final expired = find.text('The sign-in took too long. Start it again.');
+    expect(
+      find.descendant(of: find.byKey(const ValueKey(0)), matching: expired),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: find.byKey(const ValueKey(1)), matching: expired),
+      findsNothing,
+    );
+
+    returns.arrive(SsoGranted('grant-1', tabs[1].challenges.single));
+    await tester.pumpAndSettle();
+    expect(exchanges(tabs[1]), ['exchangeSso https://dalbang.test/ grant-1']);
+    expect(exchanges(tabs[0]), isEmpty);
   });
 
   testWidgets('a start the server refuses closes the window it opened and '
@@ -146,7 +229,7 @@ void main() {
 
     expect(browser.windows.single.closed, isTrue);
     expect(find.text('no such domain'), findsOneWidget);
-    returns.arrive(const SsoGranted('late'));
+    returns.arrive(SsoGranted('late', gateway.challenges.single));
     await tester.pumpAndSettle();
     expect(gateway.verifiers, isEmpty);
   });
@@ -160,7 +243,7 @@ void main() {
           gateway: gateway,
           browser: browser,
           ssoReturns: returns,
-          opened: const SsoGranted('handed-over'),
+          opened: SsoGranted('handed-over', s256('a verifier')),
           onSignedIn: (api, uri) => signedIn.add((api, uri)),
         ),
       ),

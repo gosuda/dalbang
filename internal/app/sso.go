@@ -338,26 +338,25 @@ type takenFlow struct {
 func (a *App) FinishSSO(ctx context.Context, state, code string) (string, error) {
 	taken, err := a.takeFlow(ctx, state)
 	if err != nil {
-		to := taken.flow.ReturnTo
-		if to == "" {
-			to = port.SSOReturnWeb
-		}
-
-		return a.ssoReturn(to, "", err), fmt.Errorf("finish a sign-in: %w", err)
+		return a.ssoReturn(taken.flow, "", err), fmt.Errorf("finish a sign-in: %w", err)
 	}
 
 	grant, err := a.finish(ctx, taken, code)
 	if err != nil {
-		return a.ssoReturn(taken.flow.ReturnTo, "", err), fmt.Errorf("finish a sign-in at %s: %w", taken.prov.Issuer, err)
+		return a.ssoReturn(taken.flow, "", err), fmt.Errorf("finish a sign-in at %s: %w", taken.prov.Issuer, err)
 	}
 
-	return a.ssoReturn(taken.flow.ReturnTo, grant, nil), nil
+	return a.ssoReturn(taken.flow, grant, nil), nil
 }
 
-// ssoReturn is where a finished sign-in sends the browser: to, with the
-// grant code or, when err is set, its code as sso_error. A server without
-// single sign-on has no return, and answers with none.
-func (a *App) ssoReturn(to port.SSOReturn, grant string, err error) string {
+// ssoReturn is where a finished sign-in sends the browser: the return of
+// flow, with the grant code or, when err is set, its code as sso_error, and
+// the challenge of the client that started flow as sso_challenge. Every
+// tab of the web client sees a return, and only that challenge tells which
+// one started it. A flow storage did not have, zero here, returns to the
+// web client and names no challenge. A server without single sign-on has
+// no return, and answers with none.
+func (a *App) ssoReturn(flow port.SSOFlow, grant string, err error) string {
 	if a.sso.WebReturn == "" {
 		return ""
 	}
@@ -368,15 +367,20 @@ func (a *App) ssoReturn(to port.SSOReturn, grant string, err error) string {
 		key, value = "sso_error", string(code)
 	}
 
-	if to == port.SSOReturnApp {
-		return ssoAppReturn + "#" + key + "=" + value
-	}
-
-	if err == nil {
+	base := a.sso.WebReturn
+	switch {
+	case flow.ReturnTo == port.SSOReturnApp:
+		base = ssoAppReturn
+	case err == nil:
 		key = "sso_code"
 	}
 
-	return a.sso.WebReturn + "#" + key + "=" + value
+	fragment := key + "=" + value
+	if flow.ClientChallenge != "" {
+		fragment += "&sso_challenge=" + flow.ClientChallenge
+	}
+
+	return base + "#" + fragment
 }
 
 // takeFlow takes state's flow and commits the take before it judges the

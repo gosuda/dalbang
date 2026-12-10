@@ -54,15 +54,27 @@ void main() {
   });
 
   test('the web return is #sso_code= or #sso_error=, and the app\'s '
-      'dalbang://sso #code= or #sso_error=', () {
+      'dalbang://sso #code= or #sso_error=, each naming its challenge', () {
     SsoResult? web(String a) => readSsoReturn(Uri.parse(a), SsoReturnTo.web);
     SsoResult? app(String a) => readSsoReturn(Uri.parse(a), SsoReturnTo.app);
 
-    expect(web('https://d.test/#sso_code=abc'), isA<SsoGranted>());
-    expect((web('https://d.test/#sso_code=abc')! as SsoGranted).code, 'abc');
+    final granted =
+        web('https://d.test/#sso_code=abc&sso_challenge=ch')! as SsoGranted;
+    expect((granted.code, granted.challenge), ('abc', 'ch'));
     expect(
-      (web('https://d.test/#sso_error=expired')! as SsoRefused).error,
-      SsoError.expired,
+      web('https://d.test/#sso_code=abc'),
+      isNull,
+      reason: 'a grant names the challenge that alone may take it up',
+    );
+    expect(web('https://d.test/#sso_code=abc&sso_challenge='), isNull);
+    final refused =
+        web('https://d.test/#sso_error=expired&sso_challenge=ch')!
+            as SsoRefused;
+    expect((refused.error, refused.challenge), (SsoError.expired, 'ch'));
+    expect(
+      (web('https://d.test/#sso_error=expired')! as SsoRefused).challenge,
+      isNull,
+      reason: 'the return of a sign-in the server did not know names none',
     );
     expect(
       (web('https://d.test/#sso_error=unauthenticated')! as SsoRefused).error,
@@ -83,7 +95,11 @@ void main() {
     expect(web('https://d.test/#sso_code='), isNull);
     expect(web('https://d.test/#sso_code=a&sso_error=expired'), isNull);
 
-    expect((app('dalbang://sso#code=xyz')! as SsoGranted).code, 'xyz');
+    expect(
+      (app('dalbang://sso#code=xyz&sso_challenge=ch')! as SsoGranted).code,
+      'xyz',
+    );
+    expect(app('dalbang://sso#code=xyz'), isNull);
     expect(
       (app('dalbang://sso#sso_error=expired')! as SsoRefused).error,
       SsoError.expired,
@@ -95,7 +111,9 @@ void main() {
 
   test('a page that opens on a return clears it from the address, hands it '
       'to the page that started the sign-in, and closes', () async {
-    final page = FakePage(Uri.parse('https://d.test/app?x=1#sso_code=c-1'));
+    final page = FakePage(
+      Uri.parse('https://d.test/app?x=1#sso_code=c-1&sso_challenge=ch-1'),
+    );
     final channel = FakeChannel();
     final returns = PageSsoReturns(page, channel);
 
@@ -106,7 +124,7 @@ void main() {
     expect(page.address.hasFragment, isFalse);
     expect(page.address.toString(), isNot(contains('c-1')));
     expect(channel.posted.map(jsonDecode), [
-      {'sso_code': 'c-1'},
+      {'sso_code': 'c-1', 'sso_challenge': 'ch-1'},
     ]);
     expect(page.closed, isTrue);
   });
@@ -149,18 +167,25 @@ void main() {
       ..add('not json')
       ..add('[1]')
       ..add('{"other":"x"}')
-      ..add('{"sso_code":"c-2"}')
-      ..add('{"sso_error":"unauthenticated"}');
+      ..add('{"sso_code":"c-1"}')
+      ..add('{"sso_code":"c-1","sso_challenge":7}')
+      ..add('{"sso_code":"c-2","sso_challenge":"ch-2"}')
+      ..add('{"sso_error":"unauthenticated","sso_challenge":"ch-3"}');
     await pumpEventQueue();
 
     expect(arrived, hasLength(2));
-    expect((arrived[0] as SsoGranted).code, 'c-2');
-    expect((arrived[1] as SsoRefused).error, SsoError.unauthenticated);
+    final granted = arrived[0] as SsoGranted;
+    expect((granted.code, granted.challenge), ('c-2', 'ch-2'));
+    final refused = arrived[1] as SsoRefused;
+    expect(
+      (refused.error, refused.challenge),
+      (SsoError.unauthenticated, 'ch-3'),
+    );
   });
 
   test('the app link the app started with is its opened return, and not an '
       'arrival', () async {
-    final first = Uri.parse('dalbang://sso#code=old');
+    final first = Uri.parse('dalbang://sso#code=old&sso_challenge=ch');
     final links = StreamController<Uri>.broadcast(sync: true);
     final returns = LinkSsoReturns(() async => first, links.stream);
     final arrived = <SsoResult>[];
@@ -170,7 +195,7 @@ void main() {
     links
       ..add(first)
       ..add(Uri.parse('https://elsewhere.test/'))
-      ..add(Uri.parse('dalbang://sso#code=new'));
+      ..add(Uri.parse('dalbang://sso#code=new&sso_challenge=ch'));
     await pumpEventQueue();
 
     expect(arrived.map((r) => (r as SsoGranted).code), ['new']);

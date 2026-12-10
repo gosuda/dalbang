@@ -344,8 +344,10 @@ func (s *inProcess) signInThroughProvider(t *testing.T, provider *idp.Provider, 
 	}
 	_ = resp.Body.Close()
 
-	grant, ok := strings.CutPrefix(resp.Header.Get("Location"), "https://dalbang.example/#sso_code=")
-	if resp.StatusCode != nethttp.StatusSeeOther || !ok {
+	fragment, ok := strings.CutPrefix(resp.Header.Get("Location"), "https://dalbang.example/#")
+	fields, err := url.ParseQuery(fragment)
+	grant := fields.Get("sso_code")
+	if resp.StatusCode != nethttp.StatusSeeOther || !ok || err != nil || grant == "" {
 		t.Fatalf("the callback answered %d to %q, want 303 to the web client with a grant", resp.StatusCode, resp.Header.Get("Location"))
 	}
 
