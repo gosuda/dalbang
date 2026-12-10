@@ -1,0 +1,58 @@
+// An organisation's sign-in returns to the native app at dalbang://sso,
+// as docs/api.md has it for return_to app. Each platform's runner must
+// hand that link to the running app, which holds the sign-in's verifier.
+// These check the registrations as text; building and opening a link on
+// each platform needs its host.
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('Android opens dalbang://sso in the app, outside Flutter routing', () {
+    final manifest = File('android/app/src/main/AndroidManifest.xml')
+        .readAsStringSync();
+    final filter = RegExp(
+      r'<intent-filter>(?:(?!</intent-filter>).)*'
+      r'android\.intent\.action\.VIEW(?:(?!</intent-filter>).)*'
+      r'android\.intent\.category\.BROWSABLE(?:(?!</intent-filter>).)*'
+      r'<data android:scheme="dalbang" android:host="sso" />',
+      dotAll: true,
+    );
+    expect(filter.hasMatch(manifest), isTrue);
+    expect(
+      manifest,
+      contains(
+        '<meta-data android:name="flutter_deeplinking_enabled" '
+        'android:value="false" />',
+      ),
+    );
+  });
+
+  for (final plist in ['ios/Runner/Info.plist', 'macos/Runner/Info.plist']) {
+    test('$plist claims the dalbang scheme', () {
+      final text = File(plist).readAsStringSync();
+      expect(
+        RegExp(
+          r'<key>CFBundleURLSchemes</key>\s*<array>\s*<string>dalbang</string>',
+        ).hasMatch(text),
+        isTrue,
+      );
+    });
+  }
+
+  test('Windows hands a link to the running app before it opens a window, '
+      'and registers the scheme', () {
+    final main = File('windows/runner/main.cpp').readAsStringSync();
+    final send = main.indexOf('if (SendAppLinkToInstance())');
+    expect(send, greaterThan(0));
+    expect(send, lessThan(main.indexOf('window.Create(')));
+    expect(main, contains(r'L"Software\\Classes\\dalbang"'));
+    expect(main, contains(r'L"\" \"%1\""'));
+  });
+
+  test('Linux runs one instance, which reads each later command line', () {
+    final app = File('linux/runner/my_application.cc').readAsStringSync();
+    expect(app, isNot(contains('G_APPLICATION_NON_UNIQUE')));
+    expect(app, contains('G_APPLICATION_HANDLES_COMMAND_LINE'));
+  });
+}
