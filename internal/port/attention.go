@@ -133,6 +133,10 @@ type Attention struct {
 	Stage AttentionStage
 	// RaisedAt is when it was raised, which every rung's delay counts from.
 	RaisedAt time.Time
+	// LapsesAt is when what it is about lapses by itself, as an MCP server's
+	// question does with its call, and zero when nothing makes it lapse.
+	// Every rung comes due before it (EscalationOptions.NextAt).
+	LapsesAt time.Time
 	// NextAt is when the next rung is due, and zero on the last rung. It is
 	// zero on the push too when the email rung would follow and the account's
 	// address is unconfirmed (Account.EmailConfirmed): that ladder stops at
@@ -230,18 +234,28 @@ func (o EscalationOptions) Resolve() (EscalationOptions, error) {
 }
 
 // NextAt returns when the rung after s on k's ladder is due for an
-// attention raised at raised, and the zero time when no rung follows.
-func (o EscalationOptions) NextAt(k AttentionKind, s AttentionStage, raised time.Time) time.Time {
+// attention raised at raised that lapses at lapses, or never when lapses is
+// zero, and the zero time when no rung follows. A rung is due after its
+// delay, or after its share of the time the attention has when that comes
+// sooner: a third of it for the push and two thirds for the email, so the
+// last third is left to act on the email. An attention whose time is gone
+// takes each rung at once.
+func (o EscalationOptions) NextAt(k AttentionKind, s AttentionStage, raised, lapses time.Time) time.Time {
 	next, ok := NextStage(k, s)
-
-	switch {
-	case !ok:
+	if !ok {
 		return time.Time{}
-	case next == StagePushed:
-		return raised.Add(o.PushAfter)
-	default:
-		return raised.Add(o.EmailAfter)
 	}
+
+	delay, thirds := o.EmailAfter, 2
+	if next == StagePushed {
+		delay, thirds = o.PushAfter, 1
+	}
+
+	if !lapses.IsZero() {
+		delay = min(delay, max(lapses.Sub(raised), 0)/3*time.Duration(thirds))
+	}
+
+	return raised.Add(delay)
 }
 
 // AttentionStore keeps attentions. Each names a stored bot, and

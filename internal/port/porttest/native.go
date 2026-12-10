@@ -284,9 +284,10 @@ func acknowledged(by port.SessionID) port.AttentionEnd {
 	return port.AttentionEnd{Outcome: port.AttentionAcknowledged, At: created.Add(30 * time.Second), By: by}
 }
 
-// checkAttentionRoundTrip: an attention comes back whole; a taken ID
-// conflicts; one of a missing bot, one that fails Check and one that has
-// ended already are refused.
+// checkAttentionRoundTrip: an attention comes back whole, with the time it
+// lapses at, which a rung leaves as it is; a taken ID conflicts; one of a
+// missing bot, one that fails Check and one that has ended already are
+// refused.
 func checkAttentionRoundTrip(t *testing.T, repo port.Repo) {
 	bot := addBot(t, repo)
 	a := newAttention("att-1", bot.ID, port.AttentionApproval, created)
@@ -306,6 +307,15 @@ func checkAttentionRoundTrip(t *testing.T, repo port.Repo) {
 	end := acknowledged("ses-ada")
 	ended.End = &end
 	refused(t, repo, "attention that has ended", createAttention(ended))
+
+	lapsing := newAttention("att-5", bot.ID, port.AttentionMCPQuestion, created)
+	lapsing.LapsesAt = created.Add(5 * time.Minute)
+	commit(t, repo, createAttention(lapsing))
+	deepEqual(t, "attention that lapses", read(t, repo, attentionOf(lapsing.ID)), lapsing)
+
+	lapsing.Stage, lapsing.NextAt = port.StagePushed, created.Add(200*time.Second)
+	commit(t, repo, escalate(lapsing.ID, lapsing.Stage, lapsing.NextAt))
+	deepEqual(t, "attention that lapses, after its push", read(t, repo, attentionOf(lapsing.ID)), lapsing)
 }
 
 // checkAttentionRungTakenOnce: each rung is taken once and in order; the

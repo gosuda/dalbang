@@ -313,7 +313,7 @@ func nextAt(o port.EscalationOptions, at port.Attention, to port.AttentionStage,
 		return time.Time{}
 	}
 
-	return o.NextAt(at.Kind, to, at.RaisedAt)
+	return o.NextAt(at.Kind, to, at.RaisedAt, at.LapsesAt)
 }
 
 // rungDelivery reads, when the sender reaches it, what rung sends: nothing

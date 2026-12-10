@@ -79,4 +79,9 @@ var nativeSteps = []step{
 	// the old ones, so they get the index that open ones have.
 	{name: "index-ended-attentions", sql: `
 		CREATE INDEX attentions_ended_by_bot ON attentions (bot) WHERE outcome IS NOT NULL`},
+	// lapses_at is when what an attention is about lapses by itself, as an MCP
+	// server's question does with its call, and NULL when nothing makes it
+	// lapse. Each rung of the ladder comes due before it.
+	{name: "add-attention-lapse", sql: `
+		ALTER TABLE attentions ADD COLUMN lapses_at TEXT`},
 }
