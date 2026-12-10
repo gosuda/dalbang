@@ -24,6 +24,7 @@ var nativeChecks = []check{
 	{"PushSubscriptionsFollowSessions", checkPushSubscriptionsFollowSessions},
 	{"AttentionRoundTrip", checkAttentionRoundTrip},
 	{"AttentionRungTakenOnce", checkAttentionRungTakenOnce},
+	{"AttentionLadderMayStopAtPush", checkAttentionLadderMayStopAtPush},
 	{"AttentionFirstEndWins", checkAttentionFirstEndWins},
 	{"RaceToEscalateAttention", checkRaceToEscalateAttention},
 	{"RaceToEndAttention", checkRaceToEndAttention},
@@ -331,6 +332,29 @@ func checkAttentionRungTakenOnce(t *testing.T, repo port.Repo) {
 
 	commit(t, repo, escalate(failed.ID, port.StagePushed, time.Time{}))
 	failsWith(t, repo, port.ErrConflict, escalate(failed.ID, port.StageEmailed, time.Time{}))
+}
+
+// checkAttentionLadderMayStopAtPush: a card takes its push rung with no next
+// time, for an address the server does not mail, and is then never due. No
+// other rung may go without its time.
+func checkAttentionLadderMayStopAtPush(t *testing.T, repo port.Repo) {
+	bot := addBot(t, repo)
+	card := newAttention("att-card", bot.ID, port.AttentionApproval, created)
+	commit(t, repo, createAttention(card))
+	commit(t, repo, escalate(card.ID, port.StagePushed, time.Time{}))
+
+	got := read(t, repo, attentionOf(card.ID))
+	equal(t, "stage", got.Stage, port.StagePushed)
+	equal(t, "next", got.NextAt.IsZero(), true)
+
+	due := read(t, repo, func(ctx context.Context, tx port.RepoTx) ([]port.Attention, error) {
+		return tx.DueAttentions(ctx, created.Add(24*time.Hour), 10)
+	})
+	equal(t, "attentions due", len(due), 0)
+
+	untimed := newAttention("att-untimed", bot.ID, port.AttentionApproval, created)
+	untimed.NextAt = time.Time{}
+	refused(t, repo, "a raised attention without its push time", createAttention(untimed))
 }
 
 // checkAttentionFirstEndWins: the first end stays; a second end and a rung

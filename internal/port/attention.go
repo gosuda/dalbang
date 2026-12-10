@@ -43,9 +43,10 @@ const (
 	// StagePushed: sent by Web Push to every live subscription of the
 	// account.
 	StagePushed AttentionStage = "pushed"
-	// StageEmailed: emailed to the account's own address. Like any rung, it
-	// is taken even when nothing can be sent: the server has no relay, or
-	// nobody but the account's holder named the address (Account.EmailNamed).
+	// StageEmailed: emailed to the account's own address. A server without a
+	// relay takes the rung and sends nothing, as it does for any rung; an
+	// account whose address nobody but its holder named (Account.EmailNamed)
+	// never reaches it, since its ladder stops at the push.
 	StageEmailed AttentionStage = "emailed"
 )
 
@@ -132,7 +133,10 @@ type Attention struct {
 	Stage AttentionStage
 	// RaisedAt is when it was raised, which every rung's delay counts from.
 	RaisedAt time.Time
-	// NextAt is when the next rung is due, and zero on the last rung.
+	// NextAt is when the next rung is due, and zero on the last rung. It is
+	// zero on the push too when the email rung would follow and the account's
+	// address is not one the server mails (Account.EmailNamed): that ladder
+	// stops at the push.
 	NextAt time.Time
 	// End is nil while it is open.
 	End *AttentionEnd
@@ -148,18 +152,19 @@ const (
 )
 
 // Check reports whether a's fields agree: a known kind, a stage on its
-// ladder, a NextAt exactly when a rung follows, a one-line title and a
-// bounded body, and a valid end.
+// ladder, a NextAt exactly when a rung follows, though the email rung may
+// follow without one, a one-line title and a bounded body, and a valid end.
 func (a Attention) Check() error {
-	_, more := NextStage(a.Kind, a.Stage)
+	next, more := NextStage(a.Kind, a.Stage)
+	skipsEmail := more && next == StageEmailed && a.NextAt.IsZero()
 
 	switch {
 	case slices.ContainsFunc([]string{string(a.ID), string(a.Bot), a.Subject}, outOfIDBounds):
 		return fmt.Errorf("an attention names its ID, bot and subject, each in 1 to %d bytes", maxAttentionIDBytes)
 	case !slices.Contains(a.Kind.Ladder(), a.Stage):
 		return fmt.Errorf("stage %q is not on the ladder of attention kind %q", a.Stage, a.Kind)
-	case more == a.NextAt.IsZero():
-		return errors.New("an attention has a next rung's time exactly when a rung follows")
+	case more == a.NextAt.IsZero() && !skipsEmail:
+		return errors.New("an attention has a next rung's time exactly when a rung follows, unless the email rung is the one that follows")
 	case a.End != nil:
 		return errors.Join(a.checkWords(), a.End.Check())
 	default:

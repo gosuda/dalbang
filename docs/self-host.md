@@ -169,7 +169,7 @@ Binding ports below 1024 needs root or the `CAP_NET_BIND_SERVICE` capability. Wi
 
 ## Notifications
 
-Each thing a bot asks a person to notice, such as a card waiting for Allow or Deny, notifies the person's connected apps at once. When nobody acknowledges it, the server sends it on: by Web Push one minute after, and by email ten minutes after for the kinds that wait on a person, to an address that someone other than its holder named. [Attention](api.md#attention) in the API lists the kinds and their rungs. A server without one of the two channels skips that rung, and so does the email rung of an account whose address nobody else named.
+Each thing a bot asks a person to notice, such as a card waiting for Allow or Deny, notifies the person's connected apps at once. When nobody acknowledges it, the server sends it on: by Web Push one minute after, and by email ten minutes after for the kinds that wait on a person, to an address that someone other than its holder named. [Attention](api.md#attention) in the API lists the kinds and their rungs. A server without one of the two channels skips that rung. An account whose address nobody else named has no email rung: its notifications end at Web Push.
 
 **Web Push** is on when `listen.public_origin` is an `https` origin, as with a reverse proxy or acme mode, since browsers offer Web Push only to secure origins. There is nothing else to set: on its first start the server makes its VAPID key, keeps it in the database, and names it to browsers. Keep the key with the database: a new one would orphan every subscription. The server reaches push services at public addresses only, outbound on port 443.
 

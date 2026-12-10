@@ -9,8 +9,10 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/model"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -194,6 +196,88 @@ func (n *noticed) enroll(t *testing.T) []origin {
 		{"setup claim", authenticate(t, n.app, admin.AccessToken), true},
 		{"invite naming the address", join("named@example.com", "named@example.com"), true},
 		{"open invite", join("", "chosen@example.com"), false},
+	}
+}
+
+// raiseCards has each account subscribe to Web Push and its bot raise a
+// card, and returns the origin of each bot's account.
+func (n *noticed) raiseCards(t *testing.T, accounts []origin) map[port.BotID]origin {
+	t.Helper()
+
+	owners := map[port.BotID]origin{}
+
+	for _, o := range accounts {
+		subscribe(t, n.app, o.p)
+
+		bot, err := n.app.CreateBot(t.Context(), o.p, port.BotSettings{Name: "Dal", Model: testModel})
+		if err != nil {
+			t.Fatalf("%s: CreateBot: %v", o.how, err)
+		}
+
+		owners[bot.ID] = o
+
+		n.model.Script(model.Calls(sendToBob))
+
+		if _, err := n.app.PostMessage(t.Context(), o.p, bot.ID, port.ChatMessage{Text: "Tell Bob"}); err != nil {
+			t.Fatalf("%s: PostMessage: %v", o.how, err)
+		}
+
+		synctest.Wait()
+	}
+
+	return owners
+}
+
+// wantSentOnlyTo checks that every account got its push and that the emails
+// went to the addresses someone else named, and to no other.
+func (n *noticed) wantSentOnlyTo(t *testing.T, accounts []origin) {
+	t.Helper()
+
+	var want, got []string
+
+	for _, o := range accounts {
+		if o.mailed {
+			want = append(want, o.p.Account.Email)
+		}
+	}
+
+	for _, e := range n.mailer.emails() {
+		got = append(got, e.To)
+	}
+
+	slices.Sort(want)
+	slices.Sort(got)
+
+	if !slices.Equal(got, want) {
+		t.Errorf("emailed %v, want the addresses someone else named: %v", got, want)
+	}
+
+	if p := n.pusher.pushes(); len(p) != len(accounts) {
+		t.Errorf("%d pushes, want one for each of the %d accounts", len(p), len(accounts))
+	}
+}
+
+// wantLadders checks the rungs each attention took: the push, and the email
+// only for an address someone else named, so that the ladder of any other
+// ends at the push.
+func (n *noticed) wantLadders(t *testing.T, owners map[port.BotID]origin) {
+	t.Helper()
+
+	for _, at := range n.attentions() {
+		o := owners[at.Bot]
+		want := []port.AttentionStage{port.StagePushed}
+
+		if o.mailed {
+			want = append(want, port.StageEmailed)
+		}
+
+		if got := stages(n.bots, at.ID); !slices.Equal(got, want) {
+			t.Errorf("%s: the ladder climbed %v, want %v", o.how, got, want)
+		}
+
+		if rest := want[len(want)-1]; at.Stage != rest {
+			t.Errorf("%s: the attention rests at %s, want %s", o.how, at.Stage, rest)
+		}
 	}
 }
 

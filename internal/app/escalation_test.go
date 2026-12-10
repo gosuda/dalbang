@@ -86,54 +86,19 @@ func TestEscalation_climbsTheLadderOnce(t *testing.T) {
 // server makes, the email rung reaches the admin of the setup claim and the
 // account whose invite names its address, and never an account whose holder
 // chose its address with an open invite. Every account still gets its push,
-// and the last rung of the one that gets no email is that push.
+// and the ladder of the one that gets no email ends at that push: it never
+// takes the email rung.
 func TestEscalation_emailsOnlyAnAddressSomeoneElseNamed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := newNoticed(t, app.Agent{})
 		accounts := n.enroll(t)
-
-		for _, o := range accounts {
-			subscribe(t, n.app, o.p)
-
-			bot, err := n.app.CreateBot(t.Context(), o.p, port.BotSettings{Name: "Dal", Model: testModel})
-			if err != nil {
-				t.Fatalf("%s: CreateBot: %v", o.how, err)
-			}
-
-			n.model.Script(model.Calls(sendToBob))
-
-			if _, err := n.app.PostMessage(t.Context(), o.p, bot.ID, port.ChatMessage{Text: "Tell Bob"}); err != nil {
-				t.Fatalf("%s: PostMessage: %v", o.how, err)
-			}
-
-			synctest.Wait()
-		}
+		owners := n.raiseCards(t, accounts)
 
 		time.Sleep(24 * time.Hour)
 		synctest.Wait()
 
-		var want, got []string
-
-		for _, o := range accounts {
-			if o.mailed {
-				want = append(want, o.p.Account.Email)
-			}
-		}
-
-		for _, e := range n.mailer.emails() {
-			got = append(got, e.To)
-		}
-
-		slices.Sort(want)
-		slices.Sort(got)
-
-		if !slices.Equal(got, want) {
-			t.Errorf("emailed %v, want the addresses someone else named: %v", got, want)
-		}
-
-		if p := n.pusher.pushes(); len(p) != len(accounts) {
-			t.Errorf("%d pushes, want one for each of the %d accounts", len(p), len(accounts))
-		}
+		n.wantSentOnlyTo(t, accounts)
+		n.wantLadders(t, owners)
 	})
 }
 

@@ -93,11 +93,20 @@ func openCard() port.Attention {
 }
 
 // TestAttention_check: an attention's stage is on its kind's ladder, its
-// next time is set exactly when a rung follows, its words are bounded, and
-// an acknowledgement names the session that made it.
+// next time is set exactly when a rung follows, except that the email rung
+// may follow without one, its words are bounded, and an acknowledgement
+// names the session that made it.
 func TestAttention_check(t *testing.T) {
 	if err := openCard().Check(); err != nil {
 		t.Fatal(err)
+	}
+
+	// The ladder of an address the server does not mail stops at the push.
+	stopped := openCard()
+	stopped.Stage, stopped.NextAt = port.StagePushed, time.Time{}
+
+	if err := stopped.Check(); err != nil {
+		t.Errorf("a card whose ladder stops at the push fails Check: %v", err)
 	}
 
 	spoiled := map[string]func(*port.Attention){

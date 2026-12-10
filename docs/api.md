@@ -1547,10 +1547,9 @@ the account's holder named: the first admin's, which the operator gave with
 the setup token, or the address of an invite that names one, which whoever
 accepts must type, in any letter case. The holder of an invite that names
 none chooses an address that nothing confirms, which could be anyone's, so
-the server mails it nothing: for that account the ladder ends at `pushed`.
-The server still takes the `emailed` rung and logs it, as it does without a
-relay, and sends nothing, and `GET /v1/server/status` answers that account
-`"email":"unavailable"`. An account that a server made before it kept this
+the server mails it nothing: for that account the ladder ends at `pushed`,
+the server never takes its `emailed` rung and logs none, and
+`GET /v1/server/status` answers it `"email":"unavailable"`. An account that a server made before it kept this
 mark is mailed only if the event log shows that the operator or an invite
 named its address.
 

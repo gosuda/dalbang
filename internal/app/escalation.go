@@ -22,7 +22,7 @@ type Notices struct {
 	// since browsers offer Web Push only to secure origins.
 	Pusher port.Pusher
 	// Mailer sends the email rung; nil skips it. An account whose address
-	// nobody but its holder named is skipped too.
+	// nobody but its holder named never reaches that rung.
 	Mailer port.NoticeMailer
 	// Escalation is the ladder's delays; zero fields take the defaults.
 	Escalation port.EscalationOptions
@@ -268,16 +268,22 @@ func (a *agent) climb(ctx context.Context, at port.Attention) error {
 	var owner port.AccountID
 
 	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if err := tx.EscalateAttention(ctx, at.ID, to, a.notices.options.NextAt(at.Kind, to, at.RaisedAt)); err != nil {
-			return err
-		}
-
 		b, err := tx.Bot(ctx, at.Bot)
 		if err != nil {
 			return err
 		}
 
 		owner = b.Owner
+
+		account, err := tx.Account(ctx, owner)
+		if err != nil {
+			return err
+		}
+
+		if err := tx.EscalateAttention(ctx, at.ID, to, nextAt(a.notices.options, at, to, account)); err != nil {
+			return err
+		}
+
 		escalated := fact{botStream(at.Bot), port.AttentionEscalated{Attention: at.ID, Stage: to}}
 
 		return appendEvents(ctx, tx, instanceStream, escalated)
@@ -295,6 +301,17 @@ func (a *agent) climb(ctx context.Context, at port.Attention) error {
 	}
 
 	return nil
+}
+
+// nextAt is when the rung after to is due for at, owned by account. The email
+// rung is never due for an account whose address nobody else named: that
+// ladder stops at the push, so the push has no next time.
+func nextAt(o port.EscalationOptions, at port.Attention, to port.AttentionStage, account port.Account) time.Time {
+	if after, _ := port.NextStage(at.Kind, to); after == port.StageEmailed && !account.EmailNamed {
+		return time.Time{}
+	}
+
+	return o.NextAt(at.Kind, to, at.RaisedAt)
 }
 
 // rungDelivery reads, when the sender reaches it, what rung sends: nothing
