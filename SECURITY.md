@@ -31,7 +31,7 @@ The design rests on the boundaries below. [REVIEW.md](REVIEW.md) makes four of t
 
 ## Publishing the desktop image
 
-[`.github/workflows/image.yml`](.github/workflows/image.yml) builds the image for every pull request and every push to `main` that changes `image/`. It publishes to `ghcr.io/gosuda/dalbang-desktop` only on a manual dispatch from `main`, in a job that runs in the `publish` environment and logs in with a credential that only that environment holds. No job writes packages with `GITHUB_TOKEN`.
+[`.github/workflows/image.yml`](.github/workflows/image.yml) builds the image, each architecture on a Depot runner of its own, for every pull request and every push to `main` that changes `image/`, the workflow or `scripts/build-image.sh`. A manual dispatch from `main` keeps both builds, joins them into one index and publishes it to `ghcr.io/gosuda/dalbang-desktop`, in a job that runs in the `publish` environment and logs in with a credential that only that environment holds. That job runs on a Depot runner, so the credential leaves GitHub's own runners for the length of the job. No job writes packages with `GITHUB_TOKEN`.
 
 That gate depends on GitHub settings that live outside this repository. The repository does not exist yet, so nobody has applied them. Apply them before the first dispatch, except the last row, whose page exists only once the first publish has created the package:
 
@@ -46,6 +46,10 @@ That gate depends on GitHub settings that live outside this repository. The repo
 | Package `dalbang-desktop`: "Manage Actions access" | The dalbang repository is not listed |
 
 The two package rows close the path that the others leave open. A workflow file can ask for `packages: write` itself, whatever the repository default, and a branch can carry an edited workflow. The image's `org.opencontainers.image.source` label links the package to the repository, and by default a linked package lets the repository's workflows write to it. With that access removed, `GITHUB_TOKEN` cannot write the package from any branch, and the only credential that can reaches a job on `main` after a reviewer approves it. If the organization keeps inheritance on for its other packages, turn it off for this package right after the first publish instead; until then, a workflow on any dalbang branch that asks for `packages: write` can push the image.
+
+## CI on Depot runners
+
+Every workflow job runs on a Depot runner. Depot presets `GOCACHEPROG` on those runners to a Go build cache that every branch of the repository shares, so a pull request could leave compiler output that a later run on `main` reuses. Each step that runs `go` unsets the variable and fails unless `go env GOCACHEPROG` is empty, and setup-go keeps no cache. A pull request can edit those steps, so the control that holds is Depot's: turn off "Allow Actions jobs to automatically connect to Depot Cache" in the Depot organization's settings. The Depot GitHub app also needs access to this repository, and the organization's runner group must allow public repositories.
 
 ## Known residual risks
 
