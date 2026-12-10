@@ -74,4 +74,8 @@ var nativeSteps = []step{
 		) STRICT, WITHOUT ROWID;
 		CREATE INDEX email_confirmations_by_account ON email_confirmations (account);
 		CREATE INDEX email_confirmations_by_email ON email_confirmations (email)`},
+	// The messages retention sweep reads each bot's ended attentions to drop
+	// the old ones, so they get the index that open ones have.
+	{name: "index-ended-attentions", sql: `
+		CREATE INDEX attentions_ended_by_bot ON attentions (bot) WHERE outcome IS NOT NULL`},
 }

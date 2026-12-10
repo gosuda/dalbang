@@ -502,23 +502,18 @@ func (t *tx) DropChannelMessages(_ context.Context, bot port.BotID, before time.
 	return dropped, nil
 }
 
-func (t *tx) DropEndedAttentions(_ context.Context, bot port.BotID, before time.Time) (int, error) {
+func (t *tx) DropAttentions(_ context.Context, bot port.BotID, before time.Time) (int, error) {
 	d, err := t.live()
 	if err != nil {
 		return 0, err
 	}
 
-	dropped := 0
+	dropped := len(d.attention)
+	maps.DeleteFunc(d.attention, func(_ port.AttentionID, a port.Attention) bool {
+		return a.Bot == bot && a.End != nil && a.RaisedAt.Before(before)
+	})
 
-	for id, a := range d.attention {
-		if a.Bot == bot && a.End != nil && a.End.At.Before(before) {
-			delete(d.attention, id)
-
-			dropped++
-		}
-	}
-
-	return dropped, nil
+	return dropped - len(d.attention), nil
 }
 
 func (t *tx) LastTaskStart(_ context.Context, owner port.AccountID) (time.Time, error) {

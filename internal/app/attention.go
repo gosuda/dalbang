@@ -261,7 +261,9 @@ func (a *agent) logPaused(ctx context.Context, tx port.RepoTx, actor string, r p
 }
 
 // routineEnded returns routine.run_finished for run of bot's, and for a
-// failed run also the attention of row 23.
+// failed run also the attention of row 23, which names the routine. A run
+// outlives the deletion of its routine (port.Routines), so a failed run of a
+// routine that is gone raises none: the task's own attention tells the owner.
 func (a *agent) routineEnded(ctx context.Context, tx port.RepoTx, bot port.BotID, run port.RoutineRun) ([]fact, error) {
 	facts := []fact{runFinished(bot, run)}
 	if run.Outcome != port.RunFailed {
@@ -269,7 +271,11 @@ func (a *agent) routineEnded(ctx context.Context, tx port.RepoTx, bot port.BotID
 	}
 
 	r, err := tx.Routine(ctx, run.Routine)
-	if err != nil {
+
+	switch {
+	case errors.Is(err, port.ErrNotFound):
+		return facts, nil
+	case err != nil:
 		return nil, err
 	}
 

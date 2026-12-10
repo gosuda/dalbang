@@ -154,6 +154,10 @@ or manager invites into its team.
 
 - Request: `{"email":"bo@example.com","role":"member"}`. `email` is
   optional. An empty or absent email lets whoever holds the code accept.
+  The email also decides notification email: an invite confirms the address
+  it names, and the holder of an invite that names none chooses an address
+  that stays unconfirmed until its holder confirms it (see
+  [Email confirmation](#email-confirmation)).
   `team_role`, `manager` or `member`, places the holder into the
   caller's team with that role; it needs `role` `member`. The holder
   joins on `POST /v1/invites/accept`, or with an account it has already
@@ -189,8 +193,7 @@ This creates an account from an invite and signs it in.
 
 The server mails notifications only to a **confirmed** address: the first
 admin's, which the operator named with the setup token, the one an invite
-names, the one a team's single sign-on provider verified when it created the
-account, and any other once its holder opens a link the server mailed to it. The
+names, and any other once its holder opens a link the server mailed to it. The
 holder of an invite that names none chooses an address that nothing confirms,
 which could be anyone's, so the server mails it that link and nothing else
 (see [Attention](#attention) for what a confirmed address gets).
@@ -1246,7 +1249,9 @@ A **run** answer:
 ### `DELETE /v1/routines/{id}` (auth)
 
 This deletes the routine and its triggers; its history goes with it. A run
-under way goes on to its end.
+under way goes on to its end. One that fails then raises no `routine_failed`
+attention, having no routine to name; the task's own `task_failed` attention
+tells the owner.
 
 - 204, with no body.
 - Errors: `not_found`, `conflict` (the bot is archived).
@@ -1457,10 +1462,10 @@ A **member** answer:
   commands runs none until it starts again.
 - `retention.messages_days` deletes, once a day, from every bot of the
   team's members, chats with Team Bots included, the transcript messages,
-  the messages its channels received that a task took up, the attentions
-  that ended, and the bot's events older than the period. A bot with a
-  task under way waits for the next day; a task waits on a card 30 days at
-  most, since a card lapses by then. A deletion ends just before a user message, so a
+  the bot's events and its [attentions](#attention) that ended, whose words
+  repeat those of its answers and cards, older than the period. A bot with a task under way
+  waits for the next day; a task waits on a card 30 days at most, since a
+  card lapses by then. A deletion ends just before a user message, so a
   conversation never opens with an answer or a tool result, and a few
   messages past the period can stay until a later day. A bot whose deleted
   messages held outside content, such as a page or another member's skill,
@@ -1705,9 +1710,9 @@ sends (see [Telemetry export](#telemetry-export)). Payloads by kind:
 A server whose operator sets `telemetry.endpoint` sends its audit events,
 and the Action Recording of every team that turns it on, to that
 OpenTelemetry collector as OTLP/HTTP logs in protobuf. The audit events are
-`setup.claimed`, `account.created`, `session.started`,
-`session.revoked`, `invite.created`, `invite.accepted` and the team events
-above; Action Recording adds `tool.called`, `tool.finished`,
+`setup.claimed`, `account.created`, `account.email_changed`,
+`account.email_confirmed`, `session.started`, `session.revoked`,
+`invite.created`, `invite.accepted` and the team events above; Action Recording adds `tool.called`, `tool.finished`,
 `approval.decided` and `review.denied` of the team's members' bots.
 Each event goes with the team it concerned, and under the Action
 Recording that team had, when it happened, however late the export sends
@@ -2415,7 +2420,9 @@ A failed computer (row 17) belongs to the account, not to a bot, so only
 the clients that are connected notify of it. So do a channel that stopped
 (row 34), a task that a channel's message started (row 36) and a removal from
 the team (row 37): the server raises no attention for them, and their words go
-on by neither Web Push nor email.
+on by neither Web Push nor email. A memory entry waits (row 25) when a member's
+chat with a Team Bot proposes it, so its attention is the Team Bot's and its
+owner's, not the chat's.
 
 **The rungs.**
 
@@ -2471,7 +2478,7 @@ nothing:
   [`POST /v1/attentions/{id}/acknowledge`](#post-v1attentionsidacknowledge-auth).
 - **resolved**: what it was about ended: a card was decided or lapsed, a
   form or question closed, as one a restart cut short does when its task
-  resumes, a memory entry was decided, a routine's pause ended or the
+  resumes, a memory entry was decided or deleted, a routine's pause ended or the
   routine was deleted, or a newer message of the bot replaced an unread
   one.
 

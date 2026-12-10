@@ -160,6 +160,7 @@ func remember(ctx context.Context, env *taskEnv, args rememberArgs) (toolResult,
 		// The Team Bot's owner decides, so the attention is the Team Bot's.
 		asks, err := r.a.raise(ctx, tx, mem.bot, notice{
 			kind: port.AttentionMemoryEntry, subject: string(e.ID), title: func(name string) string { return name + " has a memory entry to approve" },
+			body: string(e.Kind) + ": " + e.Text,
 		})
 		if err != nil {
 			return err

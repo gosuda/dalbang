@@ -33,7 +33,7 @@ var retentionChecks = []check{
 	{"KeepTaintOutlivesUpdates", checkKeepTaintOutlivesUpdates},
 	{"EventsKeepTheirTeamStamp", checkEventsKeepTheirTeamStamp},
 	{"DropChannelMessagesKeepsWhatWaitsAndWhatIsNew", checkDropChannelMessages},
-	{"DropEndedAttentionsKeepsOpenAndNew", checkDropEndedAttentions},
+	{"DropAttentionsTakesTheEndedAndOld", checkDropAttentionsTakesTheEndedAndOld},
 }
 
 // namer makes the stored records of acc-ada's bot-1 name ref.
@@ -327,6 +327,69 @@ func checkDropStreamEventsStopsAtANewerEvent(t *testing.T, repo port.Repo) {
 	left := read(t, repo, events(0, 10))
 	if len(left) != 3 || left[0].ID != evs[1].ID || left[1].ID != evs[2].ID || left[2].ID != evs[3].ID {
 		t.Fatalf("events after the drop = %s, want %s, %s and %s", describe(left), evs[1].ID, evs[2].ID, evs[3].ID)
+	}
+}
+
+// checkDropAttentionsTakesTheEndedAndOld: the drop takes the bot's ended
+// attentions raised before the cutoff, however they ended, and keeps one
+// raised at or after it, one still open however old, and every other bot's.
+// The raise times differ in their written width, so a store that compares
+// them as text keeps the one a half second before the cutoff and takes the
+// one a nanosecond after it.
+func checkDropAttentionsTakesTheEndedAndOld(t *testing.T, repo port.Repo) {
+	bot := addBot(t, repo)
+	other := newBot("bot-2", bot.Owner, created)
+	commit(t, repo, createBot(other))
+
+	at := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	cut := at.Add(500 * time.Millisecond)
+	kept := map[port.AttentionID]bool{}
+
+	for _, tc := range []struct {
+		id     port.AttentionID
+		bot    port.BotID
+		raised time.Time
+		end    *port.AttentionEnd
+		keep   bool
+	}{
+		{"att-resolved", bot.ID, at.Add(-time.Hour), &port.AttentionEnd{Outcome: port.AttentionResolved, At: at}, false},
+		{"att-acknowledged", bot.ID, at.Add(-time.Hour), &port.AttentionEnd{Outcome: port.AttentionAcknowledged, At: at, By: "ses-ada"}, false},
+		{"att-half-second-before", bot.ID, at, &port.AttentionEnd{Outcome: port.AttentionResolved, At: at}, false},
+		{"att-at-the-cutoff", bot.ID, cut, &port.AttentionEnd{Outcome: port.AttentionResolved, At: at}, true},
+		{"att-a-nanosecond-after", bot.ID, cut.Add(time.Nanosecond), &port.AttentionEnd{Outcome: port.AttentionResolved, At: at}, true},
+		{"att-open", bot.ID, at.Add(-time.Hour), nil, true},
+		{"att-elsewhere", other.ID, at.Add(-time.Hour), &port.AttentionEnd{Outcome: port.AttentionResolved, At: at}, true},
+	} {
+		commit(t, repo, createAttention(newAttention(tc.id, tc.bot, port.AttentionApproval, tc.raised)))
+
+		if tc.end != nil {
+			commit(t, repo, endAttention(tc.id, *tc.end))
+		}
+
+		kept[tc.id] = tc.keep
+	}
+
+	drop := func(bot port.BotID) func(ctx context.Context, tx port.RepoTx) (int, error) {
+		return func(ctx context.Context, tx port.RepoTx) (int, error) { return tx.DropAttentions(ctx, bot, cut) }
+	}
+
+	equal(t, "attentions dropped", read(t, repo, drop(bot.ID)), 3)
+	equal(t, "attentions dropped again", read(t, repo, drop(bot.ID)), 0)
+	equal(t, "attentions of a bot with none", read(t, repo, drop("bot-none")), 0)
+
+	for id, keep := range kept {
+		err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			_, err := tx.Attention(ctx, id)
+
+			return err
+		})
+
+		switch {
+		case keep && err != nil:
+			t.Errorf("attention %s after the drop: %v, want it kept", id, err)
+		case !keep && !errors.Is(err, port.ErrNotFound):
+			t.Errorf("attention %s after the drop: %v, want ErrNotFound", id, err)
+		}
 	}
 }
 

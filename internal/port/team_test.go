@@ -136,6 +136,8 @@ func TestExported_auditAlwaysActionsOnlyWhenRecorded(t *testing.T) {
 	}{
 		{port.KindTeamPolicyChanged, true, true},
 		{port.KindSessionStarted, true, true},
+		{port.KindAccountEmailChanged, true, true},
+		{port.KindAccountEmailConfirmed, true, true},
 		{port.KindToolCalled, false, true},
 		{port.KindApprovalDecided, false, true},
 		{port.KindMessagePosted, false, false},

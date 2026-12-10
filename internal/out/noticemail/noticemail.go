@@ -198,7 +198,9 @@ func (m *Mailer) connect(ctx context.Context) (*smtp.Client, error) {
 }
 
 // submit signs in, when cfg has credentials, and sends msg to to. The
-// connection is TLS by now, so the password never crosses it in the clear.
+// connection is TLS by now, so the password never crosses it in the clear. It
+// returns once the relay has accepted the message, whatever the QUIT after
+// that meets.
 func (m *Mailer) submit(c *smtp.Client, to string, msg []byte) error {
 	if _, ok := c.TLSConnectionState(); !ok {
 		return errors.New("mail: the relay's connection is not TLS")
@@ -232,7 +234,14 @@ func (m *Mailer) submit(c *smtp.Client, to string, msg []byte) error {
 		return err
 	}
 
-	return c.Quit()
+	// The relay owns the message from its answer to the end of the data
+	// (RFC 5321 section 6.1), so a QUIT that it refuses or never answers
+	// changes nothing: a caller told of a failure would send the message
+	// again, or take back a link that the mail carries. SendNotice's deferred
+	// Close ends the connection either way.
+	_ = c.Quit()
+
+	return nil
 }
 
 // answerError reads a failed SMTP step as port.NoticeMailer says: a 4xx

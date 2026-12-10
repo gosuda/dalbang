@@ -128,15 +128,48 @@ func (t *tx) DropChannelMessages(ctx context.Context, bot port.BotID, before tim
 	return n, nil
 }
 
-// DropEndedAttentions reads the attentions of bot that ended, and compares
-// their times in Go.
-func (t *tx) DropEndedAttentions(ctx context.Context, bot port.BotID, before time.Time) (int, error) {
-	n, err := t.dropOld(ctx, aged{"attentions", `SELECT id, ended_at FROM attentions WHERE bot = ? AND ended_at IS NOT NULL`}, before, string(bot))
+// DropAttentions compares times in Go, as DropStreamEvents does, since the
+// text of a time does not sort as the time does.
+func (t *tx) DropAttentions(ctx context.Context, bot port.BotID, before time.Time) (int, error) {
+	type ended struct {
+		id     port.AttentionID
+		raised time.Time
+	}
+
+	rows, err := t.sql.QueryContext(ctx, `SELECT id, raised_at FROM attentions WHERE bot = ? AND outcome IS NOT NULL`, string(bot))
+	all, err := scanAll(rows, err, func(row scanner) (ended, error) {
+		var e ended
+		err := row.Scan(&e.id, timeColumn(&e.raised))
+
+		return e, err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("old attentions of bot %s: %w", bot, err)
+	}
+
+	var old []port.AttentionID
+
+	for _, e := range all {
+		if e.raised.Before(before) {
+			old = append(old, e.id)
+		}
+	}
+
+	if len(old) == 0 {
+		return 0, nil
+	}
+
+	ids, err := json.Marshal(old)
 	if err != nil {
 		return 0, fmt.Errorf("drop old attentions of bot %s: %w", bot, err)
 	}
 
-	return n, nil
+	n, err := t.exec(ctx, `DELETE FROM attentions WHERE id IN (SELECT value FROM json_each(?))`, string(ids))
+	if err != nil {
+		return 0, fmt.Errorf("drop old attentions of bot %s: %w", bot, err)
+	}
+
+	return int(n), nil
 }
 
 // aged is a table, and the query that selects the ID and the time of the

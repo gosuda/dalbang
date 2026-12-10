@@ -90,6 +90,7 @@ class _SignInScreenState extends State<SignInScreen> {
 
   @override
   void dispose() {
+    _cancelAttempt();
     unawaited(_arrivals.cancel());
     _cancelAttempt();
     for (final c in [_server, _secret, _name, _email, _password]) {

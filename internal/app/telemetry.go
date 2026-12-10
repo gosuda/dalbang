@@ -261,6 +261,14 @@ func telemetryAttributes(e port.Event) (map[string]string, error) {
 		return attrs(e, func(p port.AccountCreated) map[string]string {
 			return map[string]string{"account_id": string(p.AccountID), "role": string(p.Role)}
 		})
+	case port.KindAccountEmailChanged:
+		return attrs(e, func(p port.AccountEmailChanged) map[string]string {
+			return map[string]string{"account_id": string(p.AccountID)}
+		})
+	case port.KindAccountEmailConfirmed:
+		return attrs(e, func(p port.AccountEmailConfirmed) map[string]string {
+			return map[string]string{"account_id": string(p.AccountID)}
+		})
 	case port.KindSessionStarted:
 		return attrs(e, func(p port.SessionStarted) map[string]string {
 			return map[string]string{"session_id": string(p.SessionID), "account_id": string(p.AccountID)}

@@ -25,9 +25,9 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
 
-  // One instance: a dalbang:// link opened while the app runs, such as a
-  // sign-in's return, reaches the running window through app_links, which
-  // this window then shows.
+  // One instance: a second launch, such as a dalbang:// link or a sign-in's
+  // return, activates the running app, which shows its window again; the link
+  // reaches it through app_links.
   GList* windows = gtk_application_get_windows(GTK_APPLICATION(application));
   if (windows != nullptr) {
     gtk_window_present(GTK_WINDOW(windows->data));
@@ -91,8 +91,9 @@ static gboolean my_application_local_command_line(GApplication* application,
   g_application_activate(application);
   *exit_status = 0;
 
-  // FALSE passes the command line, and with it a dalbang:// link, on to the
-  // primary instance, where app_links reads it.
+  // Not handled here: FALSE passes the command line, and with it a dalbang://
+  // link, on to the running instance when there is one, where app_links reads
+  // it.
   return FALSE;
 }
 

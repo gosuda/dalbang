@@ -23,6 +23,8 @@ import (
 var exportedFields = map[port.EventKind][]string{
 	port.KindSetupClaimed:          {"account_id"},
 	port.KindAccountCreated:        {"account_id", "role"},
+	port.KindAccountEmailChanged:   {"account_id"},
+	port.KindAccountEmailConfirmed: {"account_id"},
 	port.KindSessionStarted:        {"session_id", "account_id"},
 	port.KindSessionRevoked:        {"session_id", "reason"},
 	port.KindInviteCreated:         {"invite_id", "role", "expires_at"},
@@ -148,6 +150,8 @@ func newExportWorld(t *testing.T) exportWorld {
 
 	w.append(t, "account/acc-admin", "instance", port.SetupClaimed{AccountID: admin.ID})
 	w.append(t, "account/acc-admin", "account/acc-admin", port.AccountCreated{AccountID: admin.ID, Email: w.marker + "@example.com", Name: w.marker, Role: port.RoleAdmin})
+	w.append(t, "account/acc-admin", "account/acc-admin", port.AccountEmailChanged{AccountID: admin.ID, Email: w.marker + "@example.org"})
+	w.append(t, "account/acc-admin", "account/acc-admin", port.AccountEmailConfirmed{AccountID: admin.ID, Email: w.marker + "@example.org"})
 	w.append(t, "invite/inv-1", "account/acc-admin", port.InviteCreated{InviteID: "inv-1", Email: w.marker + "@example.com", Role: port.RoleMember, ExpiresAt: now})
 	w.append(t, port.TeamStream("team-1"), "account/acc-admin", port.TeamCreated{Team: "team-1", Name: w.marker, Owner: admin.ID})
 	w.append(t, port.TeamStream("team-1"), "account/acc-admin", port.TeamPolicyChanged{Name: w.marker, Policy: policy})
