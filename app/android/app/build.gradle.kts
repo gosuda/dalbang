@@ -6,10 +6,15 @@ plugins {
 
 android {
     namespace = "org.gosuda.dalbang"
-    compileSdk = flutter.compileSdkVersion
+    // androidx.core 1.19.0, which the plugins pull in, compiles only
+    // against API 37; the target stays Flutter's.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        // flutter_local_notifications uses java.time, which desugaring
+        // brings to the older Android versions minSdk allows.
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -27,6 +32,10 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // AppAuth's redirect receiver claims every URI of this scheme, so
+        // it gets the app sign-in's own scheme, never dalbang:, which the
+        // links own (docs/api.md, App sign-in).
+        manifestPlaceholders["appAuthRedirectScheme"] = "org.gosuda.dalbang"
     }
 
     buildTypes {
@@ -46,4 +55,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

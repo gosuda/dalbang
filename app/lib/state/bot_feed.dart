@@ -339,6 +339,8 @@ final class BotFeed extends ChangeNotifier {
             if (e.id != entryId) e,
         ];
       case MemoryProposed():
+      // The workspace keeps the attentions, which span the account.
+      case AttentionRaised() || AttentionEnded():
     }
     _lastSeq = event.seq;
     final unseen = !_inFront && event.seq > _shownSeq;

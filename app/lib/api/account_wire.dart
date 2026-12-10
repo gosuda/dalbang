@@ -76,23 +76,68 @@ final class ComputerStatus {
 
 /// What a deployment offers, and the health of its disk.
 final class ServerStatus {
-  const ServerStatus({required this.voice, required this.diskNearlyFull});
+  const ServerStatus({
+    required this.voice,
+    required this.diskNearlyFull,
+    this.pushKey,
+    this.email = false,
+  });
 
-  factory ServerStatus.decode(JsonObject o) => ServerStatus(
-    voice: switch (o.string('voice')) {
-      'available' => true,
-      'unavailable' => false,
-      final other => throw ProtocolException('voice $other'),
-    },
-    diskNearlyFull: switch (o.string('disk')) {
-      'nearly_full' => true,
-      'ok' => false,
-      final other => throw ProtocolException('disk $other'),
-    },
-  );
+  /// decode reads the status; push_key is present exactly when push is
+  /// available.
+  factory ServerStatus.decode(JsonObject o) {
+    final push = _available(o, 'push');
+    if (push != o.has('push_key')) {
+      throw ProtocolException('push and push_key');
+    }
+    return ServerStatus(
+      voice: _available(o, 'voice'),
+      diskNearlyFull: switch (o.string('disk')) {
+        'nearly_full' => true,
+        'ok' => false,
+        final other => throw ProtocolException('disk $other'),
+      },
+      pushKey: push ? o.string('push_key') : null,
+      email: _available(o, 'email'),
+    );
+  }
 
   final bool voice;
   final bool diskNearlyFull;
+
+  /// The server's VAPID public key, which a browser subscribes with; null
+  /// when the server offers no Web Push.
+  final String? pushKey;
+
+  /// Whether the server emails the attentions no device acknowledged.
+  final bool email;
+}
+
+bool _available(JsonObject o, String key) => switch (o.string(key)) {
+  'available' => true,
+  'unavailable' => false,
+  final other => throw ProtocolException('$key $other'),
+};
+
+/// A browser's push subscription as the server takes it: the fields of
+/// PushSubscription.toJSON() without its expirationTime.
+final class PushSubscriptionInput {
+  const PushSubscriptionInput({
+    required this.endpoint,
+    required this.p256dh,
+    required this.auth,
+  });
+
+  final Uri endpoint;
+
+  /// The subscription's P-256 key and auth secret, in unpadded base64url.
+  final String p256dh;
+  final String auth;
+
+  Map<String, Object?> toJson() => {
+    'endpoint': endpoint.toString(),
+    'keys': {'p256dh': p256dh, 'auth': auth},
+  };
 }
 
 /// The caller's use of models over one calendar month in UTC.

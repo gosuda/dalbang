@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=dalbang
+Comment=The dalbang client
+Exec=dalbang %u
+Terminal=false
+Categories=Network;
+MimeType=x-scheme-handler/dalbang;

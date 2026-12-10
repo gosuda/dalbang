@@ -373,13 +373,30 @@ String memoryNoticeId(String entryId) => 'memory:$entryId';
 String questionNoticeId(String elicitationId) => 'question:$elicitationId';
 const computerNoticeId = 'computer';
 
+/// attentionNoticeId is the notice of the row an attention is about, keyed
+/// by its subject. A message's is its bot's unread notice, which the next
+/// answer replaces.
+String attentionNoticeId(AttentionKind kind, String subjectId, String botId) =>
+    switch (kind) {
+      AttentionKind.approval => cardNoticeId(subjectId),
+      AttentionKind.secureForm => formNoticeId(subjectId),
+      AttentionKind.mcpQuestion => questionNoticeId(subjectId),
+      AttentionKind.memoryEntry => memoryNoticeId(subjectId),
+      AttentionKind.taskFailed => taskNoticeId(subjectId),
+      AttentionKind.routinePaused => pauseNoticeId(subjectId),
+      AttentionKind.routineFailed => runNoticeId(subjectId),
+      AttentionKind.message => unreadNoticeId(botId),
+    };
+
 /// noticeFor is what payload, from feed's bot, does to the notifications.
 /// A routine the bot no longer has gets no notice.
 NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
   final bot = feed.bot;
+  Notice notice(String id, String title, String body) =>
+      Notice(id, title, body, botId: bot.id);
   return switch (payload) {
     ApprovalRequested(:final approvalId, :final action) => ShowNotice(
-      Notice(
+      notice(
         cardNoticeId(approvalId),
         '${bot.name} needs your approval',
         action,
@@ -390,12 +407,12 @@ NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
     ),
     SecureFormRequested(:final formId, :final name, :final reason) =>
       ShowNotice(
-        Notice(formNoticeId(formId), '${bot.name} asks for $name', reason),
+        notice(formNoticeId(formId), '${bot.name} asks for $name', reason),
       ),
     SecureFormClosed(:final formId) => DismissNotice(formNoticeId(formId)),
     TaskStateChanged(:final taskId, to: TaskState.failed, :final problem) =>
       ShowNotice(
-        Notice(
+        notice(
           taskNoticeId(taskId),
           problem == TaskProblem.budget
               ? '${bot.name} stopped: the monthly budget is used up'
@@ -404,7 +421,7 @@ NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
         ),
       ),
     MessagePosted(from: Speaker.assistant, :final text) => ShowNotice(
-      Notice(unreadNoticeId(bot.id), bot.name, text.split('\n').first),
+      notice(unreadNoticeId(bot.id), bot.name, text.split('\n').first),
     ),
     RoutinePauseChanged(
       :final routineId,
@@ -412,7 +429,7 @@ NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
     ) =>
       switch (feed.routineName(routineId)) {
         final name? => ShowNotice(
-          Notice(pauseNoticeId(routineId), bot.name, '$name is paused'),
+          notice(pauseNoticeId(routineId), bot.name, '$name is paused'),
         ),
         null => null,
       },
@@ -422,12 +439,12 @@ NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
     RoutineRunFinished(:final routineId, :final runId, outcome: RunFailed()) =>
       switch (feed.routineName(routineId)) {
         final name? => ShowNotice(
-          Notice(runNoticeId(runId), bot.name, '$name failed'),
+          notice(runNoticeId(runId), bot.name, '$name failed'),
         ),
         null => null,
       },
     MemoryProposed(:final entryId) => ShowNotice(
-      Notice(
+      notice(
         memoryNoticeId(entryId),
         '${bot.name} has a memory entry to approve',
         '',
@@ -435,7 +452,7 @@ NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
     ),
     MemoryDecided(:final entryId) => DismissNotice(memoryNoticeId(entryId)),
     McpElicitationRequested(:final elicitationId, :final server) => ShowNotice(
-      Notice(
+      notice(
         questionNoticeId(elicitationId),
         bot.name,
         '$server needs your answer',

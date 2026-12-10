@@ -5,6 +5,7 @@ library;
 import 'dart:typed_data';
 
 import 'account_wire.dart';
+import 'app_sign_in.dart';
 import 'automation_wire.dart';
 import 'library_wire.dart';
 import 'safety_wire.dart';
@@ -12,6 +13,7 @@ import 'screen_wire.dart';
 import 'wire.dart';
 
 export 'account_wire.dart';
+export 'app_sign_in.dart';
 export 'automation_wire.dart';
 export 'library_wire.dart';
 export 'safety_wire.dart';
@@ -60,6 +62,10 @@ abstract interface class Gateway {
     required String name,
     required String password,
   });
+
+  /// Exchanges the code of an app sign-in in the system browser for a
+  /// session. It is the one request that carries the code's verifier.
+  Future<Api> exchangeAppCode(Uri server, AppCode code);
 }
 
 abstract interface class BotsApi {
@@ -221,6 +227,24 @@ abstract interface class PagesApi {
   Uri pageAddress(String id);
 }
 
+abstract interface class AttentionApi {
+  /// Tells the server the person saw the attention's subject, which ends
+  /// its escalation on every device. It decides nothing.
+  Future<void> acknowledgeAttention(String id);
+}
+
+abstract interface class PushApi {
+  /// Subscribes this session to Web Push; a subscription with the same
+  /// endpoint is replaced.
+  Future<void> subscribePush(PushSubscriptionInput subscription);
+}
+
+abstract interface class AppSignInApi {
+  /// Approves the app sign-in the browser shows, for the caller's account,
+  /// and returns the code the browser takes back to the app.
+  Future<String> createAppCode(AppRedirect redirect, String challenge);
+}
+
 abstract interface class ScreenApi {
   /// Opens the screen socket of the caller's computer.
   ScreenLink openScreen();
@@ -253,6 +277,9 @@ abstract interface class Api
         SkillsApi,
         McpApi,
         PagesApi,
+        AttentionApi,
+        PushApi,
+        AppSignInApi,
         ScreenApi {
   /// Ends the session on the server; a session that has ended already
   /// counts as signed out. On any other failure the session stays usable.

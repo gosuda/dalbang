@@ -71,6 +71,11 @@ final class FakeGateway implements Gateway {
     required String name,
     required String password,
   }) => _answer('acceptInvite $server $code $email $name $password');
+
+  @override
+  Future<Api> exchangeAppCode(Uri server, AppCode code) => _answer(
+    'exchangeAppCode $server ${code.code} ${code.verifier} ${code.redirect}',
+  );
 }
 
 const notServed = ApiException(ErrorCode.notFound, 'not found');
@@ -157,6 +162,15 @@ final class FakeApi implements Api {
 
   /// Each answer to an MCP question: its id, action and content as JSON.
   final mcpAnswers = <String>[];
+
+  /// The attentions acknowledged, in order.
+  final acknowledged = <String>[];
+
+  /// The push subscriptions posted, each as its JSON.
+  final pushSubscriptions = <Map<String, Object?>>[];
+
+  /// The app sign-in codes made, each as its redirect and challenge.
+  final appCodes = <String>[];
 
   var pageList = <PublishedPage>[];
   final pageDocs = <String, String>{};
@@ -675,7 +689,23 @@ final class FakeApi implements Api {
   }
 
   @override
-  Future<void> signOut() async {}
+  Future<void> acknowledgeAttention(String id) async => acknowledged.add(id);
+
+  @override
+  Future<void> subscribePush(PushSubscriptionInput subscription) async =>
+      pushSubscriptions.add(subscription.toJson());
+
+  @override
+  Future<String> createAppCode(AppRedirect redirect, String challenge) async {
+    appCodes.add('$redirect $challenge');
+    return 'code-${appCodes.length}';
+  }
+
+  /// Whether the session was signed out.
+  var signedOut = false;
+
+  @override
+  Future<void> signOut() async => signedOut = true;
 }
 
 /// FakeLink is a screen socket whose frames a test sends.
@@ -696,14 +726,28 @@ final class FakeLink implements ScreenLink {
 
 /// FakeNotifier keeps the notices on show, by id.
 final class FakeNotifier implements Notifier {
+  FakeNotifier({this.webPush});
+
   final shown = <String, Notice>{};
   final dismissed = <String>[];
+
+  /// Every notice shown, replacements included, by id, in order.
+  final shownIds = <String>[];
+
+  @override
+  final openings = Openings();
+
+  @override
+  final FakeWebPush? webPush;
 
   @override
   Future<bool> enable() async => true;
 
   @override
-  void show(Notice notice) => shown[notice.id] = notice;
+  void show(Notice notice) {
+    shown[notice.id] = notice;
+    shownIds.add(notice.id);
+  }
 
   @override
   void dismiss(String id) {
@@ -716,6 +760,37 @@ final class FakeNotifier implements Notifier {
     for (final n in shown.values)
       n.body.isEmpty ? n.title : '${n.title}: ${n.body}',
   ];
+}
+
+/// FakeWebPush is a browser's push subscription: subscribe gives one when
+/// the person allows, with a fresh endpoint and keys.
+final class FakeWebPush implements WebPush {
+  PushSubscriptionInput? subscription;
+
+  /// Whether the person allows notifications when asked.
+  var allows = true;
+
+  /// The keys subscribe was called with.
+  final keys = <String>[];
+
+  @override
+  Future<PushSubscriptionInput?> current() async => subscription;
+
+  @override
+  Future<PushSubscriptionInput?> subscribe(String pushKey) async {
+    keys.add(pushKey);
+    if (allows) {
+      subscription = PushSubscriptionInput(
+        endpoint: Uri.parse('https://push.example/${keys.length}'),
+        p256dh: 'p256dh-${keys.length}',
+        auth: 'auth-${keys.length}',
+      );
+    }
+    return subscription;
+  }
+
+  @override
+  Future<void> unsubscribe() async => subscription = null;
 }
 
 /// FakeLocalFiles answers a pick with picked and keeps what is saved, or

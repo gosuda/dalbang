@@ -572,6 +572,47 @@ final class MemoryDecided extends EventPayload {
   final bool approved;
 }
 
+/// The kinds of attention, as docs/api.md's Attention table lists them.
+enum AttentionKind {
+  approval('approval'),
+  secureForm('secure_form'),
+  mcpQuestion('mcp_question'),
+  memoryEntry('memory_entry'),
+  taskFailed('task_failed'),
+  routinePaused('routine_paused'),
+  routineFailed('routine_failed'),
+  message('message');
+
+  const AttentionKind(this.wire);
+
+  final String wire;
+}
+
+/// The server asks the account's devices to notice subjectId, and escalates
+/// until a device acknowledges it or it ends.
+final class AttentionRaised extends EventPayload {
+  const AttentionRaised({
+    required this.attentionId,
+    required this.kind,
+    required this.subjectId,
+  });
+
+  final String attentionId;
+  final AttentionKind kind;
+
+  /// The card, form, question, entry, task, routine or run it is about.
+  final String subjectId;
+}
+
+/// An attention ended: a device acknowledged it, or what it was about
+/// ended. Only the first end counts.
+final class AttentionEnded extends EventPayload {
+  const AttentionEnded({required this.attentionId, required this.subjectId});
+
+  final String attentionId;
+  final String subjectId;
+}
+
 /// decodeEventPayload decodes the payload of kind at version, or returns
 /// null for a kind or version the client does not render, which docs/api.md
 /// asks it to skip.
@@ -654,6 +695,18 @@ EventPayload? decodeEventPayload(String kind, int version, JsonObject p) {
         final other => throw ProtocolException('memory.decided state $other'),
       },
     ),
+    ('attention.raised', 1) => AttentionRaised(
+      attentionId: p.string('attention_id'),
+      kind: p.oneOf('kind', AttentionKind.values, (k) => k.wire),
+      subjectId: p.string('subject_id'),
+    ),
+    ('attention.ended', 1) => switch (p.string('outcome')) {
+      'acknowledged' || 'resolved' => AttentionEnded(
+        attentionId: p.string('attention_id'),
+        subjectId: p.string('subject_id'),
+      ),
+      final other => throw ProtocolException('attention.ended outcome $other'),
+    },
     _ => null,
   };
 }

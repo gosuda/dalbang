@@ -65,6 +65,34 @@ final class HttpGateway implements Gateway {
     'password': password,
   });
 
+  @override
+  Future<Api> exchangeAppCode(Uri server, AppCode code) async {
+    final client = http.Client();
+    try {
+      final answer = await client.post(
+        server.resolve('v1/app-sign-in/token'),
+        headers: {'Dalbang-Api': '1'},
+        body: {
+          'grant_type': 'authorization_code',
+          'code': code.code,
+          'redirect_uri': code.redirect.text,
+          'client_id': appClientId,
+          'code_verifier': code.verifier,
+        },
+      );
+      final body = _decode(answer);
+      if (answer.statusCode != 200) {
+        throw AppSignInFailed(
+          body?.optString('error') ?? 'status ${answer.statusCode}',
+        );
+      }
+      return HttpApi._(server, client, Session.decode(_object(body)));
+    } on Object {
+      client.close();
+      rethrow;
+    }
+  }
+
   Future<Api> _open(Uri server, String path, Map<String, Object?> body) async {
     final client = http.Client();
     try {
@@ -421,6 +449,23 @@ final class HttpApi implements Api {
 
   @override
   ScreenLink openScreen() => _ScreenSocket(this);
+
+  @override
+  Future<void> acknowledgeAttention(String id) =>
+      _call('POST', 'v1/attentions/${_segment(id)}/acknowledge');
+
+  @override
+  Future<void> subscribePush(PushSubscriptionInput subscription) =>
+      _call('POST', 'v1/push-subscriptions', subscription.toJson());
+
+  @override
+  Future<String> createAppCode(AppRedirect redirect, String challenge) async =>
+      _object(
+        await _call('POST', 'v1/app-sign-in/codes', {
+          'redirect_uri': redirect.text,
+          'code_challenge': challenge,
+        }),
+      ).string('code');
 
   /// signOut ends the session. One that has ended already counts as signed
   /// out: revoked, or past its refresh expiry, when the refresh the DELETE

@@ -7,6 +7,8 @@ import 'dart:async';
 import 'package:clock/clock.dart';
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/main.dart';
+import 'package:dalbang/native/device.dart';
+import 'package:dalbang/ui/shell.dart';
 import 'package:dalbang/ui/live_view.dart';
 import 'package:dalbang/ui/routine_editor.dart';
 import 'package:dalbang/ui/sidebar.dart';
@@ -1287,5 +1289,242 @@ void main() {
     expect(find.text('Stopped'), findsNWidgets(2));
     expect(find.text('Done'), findsNothing);
     await h.close();
+  });
+
+  /// signIn signs in on the sign-in screen DalbangApp shows.
+  Future<void> signIn(WidgetTester tester) async {
+    await tester.enterText(find.widgetWithText(TextField, 'Email'), 'a@b.c');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Password'),
+      'correct horse battery',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('29 app sign-in to approve: after sign-in the approval '
+      'replaces the app, naming the redirect; Allow sends the code back', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final left = <Uri>[];
+    final page = Uri.parse('https://dalbang.test/app-sign-in').replace(
+      queryParameters: {
+        'response_type': 'code',
+        'client_id': 'dalbang',
+        'redirect_uri': 'http://127.0.0.1:5000/oauth/callback',
+        'code_challenge': 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+        'code_challenge_method': 'S256',
+        'state': 'st-1',
+        'nonce': 'ignored',
+      },
+    );
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: FakeGateway(api),
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        page: LaunchPage(page, left.add),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in the dalbang app on this device?'), findsNothing);
+    await signIn(tester);
+
+    expect(
+      find.text('Sign in the dalbang app on this device?'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('an app on this computer at port 5000'),
+      findsOneWidget,
+    );
+    expect(find.byType(Sidebar), findsNothing);
+    expect(find.byType(LiveViewChip), findsNothing);
+    expect(notifier.shown, isEmpty);
+    await tester.tap(find.text('Allow'));
+    await tester.pumpAndSettle();
+    expect(api.appCodes, [
+      'http://127.0.0.1:5000/oauth/callback '
+          'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    ]);
+    expect(left, [
+      Uri.parse('http://127.0.0.1:5000/oauth/callback?code=code-1&state=st-1'),
+    ]);
+  });
+
+  testWidgets('30 attention ended elsewhere: the notice goes, and the card '
+      'still waits', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.emit(card());
+    await h.emit(
+      const AttentionRaised(
+        attentionId: 'att-1',
+        kind: AttentionKind.approval,
+        subjectId: 'ap-1',
+      ),
+    );
+    expect(notifier.shown.keys, ['card:ap-1']);
+    await h.emit(const AttentionEnded(attentionId: 'att-1', subjectId: 'ap-1'));
+
+    expect(notifier.shown, isEmpty);
+    expect(notifier.dismissed, ['card:ap-1']);
+    expect(api.acknowledged, isEmpty);
+    expect(api.decisions, isEmpty);
+    expect(h.badge('Scout'), 'Needs attention');
+    await h.overlayShows('Needs your approval');
+    await h.select('Scout');
+    expect(find.text('Allow once'), findsOneWidget);
+    await h.close();
+  });
+
+  testWidgets('31 link to another server: a dialog over the app, Cancel '
+      'keeps it, Switch signs out and shows the other sign-in', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final links = StreamController<Uri>();
+    addTearDown(links.close);
+    final gateway = FakeGateway(api);
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: gateway,
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        links: links.stream,
+      ),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server address'),
+      'https://dalbang.test',
+    );
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    await signIn(tester);
+    expect(find.byType(Shell), findsOneWidget);
+
+    final other = Uri.parse(
+      'dalbang://open?server=https://other.test&bot=bot-1',
+    );
+    links.add(other);
+    await tester.pumpAndSettle();
+    expect(find.text('Open other.test?'), findsOneWidget);
+    expect(find.text('This app is connected to dalbang.test.'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Shell), findsOneWidget);
+    expect(api.signedOut, isFalse);
+    expect(gateway.calls.where((c) => c.contains('other.test')), isEmpty);
+
+    // A link to this server opens the bot's chat, and asks nothing.
+    links.add(
+      Uri.parse('dalbang://open?server=https://dalbang.test&bot=bot-1'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: find.text('Scout')),
+      findsOneWidget,
+    );
+
+    links.add(other);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Switch'));
+    await tester.pumpAndSettle();
+    expect(api.signedOut, isTrue);
+    expect(find.byType(Shell), findsNothing);
+    expect(gateway.calls.last, 'setupClaimed https://other.test/');
+    expect(find.text('https://other.test/'), findsOneWidget);
+    expect(gateway.calls.where((c) => c.startsWith('signIn')), hasLength(1));
+  });
+
+  testWidgets('31 a link without a session shows its server\'s sign-in, '
+      'and opens the bot only once the person signs in', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final links = StreamController<Uri>();
+    addTearDown(links.close);
+    final gateway = FakeGateway(api);
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: gateway,
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        links: links.stream,
+      ),
+    );
+    links.add(
+      Uri.parse('dalbang://open?server=https://dalbang.test&bot=bot-1'),
+    );
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['setupClaimed https://dalbang.test/']);
+    expect(find.byType(Shell), findsNothing);
+    await signIn(tester);
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: find.text('Scout')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('31 a link that is not one opens nothing', (tester) async {
+    final links = StreamController<Uri>();
+    addTearDown(links.close);
+    final gateway = FakeGateway(api);
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: gateway,
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        links: links.stream,
+      ),
+    );
+    links.add(Uri.parse('dalbang://open?server=http://evil.example'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, isEmpty);
+    expect(find.widgetWithText(TextField, 'Server address'), findsOneWidget);
+  });
+
+  testWidgets('the page a push opens puts the bot in front after sign-in, '
+      'which acknowledges', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: FakeGateway(api),
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        page: LaunchPage(Uri.parse('https://dalbang.test/?bot=bot-1'), (_) {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(api.acknowledged, isEmpty);
+    await signIn(tester);
+    api.emit(
+      'bot-1',
+      const AttentionRaised(
+        attentionId: 'att-1',
+        kind: AttentionKind.approval,
+        subjectId: 'ap-1',
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.acknowledged, ['att-1']);
+    await tester.pumpWidget(const SizedBox());
   });
 }
