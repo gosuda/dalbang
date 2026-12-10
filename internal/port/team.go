@@ -280,8 +280,9 @@ type TeamMembers interface {
 
 	// JoinTeam makes p a member of the team an invite places into, by the
 	// invite's code, and uses the invite up. It fails as AcceptInvite does
-	// for the code and the email, and with ErrConflict when p is in a team
-	// already.
+	// for the code and the email, with ErrNotFound for an invite onto the
+	// server alone, and with ErrConflict when p is in a team already or the
+	// invite's creator may no longer add a member of its role.
 	JoinTeam(ctx context.Context, p Principal, code string) (Membership, error)
 }
 

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	nethttp "net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"filippo.io/age"
 
 	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/dal"
 	"gosuda.org/dalbang/internal/fake/disk"
 	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/fake/model"
@@ -27,7 +29,7 @@ import (
 
 var teamModel = port.ModelRef{Provider: port.ProviderXAI, ID: "grok-team"}
 
-// org is the real app on a memrepo behind the API, with two teams, A and
+// org is the real app on a store behind the API, with two teams, A and
 // B, each of an owner, a manager, a member and a second member, target;
 // an account in no team, outside; the instance admin, root; and spare, an
 // account in no team that a new team may take as its owner. Every person
@@ -36,7 +38,7 @@ var teamModel = port.ModelRef{Provider: port.ProviderXAI, ID: "grok-team"}
 // skill to it.
 type org struct {
 	t     *testing.T
-	repo  *memrepo.Repo
+	repo  port.Repo
 	app   *app.App
 	h     nethttp.Handler
 	model *model.Model
@@ -51,8 +53,9 @@ type org struct {
 	shared   map[string]port.SkillID
 }
 
-// newOrg builds the org. Make it inside a synctest bubble.
-func newOrg(t *testing.T) *org {
+// newOrg builds the org on repo. Make it inside a synctest bubble when
+// repo is a memrepo.
+func newOrg(t *testing.T, repo port.Repo) *org {
 	t.Helper()
 
 	id, err := age.GenerateHybridIdentity()
@@ -61,7 +64,7 @@ func newOrg(t *testing.T) *org {
 	}
 
 	o := &org{
-		t: t, repo: memrepo.New(), model: model.New(port.ModelCapabilities{}, teamModel),
+		t: t, repo: repo, model: model.New(port.ModelCapabilities{}, teamModel),
 		token: map[string]string{}, account: map[string]port.AccountID{}, team: map[string]port.TeamID{},
 		ownBot: map[string]port.BotID{}, ownSkill: map[string]port.SkillID{}, teamBot: map[string]port.BotID{},
 		chat: map[string]port.BotID{}, shared: map[string]port.SkillID{},
@@ -366,7 +369,7 @@ func TestTeamRoutes_answerAsTheRoleTableSays(t *testing.T) {
 			for tg, want := range outcomes(row.cells[i]) {
 				t.Run(fmt.Sprintf("%s/%s/%s", row.route, caller, tg), func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
-						o := newOrg(t)
+						o := newOrg(t, memrepo.New())
 						method, path, body := o.request(row.route, caller, tg)
 
 						status, raw := o.do(caller, method, path, body)
@@ -412,7 +415,7 @@ func TestRouteAccess_agreesWithTheRoleTable(t *testing.T) {
 	}
 
 	synctest.Test(t, func(t *testing.T) {
-		o := newOrg(t)
+		o := newOrg(t, memrepo.New())
 
 		for route, access := range rows {
 			if access.Who == "key" || access.Who == "socket" {
@@ -430,95 +433,240 @@ func TestRouteAccess_agreesWithTheRoleTable(t *testing.T) {
 	})
 }
 
+// bodyOf is a valid request body of route, so a call reaches its use case
+// rather than failing on its input; empty for a route that takes none.
+func (o *org) bodyOf(route string) string {
+	o.t.Helper()
+
+	policy, err := json.Marshal(port.DefaultTeamPolicy)
+	if err != nil {
+		o.t.Fatal(err)
+	}
+
+	return map[string]string{
+		"PUT /v1/teams/{id}/policy":               fmt.Sprintf(`{"name":"Taken","policy":%s}`, policy),
+		"PUT /v1/teams/{id}/members/{account_id}": `{"role":"member"}`,
+		"PUT /v1/bots/{id}":                       `{"name":"Mine","model":{"provider":"xai","id":"grok-team"},"instructions":""}`,
+		"POST /v1/bots/{id}/messages":             `{"text":"What did they ask you?"}`,
+		"POST /v1/bots/{id}/routines":             `{"name":"Spy","instructions":"Report.","paused":true,"triggers":[{"kind":"webhook"}]}`,
+		"POST /v1/bots/{id}/share":                `{"shared":true}`,
+		"POST /v1/skills/{id}/publish":            `{"team_id":""}`,
+	}[route]
+}
+
+// idsOfA are the IDs of team A's objects that the first parameter of path
+// can name, by the path before it. A route this does not know fails the
+// test, so a new route cannot escape it.
+func (o *org) idsOfA(route, path string) []string {
+	o.t.Helper()
+
+	switch {
+	case strings.HasPrefix(path, "/v1/teams/{id}"):
+		return []string{string(o.team["A"])}
+	case strings.HasPrefix(path, "/v1/bots/{id}"), strings.HasPrefix(path, "/v1/team/bots/{id}"):
+		return []string{string(o.teamBot["A"]), string(o.chat["A"]), string(o.ownBot["memberA"])}
+	case strings.HasPrefix(path, "/v1/skills/{id}"):
+		return []string{string(o.shared["A"]), string(o.ownSkill["memberA"])}
+	default:
+		o.t.Errorf("%s names an object of a kind this test does not know: add team A's", route)
+
+		return nil
+	}
+}
+
+// wantUnknown fails the test unless caller's call on path with id answers
+// not_found, exactly as with an ID nobody has.
+func (o *org) wantUnknown(caller, route, path, id string) {
+	o.t.Helper()
+
+	method, _, _ := strings.Cut(route, " ")
+	body := o.bodyOf(route)
+	status, raw := o.do(caller, method, strings.Replace(path, "{id}", id, 1), body)
+	uStatus, uRaw := o.do(caller, method, strings.Replace(path, "{id}", rand.Text(), 1), body)
+
+	if status != nethttp.StatusNotFound || errorOf(status, raw) != errorOf(uStatus, uRaw) {
+		o.t.Errorf("%s on %s as %s: %s, on an unknown ID %s; want the same not_found", route, id, caller, errorOf(status, raw), errorOf(uStatus, uRaw))
+	}
+}
+
 // TestTeamRoutes_neverReachAnotherTeam: no member of team B, whatever its
 // role, nor the account in no team, nor the instance admin, reaches team
-// A's team, members, Team Bot, chat, skill or audit log: every such call
-// answers exactly as the same call with an unknown ID, not_found, and the
-// routes that name no team show none of A's IDs.
+// A's team, members, Team Bot, chat, skills or audit log through any team
+// route that names an ID: each such call answers exactly as the same call
+// with an unknown ID, not_found. Publishing to A answers as publishing to
+// an unknown team, and the routes that name no ID show none of A's IDs.
 func TestTeamRoutes_neverReachAnotherTeam(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		o := newOrg(t)
-		unknown := rand.Text()
-		policy, err := json.Marshal(port.DefaultTeamPolicy)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		team, member, teamBot, chat, skill := string(o.team["A"]), string(o.account["targetA"]), string(o.teamBot["A"]), string(o.chat["A"]), string(o.shared["A"])
-		calls := []struct{ method, path, body, id string }{
-			{"PUT", "/v1/teams/" + team + "/policy", fmt.Sprintf(`{"name":"Taken","policy":%s}`, policy), team},
-			{"GET", "/v1/teams/" + team + "/members", "", team},
-			{"PUT", "/v1/teams/" + team + "/members/" + member, `{"role":"member"}`, team},
-			{"DELETE", "/v1/teams/" + team + "/members/" + member, "", team},
-			{"GET", "/v1/teams/" + team + "/audit", "", team},
-			{"POST", "/v1/team/bots/" + teamBot + "/chat", "", teamBot},
-			{"POST", "/v1/team/bots/" + chat + "/chat", "", chat},
-			{"POST", "/v1/bots/" + teamBot + "/share", `{"shared":false}`, teamBot},
-			{"POST", "/v1/bots/" + chat + "/share", `{"shared":true}`, chat},
-			{"POST", "/v1/skills/" + skill + "/publish", `{"team_id":""}`, skill},
-			{"GET", "/v1/bots/" + chat + "/memory", "", chat},
-			{"GET", "/v1/skills/" + skill, "", skill},
-		}
+		o := newOrg(t, memrepo.New())
 
 		for _, caller := range []string{"ownerB", "managerB", "memberB", "outside", "root"} {
-			for _, c := range calls {
-				status, raw := o.do(caller, c.method, c.path, c.body)
-				uStatus, uRaw := o.do(caller, c.method, strings.ReplaceAll(c.path, c.id, unknown), c.body)
+			for route, access := range http.RouteAccess() {
+				_, path, _ := strings.Cut(route, " ")
+				if access.Who != "team" || !strings.Contains(path, "{id}") {
+					continue
+				}
 
-				if status != nethttp.StatusNotFound || errorOf(status, raw) != errorOf(uStatus, uRaw) {
-					t.Errorf("%s %s as %s: %s, an unknown ID %s; want the same not_found", c.method, c.path, caller, errorOf(status, raw), errorOf(uStatus, uRaw))
+				path = strings.ReplaceAll(path, "{account_id}", string(o.account["targetA"]))
+				for _, id := range o.idsOfA(route, path) {
+					o.wantUnknown(caller, route, path, id)
 				}
 			}
 
-			_, team := o.do(caller, "GET", "/v1/team", "")
-			_, bots := o.do(caller, "GET", "/v1/team/bots", "")
-			_, skills := o.do(caller, "GET", "/v1/team/skills", "")
-			seen := string(team) + string(bots) + string(skills)
+			o.wantNoTeamA(caller)
+		}
+	})
+}
 
-			for _, id := range []string{string(o.team["A"]), teamBot, chat, skill} {
-				if strings.Contains(seen, id) {
-					t.Errorf("%s sees team A's %s", caller, id)
-				}
+// wantNoTeamA checks that caller can neither publish its skill to team A
+// nor see any of A's IDs on the routes that name none.
+func (o *org) wantNoTeamA(caller string) {
+	o.t.Helper()
+
+	publish := "/v1/skills/" + string(o.ownSkill[caller]) + "/publish"
+	status, raw := o.do(caller, "POST", publish, fmt.Sprintf(`{"team_id":%q}`, o.team["A"]))
+	uStatus, uRaw := o.do(caller, "POST", publish, fmt.Sprintf(`{"team_id":%q}`, rand.Text()))
+
+	if status != nethttp.StatusNotFound || errorOf(status, raw) != errorOf(uStatus, uRaw) {
+		o.t.Errorf("%s publishing to team A: %s, to an unknown team %s", caller, errorOf(status, raw), errorOf(uStatus, uRaw))
+	}
+
+	var seen strings.Builder
+	for _, path := range []string{"/v1/team", "/v1/team/bots", "/v1/team/skills"} {
+		_, raw := o.do(caller, "GET", path, "")
+		seen.Write(raw)
+	}
+
+	for _, id := range []string{string(o.team["A"]), string(o.teamBot["A"]), string(o.chat["A"]), string(o.shared["A"])} {
+		if strings.Contains(seen.String(), id) {
+			o.t.Errorf("%s sees team A's %s", caller, id)
+		}
+	}
+}
+
+// TestChat_privateToItsOwner: a chat's transcript, events, memory, routines
+// and cards are its owner's alone, and a Team Bot's its owner's: on every
+// bot route, the Team Bot's owner gets for a member's chat, and the member
+// for the Team Bot, what each gets for an unknown bot, and neither can
+// watch the other's.
+func TestChat_privateToItsOwner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrg(t, memrepo.New())
+
+		for route, access := range http.RouteAccess() {
+			_, path, _ := strings.Cut(route, " ")
+			if access.Who == "socket" || !strings.HasPrefix(path, "/v1/bots/{id}") {
+				continue
+			}
+
+			o.wantUnknown("ownerA", route, path, string(o.chat["A"]))
+			o.wantUnknown("memberA", route, path, string(o.teamBot["A"]))
+		}
+
+		for name, bot := range map[string]port.BotID{"ownerA": o.chat["A"], "memberA": o.teamBot["A"]} {
+			p, err := o.app.Authenticate(t.Context(), o.token[name])
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			err = o.app.WatchBot(t.Context(), p, port.BotCursor{Bot: bot}, func(port.Event) error { return nil })
+			if code, _ := port.Classify(err); code != port.CodeNotFound {
+				t.Errorf("%s watching %s: %v, want not_found", name, bot, err)
 			}
 		}
 	})
 }
 
-// TestChat_privateToItsOwner: a chat's transcript, events, memory, routines
-// and cards are its owner's alone: the Team Bot's own owner gets on every
-// bot route of a member's chat what it gets for an unknown bot, and cannot
-// watch it.
-func TestChat_privateToItsOwner(t *testing.T) {
+// TestTeamBot_avatarReachesItsMembers: a Team Bot's avatar becomes its
+// chats', those open when it changes and those opened after, and each
+// chat's owner fetches it as any avatar of its bots, while an account
+// outside the team still cannot.
+func TestTeamBot_avatarReachesItsMembers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		o := newOrg(t)
-		chat, unknown := string(o.chat["A"]), rand.Text()
+		repo := memrepo.New()
+		o := newOrg(t, repo)
+		png := []byte("\x89PNG\r\n\x1a\n" + rand.Text())
 
-		for _, c := range []struct{ method, path, body string }{
-			{"PUT", "/v1/bots/{id}", `{"name":"Mine","model":{"provider":"xai","id":"grok-team"},"instructions":""}`},
-			{"POST", "/v1/bots/{id}/archive", ""},
-			{"POST", "/v1/bots/{id}/messages", `{"text":"What did they ask you?"}`},
-			{"GET", "/v1/bots/{id}/memory", ""},
-			{"GET", "/v1/bots/{id}/routines", ""},
-			{"POST", "/v1/bots/{id}/share", `{"shared":true}`},
-		} {
-			status, raw := o.do("ownerA", c.method, strings.ReplaceAll(c.path, "{id}", chat), c.body)
-			uStatus, uRaw := o.do("ownerA", c.method, strings.ReplaceAll(c.path, "{id}", unknown), c.body)
-
-			if status != nethttp.StatusNotFound || errorOf(status, raw) != errorOf(uStatus, uRaw) {
-				t.Errorf("%s %s on the chat: %s, on an unknown bot %s", c.method, c.path, errorOf(status, raw), errorOf(uStatus, uRaw))
-			}
-		}
-
-		owner, err := o.app.Authenticate(t.Context(), o.token["ownerA"])
+		ref, err := repo.PutBlob(t.Context(), png)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		err = o.app.WatchBot(t.Context(), owner, port.BotCursor{Bot: o.chat["A"]}, func(port.Event) error { return nil })
-		if code, _ := port.Classify(err); code != port.CodeNotFound {
-			t.Errorf("the Team Bot's owner watching a member's chat: %v, want not_found", err)
+		err = repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error { return tx.KeepImage(ctx, o.account["ownerA"], ref) })
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		settings := fmt.Sprintf(`{"name":"Helper","avatar":%q,"model":{"provider":"xai","id":"grok-team"},"instructions":"Help the team."}`, ref)
+		o.wantJSON("ownerA", call{"PUT", "/v1/bots/" + string(o.teamBot["A"]), settings}, 200, nil)
+		o.wantJSON("targetA", call{"POST", "/v1/team/bots/" + string(o.teamBot["A"]) + "/chat", ""}, 201, nil)
+
+		for name, want := range map[string]int{"memberA": 200, "targetA": 200, "outside": 404, "memberB": 404} {
+			if status, _ := o.do(name, "GET", "/v1/images/"+string(ref), ""); status != want {
+				t.Errorf("%s fetching the Team Bot's avatar: %d, want %d", name, status, want)
+			}
 		}
 	})
+}
+
+// TestTeams_onSQLite: on the SQLite store, whose triggers back every
+// sharing rule, unsharing a Team Bot archives the chat, sharing it again
+// brings the chat back, a member who shares a skill and keeps a chat
+// leaves, and the last owner's refused leave keeps its Team Bot shared.
+func TestTeams_onSQLite(t *testing.T) {
+	repo, err := dal.Open(filepath.Join(t.TempDir(), "dalbang.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = repo.Close() })
+
+	if err := repo.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	o := newOrg(t, repo)
+	teamBot, chat := "/v1/bots/"+string(o.teamBot["A"]), string(o.chat["A"])
+
+	o.wantJSON("ownerA", call{"POST", teamBot + "/share", `{"shared":false}`}, 200, nil)
+	o.wantChat("memberA", chat, port.BotArchived)
+	o.wantJSON("ownerA", call{"POST", teamBot + "/share", `{"shared":true}`}, 200, nil)
+	o.wantJSON("memberA", call{"POST", "/v1/team/bots/" + string(o.teamBot["A"]) + "/chat", ""}, 200, nil)
+	o.wantChat("memberA", chat, port.BotActive)
+
+	o.wantJSON("memberA", call{"DELETE", "/v1/teams/" + string(o.team["A"]) + "/members/" + string(o.account["memberA"]), ""}, 204, nil)
+	o.wantChat("memberA", chat, port.BotArchived)
+
+	if status, raw := o.do("ownerA", "DELETE", "/v1/teams/"+string(o.team["A"])+"/members/"+string(o.account["ownerA"]), ""); status != nethttp.StatusConflict {
+		t.Errorf("the last owner's leave: %d %s, want 409", status, raw)
+	}
+
+	var shared struct {
+		Team port.TeamID `json:"team_id"`
+	}
+	o.wantJSON("ownerA", call{"POST", teamBot + "/share", `{"shared":true}`}, 200, &shared)
+
+	if shared.Team != o.team["A"] {
+		t.Errorf("after the refused leave the Team Bot is shared with %q, want team A", shared.Team)
+	}
+}
+
+// wantChat fails the test unless name's bot list shows chat with status.
+func (o *org) wantChat(name, chat string, status port.BotStatus) {
+	o.t.Helper()
+
+	var bots struct {
+		Bots []struct {
+			ID     string         `json:"id"`
+			Status port.BotStatus `json:"status"`
+		} `json:"bots"`
+	}
+	o.wantJSON(name, call{"GET", "/v1/bots", ""}, 200, &bots)
+
+	for _, b := range bots.Bots {
+		if b.ID == chat && b.Status != status {
+			o.t.Errorf("%s's chat is %s, want %s", name, b.Status, status)
+		}
+	}
 }
 
 // TestTeamBot_twoMembersShareOne: over the API, a member opens a chat with
@@ -527,7 +675,7 @@ func TestChat_privateToItsOwner(t *testing.T) {
 // chat then reads it, and the member never reads the Team Bot's memory.
 func TestTeamBot_twoMembersShareOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		o := newOrg(t)
+		o := newOrg(t, memrepo.New())
 		teamBot := string(o.teamBot["A"])
 
 		var again struct {
