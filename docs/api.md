@@ -1480,6 +1480,10 @@ OpenTelemetry collector as OTLP/HTTP logs in protobuf. The audit events are
 `session.revoked`, `invite.created`, `invite.accepted` and the team events
 above; Action Recording adds `tool.called`, `tool.finished`,
 `approval.decided` and `review.denied` of the team's members' bots.
+Each event goes with the team it concerned, and under the Action
+Recording that team had, when it happened, however late the export sends
+it: a call made while recording was off is never sent, and one made while
+it was on is sent with its team after its member left.
 
 Each event is one log record of the resource `service.name` `dalbang`:
 its time, severity INFO, the kind as body and `event_name`, and the

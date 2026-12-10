@@ -197,6 +197,12 @@ func (w exportWorld) append(t *testing.T, stream, actor string, p port.EventPayl
 			return err
 		}
 
+		// Stamped as the app stamps an event when it happens: every event
+		// but the loner's concerns team-1, which records actions.
+		if stream != "account/acc-loner" && stream != "bot/bot-loner" {
+			e.Team, e.Recorded = "team-1", true
+		}
+
 		if err := tx.AppendEvents(ctx, e); err != nil {
 			return err
 		}

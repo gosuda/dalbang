@@ -584,6 +584,12 @@ var schema = []step{
 		END;
 		INSERT INTO message_images SELECT 0, m.seq, m.bot, j.value FROM transcript_messages m, json_tree(m.message) j WHERE j.key = 'png';
 		INSERT INTO message_images SELECT 1, h.seq, h.bot, j.value FROM held_messages h, json_tree(h.message) j WHERE j.key = 'png'`},
+	// team and recorded are port.Event.Team and Recorded, stamped when an
+	// event is appended. An event stored before this step concerned no
+	// team, since teams came in the same release, and recorded nothing.
+	{name: "add-event-team-and-recording", sql: `
+		ALTER TABLE events ADD COLUMN team TEXT NOT NULL DEFAULT '';
+		ALTER TABLE events ADD COLUMN recorded INTEGER NOT NULL DEFAULT 0 CHECK (recorded IN (0, 1))`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

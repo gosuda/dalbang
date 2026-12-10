@@ -167,10 +167,15 @@ func inviteStream(id port.InviteID) string   { return "invite/" + string(id) }
 
 func appendEvents(ctx context.Context, tx port.RepoTx, actor string, facts ...fact) error {
 	now := time.Now()
+	teams := newTeamLookup(tx)
 	events := make([]port.Event, len(facts))
 	for i, f := range facts {
 		events[i] = port.Event{ID: port.EventID(rand.Text()), Stream: f.stream, Time: now, Actor: actor}
 		if err := events[i].SetPayload(f.payload); err != nil {
+			return err
+		}
+
+		if err := teams.stamp(ctx, &events[i]); err != nil {
 			return err
 		}
 	}

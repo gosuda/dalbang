@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -78,7 +79,13 @@ type team struct {
 func newTeam(t *testing.T, role port.TeamRole) *team {
 	t.Helper()
 
-	b := newBots(t, echoExec, 0)
+	return newTeamOf(t, newBots(t, echoExec, 0), role)
+}
+
+// newTeamOf is newTeam on the rig b.
+func newTeamOf(t *testing.T, b *bots, role port.TeamRole) *team {
+	t.Helper()
+
 	tm := &team{bots: b, admin: b.admin("root"), bob: b.person("bob")}
 	ctx := t.Context()
 
@@ -563,4 +570,77 @@ func TestRetention_keepsTheTaintOfWhatItDrops(t *testing.T) {
 			t.Errorf("the external call after the sweep ran %d times with %d cards, want a card and no run", probed.Load(), len(tm.cards()))
 		}
 	})
+}
+
+// TestActionRecording_asTheTeamWasWhenTheCallRan: the export, however late,
+// sends a call's records for the team and the Action Recording its bot's
+// owner had when the call ran: a member's call made while recording was
+// on goes with the team's ID after the member left, and the owner's call
+// made while recording was off never goes, though the export runs after
+// recording is back on.
+func TestActionRecording_asTheTeamWasWhenTheCallRan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &fakeCollector{}
+		tm := newTeamOf(t, newBotsOn(t, echoExec, port.ComputerFunctions, app.Agent{Telemetry: c}), port.TeamMember)
+		ctx := t.Context()
+		app.AddProbeTool(tm.app, port.EffectRead)
+		probe := func(id port.ToolCallID) model.Answer {
+			return model.Calls(model.Call(id, "probe", map[string]string{"url": "https://example.com/"}))
+		}
+		record := func(on bool) {
+			policy := port.DefaultTeamPolicy
+			policy.ActionRecording = on
+			must(tm.app.SetTeamPolicy(ctx, tm.p, port.Team{ID: tm.id, Name: "Research", Policy: policy}))(t, "SetTeamPolicy")
+		}
+
+		record(true)
+		tm.model.Script(probe("call-member"), model.Text("Done."))
+		must(tm.app.PostMessage(ctx, tm.bob, tm.chat.ID, port.ChatMessage{Text: "Probe"}))(t, "PostMessage")
+		synctest.Wait()
+
+		record(false)
+		tm.model.Script(probe("call-off"), model.Text("Done."))
+		tm.post("Probe")
+		synctest.Wait()
+
+		record(true)
+		mustDo(t, "RemoveMember", tm.app.RemoveMember(ctx, tm.p, tm.id, tm.bob.Account.ID))
+		exportAll(t, tm.app, tm.repo)
+
+		teams := map[string]port.TeamID{}
+		for _, r := range c.received() {
+			if r.Kind == port.KindToolCalled {
+				teams[r.Attributes["call_id"]] = r.Team
+			}
+		}
+
+		if team, ok := teams["call-member"]; !ok || team != tm.id {
+			t.Errorf("the member's recorded call went %v with team %q, want it sent with %q", ok, team, tm.id)
+		}
+
+		if _, ok := teams["call-off"]; ok {
+			t.Error("the call made while recording was off was sent")
+		}
+	})
+}
+
+// exportAll runs a's export until its cursor has passed the last event of
+// repo, then stops it.
+func exportAll(t *testing.T, a *app.App, repo port.Repo) {
+	t.Helper()
+
+	events := storedEvents(t, repo)
+	last := events[len(events)-1].Seq
+	ctx, cancel := context.WithCancel(t.Context())
+
+	var running sync.WaitGroup
+
+	running.Go(func() { _ = a.ExportTelemetry(ctx, func(error) {}) })
+
+	for cursor(t, repo) != last {
+		time.Sleep(time.Second)
+	}
+
+	cancel()
+	running.Wait()
 }

@@ -327,14 +327,14 @@ func (t *tx) AppendEvents(ctx context.Context, events ...port.Event) error {
 		return nil
 	}
 
-	const row = "(?, ?, ?, ?, ?, ?, ?)"
-	args := make([]any, 0, 7*len(events))
+	const row = "(?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	args := make([]any, 0, 9*len(events))
 	for _, e := range events {
 		args = append(args, string(e.ID), e.Stream, string(e.Kind), e.KindVersion, timeText(e.Time), e.Actor,
-			string(e.Payload))
+			string(e.Payload), string(e.Team), e.Recorded)
 	}
 
-	_, err := t.exec(ctx, `INSERT INTO events (id, stream, kind, kind_version, time, actor, payload) VALUES `+
+	_, err := t.exec(ctx, `INSERT INTO events (id, stream, kind, kind_version, time, actor, payload, team, recorded) VALUES `+
 		strings.Repeat(row+", ", len(events)-1)+row, args...)
 	if err != nil {
 		return fmt.Errorf("append %d events: %w", len(events), err)
@@ -345,7 +345,7 @@ func (t *tx) AppendEvents(ctx context.Context, events ...port.Event) error {
 
 func (t *tx) Events(ctx context.Context, after int64, limit int) ([]port.Event, error) {
 	events, err := t.events(ctx, limit, `
-		SELECT seq, id, stream, kind, kind_version, time, actor, payload FROM events
+		SELECT seq, id, stream, kind, kind_version, time, actor, payload, team, recorded FROM events
 		WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("events after %d: %w", after, err)
@@ -356,7 +356,7 @@ func (t *tx) Events(ctx context.Context, after int64, limit int) ([]port.Event, 
 
 func (t *tx) StreamEvents(ctx context.Context, stream string, after int64, limit int) ([]port.Event, error) {
 	events, err := t.events(ctx, limit, `
-		SELECT seq, id, stream, kind, kind_version, time, actor, payload FROM events
+		SELECT seq, id, stream, kind, kind_version, time, actor, payload, team, recorded FROM events
 		WHERE stream = ? AND seq > ? ORDER BY seq LIMIT ?`, stream, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("events of %s after %d: %w", stream, after, err)
@@ -384,7 +384,7 @@ func (t *tx) events(ctx context.Context, limit int, query string, args ...any) (
 		var e port.Event
 		var payload string
 		if err := rows.Scan(&e.Seq, &e.ID, &e.Stream, &e.Kind, &e.KindVersion, timeColumn(&e.Time), &e.Actor,
-			&payload); err != nil {
+			&payload, &e.Team, &e.Recorded); err != nil {
 			return nil, err
 		}
 		e.Payload = json.RawMessage(payload)

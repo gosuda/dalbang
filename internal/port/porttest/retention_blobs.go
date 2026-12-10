@@ -29,6 +29,7 @@ var retentionChecks = []check{
 	{"SweepTakesBlobOfDroppedMessage", checkSweepTakesBlobOfDroppedMessage},
 	{"DropStreamEventsStopsAtANewerEvent", checkDropStreamEventsStopsAtANewerEvent},
 	{"KeepTaintOutlivesUpdates", checkKeepTaintOutlivesUpdates},
+	{"EventsKeepTheirTeamStamp", checkEventsKeepTheirTeamStamp},
 }
 
 // namer makes the stored records of acc-ada's bot-1 name ref.
@@ -297,5 +298,24 @@ func checkKeepTaintOutlivesUpdates(t *testing.T, repo port.Repo) {
 	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error { return tx.KeepTaint(ctx, "bot-missing") })
 	if !errors.Is(err, port.ErrNotFound) {
 		t.Fatalf("KeepTaint of a missing bot = %v, want ErrNotFound", err)
+	}
+}
+
+// checkEventsKeepTheirTeamStamp: an event reads back with the team and the
+// Action Recording it was appended with, from the log and from its stream.
+func checkEventsKeepTheirTeamStamp(t *testing.T, repo port.Repo) {
+	stamped, plain := newEvent("evt-stamped", `{}`), newEvent("evt-plain", `{}`)
+	stamped.Team, stamped.Recorded = "team-x", true
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.AppendEvents(ctx, stamped, plain) })
+
+	all := read(t, repo, events(0, 10))
+	stream := read(t, repo, func(ctx context.Context, tx port.RepoTx) ([]port.Event, error) {
+		return tx.StreamEvents(ctx, stamped.Stream, 0, 10)
+	})
+
+	for _, got := range [][]port.Event{all, stream} {
+		if len(got) != 2 || got[0].Team != "team-x" || !got[0].Recorded || got[1].Team != "" || got[1].Recorded {
+			t.Fatalf("events read back as %+v, want the first stamped with team-x and recording, the second with neither", got)
+		}
 	}
 }

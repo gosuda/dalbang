@@ -102,8 +102,7 @@ func (a *App) exportPass(ctx context.Context) (int, error) {
 			return err
 		}
 
-		teams := teamLookup{tx: tx, members: map[port.AccountID]*port.Membership{}, teams: map[port.TeamID]port.Team{}}
-		records, err = telemetryRecords(ctx, teams, events)
+		records, err = telemetryRecords(events)
 
 		return err
 	})
@@ -127,21 +126,13 @@ func (a *App) exportPass(ctx context.Context) (int, error) {
 	return len(events), nil
 }
 
-// telemetryRecords returns the records of events the export sends.
-func telemetryRecords(ctx context.Context, teams teamLookup, events []port.Event) ([]port.TelemetryRecord, error) {
+// telemetryRecords returns the records of events the export sends, by the
+// team and Action Recording each event was stamped with when appended.
+func telemetryRecords(events []port.Event) ([]port.TelemetryRecord, error) {
 	var records []port.TelemetryRecord
 
 	for _, e := range events {
-		if !slices.Contains(port.AuditKinds, e.Kind) && !slices.Contains(port.ActionKinds, e.Kind) {
-			continue
-		}
-
-		team, err := teams.of(ctx, e)
-		if err != nil {
-			return nil, fmt.Errorf("event %d: %w", e.Seq, err)
-		}
-
-		if !port.Exported(e.Kind, team.Policy.ActionRecording) {
+		if !port.Exported(e.Kind, e.Recorded) {
 			continue
 		}
 
@@ -151,7 +142,7 @@ func telemetryRecords(ctx context.Context, teams teamLookup, events []port.Event
 		}
 
 		records = append(records, port.TelemetryRecord{
-			Seq: e.Seq, Time: e.Time, Kind: e.Kind, Stream: e.Stream, Actor: e.Actor, Team: team.ID, Attributes: attrs,
+			Seq: e.Seq, Time: e.Time, Kind: e.Kind, Stream: e.Stream, Actor: e.Actor, Team: e.Team, Attributes: attrs,
 		})
 	}
 
@@ -159,11 +150,32 @@ func telemetryRecords(ctx context.Context, teams teamLookup, events []port.Event
 }
 
 // teamLookup finds the team an event concerns, keeping what it read for
-// the rest of one batch.
+// the rest of one append.
 type teamLookup struct {
 	tx      port.RepoTx
 	members map[port.AccountID]*port.Membership
 	teams   map[port.TeamID]port.Team
+}
+
+func newTeamLookup(tx port.RepoTx) teamLookup {
+	return teamLookup{tx: tx, members: map[port.AccountID]*port.Membership{}, teams: map[port.TeamID]port.Team{}}
+}
+
+// stamp sets e.Team and e.Recorded for an event the export may send, as
+// the team stands now, when e happens.
+func (l teamLookup) stamp(ctx context.Context, e *port.Event) error {
+	if !slices.Contains(port.AuditKinds, e.Kind) && !slices.Contains(port.ActionKinds, e.Kind) {
+		return nil
+	}
+
+	team, err := l.of(ctx, *e)
+	if err != nil {
+		return fmt.Errorf("the team of a %s event: %w", e.Kind, err)
+	}
+
+	e.Team, e.Recorded = team.ID, team.Policy.ActionRecording
+
+	return nil
 }
 
 // of returns the team e concerns, the zero Team for none: the team of a
