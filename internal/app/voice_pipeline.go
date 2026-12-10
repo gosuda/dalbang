@@ -260,6 +260,11 @@ type speaker struct {
 type spokenReply struct {
 	id     port.VoiceReplyID
 	cancel context.CancelFunc
+	// spoke is set once audio of the reply went to the client, which is
+	// what announces it there, and ended once its reply_end did. A reply
+	// never announced gets no reply_end, and one that ended no silence
+	// (docs/api.md, Server frames). The conversation's sendMu guards both.
+	spoke, ended bool
 }
 
 // spokeReply is the end of a reply's speaking.
@@ -286,7 +291,7 @@ func (s *speaker) next(ctx context.Context) error {
 	}
 
 	s.wg.Go(func() {
-		err := s.c.speak(live, r.id, text)
+		err := s.c.speak(live, r, text)
 
 		select {
 		case s.done <- spokeReply{id: r.id, err: err}:
@@ -321,10 +326,18 @@ func (s *speaker) silence(reply port.VoiceReplyID) error {
 		return nil
 	}
 
-	s.current.cancel()
+	r := s.current
+	r.cancel()
 	s.current, s.queue = nil, nil
 
-	return s.c.send(port.VoiceSilence{Reply: reply})
+	s.c.sendMu.Lock()
+	defer s.c.sendMu.Unlock()
+
+	if !r.spoke || r.ended {
+		return nil
+	}
+
+	return s.c.out(port.VoiceSilence{Reply: reply})
 }
 
 // stop stops the reply being spoken and waits for its goroutine.
@@ -336,10 +349,10 @@ func (s *speaker) stop() {
 	s.wg.Wait()
 }
 
-// speak speaks text as reply id one sentence at a time: the audio of each
+// speak speaks text as reply r one sentence at a time: the audio of each
 // goes to the client as it arrives, before the next is asked for. A reply
 // silenced, live ended, is no failure.
-func (c *conversation) speak(live context.Context, id port.VoiceReplyID, text string) error {
+func (c *conversation) speak(live context.Context, r *spokenReply, text string) error {
 	for _, s := range sentences(text) {
 		for audio, err := range c.a.speech.Speak(live, s) {
 			if live.Err() != nil {
@@ -350,11 +363,32 @@ func (c *conversation) speak(live context.Context, id port.VoiceReplyID, text st
 				return fmt.Errorf("speak: %w", err)
 			}
 
-			if err := c.sendWhile(live, port.VoiceSpeech{Reply: id, Audio: audio}); err != nil {
+			if err := c.sendReply(live, r, port.VoiceSpeech{Reply: r.id, Audio: audio}); err != nil {
 				return err
 			}
 		}
 	}
 
-	return c.sendWhile(live, port.VoiceReplyEnd{Reply: id})
+	return c.sendReply(live, r, port.VoiceReplyEnd{Reply: r.id})
+}
+
+// sendReply sends out, audio or the end of reply r, unless live has ended,
+// checked under the send lock: once a reply is silenced, nothing of it
+// follows the silence. An end goes only to a reply whose audio went.
+func (c *conversation) sendReply(live context.Context, r *spokenReply, out port.VoiceOutput) error {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+
+	_, end := out.(port.VoiceReplyEnd)
+
+	switch {
+	case live.Err() != nil, end && !r.spoke:
+		return nil
+	case end:
+		r.ended = true
+	default:
+		r.spoke = true
+	}
+
+	return c.out(out)
 }

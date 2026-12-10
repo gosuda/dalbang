@@ -176,6 +176,7 @@ func (b *voiceBots) converseAs(p port.Principal, mode port.VoiceMode) *voiceCall
 	b.t.Cleanup(func() {
 		cancel()
 		c.run.Wait()
+		wantInStep(b.t, c.outputs())
 	})
 	synctest.Wait()
 

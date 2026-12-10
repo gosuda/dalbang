@@ -207,7 +207,10 @@ func TestConverse_realtimeKeepsTheClientInStep(t *testing.T) {
 		call := b.converse(port.VoiceRealtime)
 
 		s := b.session()
+		// The provider may send audio of a line after its transcript ended
+		// it; the line's reply_end has gone, so that audio goes nowhere.
 		s.Push(port.RealtimeSpeech{Item: "item-1", Audio: second}, port.RealtimeSpeechDone{Item: "item-1", Transcript: "First."})
+		s.Push(port.RealtimeSpeech{Item: "item-1", Audio: second})
 		s.Push(port.RealtimeSpeech{Item: "item-2", Audio: second})
 		synctest.Wait()
 
@@ -257,10 +260,15 @@ func wantInStep(t *testing.T, outputs []port.VoiceOutput) {
 	}
 }
 
-// frameReader is the client's reading of the reply frames: open is the
-// reply whose audio may still come, last the reply started last.
+// frameReader reads the outputs as the frames the socket carries and
+// checks them as docs/api.md (Server frames) has a client read them. The
+// socket writes a reply frame before audio of a reply other than the one
+// it announced last, and the audio alone otherwise. A reply frame starts a
+// reply, its audio follows, and exactly one reply_end or silence closes
+// it: audio outside a reply, a frame naming another reply than the open
+// one, and a silence for a reply whose reply_end came are out of step.
 type frameReader struct {
-	open, last port.VoiceReplyID
+	announced, open port.VoiceReplyID
 }
 
 // read takes o and returns what is out of step in it, if anything.
@@ -269,37 +277,41 @@ func (r *frameReader) read(o port.VoiceOutput) string {
 	case port.VoiceSpeech:
 		return r.audio(o.Reply)
 	case port.VoiceReplyEnd:
-		open := r.open
-		r.open = ""
-
-		return outOfStep("reply_end", o.Reply, open)
+		return r.close("reply_end", o.Reply)
 	case port.VoiceSilence:
-		if r.open == o.Reply {
-			r.open = ""
-		}
-
-		return outOfStep("silence", o.Reply, r.last)
+		return r.close("silence", o.Reply)
 	default:
 		return ""
 	}
 }
 
 func (r *frameReader) audio(reply port.VoiceReplyID) string {
-	if r.open != "" && r.open != reply {
+	if reply == r.announced {
+		if r.open == "" {
+			return fmt.Sprintf("audio of %s outside a reply", reply)
+		}
+
+		return ""
+	}
+
+	if r.open != "" {
 		return fmt.Sprintf("reply %s starts before reply %s ended", reply, r.open)
 	}
 
-	r.open, r.last = reply, reply
+	r.announced, r.open = reply, reply
 
 	return ""
 }
 
-func outOfStep(frame string, reply, want port.VoiceReplyID) string {
-	if reply == want {
+func (r *frameReader) close(frame string, reply port.VoiceReplyID) string {
+	open := r.open
+	r.open = ""
+
+	if reply == open {
 		return ""
 	}
 
-	return fmt.Sprintf("%s for %s, want %q", frame, reply, want)
+	return fmt.Sprintf("%s for %s, want %q", frame, reply, open)
 }
 
 // halfSecond is half a second of audio.

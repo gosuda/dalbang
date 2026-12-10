@@ -72,6 +72,42 @@ func TestConverse_pipelineSpeaksSentenceBySentence(t *testing.T) {
 	})
 }
 
+// A reply that makes no audio, an answer the speech endpoint voices with
+// an empty body or one of only whitespace, was never announced, so it gets
+// no reply_end, and the conversation goes on to speak the next answer.
+func TestConverse_pipelineReplyWithoutAudio(t *testing.T) {
+	for name, answer := range map[string]func(b *voiceBots) string{
+		"empty audio": func(b *voiceBots) string {
+			b.speech.AnswerEmpty()
+
+			return "👍"
+		},
+		"whitespace": func(*voiceBots) string { return "\n \n" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newVoiceBots(t, 0, nil)
+				b.model.Script(model.Text(answer(b)), model.Text("Noted."))
+
+				call := b.converse(port.VoicePipeline)
+				defer call.end()
+
+				call.say("Hello")
+
+				if ends := outputsOf[port.VoiceReplyEnd](call); len(ends) != 0 {
+					t.Errorf("reply ends %+v for a reply with no audio", ends)
+				}
+
+				select {
+				case err := <-call.ended:
+					t.Fatalf("the conversation ended with %v, want it going on", err)
+				default:
+				}
+			})
+		})
+	}
+}
+
 // wantStates checks the states the client was shown, in order.
 func wantStates(t *testing.T, call *voiceCall, want ...port.VoiceState) {
 	t.Helper()

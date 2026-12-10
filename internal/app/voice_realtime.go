@@ -391,8 +391,15 @@ func (t *talker) spent(ctx context.Context, tokens port.TokenUsage) error {
 	return t.c.withinBudget(ctx)
 }
 
+// speech forwards the audio of a line to the client. Audio of a line whose
+// transcript ended it has no reply left to go in, since its reply_end went
+// out, so it is dropped.
 func (t *talker) speech(out port.RealtimeSpeech) error {
 	l := t.line(out.Item)
+	if l.done {
+		return nil
+	}
+
 	if err := t.c.show(!l.silenced, false); err != nil {
 		return err
 	}

@@ -31,6 +31,8 @@ type Speech struct {
 	err error
 	// +checklocks:mu
 	gate chan struct{}
+	// +checklocks:mu
+	empty bool
 }
 
 var _ port.Speech = (*Speech)(nil)
@@ -71,6 +73,15 @@ func (s *Speech) Gate() chan<- struct{} {
 	return s.gate
 }
 
+// AnswerEmpty makes every later Speak yield no audio, as an endpoint
+// that answers a text it cannot voice with an empty body.
+func (s *Speech) AnswerEmpty() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.empty = true
+}
+
 // Spoken returns every text Speak was given, in order.
 func (s *Speech) Spoken() []string {
 	s.mu.Lock()
@@ -108,12 +119,16 @@ func (s *Speech) Speak(ctx context.Context, text string) iter.Seq2[port.Audio, e
 	return func(yield func(port.Audio, error) bool) {
 		s.mu.Lock()
 		s.spoken = append(s.spoken, text)
-		err, gate := s.err, s.gate
+		err, gate, empty := s.err, s.gate, s.empty
 		s.mu.Unlock()
 
 		if err != nil {
 			yield(nil, err)
 
+			return
+		}
+
+		if empty {
 			return
 		}
 

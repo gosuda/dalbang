@@ -343,19 +343,6 @@ func (c *conversation) send(out port.VoiceOutput) error {
 	return c.out(out)
 }
 
-// sendWhile sends out unless live has ended, checked under the send lock:
-// once a reply is silenced, none of its audio follows the silence.
-func (c *conversation) sendWhile(live context.Context, out port.VoiceOutput) error {
-	c.sendMu.Lock()
-	defer c.sendMu.Unlock()
-
-	if live.Err() != nil {
-		return nil
-	}
-
-	return c.out(out)
-}
-
 // show sends the client the state the conversation is in, when it changed.
 func (c *conversation) show(speaking, busy bool) error {
 	state := port.VoiceListening
