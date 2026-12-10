@@ -1,0 +1,6 @@
+From: ada@example.com
+Subject: Folded
+Message-ID:
+ <folded.42@example.com>
+
+The Message-ID header is folded onto a second line.
