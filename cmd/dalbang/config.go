@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/net/http/httpguts"
 
 	httpin "gosuda.org/dalbang/internal/in/http"
 	"gosuda.org/dalbang/internal/port"
@@ -41,6 +44,22 @@ type config struct {
 	Media              mediaModels      `toml:"media"`
 	Computers          computers        `toml:"computers"`
 	Vault              vault            `toml:"vault"`
+	Telemetry          telemetry        `toml:"telemetry"`
+}
+
+// telemetry turns on the export of the audit log and Action Recording to
+// the operator's OpenTelemetry collector. The headers, which often carry
+// the collector's credential, come only from the environment variable
+// headers_env names, in the form of OTEL_EXPORTER_OTLP_HEADERS:
+// key=value pairs separated by commas, each part percent-encoded.
+type telemetry struct {
+	// Endpoint is the collector's OTLP/HTTP logs URL, such as
+	// https://collector.example.com:4318/v1/logs; empty, nothing is
+	// exported.
+	Endpoint   string `toml:"endpoint"`
+	HeadersEnv string `toml:"headers_env"`
+	// headers is what resolve read from HeadersEnv.
+	headers map[string]string
 }
 
 // vault is the server's identity, which wraps every account's vault key: an
@@ -62,6 +81,14 @@ type computers struct {
 	Image string `toml:"image"`
 	// Platform is the gvx backend: kvm or systrap.
 	Platform string `toml:"platform"`
+	// LANAllowlist is the private ranges, as CIDR prefixes, that every
+	// computer may reach where its team's network mode admits them: a NAS
+	// or an intranet. Empty by default, which isolates the computers from
+	// every private address.
+	LANAllowlist []string `toml:"lan_allowlist"`
+
+	// lan is LANAllowlist, parsed and checked by resolve.
+	lan port.LANAllowlist
 }
 
 // listen says where the API listens and how it gets TLS; internal/in/http
@@ -73,6 +100,9 @@ type listen struct {
 	ACMECacheDir string      `toml:"acme_cache_dir"`
 	ACMEHTTPAddr string      `toml:"acme_http_addr"`
 	PublicOrigin string      `toml:"public_origin"`
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For counts, as
+	// CIDR prefixes; empty, the API counts the address of the connection.
+	TrustedProxies []string `toml:"trusted_proxies"`
 }
 
 type providers struct {
@@ -157,6 +187,11 @@ func (c *config) settings() []setting {
 		text("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
 		text("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
 		text("listen.public_origin", &c.Listen.PublicOrigin),
+		{"listen.trusted_proxies", func(v string) error {
+			c.Listen.TrustedProxies = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+
+			return nil
+		}},
 		text("default_model", &c.DefaultModel),
 		text("auto_review_model", &c.AutoReviewModel),
 		{"monthly_token_budget", func(v string) error {
@@ -172,8 +207,15 @@ func (c *config) settings() []setting {
 		text("media.video", &c.Media.Video),
 		text("computers.image", &c.Computers.Image),
 		text("computers.platform", &c.Computers.Platform),
+		{"computers.lan_allowlist", func(v string) error {
+			c.Computers.LANAllowlist = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+
+			return nil
+		}},
 		{"vault.identity_file", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = v, ""; return nil }},
 		{"vault.identity_env", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = "", v; return nil }},
+		text("telemetry.endpoint", &c.Telemetry.Endpoint),
+		text("telemetry.headers_env", &c.Telemetry.HeadersEnv),
 	}
 
 	for _, n := range c.Providers.named() {
@@ -296,15 +338,16 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	if err := errors.Join(c.checkListed("default_model", c.DefaultModel, false), c.checkListed("auto_review_model", c.AutoReviewModel, true)); err != nil {
+	if err := errors.Join(c.Telemetry.resolve(lookupEnv), c.checkListed("default_model", c.DefaultModel, false), c.checkListed("auto_review_model", c.AutoReviewModel, true)); err != nil {
 		return config{}, err
 	}
 
 	return c, c.Media.check()
 }
 
-// resolve defaults the platform to kvm when computers are on, and refuses a
-// platform without an image, which would silently run no computers.
+// resolve defaults the platform to kvm when computers are on, refuses a
+// platform or a LAN list without an image, which would silently run no
+// computers, and checks the LAN list before the server starts.
 func (c *computers) resolve() error {
 	switch {
 	case c.Image != "" && c.Platform == "":
@@ -312,7 +355,17 @@ func (c *computers) resolve() error {
 	case c.Image == "" && c.Platform != "":
 		return fmt.Errorf("computers.platform (%s) is set but computers.image (%s) is not; set the image to run computers",
 			envName("computers.platform"), envName("computers.image"))
+	case c.Image == "" && len(c.LANAllowlist) > 0:
+		return fmt.Errorf("computers.lan_allowlist (%s) is set but computers.image (%s) is not; set the image to run computers",
+			envName("computers.lan_allowlist"), envName("computers.image"))
 	}
+
+	lan, err := port.ParseLANAllowlist(c.LANAllowlist)
+	if invalid, ok := errors.AsType[*port.InvalidError](err); ok {
+		return fmt.Errorf("computers.lan_allowlist (%s): %s", envName("computers.lan_allowlist"), invalid.Reason)
+	}
+
+	c.lan = lan
 
 	return nil
 }
@@ -411,6 +464,8 @@ func (l listen) http() httpin.Config {
 		ACMECacheDir: l.ACMECacheDir,
 		ACMEHTTPAddr: l.ACMEHTTPAddr,
 		PublicOrigin: l.PublicOrigin,
+
+		TrustedProxies: l.TrustedProxies,
 	}
 }
 
@@ -560,4 +615,77 @@ func (ps *providers) checkModels() error {
 	}
 
 	return nil
+}
+
+// resolve checks the endpoint and reads the headers. Its errors never
+// quote the headers' value.
+func (t *telemetry) resolve(lookupEnv func(string) (string, bool)) error {
+	switch {
+	case t.Endpoint == "" && t.HeadersEnv != "":
+		return fmt.Errorf("telemetry.headers_env (%s) is set but telemetry.endpoint (%s) is not; set the collector's endpoint",
+			envName("telemetry.headers_env"), envName("telemetry.endpoint"))
+	case t.Endpoint == "":
+		return nil
+	case !collectorURL(t.Endpoint):
+		return fmt.Errorf("telemetry.endpoint (%s) must be the collector's https logs URL, such as https://collector.example.com:4318/v1/logs, "+
+			"or an http URL of a loopback host", envName("telemetry.endpoint"))
+	case t.HeadersEnv == "":
+		return nil
+	}
+
+	value, ok := lookupEnv(t.HeadersEnv)
+	if !ok || value == "" {
+		return fmt.Errorf("telemetry.headers_env names %s, which is not set; set it to the collector's headers as key=value pairs", t.HeadersEnv)
+	}
+
+	var err error
+	if t.headers, err = parseHeaders(value); err != nil {
+		return fmt.Errorf("telemetry.headers_env names %s, whose value %w", t.HeadersEnv, err)
+	}
+
+	return nil
+}
+
+// collectorURL reports whether endpoint is an https URL, or plain http to a
+// loopback host, since the headers can carry a credential.
+func collectorURL(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+
+	return u.Scheme == "https" || u.Scheme == "http" && loopbackHost(u.Hostname())
+}
+
+// parseHeaders reads key=value pairs separated by commas, each key and
+// value percent-encoded, as OTEL_EXPORTER_OTLP_HEADERS has them. Its errors
+// never quote the value.
+func parseHeaders(value string) (map[string]string, error) {
+	headers := map[string]string{}
+	errMalformed := errors.New("must be key=value pairs separated by commas, each part percent-encoded")
+
+	for pair := range strings.SplitSeq(value, ",") {
+		rawKey, rawValue, ok := strings.Cut(pair, "=")
+		key, keyErr := url.PathUnescape(strings.TrimSpace(rawKey))
+		val, valErr := url.PathUnescape(strings.TrimSpace(rawValue))
+
+		if !ok || key == "" || keyErr != nil || valErr != nil || !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(val) {
+			return nil, errMalformed
+		}
+
+		headers[key] = val
+	}
+
+	return headers, nil
+}
+
+// loopbackHost reports whether host is localhost or a loopback address.
+func loopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+
+	a, err := netip.ParseAddr(host)
+
+	return err == nil && a.IsLoopback()
 }

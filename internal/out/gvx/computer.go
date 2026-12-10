@@ -341,26 +341,18 @@ func (c *Computer) DialGuest(ctx context.Context, port uint16) (io.ReadWriteClos
 type guestConn struct {
 	stream *control.Stream
 	r      io.Reader
-	w      io.WriteCloser
-	once   sync.Once
+	w      io.Writer
 }
 
 func (g *guestConn) Read(p []byte) (int, error)  { return g.r.Read(p) }
 func (g *guestConn) Write(p []byte) (int, error) { return g.w.Write(p) }
 
-// Close half-closes the guest side, then cancels the stream, which wakes a
-// Read blocked on it and makes the worker drop the tunnel. A plain
-// Stream.Close would leave the tunnel open in the worker until the guest
-// peer hangs up, and gvx cannot checkpoint while one is open.
+// Close wakes a Read or Write blocked on the connection, and the worker
+// drops the tunnel: the stream is unfinished, so Close cancels it.
 func (g *guestConn) Close() error {
-	var err error
+	g.stream.Close()
 
-	g.once.Do(func() {
-		err = g.w.Close()
-		g.stream.Cancel(nil)
-	})
-
-	return err
+	return nil
 }
 
 // Exec runs spec in the guest and returns its exit status. When ctx ends
@@ -396,46 +388,59 @@ func (c *Computer) Exec(ctx context.Context, spec port.ExecSpec) (int, error) {
 
 // awaitExec waits for the start of the command requested on stream, copies
 // its output and, once it has started, spec.Stdin to it, and waits for its
-// exit. When ctx ends, the kill must go out on a live stream: gvx lets a
-// command whose stream is gone run on, and reads the kill once the command
-// has started. The start is therefore awaited on
-// streamCtx, which outlives ctx, so that no wait on ctx can end the stream
-// first. gfire-sigs/gvx#430 makes WaitResponse leave the stream open when its
-// ctx ends; once a gvx release with it is pinned, await the start on ctx.
+// exit. When ctx ends, the kill goes out on the stream, which streamCtx keeps
+// open: gvx lets a command whose stream is gone run on, and reads a kill sent
+// before the start once the command has started.
 func awaitExec(ctx, streamCtx context.Context, stream *control.Stream, spec port.ExecSpec) (int, error) {
 	var tasks sync.WaitGroup
-
-	tasks.Go(func() { copyChannel(streamCtx, stream, control.ChannelStdout, spec.Stdout) })
-	tasks.Go(func() { copyChannel(streamCtx, stream, control.ChannelStderr, spec.Stderr) })
-
-	exited := make(chan execExit, 1)
-	started := make(chan struct{})
-
-	tasks.Go(func() { exited <- startThenExit(streamCtx, stream, started) })
-
-	// Once the command has exited, what it left unread of its input stays
-	// in spec.Stdin: the feed stops waiting for the guest to take more.
-	feedCtx, stopFeed := context.WithCancel(streamCtx)
-
 	defer tasks.Wait()
-	defer stopFeed()
 
 	if spec.Stdin != nil {
 		// A feed blocked in a Read of Stdin ends only when Stdin closes.
 		defer spec.Stdin.Close()
-		tasks.Go(func() { feedStdin(feedCtx, stream, started, spec.Stdin) })
 	}
 
-	select {
-	case res := <-exited:
-		return res.status, res.err
-	case <-ctx.Done():
+	tasks.Go(func() { copyChannel(streamCtx, stream, control.ChannelStdout, spec.Stdout) })
+	tasks.Go(func() { copyChannel(streamCtx, stream, control.ChannelStderr, spec.Stderr) })
+
+	startErr := stream.WaitResponse(ctx, nil)
+	if startErr != nil && ctx.Err() == nil {
+		return -1, startErr
 	}
 
+	exited := make(chan execExit, 1)
+
+	tasks.Go(func() { exited <- recvExit(streamCtx, stream) })
+
+	if startErr == nil {
+		// Once the command has exited, what it left unread of its input
+		// stays in spec.Stdin: the feed stops waiting for the guest to take
+		// more.
+		feedCtx, stopFeed := context.WithCancel(streamCtx)
+		defer stopFeed()
+
+		if spec.Stdin != nil {
+			tasks.Go(func() { feedStdin(feedCtx, stream, spec.Stdin) })
+		}
+
+		select {
+		case res := <-exited:
+			return res.status, res.err
+		case <-ctx.Done():
+		}
+	}
+
+	killExec(streamCtx, stream, exited)
+
+	return -1, context.Cause(ctx)
+}
+
+// killExec sends the command SIGKILL and waits for its exit: dropping the
+// stream does not end the command. It gives up on a guest too stuck to
+// report one.
+func killExec(streamCtx context.Context, stream *control.Stream, exited <-chan execExit) {
 	_ = stream.SendEvent(streamCtx, "exec.signal", control.ExecSignalEvent{Signal: "SIGKILL"})
 
-	// Dropping the stream does not end the command, so wait for its exit;
-	// give up on a guest too stuck to report one.
 	wait, cancel := context.WithTimeout(streamCtx, killWait)
 	defer cancel()
 
@@ -444,8 +449,6 @@ func awaitExec(ctx, streamCtx context.Context, stream *control.Stream, spec port
 	case <-wait.Done():
 		stream.Cancel(nil)
 	}
-
-	return -1, context.Cause(ctx)
 }
 
 func copyChannel(ctx context.Context, stream *control.Stream, ch control.Channel, w io.Writer) {
@@ -461,27 +464,9 @@ type execExit struct {
 	err    error
 }
 
-// startThenExit waits for the command's start, closes started, then waits
-// for its exit.
-func startThenExit(ctx context.Context, stream *control.Stream, started chan<- struct{}) execExit {
-	if err := stream.WaitResponse(ctx, nil); err != nil {
-		return execExit{err: err}
-	}
-
-	close(started)
-
-	return recvExit(ctx, stream)
-}
-
-// feedStdin copies in to the command's standard input once it has started,
-// then closes the input, which the command reads as its end.
-func feedStdin(ctx context.Context, stream *control.Stream, started <-chan struct{}, in io.Reader) {
-	select {
-	case <-started:
-	case <-ctx.Done():
-		return
-	}
-
+// feedStdin copies in to the started command's standard input, then closes
+// the input, which the command reads as its end.
+func feedStdin(ctx context.Context, stream *control.Stream, in io.Reader) {
 	w := stream.ChannelWriter(ctx, control.ChannelStdin, false)
 	_, _ = io.Copy(w, in)
 	_ = w.Close()
@@ -534,9 +519,9 @@ func (c *Computer) Import(ctx context.Context, spec port.ImportSpec, r io.Reader
 
 	respErr := stream.WaitResponse(ctx, &resp)
 	if respErr != nil {
-		// The worker unpacks until told to stop, and only Cancel is certain to
-		// tell it; WaitResponse and Close may not. Cancel also frees a sender
-		// that a refused import left waiting for credit.
+		// Cancel tells the worker to stop unpacking, and frees a sender that
+		// a refused import left waiting for credit, which the deferred Close
+		// would only reach after sender.Wait.
 		stream.Cancel(nil)
 	}
 
@@ -551,10 +536,11 @@ func (c *Computer) Import(ctx context.Context, spec port.ImportSpec, r io.Reader
 
 // Checkpoint saves the guest's state as a bundle in the checkpoint dir and
 // stops the guest, whose worker then exits; call Stop to clean up. A failed
-// save leaves no bundle behind. It fails while an Exec runs. Close every
-// DialGuest connection first: with one open, gvx v0.35.10002026113000 fails
-// the save ("type waiter.ChannelNotifier is not registered") and stops the
-// guest.
+// save leaves no bundle behind. It fails while an Exec runs, and for a while
+// after the guest read an outbound TCP connection to its end, so that the
+// server closed it first: gvx's NAT keeps that connection's relay endpoint in
+// TIME_WAIT, and its save cannot encode the endpoint's owner. gvx closes every DialGuest connection
+// before the save, so their reads end.
 func (c *Computer) Checkpoint(ctx context.Context) (port.CheckpointRef, error) {
 	c.saving.Store(true)
 
@@ -586,8 +572,7 @@ func (c *Computer) streamCheckpoint(ctx context.Context, w io.Writer) error {
 
 	var resp control.CheckpointStreamResponse
 	if err := stream.WaitResponse(ctx, &resp); err != nil {
-		// The worker streams until told to stop, and only Cancel is certain to
-		// tell it; WaitResponse and Close may not.
+		// The worker streams until told to stop; Cancel tells it why.
 		stream.Cancel(err)
 		return err
 	}

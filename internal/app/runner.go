@@ -270,9 +270,20 @@ func (r *runner) drive(ctx context.Context) error {
 		return err
 	}
 
-	r.env = &taskEnv{r: r, owner: b.Owner, model: b.Model, caps: caps}
+	var mem memoryOf
 
-	tools, err := r.a.toolsFor(ctx, b.Owner, caps)
+	err = r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		mem, err = memoryOfBot(ctx, tx, b)
+
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	r.env = &taskEnv{r: r, owner: b.Owner, model: b.Model, caps: caps, memory: mem}
+
+	tools, err := r.a.toolsFor(ctx, b, caps)
 	if err != nil {
 		return err
 	}
@@ -317,12 +328,12 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 		return answer{}, err
 	}
 
-	memory, err := r.recall(ctx)
+	memory, err := r.recall(ctx, r.env.memory)
 	if err != nil {
 		return answer{}, err
 	}
 
-	r.tainted = r.tainted || readsOutside(transcript) || memory.untrusted || tools.outside()
+	r.tainted = r.tainted || b.ReadOutside || readsOutside(transcript) || memory.untrusted || tools.outside() || runsOnOthersText(b)
 
 	return r.ask(ctx, port.ModelRequest{
 		Model:           b.Model,
@@ -454,6 +465,13 @@ func (r *runner) resume(ctx context.Context) (port.Bot, int, error) {
 	})
 
 	return b, taken, err
+}
+
+// runsOnOthersText reports whether b is a member's chat with a Team Bot,
+// whose instructions and memory are the Team Bot owner's text, not the
+// chat owner's, as a skill another member published is (Invariant 5).
+func runsOnOthersText(b port.Bot) bool {
+	return b.TeamBot != ""
 }
 
 // readsOutside reports whether transcript holds an untrusted result or an

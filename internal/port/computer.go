@@ -37,6 +37,12 @@ type ComputerSpec struct {
 	// host refuses a start without it, so no checkpoint is ever written in
 	// plaintext.
 	Checkpoints CheckpointSealer
+	// Policy is the owner's team policy when the computer starts, or
+	// DefaultTeamPolicy for an account in no team. The computer runs under
+	// it until it ends: its guest connections open only where
+	// Policy.Network admits them, and its guest UDP reaches only the
+	// sandbox's own resolver.
+	Policy TeamPolicy
 }
 
 // ComputerHost starts computers, implemented by internal/out/gvx and the
@@ -61,6 +67,12 @@ type ComputerHost interface {
 	// Discarding a ref that is gone already, used up by Restore included,
 	// succeeds.
 	DiscardCheckpoint(ctx context.Context, ref CheckpointRef) error
+
+	// DestroyVolumes deletes owner's volumes, the files under /home/ubuntu
+	// and /workspace, for good; the next Boot creates empty ones. It fails
+	// while owner's computer runs, and destroying volumes that are gone
+	// already succeeds.
+	DestroyVolumes(ctx context.Context, owner AccountID) error
 }
 
 // GuestDialer reaches TCP services on a running computer's loopback.
@@ -91,10 +103,11 @@ type Computer interface {
 	GuestAccess
 
 	// Checkpoint saves the computer's whole state and, when the save
-	// succeeds, ends the computer. It needs every connection from DialGuest
-	// closed and no Exec running: the save fails otherwise, and an open
-	// connection can take the computer down with it. Call Stop afterwards
-	// either way, to release the computer or to end it.
+	// succeeds, ends the computer. The save ends every connection from
+	// DialGuest. It fails while an Exec runs, and the backend can refuse it
+	// for reasons of its own, such as the guest's recently closed network
+	// connections. Call Stop
+	// afterwards either way, to release the computer or to end it.
 	Checkpoint(ctx context.Context) (CheckpointRef, error)
 
 	// Stop ends the computer without saving it: the guest gets a grace
