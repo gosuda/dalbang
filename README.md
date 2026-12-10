@@ -1,6 +1,6 @@
 # dalbang
 
-An open-source, self-hosted alternative to Grok Bot, written in Go. Unofficial; not affiliated with xAI.
+A source-available, self-hosted alternative to Grok Bot, written in Go. Unofficial; not affiliated with xAI.
 
 > **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, but egress control, channels and the rest of the plan are still to come.
 
@@ -291,4 +291,4 @@ Changes reach the default branch through pull requests. Read [CONTRIBUTE.md](CON
 
 ## License
 
-Apache License 2.0; see [LICENSE](LICENSE). [NOTICE](NOTICE) carries the MIT notice for the parts of `internal/out/rfb` derived from gen2brain/rfb. The desktop image built from `image/` contains third-party software under its own licences, listed in [`image/licenses/NOTICE`](image/licenses/NOTICE).
+Sustainable Use License 1.0, the licence of [gosuda/dalgona](https://github.com/gosuda/dalgona); see [LICENSE](LICENSE). It allows use and changes for your own internal business, non-commercial or personal purposes, and free non-commercial redistribution; it is not an OSI open-source licence. [NOTICE](NOTICE) carries the MIT notice for the parts of `internal/out/rfb` derived from gen2brain/rfb. The desktop image built from `image/` contains third-party software under its own licences, listed in [`image/licenses/NOTICE`](image/licenses/NOTICE).
