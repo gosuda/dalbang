@@ -29,6 +29,9 @@ type HostConfig struct {
 	Dir string
 	// MemoryBytes caps each guest.
 	MemoryBytes int64
+	// LAN is the private ranges every computer may reach; empty by
+	// default, which isolates the guests from every private address.
+	LAN port.LANAllowlist
 	// Log receives the output of every worker and guest init at debug
 	// level, each line with the owner of its computer. Nil discards it.
 	Log *slog.Logger
@@ -77,6 +80,7 @@ func NewHost(cfg HostConfig) (*Host, error) {
 			Image:         image,
 			LayerCacheDir: filepath.Join(dir, "layers"),
 			MemoryBytes:   cfg.MemoryBytes,
+			LAN:           cfg.LAN,
 		},
 		volumes:     filepath.Join(dir, "volumes"),
 		checkpoints: filepath.Join(dir, "checkpoints"),

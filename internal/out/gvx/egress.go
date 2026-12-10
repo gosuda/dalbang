@@ -32,10 +32,11 @@ const (
 var ErrEgressRefused = errors.New("gvx: the network policy refuses the destination")
 
 // egress checks each new guest TCP connection against the computer's
-// network policy, whose Admits is the one egress decision; egress only
-// builds the port.Destination it asks about.
+// network policy and the operator's LAN list, whose Admits is the one egress
+// decision; egress only builds the port.Destination it asks about.
 type egress struct {
 	policy port.NetworkPolicy
+	lan    port.LANAllowlist
 	// lookup returns the addresses the host's resolvers give for a name.
 	lookup func(ctx context.Context, name string) ([]netip.Addr, error)
 }
@@ -45,6 +46,9 @@ type egress struct {
 // a refused connection has had its TCP handshake with the host, but none of
 // the guest's bytes reach it: they are read here, and relayed only once
 // Admits allows them. gfire-sigs/gvx#485 asks for a check before the dial.
+// While an operator list is set, LAN isolation is off (sandboxConfig), so
+// that holds for the private, link-local and loopback addresses too: they
+// get the handshake, never a byte, unless the list holds them.
 func (e egress) intercept(ctx context.Context, dstAddr string, guest, host net.Conn) error {
 	target, err := netip.ParseAddrPort(dstAddr)
 	if err != nil {
@@ -64,7 +68,7 @@ func (e egress) intercept(ctx context.Context, dstAddr string, guest, host net.C
 		}
 	}
 
-	if !e.policy.Admits(dst) {
+	if !e.policy.Admits(dst, e.lan) {
 		return fmt.Errorf("%w: %s (name %q)", ErrEgressRefused, target, dst.Host)
 	}
 

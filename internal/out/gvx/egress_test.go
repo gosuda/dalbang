@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"z.gfire.dev/gvx/pkg/netbackend"
+
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -104,6 +106,13 @@ func upstream(t *testing.T, handle func(net.Conn)) string {
 func intercepted(t *testing.T, policy port.NetworkPolicy, dst netip.AddrPort, up string) (net.Conn, <-chan error) {
 	t.Helper()
 
+	return interceptedBy(t, egress{policy: policy, lookup: fakeLookup}, dst, up)
+}
+
+// interceptedBy is intercepted for the egress check e.
+func interceptedBy(t *testing.T, e egress, dst netip.AddrPort, up string) (net.Conn, <-chan error) {
+	t.Helper()
+
 	guest, guestSide := pair(t)
 
 	host, err := net.Dial("tcp", up)
@@ -111,7 +120,6 @@ func intercepted(t *testing.T, policy port.NetworkPolicy, dst netip.AddrPort, up
 		t.Fatal(err)
 	}
 
-	e := egress{policy: policy, lookup: fakeLookup}
 	errs := make(chan error, 1)
 
 	var running sync.WaitGroup
@@ -415,5 +423,170 @@ func wantGreetingAtOnce(t *testing.T, policy port.NetworkPolicy, up string) {
 
 	if n := lookups.Load(); n != 0 {
 		t.Errorf("%s: %d lookups, want none", policy.Mode, n)
+	}
+}
+
+func mustLAN(t *testing.T, ranges ...string) port.LANAllowlist {
+	t.Helper()
+
+	lan, err := port.ParseLANAllowlist(ranges)
+	if err != nil {
+		t.Fatalf("ParseLANAllowlist(%q): %v", ranges, err)
+	}
+
+	return lan
+}
+
+// TestIntercept_reachesAListedPrivateAddressOnlyWhereTheModeAdmitsIt: the
+// operator's list lets a private address through the egress check, and
+// then the team's mode decides on it as on a public one; an address the
+// list does not hold is refused under every mode, the host's loopback,
+// which gvx maps the gateway to, and the metadata address included.
+func TestIntercept_reachesAListedPrivateAddressOnlyWhereTheModeAdmitsIt(t *testing.T) {
+	lan := mustLAN(t, "192.168.1.0/24")
+	allow := func(mode port.NetworkMode, rules ...port.NetworkRule) port.NetworkPolicy {
+		return port.NetworkPolicy{Mode: mode, Rules: rules}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		lan     port.LANAllowlist
+		policy  port.NetworkPolicy
+		dst     string
+		relayed bool
+	}{
+		{"a listed address under allow_all", lan, allow(port.NetworkAllowAll), "192.168.1.10:445", true},
+		{"a listed address under allowlist_only with a rule that matches it", lan, allow(port.NetworkAllowlistOnly, "192.168.1.0/24"), "192.168.1.10:445", true},
+		{"a listed address under allowlist_only with no rule that matches it", lan, allow(port.NetworkAllowlistOnly, "example.com"), "192.168.1.10:445", false},
+		{"a listed address a deny list names", lan, allow(port.NetworkDenyListed, "192.168.1.10/32"), "192.168.1.10:445", false},
+		{"a private address outside the list", lan, allow(port.NetworkAllowAll), "192.168.2.1:445", false},
+		{"the same address under no list", port.LANAllowlist{}, allow(port.NetworkAllowAll), "192.168.1.10:445", false},
+		{"the host's loopback, which the gateway maps to", lan, allow(port.NetworkAllowAll), "127.0.0.1:445", false},
+		{"the metadata address", lan, allow(port.NetworkAllowAll), "169.254.169.254:80", false},
+		{"the guest's own gateway", lan, allow(port.NetworkAllowAll), "10.0.2.2:445", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const request = "GET / HTTP/1.0\r\n\r\n"
+
+			if tc.relayed {
+				// An echo upstream hands the request back only if it was relayed.
+				up := upstream(t, func(conn net.Conn) { _, _ = io.Copy(conn, conn) })
+				guest, errs := interceptedBy(t, egress{policy: tc.policy, lan: tc.lan, lookup: fakeLookup}, netip.MustParseAddrPort(tc.dst), up)
+
+				_ = guest.SetDeadline(time.Now().Add(3 * time.Second))
+				_, _ = io.WriteString(guest, request)
+
+				echo := make([]byte, len(request))
+				if _, err := io.ReadFull(guest, echo); err != nil || string(echo) != request {
+					t.Errorf("the guest read %q, %v; want its own request echoed by the host", echo, err)
+				}
+
+				_ = guest.Close()
+				<-errs
+
+				return
+			}
+
+			up, received := counting(t)
+			guest, errs := interceptedBy(t, egress{policy: tc.policy, lan: tc.lan, lookup: fakeLookup}, netip.MustParseAddrPort(tc.dst), up)
+
+			// A relayed connection would wait on the silent upstream for good.
+			_ = guest.SetDeadline(time.Now().Add(3 * time.Second))
+			_, _ = io.WriteString(guest, request)
+
+			if err := <-errs; !errors.Is(err, ErrEgressRefused) {
+				t.Fatalf("intercept = %v, want ErrEgressRefused", err)
+			}
+
+			time.Sleep(50 * time.Millisecond)
+
+			if n := received.Load(); n != 0 {
+				t.Errorf("the host received %d bytes of a refused connection", n)
+			}
+		})
+	}
+}
+
+// TestSandboxConfig_aLANListLiftsIsolationAndReachesTheEgressCheck: gvx
+// can exempt no range from its LAN isolation, so a list turns it off and the
+// interceptor, built from the same config, must hold the list, or it would
+// refuse every address the isolation no longer does. With no list the
+// isolation stays on.
+func TestSandboxConfig_aLANListLiftsIsolationAndReachesTheEgressCheck(t *testing.T) {
+	up := upstream(t, func(conn net.Conn) { _, _ = io.WriteString(conn, "hello\n") })
+
+	for _, tc := range []struct {
+		name     string
+		lan      port.LANAllowlist
+		isolated bool
+		dst      string
+		relayed  bool
+	}{
+		{"no list isolates the LAN, and the check refuses a private address too", port.LANAllowlist{}, true, "192.168.1.10:445", false},
+		{"a list lifts the isolation and its address is relayed", mustLAN(t, "192.168.1.0/24"), false, "192.168.1.10:445", true},
+		{"a list leaves another private address refused", mustLAN(t, "192.168.1.0/24"), false, "192.168.2.1:445", false},
+		{"a list leaves the gateway's loopback refused", mustLAN(t, "192.168.1.0/24"), false, "127.0.0.1:445", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sb := sandboxConfig(Config{Network: port.NetworkPolicy{Mode: port.NetworkAllowAll}, LAN: tc.lan}, nil, nil, io.Discard)
+			if sb.IsolateLAN != tc.isolated {
+				t.Errorf("IsolateLAN = %v, want %v", sb.IsolateLAN, tc.isolated)
+			}
+
+			guest, guestSide := pair(t)
+
+			host, err := net.Dial("tcp", up)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			errs := make(chan error, 1)
+
+			var running sync.WaitGroup
+
+			running.Go(func() {
+				err := sb.StreamInterceptor(t.Context(), tc.dst, guestSide, host)
+				_, _ = guestSide.Close(), host.Close()
+				errs <- err
+			})
+			t.Cleanup(running.Wait)
+
+			_ = guest.SetDeadline(time.Now().Add(3 * time.Second))
+
+			if tc.relayed {
+				if line, err := bufio.NewReader(guest).ReadString('\n'); err != nil || line != "hello\n" {
+					t.Errorf("the guest read %q, %v; want the upstream's greeting", line, err)
+				}
+
+				_ = guest.Close()
+				<-errs
+
+				return
+			}
+
+			if err := <-errs; !errors.Is(err, ErrEgressRefused) {
+				t.Errorf("intercept = %v, want ErrEgressRefused", err)
+			}
+
+			_ = guest.Close()
+		})
+	}
+}
+
+// TestGuestNetwork_holdsTheAddressesGvxReserves: port.GuestNetwork, which no
+// operator list may name any part of, is gvx's own NAT network: the guest,
+// the host gateway and the DNS the sandbox answers all lie in it, and it is
+// the /24 gvx gives the guest.
+func TestGuestNetwork_holdsTheAddressesGvxReserves(t *testing.T) {
+	guest := netip.MustParseAddr(netbackend.DefaultGuestIPv4)
+
+	for _, a := range []string{netbackend.DefaultGuestIPv4, netbackend.HostGatewayIPv4, netbackend.HostDNSIPv4} {
+		if !port.GuestNetwork.Contains(netip.MustParseAddr(a)) {
+			t.Errorf("%s, an address gvx reserves, lies outside port.GuestNetwork %s", a, port.GuestNetwork)
+		}
+	}
+
+	if want := netip.PrefixFrom(guest, 24).Masked(); port.GuestNetwork != want {
+		t.Errorf("port.GuestNetwork = %s, want %s, the /24 of the guest", port.GuestNetwork, want)
 	}
 }

@@ -5,8 +5,13 @@ package gvx_test
 import (
 	"context"
 	"crypto/rand"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +187,121 @@ func hostAddr(t *testing.T, name string) string {
 	}
 
 	return addrs[0].String()
+}
+
+// serveOn serves body over plain HTTP on bind, an address with port 0, and
+// returns where it listens.
+func serveOn(t *testing.T, bind, body string) netip.AddrPort {
+	t.Helper()
+
+	ln, err := net.Listen("tcp4", bind)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	at, err := netip.ParseAddrPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return at
+}
+
+// hostPrivateAddrs are the private IPv4 addresses of the host's own
+// interfaces outside the guest's network, in address order.
+func hostPrivateAddrs(t *testing.T) []netip.Addr {
+	t.Helper()
+
+	nets, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var addrs []netip.Addr
+
+	for _, n := range nets {
+		if p, err := netip.ParsePrefix(n.String()); err == nil && p.Addr().Is4() && p.Addr().IsPrivate() && !port.GuestNetwork.Contains(p.Addr()) {
+			addrs = append(addrs, p.Addr())
+		}
+	}
+
+	slices.SortFunc(addrs, netip.Addr.Compare)
+
+	return addrs
+}
+
+// TestEgress_aListedLANAddressIsReachable: with the operator's list holding
+// the host's own private address, a guest reaches an HTTP service there
+// where its team's mode admits the address, which gvx's LAN isolation, now
+// off, no longer refuses first. The list opens that address alone: the host's
+// other private addresses, its loopback through the gateway and the
+// metadata address stay refused, as the host's own services on them still
+// answer the handshake.
+func TestEgress_aListedLANAddressIsReachable(t *testing.T) {
+	if os.Getenv("DALBANG_E2E") != "1" {
+		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
+	}
+
+	addrs := hostPrivateAddrs(t)
+	if len(addrs) == 0 {
+		t.Skip("the host has no private IPv4 address of its own to serve from")
+	}
+
+	listed := addrs[0]
+	lan, err := port.ParseLANAllowlist([]string{netip.PrefixFrom(listed, 32).String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// One service on every address of the host, one on its loopback only,
+	// which the gateway leads to.
+	service := serveOn(t, "0.0.0.0:0", "lan-ok")
+	loopback := serveOn(t, "127.0.0.1:0", "host-loopback")
+
+	urlAt := func(a netip.Addr, p uint16) string { return "http://" + netip.AddrPortFrom(a, p).String() + "/" }
+	viaGateway := urlAt(netip.MustParseAddr("10.0.2.2"), loopback.Port())
+
+	h := e2eHostWith(t, lan)
+
+	for _, tc := range []struct {
+		name    string
+		policy  port.NetworkPolicy
+		reached bool
+	}{
+		{"allow_all", port.NetworkPolicy{Mode: port.NetworkAllowAll}, true},
+		{"allowlist_only with a rule that matches the address", port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{port.NetworkRule(netip.PrefixFrom(listed, 32).String())}}, true},
+		{"allowlist_only with no rule that matches it", port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{allowedHost}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+			defer cancel()
+
+			comp := bootUnder(ctx, t, h, tc.policy)
+
+			if tc.reached {
+				if code, out := curl(ctx, t, comp, urlAt(listed, service.Port())); code != 0 || out != "200" {
+					t.Errorf("%s = exit %d, status %s, want 200", urlAt(listed, service.Port()), code, out)
+				}
+			} else {
+				refused(ctx, t, comp, urlAt(listed, service.Port()))
+			}
+
+			for _, other := range addrs[1:] {
+				refused(ctx, t, comp, urlAt(other, service.Port()))
+			}
+
+			refused(ctx, t, comp, viaGateway)
+			noNonPublicAddress(ctx, t, comp)
+			udpStaysInside(ctx, t, comp, "with a LAN list under "+tc.name)
+
+			endsCleanly(ctx, t, comp)
+		})
+	}
 }
 
 // TestEgress_packageToolsUnderDefaults: under defaults_and_allowlist with

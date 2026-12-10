@@ -158,8 +158,9 @@ class _PolicyScreenState extends State<PolicyScreen> {
           const SizedBox(height: 24),
           Text('Network', style: textTheme.titleLarge),
           const Text(
-            'In every mode a computer reaches no private or local address. A '
-            "change reaches each member's computer when it next starts.",
+            'In every mode a computer reaches no private or local address '
+            "but those your server's operator lists. A change reaches each "
+            "member's computer when it next starts.",
           ),
           RadioGroup<NetworkMode>(
             groupValue: _mode,

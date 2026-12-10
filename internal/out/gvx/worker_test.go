@@ -67,6 +67,30 @@ func TestRunWorker_refusesAnUnknownField(t *testing.T) {
 	}
 }
 
+// TestRunWorker_refusesALANRangeTheServerWouldRefuse: the worker reads its
+// LAN list through the same checks as the server's config, so no range of
+// loopback, link-local, public or the guest's own network gets past a
+// config another process wrote; its payload fails before any sandbox opens.
+func TestRunWorker_refusesALANRangeTheServerWouldRefuse(t *testing.T) {
+	for _, rng := range []string{"8.8.8.0/24", "127.0.0.0/8", "169.254.0.0/16", "10.0.2.0/24"} {
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(encode(t, workerConfig(t))), &fields); err != nil {
+			t.Fatal(err)
+		}
+
+		fields["lan_allowlist"] = []string{rng}
+
+		payload, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := runWorker(t, string(payload)); err == nil || !strings.Contains(err.Error(), "lan_allowlist") {
+			t.Errorf("RunWorker() with the range %s = %v, want a refusal of lan_allowlist", rng, err)
+		}
+	}
+}
+
 func TestRunWorker_refusesAnInvalidConfig(t *testing.T) {
 	cfg := workerConfig(t)
 	cfg.Platform = "hvf"

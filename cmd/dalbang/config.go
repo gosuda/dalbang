@@ -81,6 +81,14 @@ type computers struct {
 	Image string `toml:"image"`
 	// Platform is the gvx backend: kvm or systrap.
 	Platform string `toml:"platform"`
+	// LANAllowlist is the private ranges, as CIDR prefixes, that every
+	// computer may reach where its team's network mode admits them: a NAS
+	// or an intranet. Empty by default, which isolates the computers from
+	// every private address.
+	LANAllowlist []string `toml:"lan_allowlist"`
+
+	// lan is LANAllowlist, parsed and checked by resolve.
+	lan port.LANAllowlist
 }
 
 // listen says where the API listens and how it gets TLS; internal/in/http
@@ -199,6 +207,11 @@ func (c *config) settings() []setting {
 		text("media.video", &c.Media.Video),
 		text("computers.image", &c.Computers.Image),
 		text("computers.platform", &c.Computers.Platform),
+		{"computers.lan_allowlist", func(v string) error {
+			c.Computers.LANAllowlist = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+
+			return nil
+		}},
 		{"vault.identity_file", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = v, ""; return nil }},
 		{"vault.identity_env", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = "", v; return nil }},
 		text("telemetry.endpoint", &c.Telemetry.Endpoint),
@@ -332,8 +345,9 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 	return c, c.Media.check()
 }
 
-// resolve defaults the platform to kvm when computers are on, and refuses a
-// platform without an image, which would silently run no computers.
+// resolve defaults the platform to kvm when computers are on, refuses a
+// platform or a LAN list without an image, which would silently run no
+// computers, and checks the LAN list before the server starts.
 func (c *computers) resolve() error {
 	switch {
 	case c.Image != "" && c.Platform == "":
@@ -341,7 +355,17 @@ func (c *computers) resolve() error {
 	case c.Image == "" && c.Platform != "":
 		return fmt.Errorf("computers.platform (%s) is set but computers.image (%s) is not; set the image to run computers",
 			envName("computers.platform"), envName("computers.image"))
+	case c.Image == "" && len(c.LANAllowlist) > 0:
+		return fmt.Errorf("computers.lan_allowlist (%s) is set but computers.image (%s) is not; set the image to run computers",
+			envName("computers.lan_allowlist"), envName("computers.image"))
 	}
+
+	lan, err := port.ParseLANAllowlist(c.LANAllowlist)
+	if invalid, ok := errors.AsType[*port.InvalidError](err); ok {
+		return fmt.Errorf("computers.lan_allowlist (%s): %s", envName("computers.lan_allowlist"), invalid.Reason)
+	}
+
+	c.lan = lan
 
 	return nil
 }

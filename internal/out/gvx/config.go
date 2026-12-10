@@ -54,6 +54,9 @@ type Config struct {
 	// Network is the policy every new guest TCP connection is checked
 	// against, for the life of the worker.
 	Network port.NetworkPolicy `json:"network"`
+	// LAN is the operator's list of private ranges the guest may reach,
+	// where Network admits them. Every worker of a server gets the same.
+	LAN port.LANAllowlist `json:"lan_allowlist"`
 	// VNCPassword is the password of the guest VNC server on port 5901,
 	// which reaches the guest only as a root-owned password file. A restore
 	// writes it too, so a restored computer takes the password of its Config.

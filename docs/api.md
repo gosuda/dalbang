@@ -1237,8 +1237,13 @@ A **member** answer:
     those `rules` match.
   - `allowlist_only`: only those `rules` match; at least one rule.
 - In every mode a computer reaches no private, loopback, link-local,
-  multicast, carrier-grade NAT, benchmarking, NAT64 or 6to4 address, and
-  sends no UDP but its DNS queries, which the sandbox answers itself.
+  multicast, carrier-grade NAT, benchmarking, NAT64 or 6to4 address, but a
+  private one the server's operator lists in `computers.lan_allowlist` (the
+  README's configuration table) and the mode admits, and sends no UDP but its
+  DNS queries, which the sandbox answers itself. A team's rules never put a
+  private address in reach: under `allowlist_only` a listed address still
+  needs a rule that matches it, and under `deny_listed` a rule that matches
+  it refuses it.
 - A rule is a CIDR prefix in canonical form, such as `203.0.113.0/24`, or
   a host name, such as `example.com`, which matches that name alone, or
   `*.example.com`, which matches every name below it. A name matches a

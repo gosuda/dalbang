@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -316,10 +317,59 @@ func TestLoadConfig(t *testing.T) {
 			file: "[computers]\nimage = \"/srv/desktop.oci.tar\"\n",
 			env:  map[string]string{"DALBANG_VAULT_IDENTITY_FILE": keyFile},
 			check: func(t *testing.T, c config) {
-				if c.Computers != (computers{Image: "/srv/desktop.oci.tar", Platform: "kvm"}) {
-					t.Errorf("computers %+v, want the file's image on kvm", c.Computers)
+				if c.Computers.Image != "/srv/desktop.oci.tar" || c.Computers.Platform != "kvm" || !c.Computers.lan.Empty() {
+					t.Errorf("computers %+v, want the file's image on kvm and no LAN range", c.Computers)
 				}
 			},
+		},
+		{
+			name: "a LAN list from the file",
+			file: "[computers]\nimage = \"/srv/desktop.oci.tar\"\nlan_allowlist = [\"192.168.1.0/24\", \"fd00::/8\"]\n",
+			env:  map[string]string{"DALBANG_VAULT_IDENTITY_FILE": keyFile},
+			check: func(t *testing.T, c config) {
+				if want := []string{"192.168.1.0/24", "fd00::/8"}; !slices.Equal(c.Computers.LANAllowlist, want) ||
+					!c.Computers.lan.Contains(netip.MustParseAddr("192.168.1.10")) || c.Computers.lan.Contains(netip.MustParseAddr("192.168.2.1")) {
+					t.Errorf("computers %+v, want the file's two ranges, parsed", c.Computers)
+				}
+			},
+		},
+		{
+			name: "a LAN list from the environment, separated by commas or spaces",
+			env: map[string]string{
+				"DALBANG_COMPUTERS_IMAGE": "/srv/desktop.oci.tar", "DALBANG_VAULT_IDENTITY_FILE": keyFile,
+				"DALBANG_COMPUTERS_LAN_ALLOWLIST": "192.168.1.0/24, 172.16.5.0/24 fd00::/8",
+			},
+			check: func(t *testing.T, c config) {
+				if want := []string{"192.168.1.0/24", "172.16.5.0/24", "fd00::/8"}; !slices.Equal(c.Computers.LANAllowlist, want) {
+					t.Errorf("LAN list %v, want %v", c.Computers.LANAllowlist, want)
+				}
+			},
+		},
+		{
+			name:    "a LAN list that names a public range",
+			file:    "[computers]\nimage = \"/srv/desktop.oci.tar\"\nlan_allowlist = [\"192.168.1.0/24\", \"8.8.8.0/24\"]\n",
+			env:     map[string]string{"DALBANG_VAULT_IDENTITY_FILE": keyFile},
+			wantErr: []string{"computers.lan_allowlist", "DALBANG_COMPUTERS_LAN_ALLOWLIST", "8.8.8.0/24", "not inside the private ranges"},
+		},
+		{
+			name:    "a LAN list that names the metadata address",
+			env:     map[string]string{"DALBANG_COMPUTERS_IMAGE": "/srv/desktop.oci.tar", "DALBANG_COMPUTERS_LAN_ALLOWLIST": "169.254.169.254/32"},
+			wantErr: []string{"computers.lan_allowlist", "169.254.169.254/32", "not inside the private ranges"},
+		},
+		{
+			name:    "a LAN list that names the guest's own network",
+			env:     map[string]string{"DALBANG_COMPUTERS_IMAGE": "/srv/desktop.oci.tar", "DALBANG_COMPUTERS_LAN_ALLOWLIST": "10.0.0.0/8"},
+			wantErr: []string{"computers.lan_allowlist", "overlaps the guest's own network 10.0.2.0/24"},
+		},
+		{
+			name:    "a LAN list that is no prefix",
+			env:     map[string]string{"DALBANG_COMPUTERS_IMAGE": "/srv/desktop.oci.tar", "DALBANG_COMPUTERS_LAN_ALLOWLIST": "nas.example.com"},
+			wantErr: []string{"computers.lan_allowlist", "DALBANG_COMPUTERS_LAN_ALLOWLIST", "not a CIDR prefix"},
+		},
+		{
+			name:    "a LAN list without computers",
+			env:     map[string]string{"DALBANG_COMPUTERS_LAN_ALLOWLIST": "192.168.1.0/24"},
+			wantErr: []string{"computers.lan_allowlist", "DALBANG_COMPUTERS_LAN_ALLOWLIST", "computers.image", "DALBANG_COMPUTERS_IMAGE"},
 		},
 		{
 			name:    "computers without the vault identity, which seals their checkpoints",

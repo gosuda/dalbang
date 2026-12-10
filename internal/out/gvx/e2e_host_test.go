@@ -207,6 +207,13 @@ func hostDNSHeader(ctx context.Context, server string) ([]byte, error) {
 func e2eHost(t *testing.T) *gvx.Host {
 	t.Helper()
 
+	return e2eHostWith(t, port.LANAllowlist{})
+}
+
+// e2eHostWith is e2eHost for computers that may reach the ranges lan.
+func e2eHostWith(t *testing.T, lan port.LANAllowlist) *gvx.Host {
+	t.Helper()
+
 	// The control socket path must stay under 100 bytes; t.TempDir can be long.
 	dir, err := os.MkdirTemp("", "host")
 	if err != nil {
@@ -225,6 +232,7 @@ func e2eHost(t *testing.T) *gvx.Host {
 		Image:       os.Getenv("DALBANG_IMAGE"),
 		Dir:         dir,
 		MemoryBytes: 6 << 30,
+		LAN:         lan,
 		Log:         testLog(t),
 	})
 	if err != nil {

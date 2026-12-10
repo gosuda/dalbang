@@ -188,21 +188,30 @@ func openSandbox(ctx context.Context, sbCfg gvxsdk.Config, restoreDir string) (*
 
 // sandboxConfig is the gvx config of cfg's computer, serving control on ln
 // and resolving through the host's DNS servers dns. Every guest TCP
-// connection goes through the egress interceptor, which asks cfg.Network;
-// gvx refuses a NAT policy beside an interceptor (pkg/gvx/config.go), so
-// Admits refuses the non-public ranges LAN isolation lets through.
+// connection goes through the egress interceptor, which asks cfg.Network
+// and cfg.LAN; gvx refuses a NAT policy beside an interceptor
+// (pkg/gvx/config.go), so Admits refuses the non-public ranges LAN
+// isolation lets through.
+//
+// gvx has one switch for the LAN, IsolateLAN, and no way to exempt a range
+// from it: with it on, resolveOutboundTarget refuses the gateway and every
+// private, link-local and multicast address before the dial, so the
+// interceptor never sees a listed address. A computer of a server with an
+// operator list therefore runs with it off, and the interceptor is then the
+// only check of the private ranges: Admits refuses every private address
+// the list does not hold, the loopback the gateway maps to included.
 func sandboxConfig(cfg Config, dns []netip.AddrPort, ln net.Listener, out io.Writer) gvxsdk.Config {
 	servers := make([]string, len(dns))
 	for i, s := range dns {
 		servers[i] = s.String()
 	}
 
-	check := egress{policy: cfg.Network, lookup: resolver{servers: dns, dial: hostlockdown.DialContext}.lookup}
+	check := egress{policy: cfg.Network, lan: cfg.LAN, lookup: resolver{servers: dns, dial: hostlockdown.DialContext}.lookup}
 
 	return gvxsdk.Config{
 		Platform:          gvxsdk.PlatformType(cfg.Platform),
 		NetworkMode:       gvxsdk.NetModeNAT,
-		IsolateLAN:        true,
+		IsolateLAN:        cfg.LAN.Empty(),
 		HostDNSServers:    servers,
 		UDPEgressFilter:   refuseUDPEgress,
 		StreamInterceptor: check.intercept,

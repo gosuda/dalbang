@@ -36,8 +36,8 @@ func (p TeamPolicy) Validate() error {
 }
 
 // NetworkMode is which destinations a team's computers reach. In every mode
-// a computer reaches no address PublicAddr refuses, and sends no UDP past
-// the sandbox's own resolver.
+// a computer reaches no address PublicAddr refuses, but those of the
+// operator's LANAllowlist, and sends no UDP past the sandbox's own resolver.
 type NetworkMode string
 
 const (
@@ -173,10 +173,13 @@ type Destination struct {
 	Port uint16
 }
 
-// Admits decides whether a guest connection to d may open under p. It is
-// the one decision of the egress path: adapters only build d.
-func (p NetworkPolicy) Admits(d Destination) bool {
-	if !PublicAddr(d.Addr) {
+// Admits decides whether a guest connection to d may open under p, with lan
+// the operator's list. It is the one decision of the egress path: adapters
+// only build d. An address PublicAddr refuses passes only when lan holds it,
+// and then p's mode decides on it as on a public one, so allowlist_only
+// still wants a rule of the team's that matches it.
+func (p NetworkPolicy) Admits(d Destination, lan LANAllowlist) bool {
+	if !PublicAddr(d.Addr) && !lan.Contains(d.Addr) {
 		return false
 	}
 

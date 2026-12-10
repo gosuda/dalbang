@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +28,13 @@ import (
 func newHost(t *testing.T, log *slog.Logger) (*gvx.Host, string) {
 	t.Helper()
 
+	return newHostWith(t, log, port.LANAllowlist{})
+}
+
+// newHostWith is newHost for computers that may reach the ranges lan.
+func newHostWith(t *testing.T, log *slog.Logger, lan port.LANAllowlist) (*gvx.Host, string) {
+	t.Helper()
+
 	// The control socket path must stay under 100 bytes; t.TempDir can be long.
 	dir, err := os.MkdirTemp("", "host")
 	if err != nil {
@@ -39,7 +47,7 @@ func newHost(t *testing.T, log *slog.Logger) (*gvx.Host, string) {
 		t.Fatal(err)
 	}
 
-	h, err := gvx.NewHost(gvx.HostConfig{Platform: gvx.PlatformKVM, Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30, Log: log})
+	h, err := gvx.NewHost(gvx.HostConfig{Platform: gvx.PlatformKVM, Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30, LAN: lan, Log: log})
 	if err != nil {
 		t.Fatalf("NewHost() = %v", err)
 	}
@@ -612,5 +620,43 @@ func TestHost_refusesAStartWithoutAValidPolicy(t *testing.T) {
 
 	if _, err := h.Boot(t.Context(), s); !errors.Is(err, gvx.ErrInvalidConfig) {
 		t.Errorf("Boot() without a policy = %v, want ErrInvalidConfig", err)
+	}
+}
+
+// TestHost_givesEveryComputerTheOperatorsLAN: each computer's worker config
+// carries the list the host was made with, and none by default, so a
+// computer of an operator who listed nothing keeps the LAN isolated.
+func TestHost_givesEveryComputerTheOperatorsLAN(t *testing.T) {
+	listed, err := port.ParseLANAllowlist([]string{"192.168.1.0/24"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		lan  port.LANAllowlist
+		want bool
+	}{
+		{"a list", listed, true},
+		{"no list", port.LANAllowlist{}, false},
+	} {
+		h, _ := newHostWith(t, nil, tc.lan)
+
+		var got port.LANAllowlist
+
+		h.SetLaunch(func(_ context.Context, cfg gvx.Config) (*gvx.Computer, error) {
+			got = cfg.LAN
+			cfg.OnExit()()
+
+			return nil, errLaunch
+		})
+
+		if _, err := h.Boot(t.Context(), spec(t, "ada")); !errors.Is(err, errLaunch) {
+			t.Fatalf("%s: Boot() = %v, want the launch error", tc.name, err)
+		}
+
+		if listedAddr := netip.MustParseAddr("192.168.1.10"); got.Contains(listedAddr) != tc.want || got.Empty() == tc.want {
+			t.Errorf("%s: the worker config holds %+v, want a list that contains 192.168.1.10: %v", tc.name, got, tc.want)
+		}
 	}
 }
