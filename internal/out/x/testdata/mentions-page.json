@@ -1,0 +1,36 @@
+{
+  "data": [
+    {
+      "id": "1866400000000000002",
+      "text": "@dalbang_bot book the room\r\nfor 3pm\rplease \u001b[31m",
+      "author_id": "2244994945",
+      "created_at": "2026-12-09T15:04:05.000Z",
+      "edit_history_post_ids": [
+        "1866400000000000002"
+      ]
+    },
+    {
+      "id": "1866400000000000001",
+      "text": "@dalbang_bot hello",
+      "author_id": "783214",
+      "created_at": "2026-12-09T15:00:00.000Z",
+      "edit_history_post_ids": [
+        "1866400000000000001"
+      ]
+    }
+  ],
+  "includes": {
+    "users": [
+      {
+        "id": "2244994945",
+        "name": "Ada",
+        "username": "ada_l"
+      }
+    ]
+  },
+  "meta": {
+    "newest_id": "1866400000000000002",
+    "oldest_id": "1866400000000000001",
+    "result_count": 2
+  }
+}
