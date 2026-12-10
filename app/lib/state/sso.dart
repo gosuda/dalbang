@@ -46,13 +46,20 @@ enum SsoError { unauthenticated, expired, unavailable }
 /// What the provider's return carries.
 sealed class SsoResult {
   const SsoResult();
+
+  /// The challenge of the client that started the sign-in, which alone
+  /// takes the return up: every page of the client's origin sees it.
+  String? get challenge;
 }
 
 /// A finished sign-in: a code to exchange, once, within two minutes.
 final class SsoGranted extends SsoResult {
-  const SsoGranted(this.code);
+  const SsoGranted(this.code, this.challenge);
 
   final String code;
+
+  @override
+  final String challenge;
 
   // The code signs in whoever holds the verifier; nothing prints it.
   @override
@@ -60,9 +67,13 @@ final class SsoGranted extends SsoResult {
 }
 
 final class SsoRefused extends SsoResult {
-  const SsoRefused(this.error);
+  const SsoRefused(this.error, {this.challenge});
 
   final SsoError error;
+
+  /// Null for the return of a sign-in the server did not know.
+  @override
+  final String? challenge;
 
   @override
   String toString() => 'SsoRefused(${error.name})';
@@ -74,7 +85,8 @@ const appReturnHost = 'sso';
 
 /// readSsoReturn reads the return in address, or null when it holds none.
 /// The web's is the app's own page with #sso_code= or #sso_error=, the
-/// app's dalbang://sso with #code= or #sso_error=. An error the client does
+/// app's dalbang://sso with #code= or #sso_error=, each with sso_challenge=,
+/// which a grant cannot lack. An error the client does
 /// not know reads as unauthenticated, as docs/api.md asks of an unknown
 /// error code: the sign-in failed either way.
 SsoResult? readSsoReturn(Uri address, SsoReturnTo to) {
@@ -95,16 +107,20 @@ SsoResult? readSsoReturn(Uri address, SsoReturnTo to) {
   }
 }
 
-/// _resultOf reads a return's fields: the code under codeKey, or the
-/// error; null for neither or both.
+/// _resultOf reads a return's fields: the code under codeKey and its
+/// challenge, or the error and the challenge if any; null for neither, for
+/// both, or for a grant without a challenge.
 SsoResult? _resultOf(Map<String, Object?> fields, String codeKey) {
   final code = fields[codeKey];
   final error = fields['sso_error'];
-  return switch ((code, error)) {
-    (final String code, null) when code.isNotEmpty => SsoGranted(code),
-    (null, final String error) => SsoRefused(
+  return switch ((code, error, fields['sso_challenge'])) {
+    (final String code, null, final String challenge)
+        when code.isNotEmpty && challenge.isNotEmpty =>
+      SsoGranted(code, challenge),
+    (null, final String error, final String? challenge) => SsoRefused(
       SsoError.values.where((e) => e.name == error).firstOrNull ??
           SsoError.unauthenticated,
+      challenge: challenge,
     ),
     _ => null,
   };
@@ -165,9 +181,12 @@ final class PageSsoReturns implements SsoReturns {
     }
     _page.replace(address.removeFragment());
     _channel.post(
-      jsonEncode(switch (result) {
-        SsoGranted(:final code) => {'sso_code': code},
-        SsoRefused(:final error) => {'sso_error': error.name},
+      jsonEncode({
+        ...switch (result) {
+          SsoGranted(:final code) => {'sso_code': code},
+          SsoRefused(:final error) => {'sso_error': error.name},
+        },
+        'sso_challenge': ?result.challenge,
       }),
     );
     if (result is SsoGranted) {

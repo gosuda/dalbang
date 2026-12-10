@@ -48,10 +48,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _rulesError;
   bool? _notifying;
 
-  /// Whether this screen started a link to the provider. A link needs no
-  /// exchange, since the server links the account when the provider
-  /// answers, so the verifier is dropped once its challenge is sent.
-  var _linking = false;
+  /// The challenge of the link to the provider this screen started, which
+  /// its return names. A link needs no exchange, since the server links the
+  /// account when the provider answers, so the verifier is dropped once its
+  /// challenge is sent.
+  String? _linking;
   String? _linkState;
   late final StreamSubscription<SsoResult> _arrivals;
 
@@ -107,15 +108,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final window = widget.browser.open();
     setState(() => _linkState = null);
     try {
+      final challenge = Pkce.generate().challenge;
       final page = await widget.api.linkSso(
-        Pkce.generate().challenge,
+        challenge,
         widget.ssoReturns.returnTo,
       );
-      _linking = true;
+      _linking = challenge;
       await window.show(page);
     } on Exception catch (e) {
       window.close();
-      _linking = false;
+      _linking = null;
       if (mounted) {
         setState(() => _linkState = 'Could not start the link: $e');
       }
@@ -123,10 +125,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _linked(SsoResult result) {
-    if (!_linking) {
+    final linking = _linking;
+    if (linking == null || result.challenge != linking) {
       return;
     }
-    _linking = false;
+    _linking = null;
     setState(
       () => _linkState = switch (result) {
         SsoGranted() =>

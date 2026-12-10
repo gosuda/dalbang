@@ -61,7 +61,8 @@ class _SignInScreenState extends State<SignInScreen> {
   var _claimed = true;
 
   /// The organisation sign-in this screen started, which only its verifier
-  /// can finish; it lives in this object alone.
+  /// can finish and only a return naming its challenge belongs to; it lives
+  /// in this object alone.
   Pkce? _pending;
   late final StreamSubscription<SsoResult> _arrivals;
 
@@ -128,11 +129,12 @@ class _SignInScreenState extends State<SignInScreen> {
     }
   }
 
-  /// _returned finishes the sign-in this screen started; a return of
-  /// another one, or of none, is not this screen's.
+  /// _returned finishes the sign-in this screen started. A return naming
+  /// another challenge, or none, is not this screen's: every page of the
+  /// origin sees it, and exchanging another page's grant would use it up.
   Future<void> _returned(SsoResult result) async {
     final (pkce, server) = (_pending, _probed);
-    if (pkce == null || server == null) {
+    if (pkce == null || server == null || result.challenge != pkce.challenge) {
       return;
     }
     _pending = null;

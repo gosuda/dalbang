@@ -200,6 +200,8 @@ func openSandbox(ctx context.Context, sbCfg gvxsdk.Config, restoreDir string) (*
 // operator list therefore runs with it off, and the interceptor is then the
 // only check of the private ranges: Admits refuses every private address
 // the list does not hold, the loopback the gateway maps to included.
+// gfire-sigs/gvx#489 adds IsolateLANAllow; once dalbang's gvx pin carries
+// it, isolation stays on and takes the list instead.
 func sandboxConfig(cfg Config, dns []netip.AddrPort, ln net.Listener, out io.Writer) gvxsdk.Config {
 	servers := make([]string, len(dns))
 	for i, s := range dns {

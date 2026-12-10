@@ -1650,11 +1650,16 @@ someone's account.
 #### `GET /v1/sso/callback?state=<state>&code=<code>`
 
 The provider sends the browser here. The server answers 303 to the flow's
-return: `<public origin>/#sso_code=<code>` for `web`, or
-`dalbang://sso#code=<code>` for `app`. A failed sign-in answers 303 to the
-same place with the error code in place of the grant code,
-`<public origin>/#sso_error=<code>` or `dalbang://sso#sso_error=<code>`,
-and an unknown or used `state` to the web client's: `unauthenticated` for an
+return: `<public origin>/#sso_code=<code>&sso_challenge=<challenge>` for
+`web`, or `dalbang://sso#code=<code>&sso_challenge=<challenge>` for `app`,
+where `<challenge>` is the `client_challenge` that started the flow. Every
+tab of the web client sees a return, so a client takes up only a return
+that names its own challenge. A failed sign-in answers 303 to the same
+place with the error code in place of the grant code,
+`<public origin>/#sso_error=<code>&sso_challenge=<challenge>` or
+`dalbang://sso#sso_error=<code>&sso_challenge=<challenge>`, and an unknown
+or used `state`, which names no flow, to the web client's with no
+`sso_challenge`: `unauthenticated` for an
 unknown state, an `error` parameter from the provider or a sign-in the rules
 above refuse, `expired` for a flow older than 10 minutes, and `unavailable`
 when the provider could not be reached. A server without a public origin

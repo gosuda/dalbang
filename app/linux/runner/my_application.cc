@@ -1,6 +1,11 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <gio/gdesktopappinfo.h>
+
+#include <cerrno>
+#include <cstring>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -91,11 +96,81 @@ static gboolean my_application_local_command_line(GApplication* application,
   return FALSE;
 }
 
-// Implements GApplication::startup.
-static void my_application_startup(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
+// exec_argument is path as one argument of a desktop entry's Exec key, as
+// the Desktop Entry Specification quotes it: in double quotes, with ", `, $
+// and \ escaped by a backslash. GKeyFile then escapes each backslash once
+// more, as the specification's string values need. path holds no %.
+static std::string exec_argument(const char* path) {
+  std::string quoted = "\"";
+  for (const char* c = path; *c != '\0'; ++c) {
+    switch (*c) {
+      case '"':
+      case '`':
+      case '$':
+      case '\\':
+        quoted += '\\';
+        break;
+    }
+    quoted += *c;
+  }
+  return quoted + "\"";
+}
 
-  // Perform any actions required at application startup.
+// register_link_handler makes this executable the current user's handler of
+// dalbang:// links: a desktop entry named for the application ID, which
+// passes the link on the command line, set as the default for the scheme.
+// The link then starts a second instance, which hands it to this one.
+static void register_link_handler() {
+  g_autofree gchar* exe = g_file_read_link("/proc/self/exe", nullptr);
+  if (exe == nullptr) {
+    return;
+  }
+  // The specification writes a % as %%, but GLib looks for the program
+  // before it reads %%, so it never loads such an entry.
+  if (strchr(exe, '%') != nullptr) {
+    g_warning("dalbang:// links do not reach the app: its path %s has a %%",
+              exe);
+    return;
+  }
+  const std::string exec = exec_argument(exe) + " %u";
+
+  g_autoptr(GKeyFile) entry = g_key_file_new();
+  const char* group = G_KEY_FILE_DESKTOP_GROUP;
+  g_key_file_set_string(entry, group, G_KEY_FILE_DESKTOP_KEY_TYPE,
+                        G_KEY_FILE_DESKTOP_TYPE_APPLICATION);
+  g_key_file_set_string(entry, group, G_KEY_FILE_DESKTOP_KEY_NAME, "dalbang");
+  g_key_file_set_string(entry, group, G_KEY_FILE_DESKTOP_KEY_EXEC,
+                        exec.c_str());
+  g_key_file_set_string(entry, group, G_KEY_FILE_DESKTOP_KEY_MIME_TYPE,
+                        "x-scheme-handler/dalbang;");
+  g_key_file_set_boolean(entry, group, G_KEY_FILE_DESKTOP_KEY_NO_DISPLAY,
+                         TRUE);
+
+  g_autofree gchar* dir =
+      g_build_filename(g_get_user_data_dir(), "applications", nullptr);
+  g_autofree gchar* path =
+      g_build_filename(dir, APPLICATION_ID ".desktop", nullptr);
+  g_autoptr(GError) error = nullptr;
+  if (g_mkdir_with_parents(dir, 0700) != 0 ||
+      !g_key_file_save_to_file(entry, path, &error)) {
+    g_warning("Cannot write %s, so dalbang:// links do not reach the app: %s",
+              path, error != nullptr ? error->message : g_strerror(errno));
+    return;
+  }
+
+  g_autoptr(GDesktopAppInfo) handler =
+      g_desktop_app_info_new(APPLICATION_ID ".desktop");
+  if (handler == nullptr ||
+      !g_app_info_set_as_default_for_type(G_APP_INFO(handler),
+                                          "x-scheme-handler/dalbang", &error)) {
+    g_warning("Cannot make the app the handler of dalbang:// links: %s",
+              error != nullptr ? error->message : "no such desktop entry");
+  }
+}
+
+// Implements GApplication::startup, which runs in the first instance only.
+static void my_application_startup(GApplication* application) {
+  register_link_handler();
 
   G_APPLICATION_CLASS(my_application_parent_class)->startup(application);
 }

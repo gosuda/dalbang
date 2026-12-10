@@ -595,7 +595,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    returns.arrive(const SsoGranted('not started here'));
+    returns.arrive(SsoGranted('not started here', s256('another verifier')));
     await tester.pumpAndSettle();
     expect(find.textContaining('is linked'), findsNothing);
 
@@ -605,7 +605,11 @@ void main() {
     expect(api.linkChallenges.single, hasLength(43));
     expect(browser.shown, [api.ssoPage]);
 
-    returns.arrive(const SsoGranted('g'));
+    returns.arrive(SsoGranted('g-of-another-tab', s256('another verifier')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('is linked'), findsNothing);
+
+    returns.arrive(SsoGranted('g', api.linkChallenges.single));
     await tester.pumpAndSettle();
     expect(
       find.text("Your account is linked to your organisation's sign-in."),
@@ -648,7 +652,7 @@ void main() {
       await tester.tap(find.text("Link your organisation's sign-in"));
       await tester.pumpAndSettle();
 
-      returns.arrive(SsoRefused(error));
+      returns.arrive(SsoRefused(error, challenge: api.linkChallenges.single));
       await tester.pumpAndSettle();
       expect(find.text(text), findsOneWidget);
     });

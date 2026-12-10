@@ -196,11 +196,62 @@ func (w ssoWorld) signIn(t *testing.T, email string, claims port.OIDCClaims) (po
 }
 
 // grantCode reads the grant code of a web return.
+// TestFinishSSO_returnNamesTheChallengeOfItsFlow: a return carries the
+// challenge of the client that started its flow, so that client alone
+// takes it up among the clients that see it; a return of no flow carries
+// none.
+func TestFinishSSO_returnNamesTheChallengeOfItsFlow(t *testing.T) {
+	w := newSSOWorld(t)
+
+	for _, email := range []string{"cy@example.com", "dy@example.com"} {
+		c := newClient(email, port.SSOReturnWeb)
+
+		authURL, err := w.a.StartSSO(t.Context(), c.start)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		to, err := w.finish(t, authURL, port.OIDCClaims{Subject: email, Email: email, EmailVerified: true})
+		if err != nil {
+			t.Fatalf("%s: %v", email, err)
+		}
+
+		fields := returnFields(t, to)
+		if got := fields.Get("sso_challenge"); got != c.start.ClientChallenge {
+			t.Errorf("%s: the return names challenge %q, want its own %q", email, got, c.start.ClientChallenge)
+		}
+	}
+
+	to, err := w.a.FinishSSO(t.Context(), rand.Text(), "c0de")
+	wantCode(t, "an unknown state", err, port.CodeUnauthenticated)
+
+	if to != webReturn+"#sso_error=unauthenticated" {
+		t.Errorf("an unknown state returns to %q, want the web client with sso_error=unauthenticated alone", to)
+	}
+}
+
+// returnFields reads the fragment of a return to the web client.
+func returnFields(t *testing.T, to string) url.Values {
+	t.Helper()
+
+	fragment, ok := strings.CutPrefix(to, webReturn+"#")
+	if !ok {
+		t.Fatalf("the sign-in returned to %q, want the web client", to)
+	}
+
+	fields, err := url.ParseQuery(fragment)
+	if err != nil {
+		t.Fatalf("the return %q: %v", to, err)
+	}
+
+	return fields
+}
+
 func grantCode(t *testing.T, to string) string {
 	t.Helper()
 
-	code, ok := strings.CutPrefix(to, webReturn+"#sso_code=")
-	if !ok {
+	code := returnFields(t, to).Get("sso_code")
+	if code == "" {
 		t.Fatalf("the sign-in returned to %q, want the web client with a grant code", to)
 	}
 
@@ -306,8 +357,8 @@ func TestSSO_refusesEveryOtherNewIdentity(t *testing.T) {
 		to, err := w.finish(t, authURL, tc.claims)
 		wantCode(t, tc.name, err, port.CodeUnauthenticated)
 
-		if to != webReturn+"#sso_error=unauthenticated" {
-			t.Errorf("%s: the browser goes to %q, want the web client with sso_error=unauthenticated", tc.name, to)
+		if to != webReturn+"#sso_error=unauthenticated&sso_challenge="+c.start.ClientChallenge {
+			t.Errorf("%s: the browser goes to %q, want the web client with sso_error=unauthenticated and its challenge", tc.name, to)
 		}
 	}
 
@@ -335,7 +386,7 @@ func TestSSO_linksOnlyTheLinkingAccountsOwnEmail(t *testing.T) {
 			t.Errorf("the link returned to %q, want the app's link with a grant code", to)
 		}
 
-		if err != nil && to != "dalbang://sso#sso_error=unauthenticated" {
+		if err != nil && to != "dalbang://sso#sso_error=unauthenticated&sso_challenge="+c.start.ClientChallenge {
 			t.Errorf("the refused link returned to %q, want the app's link with sso_error=unauthenticated", to)
 		}
 
@@ -387,14 +438,14 @@ func TestSSO_flowsAndGrantsAreUsedOnceAndLapse(t *testing.T) {
 			return c, authURL
 		}
 
-		_, authURL := started()
+		lapsed, authURL := started()
 		state, code := w.idp.signIn(t, authURL, claims)
 		time.Sleep(10 * time.Minute)
 
 		to, err := w.a.FinishSSO(t.Context(), state, code)
 		wantCode(t, "a flow 10 minutes old", err, port.CodeExpired)
 
-		if to != webReturn+"#sso_error=expired" {
+		if to != webReturn+"#sso_error=expired&sso_challenge="+lapsed.start.ClientChallenge {
 			t.Errorf("a lapsed flow returns to %q, want sso_error=expired", to)
 		}
 
@@ -411,7 +462,7 @@ func TestSSO_flowsAndGrantsAreUsedOnceAndLapse(t *testing.T) {
 		state, code = w.idp.signIn(t, appURL, claims)
 		time.Sleep(10 * time.Minute)
 
-		if to, _ := w.a.FinishSSO(t.Context(), state, code); to != "dalbang://sso#sso_error=expired" {
+		if to, _ := w.a.FinishSSO(t.Context(), state, code); to != "dalbang://sso#sso_error=expired&sso_challenge="+app.start.ClientChallenge {
 			t.Errorf("a lapsed app flow returns to %q, want the app's link with sso_error=expired", to)
 		}
 
