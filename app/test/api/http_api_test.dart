@@ -1170,6 +1170,36 @@ void main() {
       expect(keep.kept?.refreshToken, 'refresh-1');
     });
 
+    test('discarding a session forgets it, unless the device kept another '
+        'since, and asks the server to end it', () async {
+      server.routes['DELETE /v1/sessions/current'] = (r, _) =>
+          answer(r, 204, null);
+
+      var api = await signIn();
+      await api.discard();
+      expect(keep.kept, isNull);
+      expect(
+        server.seen,
+        contains('DELETE /v1/sessions/current Bearer access-1'),
+      );
+
+      api = await signIn();
+      keep.kept = KeptSession(server.uri, 'refresh-newer');
+      await api.discard();
+      expect(keep.kept?.refreshToken, 'refresh-newer');
+    });
+
+    test('a discard the server cannot take has forgotten the session '
+        'already', () async {
+      final api = await signIn();
+      server.routes['DELETE /v1/sessions/current'] = (r, _) =>
+          answer(r, 503, {'code': 'unavailable', 'message': 'shutting down'});
+
+      await expectLater(api.discard(), throwsA(isA<ApiException>()));
+
+      expect(keep.kept, isNull);
+    });
+
     test('a refresh the server refuses forgets it', () async {
       for (final (status, code) in [
         (401, 'unauthenticated'),

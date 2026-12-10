@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/api/http_api.dart';
 import 'package:dalbang/native/native_sign_in.dart';
 import 'package:dalbang/ui/sign_in.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../fakes.dart';
@@ -22,6 +26,7 @@ void main() {
     WidgetTester tester, {
     String server = '',
     NativeSignIn? appSignIn,
+    Gateway? through,
   }) async {
     tester.view.physicalSize = const Size(800, 1400);
     tester.view.devicePixelRatio = 1;
@@ -29,7 +34,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: SignInScreen(
-          gateway: gateway,
+          gateway: through ?? gateway,
           initialServer: server,
           appSignIn: appSignIn,
           onSignedIn: (api, uri) => signedIn.add((api, uri)),
@@ -196,6 +201,81 @@ void main() {
     expect(signedIn, isEmpty);
     expect(tester.takeException(), isNull);
   });
+
+  // The person gives a native sign-in up, or its screen goes away, while the
+  // code the browser brought is exchanged at the server. The device keeps a
+  // session exactly when the screen took the sign-in up, whichever way it
+  // ended, and a session given up is ended at the server too.
+  final givenUp = <(String, Future<void> Function(WidgetTester), bool)>[
+    (
+      'the person cancels',
+      (tester) => tester.tap(find.text('Cancel the browser sign-in')),
+      false,
+    ),
+    (
+      'the screen goes away',
+      (tester) =>
+          tester.pumpWidget(const MaterialApp(home: Text('Another sign-in'))),
+      false,
+    ),
+    ('nobody gives it up', (tester) async {}, true),
+  ];
+  for (final (name, giveUp, taken) in givenUp) {
+    testWidgets('a sign-in whose code is being exchanged keeps a session '
+        'only when the screen takes it up: $name', (tester) async {
+      final keep = MemoryKeep();
+      final exchanged = Completer<void>();
+      final requests = <String>[];
+      final server = MockClient((request) async {
+        requests.add(
+          '${request.method} ${request.url.path} '
+          '${request.headers['authorization'] ?? '-'}',
+        );
+        final answer = switch ((request.method, request.url.path)) {
+          ('GET', '/v1/server') => (200, {'setup_claimed': true}),
+          ('POST', '/v1/app-sign-in/token') => await exchanged.future.then(
+            (_) => (
+              200,
+              {
+                'access_token': 'access-1',
+                'access_expires_at': '2026-12-08T10:30:00Z',
+                'refresh_token': 'refresh-1',
+                'refresh_expires_at': '2027-01-07T09:30:00Z',
+              },
+            ),
+          ),
+          ('DELETE', '/v1/sessions/current') => (204, null),
+          _ => (404, {'code': 'not_found', 'message': 'no'}),
+        };
+        return http.Response(
+          answer.$2 == null ? '' : jsonEncode(answer.$2),
+          answer.$1,
+        );
+      });
+
+      await http.runWithClient(() async {
+        await open(
+          tester,
+          server: 'https://dalbang.test',
+          appSignIn: FakeNativeSignIn(),
+          through: HttpGateway(keep: keep),
+        );
+        await tester.tap(find.text('Sign in with your browser'));
+        await tester.pump();
+        await giveUp(tester);
+        await tester.pump();
+        exchanged.complete();
+        await tester.pumpAndSettle();
+      }, () => server);
+
+      expect(signedIn.isNotEmpty, taken);
+      expect(keep.kept != null, signedIn.isNotEmpty);
+      expect(
+        requests.contains('DELETE /v1/sessions/current Bearer access-1'),
+        !taken,
+      );
+    });
+  }
 
   testWidgets('a native build still sets up a new server in the app', (
     tester,

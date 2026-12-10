@@ -846,6 +846,12 @@ final class FakeApi with FakeTeams implements Api {
 
   @override
   Future<void> signOut() async => signedOut = true;
+
+  /// Whether the session was discarded.
+  var discarded = false;
+
+  @override
+  Future<void> discard() async => discarded = true;
 }
 
 /// FakeLink is a screen socket whose frames a test sends.

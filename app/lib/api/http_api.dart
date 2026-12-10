@@ -754,6 +754,30 @@ final class HttpApi implements Api {
   /// expiry, when the refresh the DELETE needs answers expired.
   @override
   Future<void> signOut() async {
+    await _revoke();
+    await _keep?.forget();
+    _http.close();
+  }
+
+  /// discard forgets the session the device kept for this one, unless the
+  /// device kept another since, before it asks the server to end it: a
+  /// request that fails then leaves nothing to restore.
+  @override
+  Future<void> discard() async {
+    final kept = await _keep?.read();
+    if (kept != null && kept.refreshToken == _session.refreshToken) {
+      await _keep?.forget();
+    }
+    try {
+      await _revoke();
+    } finally {
+      _http.close();
+    }
+  }
+
+  /// _revoke asks the server to end the session, and counts one that has
+  /// ended already as ended.
+  Future<void> _revoke() async {
     try {
       await _call('DELETE', 'v1/sessions/current');
     } on ApiException catch (e) {
@@ -761,8 +785,6 @@ final class HttpApi implements Api {
         rethrow;
       }
     }
-    await _keep?.forget();
-    _http.close();
   }
 
   /// _call sends an authenticated request. A 410 expired is either the access
