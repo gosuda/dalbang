@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"gosuda.org/dalbang/internal/fake/mailserver"
+	"gosuda.org/dalbang/internal/out/egress"
 	"gosuda.org/dalbang/internal/out/smtp"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -46,23 +47,19 @@ func newSender(t *testing.T) *sender {
 // client returns a Client whose resolver answers addr for the server's host
 // and whose network connects that address to addr's server.
 func (s *sender) client(roots *x509.CertPool, addr netip.Addr, serverAddr string) *smtp.Client {
-	return smtp.NewClient(
-		func(_ context.Context, name string) ([]netip.Addr, error) {
-			if name != mailserver.Host {
-				return nil, errors.New("unknown host")
-			}
+	return smtp.New(egress.New(func(_ context.Context, name string) ([]netip.Addr, error) {
+		if name != mailserver.Host {
+			return nil, errors.New("unknown host")
+		}
 
-			return []netip.Addr{addr}, nil
-		},
-		func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
-			s.dials.Add(1)
+		return []netip.Addr{addr}, nil
+	}, func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+		s.dials.Add(1)
 
-			var d net.Dialer
+		var d net.Dialer
 
-			return d.DialContext(ctx, "tcp", serverAddr)
-		},
-		roots,
-	)
+		return d.DialContext(ctx, "tcp", serverAddr)
+	}), roots)
 }
 
 func (s *sender) good() *smtp.Client { return s.client(s.Roots, publicAddr, s.SMTPAddr()) }
@@ -230,7 +227,7 @@ func TestCheckSMTP_refusesInsideAddresses(t *testing.T) {
 	l := s.login()
 	l.Host, l.Port = host, portNum
 
-	if err := smtp.New().CheckSMTP(t.Context(), l); !errors.Is(err, port.ErrUnavailable) {
+	if err := smtp.New(egress.System(), nil).CheckSMTP(t.Context(), l); !errors.Is(err, port.ErrUnavailable) {
 		t.Errorf("the host's own loopback server: %v, want ErrUnavailable", err)
 	}
 
@@ -246,16 +243,12 @@ func TestCheckSMTP_timesOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var silent []net.Conn
 
-		c := smtp.NewClient(
-			func(context.Context, string) ([]netip.Addr, error) { return []netip.Addr{publicAddr}, nil },
-			func(context.Context, netip.AddrPort) (net.Conn, error) {
-				client, server := net.Pipe()
-				silent = append(silent, server)
+		c := smtp.New(egress.New(func(context.Context, string) ([]netip.Addr, error) { return []netip.Addr{publicAddr}, nil }, func(context.Context, netip.AddrPort) (net.Conn, error) {
+			client, server := net.Pipe()
+			silent = append(silent, server)
 
-				return client, nil
-			},
-			nil,
-		)
+			return client, nil
+		}), nil)
 
 		start := time.Now()
 		err := c.CheckSMTP(t.Context(), port.SMTPLogin{Host: mailserver.Host, Port: 465, Username: "bot", Password: port.NewSecret([]byte(rand.Text()))})

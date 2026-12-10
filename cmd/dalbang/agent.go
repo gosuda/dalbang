@@ -38,7 +38,7 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 		return app.Agent{}, err
 	}
 
-	ag := app.Agent{Model: models, Web: fetch.New(), Mail: imap.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget, MCP: c.mcp(), Channels: c.channels()}
+	ag := app.Agent{Model: models, Web: fetch.New(), Mail: imap.New(egress.System(), nil), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget, MCP: c.mcp(), Channels: c.channels()}
 
 	// checkAutoReviewModel has parsed it; empty leaves each bot's own model.
 	if ref, err := parseModel(c.AutoReviewModel); err == nil {
@@ -76,7 +76,7 @@ func (c config) mcp() app.MCP {
 // on when the operator configured its account.
 func (c config) channels() app.Channels {
 	transport := mcpout.Transport(egress.System())
-	ch := app.Channels{Slack: slack.New(transport), BotFramework: botframework.New(transport), SMTP: smtp.New(), Meetings: cdp.Dialer{}}
+	ch := app.Channels{Slack: slack.New(transport), BotFramework: botframework.New(transport), SMTP: smtp.New(egress.System(), nil), Meetings: cdp.Dialer{}}
 
 	if c.X.AccountID == "" {
 		return ch
@@ -86,7 +86,7 @@ func (c config) channels() app.Channels {
 	ch.X = x.New(x.Config{
 		AccountID: c.X.AccountID, ClientID: c.X.ClientID, ClientSecret: c.X.clientSecret, BearerToken: c.X.bearerToken,
 		Tokens: xTokens{path: filepath.Join(c.DataDir, xTokensFile), identity: c.Vault.identity, initial: c.X.refreshToken},
-	})
+	}, http.DefaultTransport)
 
 	// x.resolve has required the origin, and listen.resolve has checked it.
 	if origin, err := c.Listen.http().Origin(); err == nil {

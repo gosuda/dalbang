@@ -1,5 +1,5 @@
 // Package xapi is an in-process fake of the X API v2 for tests, served over
-// a local TLS server. It speaks the wire format of X's OpenAPI document
+// a local TLS server or as a handler on a test's own network. It speaks the wire format of X's OpenAPI document
 // (https://api.x.com/2/openapi.json) and its OAuth 2.0 guide, not the
 // client it tests: the mentions timeline with since_id and paging, post
 // creation, the OAuth 2.0 token endpoint with PKCE and rotating refresh
@@ -48,6 +48,8 @@ type Server struct {
 	ClientID     string
 	ClientSecret string
 	BearerToken  string
+
+	mux *http.ServeMux
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -99,10 +101,9 @@ type token struct {
 	expires time.Time
 }
 
-// Start serves a fake X until tb ends.
-func Start(tb testing.TB) *Server {
-	tb.Helper()
-
+// New makes a fake X that serves as a handler, for a test that serves it on
+// its own network, as https://api.x.com: URL and Client stay empty.
+func New() *Server {
 	s := &Server{
 		ClientID: rand.Text(), ClientSecret: rand.Text(), BearerToken: rand.Text(),
 		nextPost: firstPostID, nextUser: 2_244_994_945,
@@ -116,13 +117,25 @@ func Start(tb testing.TB) *Server {
 	mux.HandleFunc("POST /2/tweets", s.createPost)
 	mux.HandleFunc("POST /2/oauth2/token", s.token)
 	mux.HandleFunc("POST /2/oauth2/revoke", s.revoke)
+	s.mux = mux
 
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query()})
-		s.mu.Unlock()
-		mux.ServeHTTP(w, r)
-	}))
+	return s
+}
+
+// ServeHTTP records r and answers it as X would.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query()})
+	s.mu.Unlock()
+	s.mux.ServeHTTP(w, r)
+}
+
+// Start serves a fake X over local TLS until tb ends.
+func Start(tb testing.TB) *Server {
+	tb.Helper()
+
+	s := New()
+	srv := httptest.NewTLSServer(s)
 	tb.Cleanup(srv.Close)
 
 	s.URL, s.Client = srv.URL, srv.Client()
@@ -178,11 +191,12 @@ func (s *Server) Consent(userID, challenge, redirectURI, scope string) string {
 // SignInAccount is the deployment's account allowing the app with
 // offline.access, as its operator does once; it returns the refresh token.
 func (s *Server) SignInAccount() string {
+	refresh, account := rand.Text(), s.AccountID
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	refresh := rand.Text()
-	s.refresh[refresh] = s.AccountID
+	s.refresh[refresh] = account
 
 	return refresh
 }

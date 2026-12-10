@@ -50,13 +50,11 @@ type Client struct {
 
 var _ port.MailSender = (*Client)(nil)
 
-// New returns a Client on the host's resolver, network and roots.
-func New() *Client {
-	return &Client{dialer: egress.System()}
-}
-
-func newClient(resolve egress.Resolve, dial egress.Dial, roots *x509.CertPool) *Client {
-	return &Client{dialer: egress.New(resolve, dial), roots: roots}
+// New returns a Client that connects through dialer and verifies the
+// server's certificate with roots, or with the host's roots when roots is
+// nil.
+func New(dialer egress.Dialer, roots *x509.CertPool) *Client {
+	return &Client{dialer: dialer, roots: roots}
 }
 
 // CheckSMTP signs in to l's server and sends nothing. A refused sign-in

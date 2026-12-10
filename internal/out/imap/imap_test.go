@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"gosuda.org/dalbang/internal/fake/mailserver"
+	"gosuda.org/dalbang/internal/out/egress"
 	mailin "gosuda.org/dalbang/internal/out/imap"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -47,23 +48,19 @@ func newMailServer(t *testing.T) *mailServer {
 // client returns a Client whose resolver answers addr for the server's
 // host and whose network connects that address to the server.
 func (s *mailServer) client(roots *x509.CertPool, addr netip.Addr) *mailin.Client {
-	return mailin.NewClient(
-		func(_ context.Context, name string) ([]netip.Addr, error) {
-			if name != mailserver.Host {
-				return nil, errors.New("unknown host")
-			}
+	return mailin.New(egress.New(func(_ context.Context, name string) ([]netip.Addr, error) {
+		if name != mailserver.Host {
+			return nil, errors.New("unknown host")
+		}
 
-			return []netip.Addr{addr}, nil
-		},
-		func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
-			s.dials.Add(1)
+		return []netip.Addr{addr}, nil
+	}, func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+		s.dials.Add(1)
 
-			var d net.Dialer
+		var d net.Dialer
 
-			return d.DialContext(ctx, "tcp", s.addr)
-		},
-		roots,
-	)
+		return d.DialContext(ctx, "tcp", s.addr)
+	}), roots)
 }
 
 func (s *mailServer) query(after port.MailMark, max int) port.MailQuery {

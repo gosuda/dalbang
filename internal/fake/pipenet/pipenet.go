@@ -24,12 +24,17 @@ type Network struct {
 
 // Serve starts serving h.
 func Serve(h http.Handler) *Network {
+	return ServeServer(&http.Server{Handler: h, ReadHeaderTimeout: time.Minute})
+}
+
+// ServeServer starts srv, for a test of a server's own settings.
+func ServeServer(srv *http.Server) *Network {
 	open, closeListener := context.WithCancel(context.Background())
 	held, release := context.WithCancel(context.Background())
 	l := &listener{conns: make(chan net.Conn), open: open, close: closeListener, held: held, release: release}
 	n := &Network{
 		listener:  l,
-		server:    &http.Server{Handler: h, ReadHeaderTimeout: time.Minute},
+		server:    srv,
 		transport: &http.Transport{DialContext: l.dial},
 	}
 

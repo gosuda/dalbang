@@ -411,7 +411,10 @@ func sign(tb testing.TB, tmpl, parent *x509.Certificate, parentKey *ecdsa.Privat
 		tb.Fatalf("key: %v", err)
 	}
 
-	tmpl.NotBefore, tmpl.NotAfter = time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	// The certificate is valid from before the start of a synctest
+	// bubble's clock, 2000-01-01 UTC, so a client in a bubble accepts a
+	// server started outside it.
+	tmpl.NotBefore, tmpl.NotAfter = time.Date(1999, time.December, 31, 0, 0, 0, 0, time.UTC), time.Now().Add(time.Hour)
 
 	if parent == nil {
 		parent, parentKey = tmpl, key

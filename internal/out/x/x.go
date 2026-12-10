@@ -94,9 +94,9 @@ type Client struct {
 
 var _ port.X = (*Client)(nil)
 
-// New returns a Client of api.x.com.
-func New(cfg Config) *Client {
-	return newClient(cfg, apiBase, authorizeURL, http.DefaultTransport)
+// New returns a Client of api.x.com over transport.
+func New(cfg Config, transport http.RoundTripper) *Client {
+	return newClient(cfg, apiBase, authorizeURL, transport)
 }
 
 // newClient returns a Client of base and the sign-in page authorize, over

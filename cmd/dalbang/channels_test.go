@@ -1,11 +1,20 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
+	"mime/quotedprintable"
+	"net"
 	nethttp "net/http"
+	netmail "net/mail"
+	"net/netip"
 	"net/url"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -13,12 +22,17 @@ import (
 
 	"gosuda.org/dalbang/internal/app"
 	fakebf "gosuda.org/dalbang/internal/fake/botframework"
-	"gosuda.org/dalbang/internal/fake/channels"
+	"gosuda.org/dalbang/internal/fake/mailserver"
 	"gosuda.org/dalbang/internal/fake/model"
 	"gosuda.org/dalbang/internal/fake/pipenet"
 	"gosuda.org/dalbang/internal/fake/slackapi"
+	"gosuda.org/dalbang/internal/fake/xapi"
 	"gosuda.org/dalbang/internal/out/botframework"
+	"gosuda.org/dalbang/internal/out/egress"
+	"gosuda.org/dalbang/internal/out/imap"
 	"gosuda.org/dalbang/internal/out/slack"
+	"gosuda.org/dalbang/internal/out/smtp"
+	"gosuda.org/dalbang/internal/out/x"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -195,67 +209,141 @@ func TestChannels_teamsEndToEnd(t *testing.T) {
 
 // TestChannels_mailboxEndToEnd: mail that reaches the mailbox after its
 // first read starts one task, and its reply goes to the sender once
-// allowed.
+// allowed. The IMAP and SMTP adapters reach the in-process mail server, as
+// serve wires them: through the public-address-only dialer, which a test
+// resolver points at the server, with the server's certificate verified.
 func TestChannels_mailboxEndToEnd(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		folder, sender := &channels.Folder{}, &channels.SMTP{Username: "bot@example.com", Password: rand.Text()}
+	// The server listens on sockets, which a synctest bubble does not count
+	// as durable waits, so it is started outside the bubble.
+	mail := mailserver.Start(t)
 
-		r := newChannelRig(t, func(ag *app.Agent) { ag.Mail, ag.Channels.SMTP = folder, sender })
+	synctest.Test(t, func(t *testing.T) {
+		dialer := mailDialer(mail)
+		r := newChannelRig(t, func(ag *app.Agent) {
+			ag.Mail, ag.Channels.SMTP = imap.New(dialer, mail.Roots), smtp.New(dialer, mail.Roots)
+		})
 		r.model.Script(replyCall...)
 		login := r.item(map[string]any{
-			"name": "Bot mailbox", "kind": "login", "origins": []string{"https://imap.example.com", "https://smtp.example.com"},
-			"username": "bot@example.com", "values": map[string]string{"password": sender.Password},
+			"name": "Bot mailbox", "kind": "login", "origins": []string{"https://" + mailserver.Host},
+			"username": mail.Username, "values": map[string]string{"password": mail.Password},
 		})
 		r.channel(map[string]any{
-			"kind": "mailbox", "login_item": login, "address": "bot@example.com", "folder": "INBOX",
-			"imap_host": "imap.example.com", "imap_port": 993, "smtp_host": "smtp.example.com", "smtp_port": 465,
+			"kind": "mailbox", "login_item": login, "address": mail.Username, "folder": "INBOX",
+			"imap_host": mailserver.Host, "imap_port": 993, "smtp_host": mailserver.Host, "smtp_port": 465,
 		})
 		synctest.Wait()
 
-		folder.Deliver(port.MailMessage{From: "carol@example.com", Subject: "Report", MessageID: "<r1@example.com>", Date: time.Now(), Text: "Where is it?"})
+		mail.Deliver(t, "From: Carol <carol@example.com>\r\nTo: "+mail.Username+"\r\nSubject: Report\r\n"+
+			"Message-ID: <r1@example.com>\r\nDate: Thu, 10 Dec 2026 09:00:00 +0000\r\n"+
+			"Content-Type: text/plain; charset=utf-8\r\n\r\nWhere is it?\r\n")
 		time.Sleep(5 * time.Minute)
 		r.answerOnce(port.ChannelMailbox)
 
-		if mails := sender.Mails(); len(mails) != 1 || mails[0].To != "carol@example.com" || mails[0].Text != channelReply || mails[0].InReplyTo != "<r1@example.com>" {
-			t.Errorf("SMTP sent %+v, want the reply to carol@example.com", mails)
+		sent := mail.Sent()
+		if len(sent) != 1 || !slices.Equal(sent[0].To, []string{"carol@example.com"}) {
+			t.Fatalf("SMTP accepted %+v, want one reply to carol@example.com", sent)
+		}
+
+		msg, err := netmail.ReadMessage(strings.NewReader(sent[0].Data))
+		if err != nil {
+			t.Fatalf("the reply is no message: %v", err)
+		}
+
+		text, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
+		if err != nil || strings.TrimSpace(string(text)) != channelReply || msg.Header.Get("In-Reply-To") != "<r1@example.com>" {
+			t.Errorf("the reply says %q in reply to %q (%v), want %q to <r1@example.com>", text, msg.Header.Get("In-Reply-To"), err, channelReply)
 		}
 	})
 }
 
+// mailDialer is the public-address-only dialer, whose resolver answers a
+// public address for the mail server's host and whose network connects the
+// IMAP and SMTP ports to the server's listeners.
+func mailDialer(mail *mailserver.Server) egress.Dialer {
+	return egress.New(
+		func(_ context.Context, host string) ([]netip.Addr, error) {
+			if host != mailserver.Host {
+				return nil, errors.New("unknown host")
+			}
+
+			return []netip.Addr{netip.MustParseAddr("203.0.113.25")}, nil
+		},
+		func(ctx context.Context, addr netip.AddrPort) (net.Conn, error) {
+			to := map[uint16]string{993: mail.IMAPAddr(), 465: mail.SMTPAddr()}[addr.Port()]
+
+			var d net.Dialer
+
+			return d.DialContext(ctx, "tcp", to)
+		},
+	)
+}
+
 // TestChannels_xEndToEnd: a person links their X account through the
 // callback; their post that mentions the deployment's account starts one
-// task, and the confirmation alone is replied once allowed.
+// task, and the confirmation alone is replied once allowed. The X adapter
+// talks to the in-process X API over its wire format, trading the
+// deployment account's refresh token, which the sealed token file keeps.
 func TestChannels_xEndToEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		x := channels.NewX()
+		api := xapi.New()
+		network := pipenet.Serve(api)
+		defer network.Close()
+
+		const redirect = "https://dalbang.test/v1/x/oauth/callback"
+
+		clientSecret, bearer, refresh := port.NewSecret([]byte(api.ClientSecret)), port.NewSecret([]byte(api.BearerToken)), port.NewSecret([]byte(api.SignInAccount()))
+		tokens := xTokens{path: filepath.Join(t.TempDir(), xTokensFile), identity: testVaultIdentity(t), initial: refresh}
 
 		r := newChannelRig(t, func(ag *app.Agent) {
-			ag.Channels.X, ag.Channels.XRedirectURI = x, "https://dalbang.test/v1/x/oauth/callback"
+			ag.Channels.X = x.New(x.Config{AccountID: api.AccountID, ClientID: api.ClientID, ClientSecret: clientSecret, BearerToken: bearer, Tokens: tokens}, network.Transport())
+			ag.Channels.XRedirectURI, ag.Channels.Secrets = redirect, []port.Secret{clientSecret, bearer, refresh}
 		})
 		r.model.Script(model.Calls(model.Call("call-1", "confirm_post", map[string]string{})), model.Text("Answered."))
 
-		signIn := decodeAnswer[struct {
-			URL string `json:"sign_in_url"`
-		}](t, r.api.send(post("/v1/bots/"+string(r.bot)+"/x-link", nil).as(r.ada.AccessToken), nethttp.StatusOK)).URL
+		ada := r.linkX(api)
 
-		u, err := url.Parse(signIn)
-		if err != nil {
-			t.Fatal(err)
-		}
+		// The reader's first read only marks the timeline.
+		synctest.Wait()
 
-		x.SignIn("code-1", port.XUser{ID: "4242", Username: "ada_lovelace"})
-		page := r.api.send(get("/v1/x/oauth/callback?state="+url.QueryEscape(u.Query().Get("state"))+"&code=code-1"), nethttp.StatusOK)
-
-		if !strings.Contains(string(page), "@ada_lovelace") {
-			t.Fatalf("the callback page %s does not name the linked account", page)
-		}
-
-		post := x.Mention("4242", "ada_lovelace", "@dalbang summarise https://example.com/paper")
+		mention := api.Mention(ada, "@dalbang_bot summarise https://example.com/paper")
 		time.Sleep(time.Minute)
 		r.answerOnce(port.ChannelX)
 
-		if replies := x.Replies(); len(replies) != 1 || replies[0].Text != "Got it. Your bot is on it; its answers wait in dalbang." || replies[0].To.Conversation != post {
-			t.Errorf("X got replies %+v, want the confirmation to post %s", replies, post)
+		replies := slices.DeleteFunc(api.Posts(), func(p xapi.Post) bool { return p.AuthorID != api.AccountID })
+		if len(replies) != 1 || replies[0].Text != "Got it. Your bot is on it; its answers wait in dalbang." || replies[0].InReplyTo != mention {
+			t.Errorf("the deployment's account posted %+v, want the confirmation in reply to post %s", replies, mention)
+		}
+
+		if stored, err := tokens.PostingRefreshToken(t.Context()); err != nil || stored.Equal(refresh) {
+			t.Errorf("the token file keeps the spent refresh token (%v), want the one X rotated it to", err)
 		}
 	})
+}
+
+// linkX links ada's X account, ada_lovelace on api, to the rig's bot
+// through X's consent and the callback, wants the link's token revoked,
+// and returns the account's X user ID.
+func (r *channelRig) linkX(api *xapi.Server) string {
+	t := r.api.t
+	t.Helper()
+
+	signIn := decodeAnswer[struct {
+		URL string `json:"sign_in_url"`
+	}](t, r.api.send(post("/v1/bots/"+string(r.bot)+"/x-link", nil).as(r.ada.AccessToken), nethttp.StatusOK)).URL
+
+	u, err := url.Parse(signIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	q := u.Query()
+	user := api.AddUser("ada_lovelace")
+	code := api.Consent(user, q.Get("code_challenge"), q.Get("redirect_uri"), q.Get("scope"))
+	page := r.api.send(get("/v1/x/oauth/callback?state="+url.QueryEscape(q.Get("state"))+"&code="+url.QueryEscape(code)), nethttp.StatusOK)
+
+	if !strings.Contains(string(page), "@ada_lovelace") || len(api.Revoked()) != 1 || len(api.LiveAccessTokens()) != 0 {
+		t.Fatalf("the callback page %s does not name the linked account, or the link kept a token (%d revoked)", page, len(api.Revoked()))
+	}
+
+	return user
 }
