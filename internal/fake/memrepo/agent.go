@@ -23,9 +23,12 @@ func (r *Repo) PutBlob(ctx context.Context, data []byte) (port.BlobRef, error) {
 	defer r.turn.Release(1)
 
 	ref := port.BlobRefOf(data)
-	if _, ok := r.blobs[ref]; !ok {
-		r.blobs[ref] = slices.Clone(data)
+	stored, ok := r.blobs[ref]
+	if !ok {
+		stored.data = slices.Clone(data)
 	}
+	stored.put = time.Now()
+	r.blobs[ref] = stored
 
 	return ref, nil
 }
@@ -37,12 +40,12 @@ func (r *Repo) Blob(ctx context.Context, ref port.BlobRef) ([]byte, error) {
 	}
 	defer r.turn.Release(1)
 
-	data, ok := r.blobs[ref]
+	stored, ok := r.blobs[ref]
 	if !ok {
 		return nil, port.ErrNotFound
 	}
 
-	return slices.Clone(data), nil
+	return slices.Clone(stored.data), nil
 }
 
 // BlobSize takes the turn as PutBlob does.
@@ -52,12 +55,12 @@ func (r *Repo) BlobSize(ctx context.Context, ref port.BlobRef) (int64, error) {
 	}
 	defer r.turn.Release(1)
 
-	data, ok := r.blobs[ref]
+	stored, ok := r.blobs[ref]
 	if !ok {
 		return 0, port.ErrNotFound
 	}
 
-	return int64(len(data)), nil
+	return int64(len(stored.data)), nil
 }
 
 func (t *tx) CreateBot(_ context.Context, b port.Bot) error {
@@ -585,7 +588,7 @@ func (t *tx) KeepImage(_ context.Context, account port.AccountID, ref port.BlobR
 	case !hasKey(d.accounts, account):
 		return fmt.Errorf("memrepo: image %s names account %s, which is not stored", ref, account)
 	default:
-		d.images[imageKey{account, ref}] = true
+		d.images[imageKey{account, ref}] = time.Now()
 
 		return nil
 	}
@@ -597,7 +600,7 @@ func (t *tx) HasImage(_ context.Context, account port.AccountID, ref port.BlobRe
 		return false, err
 	}
 
-	return d.images[imageKey{account, ref}], nil
+	return hasKey(d.images, imageKey{account, ref}), nil
 }
 
 func hasKey[K comparable, V any](m map[K]V, k K) bool {

@@ -175,6 +175,10 @@ type TeamStore interface {
 
 	Team(ctx context.Context, id TeamID) (Team, error)
 
+	// Teams returns every team, oldest first: by CreatedAt, then by ID's
+	// byte order.
+	Teams(ctx context.Context) ([]Team, error)
+
 	// UpdateTeam replaces the name and policy of the stored team t.ID with
 	// t's; CreatedAt stays. A policy that fails its Validate is a storage
 	// failure.

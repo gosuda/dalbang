@@ -27,8 +27,8 @@ func (r *Repo) PutBlob(ctx context.Context, data []byte) (port.BlobRef, error) {
 		data = []byte{}
 	}
 
-	if _, err := r.db.ExecContext(ctx, `INSERT INTO blobs (ref, data) VALUES (?, ?) ON CONFLICT (ref) DO NOTHING`,
-		string(ref), data); err != nil {
+	if _, err := r.db.ExecContext(ctx, `INSERT INTO blobs (ref, data, put_at) VALUES (?, ?, ?)
+		ON CONFLICT (ref) DO UPDATE SET put_at = excluded.put_at`, string(ref), data, time.Now().UnixNano()); err != nil {
 		return "", fmt.Errorf("put blob %s: %w: %w", ref, port.ErrUnavailable, err)
 	}
 
@@ -530,8 +530,8 @@ func (t *tx) TaskModelCalls(ctx context.Context, task port.TaskID) (int, error) 
 }
 
 func (t *tx) KeepImage(ctx context.Context, account port.AccountID, ref port.BlobRef) error {
-	if _, err := t.exec(ctx, `INSERT INTO account_images (account, ref) VALUES (?, ?) ON CONFLICT DO NOTHING`,
-		string(account), string(ref)); err != nil {
+	if _, err := t.exec(ctx, `INSERT INTO account_images (account, ref, kept_at) VALUES (?, ?, ?)
+		ON CONFLICT (account, ref) DO UPDATE SET kept_at = excluded.kept_at`, string(account), string(ref), time.Now().UnixNano()); err != nil {
 		return fmt.Errorf("keep image %s of %s: %w", ref, account, err)
 	}
 

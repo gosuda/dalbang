@@ -25,10 +25,11 @@ import (
 // server is dalbang serve wired: storage, the use cases, and the HTTP API
 // with the web client.
 type server struct {
-	repo    *dal.Repo
-	app     *app.App
-	handler nethttp.Handler
-	logger  *slog.Logger
+	repo      *dal.Repo
+	app       *app.App
+	retention *app.Retention
+	handler   nethttp.Handler
+	logger    *slog.Logger
 }
 
 // computerShutdownWait bounds how long a stop waits for the hibernations of
@@ -82,11 +83,14 @@ func openServer(cfg config, computers app.Computers, agent agentFor, logger *slo
 		return nil, release(err)
 	}
 
+	// With a collector, the sweep keeps every event the export has yet to
+	// send.
 	return &server{
-		repo:    repo,
-		app:     a,
-		handler: handler,
-		logger:  logger,
+		repo:      repo,
+		app:       a,
+		retention: app.NewRetention(repo, ag.Telemetry != nil),
+		handler:   handler,
+		logger:    logger,
 	}, nil
 }
 
@@ -122,8 +126,9 @@ func (s *server) run(ctx context.Context, listeners *httpin.Listeners) error {
 
 // start migrates storage, settles the computers that ran when the server
 // last stopped, resumes the bots' tasks that had not ended, starts the
-// routines' scheduler with every stored routine and the computers' daily
-// retention pass, and logs a setup token while the instance is unclaimed.
+// routines' scheduler with every stored routine, the computers' daily
+// retention pass and the daily messages retention sweep, and logs a setup
+// token while the instance is unclaimed.
 func (s *server) start(ctx context.Context) error {
 	err := s.repo.Migrate(ctx)
 	if err == nil {
@@ -140,6 +145,7 @@ func (s *server) start(ctx context.Context) error {
 
 	if err == nil {
 		s.app.StartComputerRetention(ctx)
+		s.retention.Start(ctx)
 	}
 
 	if err == nil {
@@ -169,14 +175,17 @@ func (s *server) announceSetup(ctx context.Context) error {
 	return nil
 }
 
-// close stops the routines' scheduler and the bots' tasks, leaving the
-// tasks open for the next start, and hibernates every running computer, then closes storage, which both write
-// to. The signal context has ended by the time a stop
-// gets here, so the hibernations wait on a deadline of their own.
+// close stops the messages retention sweep, then the app: the routines'
+// scheduler, the computers' retention pass and the bots' tasks, leaving the
+// tasks open for the next start, and hibernates every running computer;
+// then it closes storage, which all of them write to. The signal context
+// has ended by the time a stop gets here, so the hibernations wait on a
+// deadline of their own.
 func (s *server) close(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), computerShutdownWait)
 	defer cancel()
 
+	s.retention.Stop()
 	shutdownErr := s.app.Shutdown(ctx)
 
 	return errors.Join(shutdownErr, s.repo.Close())

@@ -45,23 +45,43 @@ func (t *tx) CreateTeam(ctx context.Context, team port.Team, owner port.AccountI
 	return nil
 }
 
-func (t *tx) Team(ctx context.Context, id port.TeamID) (port.Team, error) {
+const teamColumns = `id, name, policy, created_at`
+
+func scanTeam(row scanner) (port.Team, error) {
 	var (
 		team   port.Team
 		policy string
 	)
 
-	err := t.sql.QueryRowContext(ctx, `SELECT id, name, policy, created_at FROM teams WHERE id = ?`, string(id)).
-		Scan(&team.ID, &team.Name, &policy, timeColumn(&team.CreatedAt))
+	if err := row.Scan(&team.ID, &team.Name, &policy, timeColumn(&team.CreatedAt)); err != nil {
+		return port.Team{}, err
+	}
+
+	return team, json.Unmarshal([]byte(policy), &team.Policy)
+}
+
+func (t *tx) Team(ctx context.Context, id port.TeamID) (port.Team, error) {
+	team, err := scanTeam(t.sql.QueryRowContext(ctx, `SELECT `+teamColumns+` FROM teams WHERE id = ?`, string(id)))
 	if err != nil {
 		return port.Team{}, fmt.Errorf("team %s: %w", id, classify(err))
 	}
 
-	if err := json.Unmarshal([]byte(policy), &team.Policy); err != nil {
-		return port.Team{}, fmt.Errorf("team %s: %w", id, err)
+	return team, nil
+}
+
+// Teams sorts in Go, for the reason Bots does.
+func (t *tx) Teams(ctx context.Context) ([]port.Team, error) {
+	rows, err := t.sql.QueryContext(ctx, `SELECT `+teamColumns+` FROM teams`)
+	teams, err := scanAll(rows, err, scanTeam)
+	if err != nil {
+		return nil, fmt.Errorf("teams: %w", err)
 	}
 
-	return team, nil
+	slices.SortFunc(teams, func(a, b port.Team) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+
+	return teams, nil
 }
 
 func (t *tx) UpdateTeam(ctx context.Context, team port.Team) error {
