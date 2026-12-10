@@ -16,12 +16,14 @@ type holdsModel struct {
 	h    tabHolds
 	tabs []port.TabID
 	open map[port.TabID]bool
-	// fills are the releases of the fills whose hold of each tab stands.
-	fills map[port.TabID][]func()
+	// fills are the releases of the fills whose hold of each tab stands, and
+	// restored the tabs a checkpoint holds, which no fill gives back.
+	fills    map[port.TabID][]func()
+	restored map[port.TabID]bool
 }
 
 func newHoldsModel(tabs ...port.TabID) *holdsModel {
-	m := &holdsModel{tabs: tabs, open: map[port.TabID]bool{}, fills: map[port.TabID][]func(){}}
+	m := &holdsModel{tabs: tabs, open: map[port.TabID]bool{}, fills: map[port.TabID][]func(){}, restored: map[port.TabID]bool{}}
 	for _, tab := range tabs {
 		m.open[tab] = true
 	}
@@ -29,7 +31,7 @@ func newHoldsModel(tabs ...port.TabID) *holdsModel {
 	return m
 }
 
-func (m *holdsModel) held(tab port.TabID) bool { return len(m.fills[tab]) > 0 }
+func (m *holdsModel) held(tab port.TabID) bool { return len(m.fills[tab]) > 0 || m.restored[tab] }
 
 func (m *holdsModel) heldTabs() []port.TabID {
 	return slices.DeleteFunc(slices.Clone(m.tabs), func(tab port.TabID) bool { return !m.held(tab) })
@@ -54,6 +56,18 @@ func (m *holdsModel) giveBack(rng *rand.Rand, tab port.TabID) {
 		i := rng.IntN(n)
 		m.fills[tab][i]()
 		m.fills[tab] = slices.Delete(m.fills[tab], i, i+1)
+	}
+}
+
+// checkpoint is a checkpoint and a restore from it.
+func (m *holdsModel) checkpoint() {
+	saved := m.h.tabs()
+
+	m.h.restore(saved)
+
+	m.fills, m.restored = map[port.TabID][]func(){}, map[port.TabID]bool{}
+	for _, tab := range saved {
+		m.restored[tab] = true
 	}
 }
 
@@ -94,7 +108,7 @@ func (m *holdsModel) list(t *testing.T, rng *rand.Rand) {
 
 	for _, tab := range atStart {
 		if !m.open[tab] {
-			m.fills[tab] = nil
+			m.fills[tab], m.restored[tab] = nil, false
 		}
 	}
 }
@@ -116,7 +130,7 @@ func (m *holdsModel) step(t *testing.T, rng *rand.Rand) {
 
 	tab := m.tabs[rng.IntN(len(m.tabs))]
 
-	switch rng.IntN(5) {
+	switch rng.IntN(6) {
 	case 0:
 		if m.open[tab] {
 			m.hold(t, tab)
@@ -127,11 +141,13 @@ func (m *holdsModel) step(t *testing.T, rng *rand.Rand) {
 		m.open[tab] = false
 	case 3:
 		m.list(t, rng)
+	case 4:
+		m.checkpoint()
 	}
 }
 
-// check compares tabHolds with the model: each tab alone, the set of held
-// tabs, a read of an unknown tab, and a read of two tabs.
+// check compares tabHolds with the model: each tab alone, the set a
+// checkpoint keeps, a read of an unknown tab, and a read of two tabs.
 func (m *holdsModel) check(t *testing.T, step int, rng *rand.Rand) {
 	t.Helper()
 
@@ -178,7 +194,7 @@ func TestTabHolds_randomRuns(t *testing.T) {
 }
 
 // TestTabHolds_zeroTabIsNoTab: the zero TabID names no tab, so no fill holds
-// it, where a listing would never show it.
+// it and no checkpoint restores it, where a listing would never show it.
 func TestTabHolds_zeroTabIsNoTab(t *testing.T) {
 	var h tabHolds
 
@@ -186,7 +202,9 @@ func TestTabHolds_zeroTabIsNoTab(t *testing.T) {
 		t.Errorf("hold of the zero TabID: error %v, want %v", err, errNoTab)
 	}
 
-	if got := h.tabs(); len(got) != 0 {
-		t.Errorf("tabs after a refused hold of the zero TabID = %q, want none", got)
+	h.restore([]port.TabID{"", "a"})
+
+	if got := h.tabs(); !slices.Equal(got, []port.TabID{"a"}) {
+		t.Errorf("tabs after a restore of the zero TabID and a = %q, want a alone", got)
 	}
 }

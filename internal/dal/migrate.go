@@ -426,6 +426,10 @@ var schema = []step{
 			updated_at TEXT NOT NULL
 		) STRICT;
 		CREATE INDEX pages_by_bot ON pages (bot)`},
+	// held_tabs is the JSON array of port.ComputerRecord.HeldTabs. A
+	// checkpoint saved before it was kept restores holding nothing.
+	{name: "add-computer-held-tabs", sql: `
+		ALTER TABLE computers ADD COLUMN held_tabs TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_tabs) = 'array')`},
 	// A channel's owner is its bot's, which dal checks on write; the partial
 	// index keeps one X channel per account, and x_user_id one account per
 	// X user. A message keeps the task that took it up, at most one per

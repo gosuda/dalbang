@@ -376,6 +376,7 @@ func (c *computers) record(ctx context.Context, owner port.AccountID) (port.Comp
 type transition struct {
 	to         port.ComputerStatus
 	checkpoint port.CheckpointRef
+	heldTabs   []port.TabID
 	cause      port.StateChangeCause
 	actor      string
 	also       []fact
@@ -389,7 +390,7 @@ func to(state port.ComputerState) port.ComputerStatus {
 // rec, and logs computer.state_changed and tr.also in the same transaction.
 // It returns the record as stored.
 func (m *machine) move(ctx context.Context, rec port.ComputerRecord, tr transition) (port.ComputerRecord, error) {
-	next := port.ComputerRecord{Owner: m.owner, Status: tr.to, Checkpoint: tr.checkpoint}
+	next := port.ComputerRecord{Owner: m.owner, Status: tr.to, Checkpoint: tr.checkpoint, HeldTabs: tr.heldTabs}
 	next.Status.Since = time.Now()
 
 	if err := port.CheckTransition(rec.Status.State, next.Status); err != nil {
@@ -426,6 +427,7 @@ func (m *machine) fail(ctx context.Context, rec port.ComputerRecord, cause port.
 	return m.move(ctx, rec, transition{
 		to:         port.ComputerStatus{State: port.StateFailed, Failure: failure},
 		checkpoint: rec.Checkpoint,
+		heldTabs:   rec.HeldTabs,
 		cause:      port.CauseFailed,
 		actor:      instanceStream,
 		also:       also,
@@ -502,7 +504,7 @@ func (m *machine) settleReady(ctx context.Context, rec port.ComputerRecord) (por
 
 	also := m.humanChanged(holder)
 	if rec.Checkpoint != "" {
-		return m.move(ctx, rec, transition{to: to(port.StateHibernated), checkpoint: rec.Checkpoint, cause: port.CauseShutdown, actor: instanceStream, also: also})
+		return m.move(ctx, rec, transition{to: to(port.StateHibernated), checkpoint: rec.Checkpoint, heldTabs: rec.HeldTabs, cause: port.CauseShutdown, actor: instanceStream, also: also})
 	}
 
 	return m.fail(ctx, rec, port.FailedRunning, also...)

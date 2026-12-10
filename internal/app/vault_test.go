@@ -74,7 +74,7 @@ func (f *fillingBrowser) ReadPage(context.Context) (port.BrowserPage, error) {
 		}
 	}
 
-	return port.BrowserPage{URL: shownTab.URL, Text: port.UntrustedText(b.String())}, nil
+	return port.BrowserPage{Tab: shownTab.ID, URL: shownTab.URL, Text: port.UntrustedText(b.String())}, nil
 }
 
 func (f *fillingBrowser) recorded() []filled {
@@ -352,7 +352,7 @@ func (b addressedBrowser) DialBrowser(context.Context, port.GuestDialer) (port.B
 }
 
 func (b addressedBrowser) ActiveTab(context.Context) (port.BrowserTab, error) {
-	return port.BrowserTab{URL: b.url}, nil
+	return port.BrowserTab{ID: shownTab.ID, URL: b.url}, nil
 }
 
 // TestFillForm_cardMasksTheValuesInThePageAddress: a page that put a vault
@@ -755,6 +755,127 @@ func TestFillForm_closingTheHeldTabEndsItsHold(t *testing.T) {
 		wantModelNeverSaw(t, b, code)
 		wantNothingHolds(t, b, expiry)
 	})
+}
+
+// TestFillForm_heldTabOutlivesARestart: a server that stops saves the
+// computer with the tab a fill wrote a short value into, so the next server
+// holds that tab back as the first did, wherever it has gone since, and no
+// other: a tab the fill missed reads as usual.
+func TestFillForm_heldTabOutlivesARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, filled := newTabbedBrowser()
+		b, restart := newRestartingBots(t, browser)
+		code, expiry := "819", "08/32"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Paid."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		browser.open("https://example.com/")
+		restart()
+
+		other := model.Call("call-other", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(other), model.Text("Read."))
+		b.post("What does the other tab show?")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		browser.show(filled)
+
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		receipt := model.Call("call-receipt", "browser", map[string]string{"action": "navigate", "url": "https://pay.example.com/receipt"})
+		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
+		again := model.Call("call-again", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(read, receipt), model.Calls(away), model.Calls(again), model.Text("Done."))
+		b.post("Show me the receipt")
+		b.allowAsAskedAfter(decided)
+
+		wantResult(t, b, other.ID, "Another site")
+
+		for _, id := range []port.ToolCallID{read.ID, receipt.ID, away.ID, again.ID} {
+			if res, _ := lastResult(b.transcript(), id); !res.Failed {
+				t.Errorf("call %s after the restart answered %q, want it refused while the filled tab is held", id, resultText(res))
+			}
+		}
+
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// TestFillForm_checkpointKeepsTheHeldTabsThatAreOpen: the checkpoint names
+// each tab a fill wrote a short value into once, however many fills did, and
+// not a tab that closed since.
+func TestFillForm_checkpointKeepsTheHeldTabsThatAreOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, filled := newTabbedBrowser()
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		b.addItem(visa("091", "11/27"))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Calls(model.Call("call-refill", "fill_form", fillVisa)), model.Text("Paid."))
+		b.post("Pay with the Visa twice")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		browser.open(payOrigin + "second")
+		b.model.Script(model.Calls(model.Call("call-second", "fill_form", fillVisa)), model.Text("Paid."))
+		b.post("Pay with the Visa in the new tab")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		secondTab, err := browser.Tabs(t.Context())
+		if err != nil || len(secondTab) != 2 {
+			t.Fatalf("Tabs = %q, %v; want two", secondTab, err)
+		}
+
+		browser.closeTab(secondTab[1])
+		b.model.Script(model.Calls(model.Call("call-read", "browser", map[string]string{"action": "read_page"})), model.Text("Held."))
+		b.post("What does the page show?")
+		b.allowAsAskedAfter(decided)
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		rec := b.record(b.p.Account.ID)
+		if rec.Checkpoint == "" || !slices.Equal(rec.HeldTabs, []port.TabID{filled}) {
+			t.Errorf("the saved computer is %+v, want a checkpoint that holds the open filled tab %q alone", rec, filled)
+		}
+	})
+}
+
+// newRestartingBots returns bots whose browser is browser, and a restart
+// that shuts their server down, which saves the computer, and puts a new
+// server on the same storage, computer host and vault identity in its
+// place, whose wake must restore the saved computer.
+func newRestartingBots(t *testing.T, browser port.BrowserDialer) (*bots, func()) {
+	t.Helper()
+
+	ag := app.Agent{Browsers: browser, VaultIdentity: newVaultIdentity(t)}
+	b := newBotsOn(t, nil, port.ComputerFunctions, ag)
+	ag.Model = b.reviewer
+
+	return b, func() {
+		t.Helper()
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		b.app = appWith(t, b.store, app.Computers{
+			Host: b.host, Screens: b.screens, Options: port.ComputerOptions{IdleTimeout: idleTimeout, LeaseTimeout: leaseTimeout},
+		}, ag)
+
+		if s := b.wake(b.p); s.State != port.StateReady || s.Detail != "" {
+			t.Fatalf("the wake after the restart = %+v, want Ready from the saved computer", s)
+		}
+	}
 }
 
 // wantModelNeverSaw fails the test when a model request holds secret in a
@@ -1247,7 +1368,7 @@ func (p *cutPages) next() port.UntrustedText {
 }
 
 func (p *cutPages) ReadPage(context.Context) (port.BrowserPage, error) {
-	return port.BrowserPage{URL: shownTab.URL, Text: p.next()}, nil
+	return port.BrowserPage{Tab: shownTab.ID, URL: shownTab.URL, Text: p.next()}, nil
 }
 
 func (p *cutPages) Fetch(_ context.Context, url string) (port.WebPage, error) {

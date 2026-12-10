@@ -89,6 +89,21 @@ func (h *tabHolds) tabs() []port.TabID {
 	return slices.Sorted(maps.Keys(h.fills))
 }
 
+// restore makes tabs, the held tabs a checkpoint kept, all that the computer
+// restored from it holds.
+func (h *tabHolds) restore(tabs []port.TabID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.fills = make(map[port.TabID]int, len(tabs))
+
+	for _, tab := range tabs {
+		if tab != "" {
+			h.fills[tab] = 1
+		}
+	}
+}
+
 // endClosed ends the hold of each tab held when it was called that open does
 // not list, since that tab has closed. A hold taken while open runs stays,
 // and a list that fails ends nothing.

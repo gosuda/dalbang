@@ -53,6 +53,11 @@ type ComputerRecord struct {
 	Owner      AccountID
 	Status     ComputerStatus
 	Checkpoint CheckpointRef
+	// HeldTabs are the tabs of the checkpoint's browser that a fill wrote a
+	// value too short to mask into, so the computer it restores holds them
+	// back as the saved one did. The browser is restored as a process, so
+	// its tabs keep their IDs.
+	HeldTabs []TabID
 }
 
 // Repo is the persistence port, implemented by internal/dal. Raw tokens and
