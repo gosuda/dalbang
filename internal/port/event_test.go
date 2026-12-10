@@ -80,6 +80,7 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 			Fields: json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string"}}}`), ExpiresAt: time.Date(2026, 12, 9, 9, 35, 0, 0, time.UTC),
 		}, "mcp.elicitation_requested"},
 		{port.MCPElicitationClosed{ID: "eli-1", Task: "task-1", Outcome: port.ElicitationAccepted}, "mcp.elicitation_closed"},
+		{port.VoiceTranscript{Session: "voc-1", From: port.MessageAssistant, Text: "내일 아침 아홉 시에", Cut: true}, "voice.transcript"},
 	}
 
 	for _, tc := range cases {

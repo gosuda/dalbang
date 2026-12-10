@@ -108,7 +108,7 @@ func newFakeApp() *fakeApp {
 			Reached: true,
 		},
 		claimed: true,
-		status:  port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskNearlyFull},
+		status:  port.ServerStatus{Voice: port.Available, Realtime: port.Unavailable, Disk: port.DiskNearlyFull},
 	}
 }
 

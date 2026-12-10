@@ -14,7 +14,8 @@ A server started without its vault identity answers every
 ## Conventions
 
 - **Bodies.** Every request and response body is one JSON object in UTF-8,
-  except the bytes of [images](#images) and [files](#files), a webhook's
+  except the bytes of [images](#images) and [files](#files), the
+  recordings of [voice](#voice), a webhook's
   request body, and the HTML of pages and of the MCP sign-in callback,
   with `Content-Type: application/json`. A request body must be one object
   with only the documented fields, at most 1 MiB. Field names are snake_case.
@@ -62,7 +63,7 @@ Every failure has this body:
 | `setup_claimed` | 409 | The instance is set up already. |
 | `expired` | 410 | The token, invite, lease or approval card has expired. |
 | `rate_limited` | 429 | Too many attempts. Wait, then retry. |
-| `unavailable` | 503 | The server cannot serve now: storage, shutdown, or a computer that does not answer. Retry later. A server without a computer backend answers every computer route with this code and a message that names the fix. |
+| `unavailable` | 503 | The server cannot serve now: storage, shutdown, or a computer that does not answer. Retry later. A server without a computer backend answers every computer route with this code and a message that names the fix, and so does a server without a speech endpoint every voice route. |
 | `internal` | 500 | A server fault. The server log holds the cause under `request_id`. |
 
 A client must treat an unknown code like `internal`.
@@ -758,10 +759,13 @@ in.
 
 ### `GET /v1/server/status` (auth)
 
-- 200: `{"voice":"unavailable","disk":"ok"}`.
+- 200: `{"voice":"available","realtime":"unavailable","disk":"ok"}`.
   - `voice` is `available` when the deployment has a speech endpoint
-    configured, and `unavailable` otherwise. This server has no speech
-    endpoint to configure, so it answers `unavailable`.
+    configured, and `unavailable` otherwise. Every [voice](#voice) route
+    needs it.
+  - `realtime` is `available` when the deployment has a realtime model
+    configured too, and `unavailable` otherwise. A `realtime`
+    conversation needs it.
   - `disk` is `nearly_full` when the disk that holds `data_dir`, and with
     it the computers, has less than 10 GiB or less than a tenth of its size
     free to the server's user, so a hibernate or a first wake may fail; `ok`
@@ -1399,6 +1403,111 @@ header and showing the document in a sandboxed frame.
 - 410 `expired` for an expired access token, whatever the page: refresh
   and retry. An unknown or revoked token counts as none.
 
+## Voice
+
+A person can talk with any bot. Voice needs a **speech endpoint**, which the
+operator sets in the server's config: any API that serves OpenAI's audio
+routes, or xAI's `/v1/stt` and `/v1/tts`, by its base URL, a local server
+included. A **realtime model** (`grok-voice-3.0` or `gpt-realtime-2.1`) is
+an opt-in on top of it. [`GET /v1/server/status`](#get-v1serverstatus-auth)
+reports both. A server without a speech endpoint answers every voice route
+with 503 `unavailable` and a message that names the fix; a realtime
+conversation on a server without a realtime model is refused the same way.
+
+**Audio.** Every recording, audio frame and spoken reply is 16-bit signed
+little-endian PCM, one channel, 24000 samples a second: 48000 bytes a
+second. Clients record and play it as it is.
+
+**Voice may deny or stop, never allow.** Saying to stop stops the bot's task
+as [`POST /v1/tasks/{id}/stop`](#post-v1tasksidstop-auth) does. Saying to
+deny denies the card the task waits on, logged as `approval.decided` with
+`source` `person`. Nothing said allows a card: Allow takes a tap, through
+[`POST /v1/approvals/{id}/decision`](#post-v1approvalsiddecision-auth).
+
+### `POST /v1/speech/transcriptions` (auth)
+
+Dictation: the words of a recording, for the person to edit before posting
+them. The server logs and keeps nothing.
+
+- Request: the recording, with `Content-Type: audio/pcm`. It holds whole
+  samples and lasts at most 5 minutes, 14,400,000 bytes.
+- 200: `{"text":"..."}`, empty when the recording holds no words.
+- Errors: `invalid` (field `audio`, or `content_type` for another type),
+  `unavailable`.
+
+### `POST /v1/bots/{id}/voice-memos` (auth)
+
+A voice memo: the words of a recording, posted to the bot as
+[`POST /v1/bots/{id}/messages`](#post-v1botsidmessages-auth) posts text.
+The audio is not kept.
+
+- Request: the recording, as for dictation.
+- 201: `{"task_id":"...","text":"..."}`: the task the words joined or
+  started, and the words.
+- Errors: `not_found`, `conflict` (archived bot), `invalid` (field
+  `audio`, also for a recording that holds no words, or `content_type`),
+  `unavailable`.
+
+### `GET /v1/bots/{id}/voice` (WebSocket)
+
+One spoken conversation with one of the caller's bots. Its origin rule, auth
+message, session lifetime, error frames, pings and close statuses are those
+of the screen socket.
+
+**Modes.** Open `GET /v1/bots/{id}/voice?mode=<mode>`. A missing or unknown
+`mode` answers 400 `invalid`, field `mode`, before the upgrade.
+
+- `pipeline`: the speech endpoint transcribes each utterance, which is
+  posted to the bot as a message, so it joins or starts the bot's task.
+  Each answer of the bot is spoken sentence by sentence as it is posted.
+  The chat shows both as `message.posted`.
+- `realtime`: the realtime model talks with the person, starting from the
+  bot's instructions and memory. It hands every task to the bot as a message
+  of the person's, and speaks the bot's answers. Each line it or the person
+  speaks is logged as `voice.transcript`; a line the person interrupted is
+  cut at what they heard. Its tokens are logged as `usage.recorded` with
+  the realtime model, and count toward the monthly budget.
+
+Either way the bot's own agent does the work, under every rule a typed
+message's task runs under.
+
+**Client frames.** After the auth message:
+
+- A binary frame is the next piece of what the person says: 2 to 48000
+  bytes, whole samples.
+- `{"type":"end_of_speech"}` ends an utterance in `pipeline`. Push to
+  talk sends it on release. `realtime` finds the ends itself and ignores
+  it.
+- `{"type":"barge_in","reply_id":"...","played_ms":1200}` stops the
+  reply being spoken: the person spoke over it or tapped. The task goes on.
+- `{"type":"played","reply_id":"...","played_ms":5400}` says the client
+  played that much of a reply and stopped, at its end or after a
+  `silence`.
+
+`played_ms` is 0 or more. A reply heard is the lesser of what the client
+played and what the server sent. A text frame longer than 4 KiB closes the
+socket with status 1009. A frame of another shape gets an error frame with
+code `invalid` and a close.
+
+**Server frames.**
+
+- `{"type":"state","state":"listening","task_id":"..."}`: `state` is
+  `listening`, `thinking` or `speaking`. `task_id` is the bot's task
+  the conversation follows, absent before its first.
+- `{"type":"reply","reply_id":"..."}` starts a reply. The binary frames
+  after it are its audio, to play in order.
+- `{"type":"reply_end","reply_id":"..."}`: every piece of the reply was
+  sent. Answer `played` once it has played.
+- `{"type":"silence","reply_id":"..."}`: stop playing the reply now and
+  drop what is held of it. Answer `played`.
+
+**Endings.** These are those of the events socket. A server without a speech
+endpoint, or without a realtime model for `realtime`, sends an error frame
+with code `unavailable` and a message that names the fix, then closes with
+status 1013. So does a speech endpoint or realtime model that stops
+answering, and a realtime conversation whose account has used up the
+month's token budget.
+
 ## `GET /v1/bots/{id}/events` (WebSocket)
 
 This socket streams the events of one of the caller's bots. Its origin rule,
@@ -1470,6 +1579,7 @@ client must not rely on any one kind arriving.
 | `memory.decided` | `{"entry_id","state"}`: `state` is `active` (approved) or `rejected`. |
 | `mcp.elicitation_requested` | See [MCP questions](#mcp-questions). |
 | `mcp.elicitation_closed` | See [MCP questions](#mcp-questions). |
+| `voice.transcript` | `{"session_id","from","text","cut"?}`: one line of a `realtime` [voice](#voice) conversation. `from` is `user` (the person said it) or `assistant` (the realtime model spoke it). `cut` is `true` on a line the person interrupted, whose `text` holds only what they heard. Vault values in `text` are masked. |
 
 #### `task.state_changed`
 

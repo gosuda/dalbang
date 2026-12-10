@@ -230,9 +230,10 @@ func wantSetupClaimed(t *testing.T, p *serveProcess, want bool) {
 	}
 }
 
-// wantServerStatus checks GET /v1/server/status for c's session: no voice in
-// a build without speech, and a disk state measured on the data directory,
-// whichever state the test host's disk is in.
+// wantServerStatus checks GET /v1/server/status for c's session: no voice
+// and no realtime conversations on a server whose config names no speech
+// endpoint, and a disk state measured on the data directory, whichever state
+// the test host's disk is in.
 func wantServerStatus(t *testing.T, p *serveProcess, c credentialsBody) {
 	t.Helper()
 
@@ -240,8 +241,8 @@ func wantServerStatus(t *testing.T, p *serveProcess, c credentialsBody) {
 	p.expect(t, get("/v1/server/status"), nethttp.StatusUnauthorized)
 
 	got := decodeAnswer[map[string]any](t, p.expect(t, get("/v1/server/status").as(session.AccessToken), nethttp.StatusOK))
-	if disk := got["disk"]; len(got) != 2 || got["voice"] != "unavailable" || disk != "ok" && disk != "nearly_full" {
-		t.Errorf("GET /v1/server/status = %v, want voice unavailable and the disk ok or nearly_full", got)
+	if disk := got["disk"]; len(got) != 3 || got["voice"] != "unavailable" || got["realtime"] != "unavailable" || disk != "ok" && disk != "nearly_full" {
+		t.Errorf("GET /v1/server/status = %v, want voice and realtime unavailable and the disk ok or nearly_full", got)
 	}
 }
 

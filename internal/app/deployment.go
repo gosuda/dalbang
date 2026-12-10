@@ -36,13 +36,22 @@ func (a *App) SetupClaimed(ctx context.Context) (bool, error) {
 	return claimed, nil
 }
 
-// ServerStatus reports voice unavailable on every deployment: this server
-// has no speech endpoint to configure, so it can take no voice.
+// ServerStatus reports voice and realtime conversations available when the
+// server was started with a speech endpoint and a realtime model, and
+// measures the disk on every call.
 func (a *App) ServerStatus(context.Context, port.Principal) (port.ServerStatus, error) {
 	space, err := a.disk.Space()
 	if err != nil {
 		return port.ServerStatus{}, fmt.Errorf("server status: %w", err)
 	}
 
-	return port.ServerStatus{Voice: port.Unavailable, Disk: space.State()}, nil
+	return port.ServerStatus{Voice: availability(a.speech != nil), Realtime: availability(a.realtime != nil), Disk: space.State()}, nil
+}
+
+func availability(configured bool) port.Availability {
+	if configured {
+		return port.Available
+	}
+
+	return port.Unavailable
 }

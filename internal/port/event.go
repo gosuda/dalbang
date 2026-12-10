@@ -49,6 +49,7 @@ const (
 	KindMemoryDecided           EventKind = "memory.decided"
 	KindMCPElicitationRequested EventKind = "mcp.elicitation_requested"
 	KindMCPElicitationClosed    EventKind = "mcp.elicitation_closed"
+	KindVoiceTranscript         EventKind = "voice.transcript"
 )
 
 // Event is one entry of the append-only event log. Storage assigns Seq on
@@ -320,6 +321,18 @@ type MemoryDecided struct {
 	State MemoryState   `json:"state"`
 }
 
+// VoiceTranscript is the payload of voice.transcript: one line of a
+// realtime conversation, said by the person (MessageUser) or spoken by the
+// realtime model (MessageAssistant), with every vault value masked. Cut
+// marks a line of the model's that the person interrupted: Text then holds
+// only what they heard.
+type VoiceTranscript struct {
+	Session VoiceSessionID `json:"session_id"`
+	From    MessageRole    `json:"from"`
+	Text    string         `json:"text"`
+	Cut     bool           `json:"cut,omitempty"`
+}
+
 func (ApprovalCard) kindVersion() (EventKind, int)            { return KindApprovalRequested, 2 }
 func (ApprovalDecided) kindVersion() (EventKind, int)         { return KindApprovalDecided, 2 }
 func (ReviewDenied) kindVersion() (EventKind, int)            { return KindReviewDenied, 1 }
@@ -333,3 +346,4 @@ func (MemoryProposed) kindVersion() (EventKind, int)          { return KindMemor
 func (MemoryDecided) kindVersion() (EventKind, int)           { return KindMemoryDecided, 1 }
 func (MCPElicitationRequested) kindVersion() (EventKind, int) { return KindMCPElicitationRequested, 1 }
 func (MCPElicitationClosed) kindVersion() (EventKind, int)    { return KindMCPElicitationClosed, 1 }
+func (VoiceTranscript) kindVersion() (EventKind, int)         { return KindVoiceTranscript, 1 }

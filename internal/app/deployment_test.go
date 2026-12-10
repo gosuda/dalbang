@@ -67,8 +67,8 @@ func (t failingSetupToken) SetupToken(context.Context) (port.TokenHash, error) {
 
 // TestServerStatus_measuresTheDisk: each status measures the disk afresh, so
 // space freed by the operator clears the warning; a failed measurement is an
-// error rather than a disk reported fine; and voice is unavailable, since
-// this server has no speech endpoint.
+// error rather than a disk reported fine; and voice and realtime are
+// unavailable on a server started without a speech endpoint.
 func TestServerStatus_measuresTheDisk(t *testing.T) {
 	const gib = 1 << 30
 
@@ -90,16 +90,57 @@ func TestServerStatus_measuresTheDisk(t *testing.T) {
 		}
 	}
 
-	wantStatus("with 5 GiB free", port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskNearlyFull})
+	wantStatus("with 5 GiB free", port.ServerStatus{Voice: port.Unavailable, Realtime: port.Unavailable, Disk: port.DiskNearlyFull})
 
 	meter.Reading.Free = 500 * gib
-	wantStatus("once 500 GiB are free", port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskOK})
+	wantStatus("once 500 GiB are free", port.ServerStatus{Voice: port.Unavailable, Realtime: port.Unavailable, Disk: port.DiskOK})
 
 	meter.Err = errors.New("statfs data: input/output error")
 	if got, err := a.ServerStatus(t.Context(), p); !errors.Is(err, meter.Err) {
 		t.Errorf("ServerStatus with a failing meter = %+v, %v; want its error", got, err)
 	}
 }
+
+// TestServerStatus_reportsVoice: voice is available on a server started
+// with a speech endpoint, and realtime conversations once it has a realtime
+// model too; a realtime model without a speech endpoint is refused, since
+// dictation and voice memos would then fail on a server that says it takes
+// voice.
+func TestServerStatus_reportsVoice(t *testing.T) {
+	cases := []struct {
+		name string
+		ag   app.Agent
+		want port.ServerStatus
+	}{
+		{"speech", app.Agent{Speech: speechEndpoint{}}, port.ServerStatus{Voice: port.Available, Realtime: port.Unavailable}},
+		{"speech and realtime", app.Agent{Speech: speechEndpoint{}, Realtime: realtimeModel{}}, port.ServerStatus{Voice: port.Available, Realtime: port.Available}},
+	}
+
+	for _, tc := range cases {
+		a, err := app.New(memrepo.New(), app.Computers{}, tc.ag, &disk.Meter{Reading: port.DiskSpace{Free: 1 << 40, Total: 1 << 40}})
+		if err != nil {
+			t.Fatalf("New with %s: %v", tc.name, err)
+		}
+
+		_, sess := setUp(t, a)
+		tc.want.Disk = port.DiskOK
+
+		if got, err := a.ServerStatus(t.Context(), authenticate(t, a, sess.AccessToken)); err != nil || got != tc.want {
+			t.Errorf("ServerStatus with %s = %+v, %v; want %+v", tc.name, got, err, tc.want)
+		}
+	}
+
+	if _, err := app.New(memrepo.New(), app.Computers{}, app.Agent{Realtime: realtimeModel{}}, &disk.Meter{}); err == nil {
+		t.Error("New accepted a realtime model without a speech endpoint")
+	}
+}
+
+// speechEndpoint and realtimeModel stand for a configured speech endpoint
+// and realtime model; ServerStatus only asks whether there is one.
+type (
+	speechEndpoint struct{ port.Speech }
+	realtimeModel  struct{ port.Realtime }
+)
 
 // TestNew_needsADisk: an App without a disk to measure would answer every
 // server status with a fault, so New refuses it.

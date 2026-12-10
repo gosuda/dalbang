@@ -186,7 +186,7 @@ func TestNew_routes(t *testing.T) {
 		},
 		{
 			name: "server status", method: "GET", path: "/v1/server/status", bearer: true,
-			wantStatus: 200, wantBody: map[string]any{"voice": "unavailable", "disk": "nearly_full"},
+			wantStatus: 200, wantBody: map[string]any{"voice": "available", "realtime": "unavailable", "disk": "nearly_full"},
 			wantCall: serverStatusCall{p: f.principal},
 		},
 	}

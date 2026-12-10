@@ -43,6 +43,19 @@ var (
 		code: CodeUnavailable,
 		text: "this server runs no computers because it has no computer backend; the operator must set computers.image in the server's config to the desktop image",
 	}
+
+	// ErrNoSpeech refuses a voice use case on a server started without a
+	// speech endpoint, and ErrNoRealtime a realtime conversation on one
+	// started without a realtime model. Like ErrNoComputerBackend, each has
+	// the code of ErrUnavailable but is not one, so its text names the fix.
+	ErrNoSpeech error = &codeError{
+		code: CodeUnavailable,
+		text: "this server takes no voice because it has no speech endpoint; the operator must set speech.base_url in the server's config",
+	}
+	ErrNoRealtime error = &codeError{
+		code: CodeUnavailable,
+		text: "this server holds no realtime conversations because it has no realtime model; the operator must set speech.realtime_model in the server's config",
+	}
 )
 
 // InvalidError rejects one input field. Field names it as the API does, in

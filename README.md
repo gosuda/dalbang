@@ -205,7 +205,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
 | `GET /v1/usage` | bearer | none | 200 and the caller's tokens this calendar month in UTC, with the monthly budget and whether it is reached |
 | `GET /v1/server` | none | none | 200 and `setup_claimed`, so a client shows the first-run screen on an unclaimed instance |
-| `GET /v1/server/status` | bearer | none | 200, with `voice` (`unavailable`: this server takes no voice) and `disk` (`nearly_full` below 10 GiB or a tenth of the disk free under `data_dir`, else `ok`) |
+| `GET /v1/server/status` | bearer | none | 200, with `voice` (`available` when the config names a speech endpoint, else `unavailable`), `realtime` (`available` when it names a realtime model too) and `disk` (`nearly_full` below 10 GiB or a tenth of the disk free under `data_dir`, else `ok`) |
 
 A client may send `Dalbang-Api: 1`; a `/v1/` request with any other value gets 400.
 
