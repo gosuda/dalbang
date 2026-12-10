@@ -74,15 +74,31 @@ final class ComputerStatus {
   final ComputerFailure? failure;
 }
 
+/// The voice a deployment offers: none, without a speech endpoint; the
+/// pipeline through its speech endpoint; or a realtime model on top of it.
+enum VoiceSupport {
+  none,
+  pipeline,
+  realtime;
+
+  bool get any => this != none;
+}
+
 /// What a deployment offers, and the health of its disk.
 final class ServerStatus {
   const ServerStatus({required this.voice, required this.diskNearlyFull});
 
+  /// decode reads voice and realtime together: the server refuses a
+  /// realtime model without a speech endpoint, so realtime without voice
+  /// breaks docs/api.md.
   factory ServerStatus.decode(JsonObject o) => ServerStatus(
-    voice: switch (o.string('voice')) {
-      'available' => true,
-      'unavailable' => false,
-      final other => throw ProtocolException('voice $other'),
+    voice: switch ((_available(o, 'voice'), _available(o, 'realtime'))) {
+      (false, false) => VoiceSupport.none,
+      (true, false) => VoiceSupport.pipeline,
+      (true, true) => VoiceSupport.realtime,
+      (false, true) => throw const ProtocolException(
+        'realtime available without voice',
+      ),
     },
     diskNearlyFull: switch (o.string('disk')) {
       'nearly_full' => true,
@@ -91,7 +107,13 @@ final class ServerStatus {
     },
   );
 
-  final bool voice;
+  static bool _available(JsonObject o, String key) => switch (o.string(key)) {
+    'available' => true,
+    'unavailable' => false,
+    final other => throw ProtocolException('$key $other'),
+  };
+
+  final VoiceSupport voice;
   final bool diskNearlyFull;
 }
 

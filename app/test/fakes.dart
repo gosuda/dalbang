@@ -8,6 +8,7 @@ import 'package:dalbang/state/browser.dart';
 import 'package:dalbang/state/notifier.dart';
 import 'package:dalbang/state/device_marks.dart';
 import 'package:dalbang/ui/local_files.dart';
+import 'package:dalbang/voice/devices.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
@@ -99,7 +100,10 @@ final class FakeApi implements Api {
   Completer<ComputerStatus>? change;
 
   /// What GET /v1/server/status answers.
-  var status = const ServerStatus(voice: true, diskNearlyFull: false);
+  var status = const ServerStatus(
+    voice: VoiceSupport.pipeline,
+    diskNearlyFull: false,
+  );
 
   /// What GET /v1/usage answers, unless usageFailure is set.
   var usageAnswer = Usage(
@@ -161,6 +165,17 @@ final class FakeApi implements Api {
   var pageList = <PublishedPage>[];
   final pageDocs = <String, String>{};
   final pageCalls = <String>[];
+
+  /// What a transcription answers, as the words of every recording; and
+  /// what the speech routes fail with instead, while set.
+  var transcript = '';
+  Exception? speechFailure;
+
+  /// Each recording sent: the route, then its length in bytes.
+  final recordings = <String>[];
+
+  /// Each voice socket the client opened.
+  final voiceLinks = <FakeVoiceLink>[];
 
   var dirs = <String, List<FileEntry>>{};
   var contents = <String, Uint8List>{};
@@ -675,7 +690,201 @@ final class FakeApi implements Api {
   }
 
   @override
+  Future<String> transcribe(Uint8List recording) async {
+    recordings.add('transcribe ${recording.length}');
+    if (speechFailure case final failure?) {
+      throw failure;
+    }
+    return transcript;
+  }
+
+  @override
+  Future<VoiceMemo> postVoiceMemo(String botId, Uint8List recording) async {
+    recordings.add('memo $botId ${recording.length}');
+    if (speechFailure case final failure?) {
+      throw failure;
+    }
+    return VoiceMemo('task-1', transcript);
+  }
+
+  @override
+  VoiceLink openVoice(String botId, VoiceMode mode) {
+    final link = FakeVoiceLink(botId, mode);
+    voiceLinks.add(link);
+    return link;
+  }
+
+  @override
   Future<void> signOut() async {}
+}
+
+/// FakeVoiceLink is a voice socket whose server a test plays: each message
+/// it says is the wire's, a JSON object or audio bytes, which the real
+/// frame reader decodes. It keeps what the client sent, as JSON and audio.
+final class FakeVoiceLink implements VoiceLink {
+  FakeVoiceLink(this.botId, this.mode);
+
+  final String botId;
+  final VoiceMode mode;
+  final _reader = VoiceFrameReader();
+  final _server = StreamController<VoiceFrame>(sync: true);
+  final sent = <Map<String, Object?>>[];
+  final audio = <Uint8List>[];
+  var closed = false;
+
+  /// say sends message as the server would: a JSON object, or the bytes of
+  /// a binary frame. A message the reader refuses ends the stream with its
+  /// error, as the socket does.
+  void say(Object message) {
+    try {
+      _server.add(
+        _reader.read(
+          message is Map<String, Object?> ? jsonEncode(message) : message,
+        ),
+      );
+    } on ProtocolException catch (e) {
+      _server.addError(e);
+    }
+  }
+
+  /// hangUp closes the socket from the server's side. The client sees it
+  /// as the end of its frames, so it does not wait for the client.
+  void hangUp() => unawaited(_server.close());
+
+  /// The types of the JSON messages the client sent, in order.
+  List<Object?> get sentTypes => [for (final m in sent) m['type']];
+
+  @override
+  Stream<VoiceFrame> get frames => _server.stream;
+
+  @override
+  void sendAudio(Uint8List audio) {
+    if (!closed) {
+      this.audio.add(audio);
+    }
+  }
+
+  @override
+  void send(VoiceMessage message) {
+    if (!closed) {
+      sent.add(message.toJson());
+    }
+  }
+
+  @override
+  Future<void> close() async => closed = true;
+}
+
+/// FakeVoice makes the microphones and players of a test, and keeps each
+/// it made.
+final class FakeVoice {
+  final microphones = <FakeMicrophone>[];
+  final players = <FakePlayer>[];
+
+  /// What the next microphone's listen fails with, while set.
+  Exception? microphoneFailure;
+
+  VoiceDevices get devices => VoiceDevices(
+    microphone: () {
+      final microphone = FakeMicrophone(microphoneFailure);
+      microphones.add(microphone);
+      return microphone;
+    },
+    player: () {
+      final player = FakePlayer();
+      players.add(player);
+      return player;
+    },
+  );
+}
+
+/// FakeMicrophone gives what a test says into it.
+final class FakeMicrophone implements Microphone {
+  FakeMicrophone(this._failure);
+
+  final Exception? _failure;
+  final _audio = StreamController<Uint8List>(sync: true);
+  var listening = false;
+  var disposed = false;
+
+  void say(Uint8List chunk) => _audio.add(chunk);
+
+  @override
+  Future<Stream<Uint8List>> listen() async {
+    if (_failure case final failure?) {
+      throw failure;
+    }
+    listening = true;
+    return _audio.stream;
+  }
+
+  /// stop ends the recording. As record's stop does, it returns before
+  /// the audio stream ends, which the listener sees as its done event.
+  @override
+  Future<void> stop() async {
+    listening = false;
+    unawaited(_audio.close());
+  }
+
+  @override
+  Future<void> dispose() async => disposed = true;
+}
+
+/// FakePlayer keeps each reply it played.
+final class FakePlayer implements ReplyPlayer {
+  final replies = <FakeReply>[];
+  var prepared = false;
+
+  @override
+  Future<void> prepare() async => prepared = true;
+
+  @override
+  Future<PlayingReply> open() async {
+    final reply = FakeReply();
+    replies.add(reply);
+    return reply;
+  }
+
+  @override
+  Future<void> dispose() async {}
+}
+
+/// FakeReply is a reply whose player's position a test sets.
+final class FakeReply implements PlayingReply {
+  var bytes = 0;
+  var ended = false;
+  var stopped = false;
+
+  /// What the player says its position is.
+  var at = Duration.zero;
+  final _done = Completer<void>();
+
+  /// playOut plays the reply to its end, where the player is past all the
+  /// audio it was given.
+  void playOut() {
+    at = Pcm.duration(bytes);
+    _done.complete();
+  }
+
+  @override
+  void add(Uint8List audio) => bytes += audio.length;
+
+  @override
+  void end() => ended = true;
+
+  @override
+  Future<void> get done => _done.future;
+
+  @override
+  Duration get position => at;
+
+  @override
+  Future<void> stop() async {
+    stopped = true;
+    if (!_done.isCompleted) {
+      _done.complete();
+    }
+  }
 }
 
 /// FakeLink is a screen socket whose frames a test sends.
