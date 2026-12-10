@@ -55,4 +55,18 @@ void main() {
     expect(app, isNot(contains('G_APPLICATION_NON_UNIQUE')));
     expect(app, contains('G_APPLICATION_HANDLES_COMMAND_LINE'));
   });
+
+  test('Linux registers the running app as the handler of every dalbang:// '
+      'link, which it gets as its command line', () {
+    final app = File('linux/runner/my_application.cc').readAsStringSync();
+    final startup = app.indexOf('static void my_application_startup(');
+    expect(startup, greaterThan(0));
+    expect(
+      app.indexOf('register_link_handler();', startup),
+      greaterThan(startup),
+      reason: 'the first instance registers; a link starts a second one',
+    );
+    expect(app, contains('"x-scheme-handler/dalbang"'));
+    expect(app, contains('" %u"'));
+  });
 }
