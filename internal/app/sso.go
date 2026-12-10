@@ -67,11 +67,11 @@ func (a *App) SetSSOProvider(ctx context.Context, p port.Principal, team port.Te
 }
 
 func (a *App) setSSOProvider(ctx context.Context, p port.Principal, team port.TeamID, in port.SSOProviderInput) (port.SSOProvider, error) {
-	if err := in.Validate(); err != nil {
+	if err := a.ssoReady(p); err != nil {
 		return port.SSOProvider{}, err
 	}
 
-	if err := a.ssoReady(p); err != nil {
+	if err := in.Validate(); err != nil {
 		return port.SSOProvider{}, err
 	}
 

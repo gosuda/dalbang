@@ -406,6 +406,26 @@ func TestTeamRoutes_answerAsTheRoleTableSays(t *testing.T) {
 	}
 }
 
+// TestSSOProvider_refusesBeforeReadingTheInput: a team's provider is the
+// instance admin's alone, so every other caller is forbidden whatever it
+// sends, an invalid provider included, as the role table says.
+func TestSSOProvider_refusesBeforeReadingTheInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrg(t, memrepo.New())
+		path := "/v1/teams/" + string(o.team["A"]) + "/sso"
+
+		for _, caller := range []string{"ownerA", "managerA", "memberA", "outside"} {
+			if status, raw := o.do(caller, "PUT", path, `{"issuer":"http://idp.example?x=1","client_id":"","client_secret":"","email_domain":""}`); codeOf(status, raw) != "forbidden" {
+				t.Errorf("an invalid provider from %s: %d %s, want forbidden", caller, status, raw)
+			}
+		}
+
+		if status, raw := o.do("root", "PUT", path, `{"issuer":"http://idp.example","client_id":"","client_secret":"","email_domain":""}`); codeOf(status, raw) != "invalid" {
+			t.Errorf("an invalid provider from the admin: %d %s, want invalid", status, raw)
+		}
+	})
+}
+
 // TestRouteAccess_agreesWithTheRoleTable: each route of the docs' role
 // table has a row in the route table whose team actions, read through
 // port.TeamRole.Allows, give the cells the docs give, and every route that
