@@ -1,0 +1,442 @@
+package x_test
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"gosuda.org/dalbang/internal/fake/xapi"
+	"gosuda.org/dalbang/internal/out/x"
+	"gosuda.org/dalbang/internal/port"
+)
+
+const (
+	signInPage  = "https://x.example/i/oauth2/authorize"
+	redirectURI = "https://dalbang.example.com/v1/x/oauth/callback"
+)
+
+// tokenStore keeps the account's refresh token in memory.
+type tokenStore struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	t port.Secret
+}
+
+func (s *tokenStore) PostingRefreshToken(context.Context) (port.Secret, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.t, nil
+}
+
+func (s *tokenStore) SetPostingRefreshToken(_ context.Context, t port.Secret) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.t = t
+
+	return nil
+}
+
+func (s *tokenStore) token() port.Secret {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.t
+}
+
+// config is the fake X's app and account, with a store that holds a
+// refresh token of the account.
+func config(api *xapi.Server) (x.Config, *tokenStore) {
+	store := &tokenStore{t: port.NewSecret([]byte(api.SignInAccount()))}
+
+	return x.Config{
+		AccountID: api.AccountID, ClientID: api.ClientID,
+		ClientSecret: port.NewSecret([]byte(api.ClientSecret)), BearerToken: port.NewSecret([]byte(api.BearerToken)),
+		Tokens: store,
+	}, store
+}
+
+func clientOf(api *xapi.Server, cfg x.Config) *x.Client {
+	return x.NewClient(cfg, api.URL, signInPage, api.Client.Transport)
+}
+
+func newClient(api *xapi.Server) *x.Client {
+	cfg, _ := config(api)
+
+	return clientOf(api, cfg)
+}
+
+// mentionReads returns the queries of the mentions requests api got.
+func mentionReads(api *xapi.Server) []url.Values {
+	var reads []url.Values
+
+	for _, r := range api.Requests() {
+		if strings.HasSuffix(r.Path, "/mentions") {
+			reads = append(reads, r.Query)
+		}
+	}
+
+	return reads
+}
+
+// TestXMentions_firstReadOnlyMarks: a read with no since ID returns no
+// post, only the ID of the newest mention there, and asks X for the fewest
+// posts it may; a read at that mark returns none.
+func TestXMentions_firstReadOnlyMarks(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada_l")
+
+	api.Mention(ada, "older")
+	newest := api.Mention(ada, "old")
+	c := newClient(api)
+
+	first, err := c.XMentions(t.Context(), "")
+	if err != nil || len(first.Posts) != 0 || first.Newest != newest {
+		t.Fatalf("a first read = %+v, %v; want no post and newest %s", first, err, newest)
+	}
+
+	if q := mentionReads(api)[0]; q.Has("since_id") || q.Get("max_results") != "5" {
+		t.Errorf("the first read asked %v, want no since_id and max_results=5", q)
+	}
+
+	same, err := c.XMentions(t.Context(), first.Newest)
+	if err != nil || len(same.Posts) != 0 || same.Newest != first.Newest {
+		t.Errorf("a read at the newest mark = %+v, %v; want no post and the same mark", same, err)
+	}
+}
+
+// TestXMentions_readsSinceTheMark: a read after a mark asks X for the posts
+// since it and returns only those, with author and time.
+func TestXMentions_readsSinceTheMark(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada_l")
+	mark := api.Mention(ada, "old")
+	at := time.Now().UTC().Truncate(time.Second)
+	fresh := api.Mention(ada, "new")
+	c := newClient(api)
+
+	next, err := c.XMentions(t.Context(), mark)
+	if err != nil || len(next.Posts) != 1 {
+		t.Fatalf("the read since %s = %+v, %v; want one post", mark, next, err)
+	}
+
+	want := []port.XMention{{PostID: fresh, AuthorID: ada, Author: "ada_l", Text: "new", At: next.Posts[0].At}}
+	if !slices.Equal(next.Posts, want) || next.Newest != fresh || next.Posts[0].At.Before(at) || mentionReads(api)[0].Get("since_id") != mark {
+		t.Errorf("the read since %s = %+v; want only %+v at %v or later", mark, next, want, at)
+	}
+}
+
+// TestXMentions_pagesOldestFirst: mentions past one page are read page by
+// page and returned oldest first.
+func TestXMentions_pagesOldestFirst(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada_l")
+	api.Mention(ada, "before the mark")
+	c := newClient(api)
+
+	mark, err := c.XMentions(t.Context(), "")
+	if err != nil {
+		t.Fatalf("XMentions: %v", err)
+	}
+
+	var want []string
+	for i := range 250 {
+		want = append(want, api.Mention(ada, strconv.Itoa(i)))
+	}
+
+	got, err := c.XMentions(t.Context(), mark.Newest)
+	if err != nil {
+		t.Fatalf("XMentions: %v", err)
+	}
+
+	ids := make([]string, 0, len(got.Posts))
+	for _, p := range got.Posts {
+		ids = append(ids, p.PostID)
+	}
+
+	if !slices.Equal(ids, want) || got.Newest != want[len(want)-1] {
+		t.Errorf("the read returned %d posts, newest %s; want the 250 made, oldest first, newest %s", len(ids), got.Newest, want[len(want)-1])
+	}
+}
+
+// TestXMentions_pageCapKeepsTheNewest: a read past ten pages of 100 keeps
+// the newest 1000 mentions and moves past the rest.
+func TestXMentions_pageCapKeepsTheNewest(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada_l")
+	api.Mention(ada, "before the mark")
+	c := newClient(api)
+
+	mark, err := c.XMentions(t.Context(), "")
+	if err != nil {
+		t.Fatalf("XMentions: %v", err)
+	}
+
+	var made []string
+	for i := range 1050 {
+		made = append(made, api.Mention(ada, strconv.Itoa(i)))
+	}
+
+	got, err := c.XMentions(t.Context(), mark.Newest)
+	if err != nil || len(got.Posts) != 1000 || got.Posts[0].PostID != made[50] || got.Newest != made[1049] {
+		t.Errorf("the read = %d posts, newest %s, %v; want the newest 1000 from %s", len(got.Posts), got.Newest, err, made[50])
+	}
+}
+
+// serveFixture serves a recorded mentions answer for every request.
+func serveFixture(t *testing.T, name string) *httptest.Server {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	}))
+	t.Cleanup(srv.Close)
+
+	return srv
+}
+
+func fixtureClient(srv *httptest.Server) *x.Client {
+	return x.NewClient(x.Config{AccountID: "1", BearerToken: port.NewSecret([]byte(rand.Text()))}, srv.URL, signInPage, srv.Client().Transport)
+}
+
+// TestXMentions_recordedPage: a page written to X's schema converts to its
+// posts, oldest first, with each text's line breaks made LF and other
+// control characters spaces, and an author missing from includes left
+// unnamed.
+func TestXMentions_recordedPage(t *testing.T) {
+	got, err := fixtureClient(serveFixture(t, "mentions-page.json")).XMentions(t.Context(), "1866399999999999999")
+	if err != nil {
+		t.Fatalf("XMentions: %v", err)
+	}
+
+	want := []port.XMention{
+		{PostID: "1866400000000000001", AuthorID: "783214", Text: "@dalbang_bot hello", At: time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)},
+		{PostID: "1866400000000000002", AuthorID: "2244994945", Author: "ada_l", Text: "@dalbang_bot book the room\nfor 3pm\nplease  [31m", At: time.Date(2026, 12, 9, 15, 4, 5, 0, time.UTC)},
+	}
+
+	if got.Newest != "1866400000000000002" || !slices.Equal(got.Posts, want) {
+		t.Errorf("the page = %+v; want %+v, newest 1866400000000000002", got, want)
+	}
+}
+
+// TestXMentions_malformedPage: a post without an ID fails the read.
+func TestXMentions_malformedPage(t *testing.T) {
+	_, err := fixtureClient(serveFixture(t, "mentions-malformed.json")).XMentions(t.Context(), "1866399999999999999")
+	if !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("a post without an ID: %v, want ErrUnavailable", err)
+	}
+}
+
+// TestXMentions_refusedBearer: a Bearer token X refuses fails with
+// ErrChannelCredentials, and the error carries neither the token nor X's
+// answer, which quotes it.
+func TestXMentions_refusedBearer(t *testing.T) {
+	api := xapi.Start(t)
+	cfg, _ := config(api)
+	wrong := rand.Text()
+	cfg.BearerToken = port.NewSecret([]byte(wrong))
+
+	_, err := clientOf(api, cfg).XMentions(t.Context(), "")
+	if !errors.Is(err, port.ErrChannelCredentials) || strings.Contains(err.Error(), wrong) {
+		t.Errorf("a refused token: %v, want ErrChannelCredentials without the token", err)
+	}
+}
+
+// challenge is the S256 challenge of verifier, from RFC 7636 4.2.
+func challenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// link signs user in on the fake X as a browser would, following the
+// sign-in URL, and returns the code and the verifier.
+func link(t *testing.T, api *xapi.Server, c *x.Client, user string) (string, string) {
+	t.Helper()
+
+	verifier := rand.Text() + rand.Text()
+
+	u, err := url.Parse(c.XSignInURL(rand.Text(), challenge(verifier), redirectURI))
+	if err != nil {
+		t.Fatalf("the sign-in URL: %v", err)
+	}
+
+	q := u.Query()
+
+	return api.Consent(user, q.Get("code_challenge"), q.Get("redirect_uri"), q.Get("scope")), verifier
+}
+
+// TestXSignInURL: the URL is X's sign-in page with a code response, the
+// app's client ID, the redirect, the state, an S256 challenge, and scopes
+// to read the account that include no offline.access.
+func TestXSignInURL(t *testing.T) {
+	api := xapi.Start(t)
+	state, verifier := rand.Text(), rand.Text()
+
+	u, err := url.Parse(newClient(api).XSignInURL(state, challenge(verifier), redirectURI))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	want := url.Values{
+		"response_type": {"code"}, "client_id": {api.ClientID}, "redirect_uri": {redirectURI}, "state": {state},
+		"code_challenge": {challenge(verifier)}, "code_challenge_method": {"S256"}, "scope": {"tweet.read users.read"},
+	}
+
+	if base := u.Scheme + "://" + u.Host + u.Path; base != signInPage || u.Query().Encode() != want.Encode() {
+		t.Errorf("the sign-in URL is %s, want %s?%s", u, signInPage, want.Encode())
+	}
+}
+
+// TestXLinkedUser_readsTheAccountAndRevokes: the code and verifier trade
+// for a token that names the signed-in account, and the token is revoked
+// before XLinkedUser returns.
+func TestXLinkedUser_readsTheAccountAndRevokes(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada_l")
+	c := newClient(api)
+	code, verifier := link(t, api, c, ada)
+
+	got, err := c.XLinkedUser(t.Context(), code, verifier, redirectURI)
+	if err != nil || got != (port.XUser{ID: ada, Username: "ada_l"}) {
+		t.Fatalf("XLinkedUser = %+v, %v; want ada_l", got, err)
+	}
+
+	if live, revoked := api.LiveAccessTokens(), api.Revoked(); len(live) != 0 || len(revoked) != 1 {
+		t.Errorf("after the link %d access tokens work and %d were revoked, want none and one", len(live), len(revoked))
+	}
+}
+
+// TestXLinkedUser_revokesWhenTheReadFails: an account X names in a shape
+// that is not an X username fails the link, and the token is revoked all
+// the same, and named in no error.
+func TestXLinkedUser_revokesWhenTheReadFails(t *testing.T) {
+	api := xapi.Start(t)
+	odd := api.AddUser("not a username")
+	c := newClient(api)
+	code, verifier := link(t, api, c, odd)
+
+	_, err := c.XLinkedUser(t.Context(), code, verifier, redirectURI)
+
+	revoked := api.Revoked()
+	if !errors.Is(err, port.ErrUnavailable) || len(revoked) != 1 || len(api.LiveAccessTokens()) != 0 || strings.Contains(err.Error(), revoked[0]) {
+		t.Errorf("an odd account: %v with %d tokens revoked; want ErrUnavailable, the one token revoked and not named", err, len(revoked))
+	}
+}
+
+// TestXLinkedUser_refusals: a wrong verifier, a used code and a wrong
+// redirect are refused codes, ErrForbidden; a wrong client secret is
+// refused credentials. No error carries the code, the verifier or the
+// secret, all of which the fake quotes in its answers.
+func TestXLinkedUser_refusals(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada_l")
+	c := newClient(api)
+
+	code, verifier := link(t, api, c, ada)
+	if _, err := c.XLinkedUser(t.Context(), code, rand.Text(), redirectURI); !errors.Is(err, port.ErrForbidden) || strings.Contains(err.Error(), code) {
+		t.Errorf("a wrong verifier: %v, want ErrForbidden without the code", err)
+	}
+
+	if _, err := c.XLinkedUser(t.Context(), code, verifier, redirectURI); !errors.Is(err, port.ErrForbidden) {
+		t.Errorf("a used code: %v, want ErrForbidden", err)
+	}
+
+	code, verifier = link(t, api, c, ada)
+	if _, err := c.XLinkedUser(t.Context(), code, verifier, redirectURI+"/elsewhere"); !errors.Is(err, port.ErrForbidden) || strings.Contains(err.Error(), verifier) {
+		t.Errorf("a wrong redirect: %v, want ErrForbidden without the verifier", err)
+	}
+
+	cfg, _ := config(api)
+	wrong := rand.Text()
+	cfg.ClientSecret = port.NewSecret([]byte(wrong))
+
+	code, verifier = link(t, api, c, ada)
+	if _, err := clientOf(api, cfg).XLinkedUser(t.Context(), code, verifier, redirectURI); !errors.Is(err, port.ErrChannelCredentials) || strings.Contains(err.Error(), wrong) {
+		t.Errorf("a wrong client secret: %v, want ErrChannelCredentials without the secret", err)
+	}
+}
+
+// TestReplyX_postsWithARotatingToken: each reply trades the account's
+// refresh token, stores the one X gives in its place, and posts as the
+// account in reply to the post; the token it traded no longer works.
+func TestReplyX_postsWithARotatingToken(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada_l")
+	mention := api.Mention(ada, "@dalbang_bot hi")
+	cfg, store := config(api)
+	c := clientOf(api, cfg)
+	first := store.token()
+
+	for range 2 {
+		if err := c.ReplyX(t.Context(), mention, port.XConfirmation); err != nil {
+			t.Fatalf("ReplyX: %v", err)
+		}
+	}
+
+	replies := slices.DeleteFunc(api.Posts(), func(p xapi.Post) bool { return p.InReplyTo == "" })
+	if len(replies) != 2 || replies[0].AuthorID != api.AccountID || replies[0].InReplyTo != mention || replies[0].Text != port.XConfirmation {
+		t.Errorf("the replies are %+v, want two of the account's confirmation to %s", replies, mention)
+	}
+
+	if store.token().Equal(first) {
+		t.Error("the store holds the refresh token it started with, want the one X gave last")
+	}
+
+	stale := cfg
+	stale.Tokens = &tokenStore{t: first}
+
+	if err := clientOf(api, stale).ReplyX(t.Context(), mention, port.XConfirmation); !errors.Is(err, port.ErrChannelCredentials) {
+		t.Errorf("a reply with the spent refresh token: %v, want ErrChannelCredentials", err)
+	}
+}
+
+// TestXMentions_timesOut: an X that takes the request and never answers
+// fails the read once the request's 30 seconds are up.
+func TestXMentions_timesOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var silent []net.Conn
+
+		transport := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			silent = append(silent, server)
+
+			return client, nil
+		}}
+		defer func() {
+			for _, conn := range silent {
+				_ = conn.Close()
+			}
+		}()
+
+		c := x.NewClient(x.Config{AccountID: "1", BearerToken: port.NewSecret([]byte(rand.Text()))}, "https://api.x.example", signInPage, transport)
+		start := time.Now()
+
+		_, err := c.XMentions(t.Context(), "")
+		if !errors.Is(err, port.ErrUnavailable) || time.Since(start) != 30*time.Second {
+			t.Errorf("a silent X: %v after %v, want ErrUnavailable after 30s", err, time.Since(start))
+		}
+	})
+}
