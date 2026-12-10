@@ -426,6 +426,10 @@ var schema = []step{
 			updated_at TEXT NOT NULL
 		) STRICT;
 		CREATE INDEX pages_by_bot ON pages (bot)`},
+	// held_sites is the JSON array of port.ComputerRecord.HeldSites. A
+	// checkpoint saved before it was kept restores holding nothing.
+	{name: "add-computer-held-sites", sql: `
+		ALTER TABLE computers ADD COLUMN held_sites TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_sites) = 'array')`},
 	// Teams, Team Bots, SSO, retention and the telemetry export. An account
 	// is in at most one team: team_members is keyed by account. Triggers keep
 	// an owner in every team, keep a member who shares a bot or skill in the
