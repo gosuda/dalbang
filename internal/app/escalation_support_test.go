@@ -24,8 +24,10 @@ type sentPush struct {
 }
 
 // fakePusher records every push and answers each subscription as fails
-// says, nil by default.
+// says, nil by default. onPush, when set, runs as each push arrives.
 type fakePusher struct {
+	onPush func(port.AttentionPush)
+
 	mu sync.Mutex
 	// +checklocks:mu
 	sent []sentPush
@@ -41,6 +43,10 @@ func (p *fakePusher) Push(_ context.Context, key port.PushKey, sub port.PushSubs
 	var payload port.AttentionPush
 	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
 		return err
+	}
+
+	if p.onPush != nil {
+		p.onPush(payload)
 	}
 
 	p.mu.Lock()

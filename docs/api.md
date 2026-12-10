@@ -1527,7 +1527,10 @@ email goes out: a server that stops between the two loses that one send
 rather than repeating it. A rung due while the server was down is sent when
 it starts. A server without Web Push or email skips that rung and goes on to
 the next. The title and body of every rung are the state table's
-Notification words, scrubbed of the owner's vault values.
+Notification words, scrubbed of the owner's vault values. When the server's
+vault identity cannot open the owner's vault, so nothing can be scrubbed,
+they are only the server's own words for the kind, such as "A bot needs
+your approval", with no body.
 
 **The end.** The first of these ends an attention, and later ones change
 nothing:
