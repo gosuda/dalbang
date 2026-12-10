@@ -8,6 +8,7 @@ import 'native/device.dart';
 import 'native/links.dart';
 import 'native/native_sign_in.dart';
 import 'state/browser.dart';
+import 'state/mcp_returns.dart';
 import 'state/device_marks.dart';
 import 'state/last_server.dart';
 import 'state/notifier.dart';
@@ -54,6 +55,7 @@ Future<void> main() async {
       marks: DeviceMarks.new,
       local: const DeviceFiles(),
       browser: platformBrowser(),
+      returns: platformMcpReturns(),
       ssoReturns: ssoReturns,
       opened: opened,
       links: device.links,
@@ -81,6 +83,7 @@ class DalbangApp extends StatefulWidget {
     this.page,
     this.lastServer,
     this.restoring,
+    required this.returns,
     required this.ssoReturns,
     this.opened,
   });
@@ -112,6 +115,10 @@ class DalbangApp extends StatefulWidget {
   /// before its first frame; null when nothing restores, as on the web. The
   /// app shows no sign-in until it ends.
   final Future<(Uri, Api)?>? restoring;
+
+  /// The returns of MCP sign-ins that reach this device, or null where the
+  /// platform hears none.
+  final Stream<McpReturn>? returns;
 
   /// How an organisation's sign-in comes back.
   final SsoReturns ssoReturns;
@@ -275,6 +282,7 @@ class _DalbangAppState extends State<DalbangApp> {
     notifier: widget.notifier,
     local: widget.local,
     browser: widget.browser,
+    returns: widget.returns,
     ssoReturns: widget.ssoReturns,
     signOut: () async {
       await api.signOut();

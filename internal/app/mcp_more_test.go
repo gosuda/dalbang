@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -60,7 +61,7 @@ func TestMCP_anotherAccountsServerIsNotFound(t *testing.T) {
 		_, err := r.app.UpdateMCPServer(t.Context(), bob, server.ID, oauthInput)
 		wantCode(t, "bob's update", err, port.CodeNotFound)
 
-		_, err = r.app.ConnectMCPServer(t.Context(), bob, server.ID)
+		_, err = r.app.ConnectMCPServer(t.Context(), bob, server.ID, port.MCPReturnWeb)
 		wantCode(t, "bob's connection", err, port.CodeNotFound)
 
 		wantCode(t, "bob's delete", r.app.DeleteMCPServer(t.Context(), bob, server.ID), port.CodeNotFound)
@@ -68,6 +69,78 @@ func TestMCP_anotherAccountsServerIsNotFound(t *testing.T) {
 		if servers, err := r.app.ListMCPServers(t.Context(), bob); err != nil || len(servers) != 0 {
 			t.Errorf("bob lists %+v, %v", servers, err)
 		}
+	})
+}
+
+// TestMCP_signInFinishesForItsOwnerAlone: the handoff of ada's sign-in,
+// brought back by bob's session, as when ada led bob to her sign-in URL so
+// that his authorization reaches her server, is not found whole, secret
+// and all: the code is not exchanged and ada's server keeps waiting for its
+// sign-in. The landing is spent, so ada's own session cannot finish it with
+// the handoff bob's browser holds either; a new connection starts a new
+// sign-in.
+func TestMCP_signInFinishesForItsOwnerAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeMCP(searchTool)
+		r, ada := mcpOwner(t, f)
+		bob := r.person("bob")
+
+		conn, err := r.app.CreateMCPServer(t.Context(), ada, oauthInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h, _ := returned(t, r.app, f, conn.SignInURL)
+
+		_, err = r.app.FinishMCPSignIn(t.Context(), bob, h)
+		wantCode(t, "bob finishing ada's sign-in", err, port.CodeNotFound)
+
+		if servers, err := r.app.ListMCPServers(t.Context(), ada); err != nil || len(servers) != 1 || servers[0].State != port.MCPNeedsSignIn || len(f.secrets()) != 0 {
+			t.Fatalf("ada's servers %+v, %v, %d tokens issued; want her server waiting for its sign-in and no exchange", servers, err, len(f.secrets()))
+		}
+
+		_, err = r.app.FinishMCPSignIn(t.Context(), ada, h)
+		wantCode(t, "ada finishing the sign-in bob brought back", err, port.CodeNotFound)
+
+		if conn, err = r.app.ConnectMCPServer(t.Context(), ada, conn.Server.ID, port.MCPReturnWeb); err != nil || conn.SignInURL == "" {
+			t.Fatalf("ConnectMCPServer after the spent sign-in = %+v, %v; want a new sign-in", conn, err)
+		}
+	})
+}
+
+// TestMCP_othersLapsedSignInIsNotFound: on a lapsed landing of ada's, bob
+// gets not found, as on any landing of hers, and ada's session with a wrong
+// secret too, not expired, so a session that does not hold the handoff
+// learns nothing of the sign-in.
+func TestMCP_othersLapsedSignInIsNotFound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeMCP(searchTool)
+		r, ada := mcpOwner(t, f)
+		bob := r.person("bob")
+
+		conn, err := r.app.CreateMCPServer(t.Context(), ada, oauthInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h, _ := returned(t, r.app, f, conn.SignInURL)
+
+		time.Sleep(10*time.Minute + time.Second)
+
+		_, err = r.app.FinishMCPSignIn(t.Context(), bob, h)
+		wantCode(t, "bob finishing ada's lapsed sign-in", err, port.CodeNotFound)
+
+		conn, err = r.app.ConnectMCPServer(t.Context(), ada, conn.Server.ID, port.MCPReturnWeb)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h, _ = returned(t, r.app, f, conn.SignInURL)
+
+		time.Sleep(10*time.Minute + time.Second)
+
+		_, err = r.app.FinishMCPSignIn(t.Context(), ada, port.MCPHandoff{State: h.State, Secret: port.NewSecret([]byte(rand.Text()))})
+		wantCode(t, "ada finishing her lapsed sign-in without its secret", err, port.CodeNotFound)
 	})
 }
 
@@ -81,7 +154,7 @@ func TestMCP_refreshesBeforeExpiry(t *testing.T) {
 
 		time.Sleep(time.Hour - 30*time.Second)
 
-		if conn, err := r.app.ConnectMCPServer(t.Context(), p, server.ID); err != nil || conn.Server.State != port.MCPReady {
+		if conn, err := r.app.ConnectMCPServer(t.Context(), p, server.ID, port.MCPReturnWeb); err != nil || conn.Server.State != port.MCPReady {
 			t.Fatalf("ConnectMCPServer = %+v, %v", conn.Server, err)
 		}
 
@@ -150,6 +223,7 @@ func TestMCP_stdioToolCallRunsInTheGuest(t *testing.T) {
 
 	conn, err := b.app.CreateMCPServer(t.Context(), b.p, port.MCPServerInput{
 		Name: "notes", Transport: port.MCPTransport{Kind: port.TransportStdio, Command: []string{"mcp-notes"}}, Auth: port.MCPAuth{Kind: port.AuthNone}, Enabled: true,
+		Return: port.MCPReturnWeb,
 	})
 	if err != nil || conn.Server.State != port.MCPReady {
 		t.Fatalf("CreateMCPServer = %+v, %v", conn.Server, err)

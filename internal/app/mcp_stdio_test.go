@@ -79,6 +79,7 @@ func TestMCP_stdioServerRunsInTheGuest(t *testing.T) {
 		Transport: port.MCPTransport{Kind: port.TransportStdio, Command: []string{"mcp-notes", "--dir", "/workspace/notes"}},
 		Auth:      port.MCPAuth{Kind: port.AuthNone},
 		Enabled:   true,
+		Return:    port.MCPReturnWeb,
 	}
 
 	conn, err := r.app.CreateMCPServer(t.Context(), p, in)
@@ -86,12 +87,12 @@ func TestMCP_stdioServerRunsInTheGuest(t *testing.T) {
 		t.Fatalf("CreateMCPServer with the computer asleep = %+v, %v; want a failed server", conn.Server, err)
 	}
 
-	_, err = r.app.ConnectMCPServer(t.Context(), p, conn.Server.ID)
+	_, err = r.app.ConnectMCPServer(t.Context(), p, conn.Server.ID, port.MCPReturnWeb)
 	wantCode(t, "a connection with the computer asleep", err, port.CodeConflict)
 
 	r.wake(p)
 
-	conn, err = r.app.ConnectMCPServer(t.Context(), p, conn.Server.ID)
+	conn, err = r.app.ConnectMCPServer(t.Context(), p, conn.Server.ID, port.MCPReturnWeb)
 	if err != nil || conn.Server.State != port.MCPReady || len(conn.Server.Tools) != 1 || conn.Server.Tools[0].Effect != port.EffectExternal {
 		t.Fatalf("ConnectMCPServer = %+v, %v; want a Ready server whose closed-world tool is external", conn.Server, err)
 	}

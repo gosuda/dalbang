@@ -86,6 +86,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        returns: null,
         ssoReturns: FakeSsoReturns(),
         page: LaunchPage(
           Uri.parse('https://dalbang.test/app-sign-in?$query'),

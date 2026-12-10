@@ -628,6 +628,20 @@ var coreSteps = []step{
 			SELECT t.id, b.ref FROM tasks t JOIN blobs b
 				ON b.put_at >= CAST(unixepoch(t.created_at, 'subsec') * 1000000000 AS INTEGER)
 			WHERE t.state NOT IN ('done', 'failed')`},
+	// A sign-in's redirect lands once and parks its sealed code, with the hash
+	// of the handoff secret that finishes it, in mcp_landings. The server is
+	// the key, so a server parks at most one landing, which bounds the table.
+	{name: "park-mcp-sign-in-landings", sql: `
+		ALTER TABLE mcp_sign_ins ADD COLUMN return_to TEXT NOT NULL DEFAULT 'web' CHECK (return_to IN ('web', 'app'));
+		CREATE TABLE mcp_landings (
+			server TEXT PRIMARY KEY REFERENCES mcp_servers (id) ON DELETE CASCADE,
+			state_hash BLOB NOT NULL UNIQUE CHECK (length(state_hash) = 32),
+			verifier BLOB NOT NULL CHECK (substr(verifier, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
+			redirect_uri TEXT NOT NULL,
+			code BLOB NOT NULL CHECK (substr(code, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
+			handoff_hash BLOB NOT NULL CHECK (length(handoff_hash) = 32),
+			expires_at TEXT NOT NULL
+		) STRICT, WITHOUT ROWID`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

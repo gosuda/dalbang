@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/state/mcp_returns.dart';
 import 'package:dalbang/ui/live_view.dart';
 import 'package:dalbang/ui/shell.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +32,9 @@ final class ShellHarness {
   final FakeNotifier notifier;
   final local = FakeLocalFiles();
   final browser = FakeBrowser();
+
+  /// What the web client's channel delivers; a test adds a return to it.
+  final returns = StreamController<McpReturn>.broadcast();
   final ssoReturns = FakeSsoReturns();
 
   /// open shows the shell at width x height, with Other's chat in front when
@@ -37,6 +43,7 @@ final class ShellHarness {
     tester.view.physicalSize = Size(width, height);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    addTearDown(returns.close);
     await tester.pumpWidget(
       MaterialApp(
         home: Shell(
@@ -45,6 +52,7 @@ final class ShellHarness {
           notifier: notifier,
           local: local,
           browser: browser,
+          returns: returns.stream,
           ssoReturns: ssoReturns,
           signOut: () async {},
         ),
