@@ -198,21 +198,42 @@ func message(buf *imapclient.FetchMessageBuffer) port.MailMessage {
 	}
 
 	if len(buf.BodySection) > 0 {
-		msg.Text = port.UntrustedText(plainText(buf.BodySection[0].Bytes))
+		msg.Text, msg.MessageID = readMessage(buf.BodySection[0].Bytes)
 	}
 
 	return msg
 }
 
-// plainText returns the first text/plain part of raw, a whole message, cut
-// at maxTextBytes; a message without one gives a note.
-func plainText(raw []byte) string {
+// readMessage returns the plain text and the Message-ID of raw, a whole
+// message.
+func readMessage(raw []byte) (port.UntrustedText, string) {
 	r, err := mail.CreateReader(bytes.NewReader(raw))
 	if err != nil {
-		return "[the message could not be read]"
+		return "[the message could not be read]", ""
 	}
 	defer func() { _ = r.Close() }()
 
+	return port.UntrustedText(plainText(r)), messageID(r.Header.Get("Message-Id"))
+}
+
+// maxMessageIDBytes is the longest Message-ID kept, the longest thread a
+// port.ChannelAddress takes.
+const maxMessageIDBytes = 512
+
+// messageID returns value, a Message-ID header with its folding undone, when
+// it is one token of printable ASCII, so a reply can name it in In-Reply-To
+// without carrying anything else; else it returns "".
+func messageID(value string) string {
+	if value == "" || len(value) > maxMessageIDBytes || strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return ""
+	}
+
+	return value
+}
+
+// plainText returns the first text/plain part of r's message, cut at
+// maxTextBytes; a message without one gives a note.
+func plainText(r *mail.Reader) string {
 	for {
 		part, err := r.NextPart()
 		if err != nil {

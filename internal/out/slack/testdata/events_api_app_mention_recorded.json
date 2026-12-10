@@ -1,0 +1,57 @@
+{
+  "envelope_id": "c67a03d0-4094-4744-90ca-d286e00a3ab1",
+  "payload": {
+    "token": "redacted",
+    "team_id": "redacted",
+    "api_app_id": "redacted",
+    "event": {
+      "client_msg_id": "c714568f-67df-42d7-a343-0a8e4d9c6030",
+      "type": "app_mention",
+      "text": "\u003c@U01JKSB8T7Y\u003e test",
+      "user": "redacted",
+      "ts": "1610927831.000200",
+      "team": "redacted",
+      "blocks": [
+        {
+          "type": "rich_text",
+          "block_id": "2Le",
+          "elements": [
+            {
+              "type": "rich_text_section",
+              "elements": [
+                {
+                  "type": "user",
+                  "user_id": "redacted"
+                },
+                {
+                  "type": "text",
+                  "text": " test39"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "channel": "redacted",
+      "event_ts": "1610927831.000200"
+    },
+    "type": "event_callback",
+    "event_id": "Ev01JZ2T7S3U",
+    "event_time": 1610927831,
+    "authorizations": [
+      {
+        "enterprise_id": null,
+        "team_id": "redacted",
+        "user_id": "redacted",
+        "is_bot": true,
+        "is_enterprise_install": false
+      }
+    ],
+    "is_ext_shared_channel": false,
+    "event_context": "1-app_mention-redacted-redacted"
+  },
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": ""
+}

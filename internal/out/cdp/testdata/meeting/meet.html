@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Meet</title>
+<!-- A reproduction of Google Meet's join for the meeting tests, built from
+the markers in meeting_platforms.go; README.md says which a recorded page
+confirms. -->
+<div id="prejoin">
+	<input type="text" aria-label="Your name">
+	<div role="button" data-device="microphone"></div>
+	<div role="button" data-device="camera"></div>
+	<button><span>Ask to join</span></button>
+</div>
+<div id="lobby" hidden>Asking to be let in…</div>
+<div id="refused" hidden>Someone in the call denied your request to join</div>
+<div id="call" hidden>
+	<button jsname="CQylAd" aria-label="Leave call">Leave</button>
+	<button id="captions" aria-label="Turn on captions">Captions</button>
+	<div role="region" tabindex="0" aria-label="Captions"></div>
+</div>
+<script>
+const $ = (selector) => document.querySelector(selector);
+window.platform = {
+	devices: {camera: $('[data-device="camera"]'), microphone: $('[data-device="microphone"]')},
+	isOn: (el) => el.getAttribute("aria-label").startsWith("Turn off"),
+	setDevice: (el, on) => el.setAttribute("aria-label", (on ? "Turn off " : "Turn on ") + el.dataset.device),
+	name: $('input[aria-label="Your name"]'),
+	join: $("#prejoin button"),
+	showLobby: () => { $("#prejoin").hidden = true; $("#lobby").hidden = false; },
+	showRefused: () => { $("#lobby").hidden = true; $("#refused").hidden = false; },
+	showCall: () => { $("#lobby").hidden = true; $("#call").hidden = false; },
+	wireCaptions: (play) => $("#captions").addEventListener("click", () => {
+		$("#captions").setAttribute("aria-label", "Turn off captions");
+		play();
+	}, {once: true}),
+	addEntry: (speaker, text) => {
+		const entry = document.createElement("div");
+		const avatar = document.createElement("div");
+		const name = document.createElement("span");
+		const said = document.createElement("div");
+		name.textContent = speaker;
+		said.textContent = text;
+		entry.append(avatar, name, said);
+		$('div[role="region"]').append(entry);
+		return {say: (t) => { said.firstChild.data = t; }, remove: () => entry.remove()};
+	},
+};
+</script>
+<script src="/stage.js"></script>

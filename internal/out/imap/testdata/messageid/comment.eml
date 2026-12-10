@@ -1,0 +1,5 @@
+From: ada@example.com
+Subject: Comment
+Message-ID: <a.1@example.com> (sent by a tool)
+
+The Message-ID carries a comment after the id.

@@ -1,0 +1,533 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"gosuda.org/dalbang/internal/port"
+)
+
+var (
+	_ port.Channels        = (*App)(nil)
+	_ port.XLinks          = (*App)(nil)
+	_ port.TeamsActivities = (*App)(nil)
+)
+
+// Channels is what the app connects the bots' channels and meetings with.
+// Each nil adapter leaves out what it serves: a channel of a kind whose
+// adapter the server lacks cannot be made, and without Meetings no task
+// joins a meeting.
+type Channels struct {
+	Slack        port.Slack
+	BotFramework port.BotFramework
+	// SMTP sends a mailbox channel's replies, and Agent.Mail reads its
+	// mail: a mailbox channel needs both.
+	SMTP port.MailSender
+	// X reads the mentions of the deployment's X account and links the
+	// people's X accounts.
+	X port.X
+	// XRedirectURI is where X sends a person back after a link's sign-in,
+	// the public origin's /v1/x/oauth/callback. Empty leaves out X links.
+	XRedirectURI string
+	Meetings     port.MeetingDialer
+	// Secrets are the deployment's own channel secrets, those of its X app
+	// and account, which no account's vault holds. The scrubber masks them
+	// for every account as it masks the account's vault values, so a
+	// service that echoes one hands it to no model.
+	Secrets []port.Secret
+}
+
+// channelCheckTimeout bounds one check of a channel's service.
+const channelCheckTimeout = 30 * time.Second
+
+func channelStream(id port.ChannelID) string { return "channel/" + string(id) }
+
+// channelsServed reports whether the server connects any kind of channel, so only
+// such a server looks for channel messages.
+func (a *agent) channelsServed() bool {
+	return a.ch.Slack != nil || a.ch.BotFramework != nil || a.mail != nil && a.ch.SMTP != nil || a.ch.X != nil
+}
+
+// serves reports whether the server connects channels of kind.
+func (a *agent) serves(kind port.ChannelKind) bool { return a.kindServed(kind) == nil }
+
+// kindServed fails with ErrUnavailable for a kind of channel whose adapter
+// the server lacks, and for every kind on a server without its vault.
+func (a *agent) kindServed(kind port.ChannelKind) error {
+	if a.keys.server == nil {
+		return errNoVault
+	}
+
+	served := map[port.ChannelKind]bool{
+		port.ChannelSlack:   a.ch.Slack != nil,
+		port.ChannelTeams:   a.ch.BotFramework != nil,
+		port.ChannelMailbox: a.mail != nil && a.ch.SMTP != nil,
+		port.ChannelX:       a.ch.X != nil,
+	}
+	if !served[kind] {
+		return fmt.Errorf("the server does not connect %s channels: %w", kind, port.ErrUnavailable)
+	}
+
+	return nil
+}
+
+func (a *agent) ListChannels(ctx context.Context, p port.Principal) ([]port.Channel, error) {
+	if a.keys.server == nil {
+		return nil, fmt.Errorf("list channels: %w", errNoVault)
+	}
+
+	var recs []port.ChannelRecord
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		recs, err = tx.Channels(ctx, p.Account.ID)
+
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list channels: %w", err)
+	}
+
+	channels := make([]port.Channel, len(recs))
+	for i, rec := range recs {
+		channels[i] = rec.Channel
+	}
+
+	return channels, nil
+}
+
+func (a *agent) CreateChannel(ctx context.Context, p port.Principal, bot port.BotID, in port.ChannelInput) (port.Channel, error) {
+	if err := in.Validate(); err != nil {
+		return port.Channel{}, fmt.Errorf("create channel: %w", err)
+	}
+
+	if err := a.kindServed(in.Spec.Kind()); err != nil {
+		return port.Channel{}, fmt.Errorf("create channel: %w", err)
+	}
+
+	now := time.Now()
+	rec := port.ChannelRecord{Owner: p.Account.ID, Channel: port.Channel{
+		ID: port.ChannelID(rand.Text()), Bot: bot, Spec: in.Spec, Enabled: in.Enabled, State: port.ChannelReady, CreatedAt: now, UpdatedAt: now,
+	}}
+
+	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		if _, err := changeableBot(ctx, tx, p, bot); err != nil {
+			return err
+		}
+
+		if _, err := channelItems(ctx, tx, p.Account.ID, in.Spec); err != nil {
+			return err
+		}
+
+		return tx.CreateChannel(ctx, rec)
+	})
+	if err != nil {
+		return port.Channel{}, fmt.Errorf("create channel: %w", err)
+	}
+
+	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
+	if err != nil {
+		return port.Channel{}, fmt.Errorf("create channel: %w", err)
+	}
+
+	return c, nil
+}
+
+func (a *agent) UpdateChannel(ctx context.Context, p port.Principal, id port.ChannelID, in port.ChannelInput) (port.Channel, error) {
+	if err := in.Validate(); err != nil {
+		return port.Channel{}, fmt.Errorf("update channel: %w", err)
+	}
+
+	if err := a.kindServed(in.Spec.Kind()); err != nil {
+		return port.Channel{}, fmt.Errorf("update channel: %w", err)
+	}
+
+	var rec port.ChannelRecord
+
+	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var (
+			b   port.Bot
+			err error
+		)
+
+		if rec, b, err = ownedChannel(ctx, tx, p, id); err != nil {
+			return err
+		}
+
+		switch kind := rec.Channel.Spec.Kind(); {
+		case kind == port.ChannelX:
+			return &port.InvalidError{Field: "spec.kind", Reason: "an X channel changes only by linking the X account again"}
+		case kind != in.Spec.Kind():
+			return &port.InvalidError{Field: "spec.kind", Reason: fmt.Sprintf("must stay %s, the channel's kind", kind)}
+		case b.Status == port.BotArchived:
+			return errArchived
+		}
+
+		if _, err := channelItems(ctx, tx, p.Account.ID, in.Spec); err != nil {
+			return err
+		}
+
+		rec.Channel.Spec, rec.Channel.Enabled, rec.Channel.UpdatedAt = in.Spec, in.Enabled, time.Now()
+
+		return tx.UpdateChannel(ctx, rec)
+	})
+	if err != nil {
+		return port.Channel{}, fmt.Errorf("update channel: %w", err)
+	}
+
+	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
+	if err != nil {
+		return port.Channel{}, fmt.Errorf("update channel: %w", err)
+	}
+
+	return c, nil
+}
+
+func (a *agent) DeleteChannel(ctx context.Context, p port.Principal, id port.ChannelID) error {
+	if a.keys.server == nil {
+		return fmt.Errorf("delete channel: %w", errNoVault)
+	}
+
+	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		_, b, err := ownedChannel(ctx, tx, p, id)
+
+		switch {
+		case err != nil:
+			return err
+		case b.Status == port.BotArchived:
+			return errArchived
+		default:
+			return tx.DeleteChannel(ctx, id)
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("delete channel: %w", err)
+	}
+
+	a.listen.stopChannel(id)
+
+	return nil
+}
+
+func (a *agent) TestChannel(ctx context.Context, p port.Principal, id port.ChannelID) (port.Channel, error) {
+	if a.keys.server == nil {
+		return port.Channel{}, fmt.Errorf("test channel: %w", errNoVault)
+	}
+
+	var rec port.ChannelRecord
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		rec, _, err = ownedChannel(ctx, tx, p, id)
+
+		return err
+	})
+	if err != nil {
+		return port.Channel{}, fmt.Errorf("test channel: %w", err)
+	}
+
+	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
+	if err != nil {
+		return port.Channel{}, fmt.Errorf("test channel: %w", err)
+	}
+
+	return c, nil
+}
+
+// ownedChannel returns p's channel id with its bot, and fails with
+// ErrNotFound for another account's, as ownedBot does.
+func ownedChannel(ctx context.Context, tx port.RepoTx, p port.Principal, id port.ChannelID) (port.ChannelRecord, port.Bot, error) {
+	rec, err := tx.Channel(ctx, id)
+	if err != nil {
+		return port.ChannelRecord{}, port.Bot{}, err
+	}
+
+	b, err := ownedBot(ctx, tx, p, rec.Channel.Bot)
+	if err != nil || rec.Owner != p.Account.ID {
+		return port.ChannelRecord{}, port.Bot{}, fmt.Errorf("channel %s: %w", id, port.ErrNotFound)
+	}
+
+	return rec, b, nil
+}
+
+// check checks rec's channel now, records the state the check finds, and
+// restarts its listener as the channel now stands.
+func (a *agent) check(ctx context.Context, rec port.ChannelRecord, actor string) (port.Channel, error) {
+	problem, err := a.probe(ctx, rec)
+	if err != nil {
+		return port.Channel{}, err
+	}
+
+	c, err := a.recordState(ctx, rec.Channel.ID, problem, actor)
+	if err != nil {
+		return port.Channel{}, err
+	}
+
+	rec.Channel = c
+	a.listen.restart(ctx, rec)
+
+	return c, nil
+}
+
+// probe checks rec's channel: its vault items, and a sign-in to its service
+// with them. It returns the problem it found, empty for none, and fails
+// only on storage or when ctx ends.
+func (a *agent) probe(ctx context.Context, rec port.ChannelRecord) (port.ChannelProblem, error) {
+	creds, problem, err := a.credsOf(ctx, rec)
+	if problem != "" || err != nil {
+		return problem, err
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, channelCheckTimeout)
+	defer cancel()
+
+	problem = problemOf(a.signIn(checkCtx, rec.Channel.Spec, creds))
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
+	}
+
+	if problem != "" {
+		// The log quotes no error: a service's answer can echo what it was
+		// sent.
+		slog.WarnContext(ctx, "a channel's check failed", "channel", rec.Channel.ID, "kind", rec.Channel.Spec.Kind(), "problem", problem)
+	}
+
+	return problem, nil
+}
+
+// credsOf opens the vault items of rec's channel. It returns the problem
+// that keeps the channel from signing in instead, when its service is not
+// one the server connects or an item does not fit.
+func (a *agent) credsOf(ctx context.Context, rec port.ChannelRecord) (channelCreds, port.ChannelProblem, error) {
+	if !a.serves(rec.Channel.Spec.Kind()) {
+		return channelCreds{}, port.ProblemChannelUnreachable, nil
+	}
+
+	var creds channelCreds
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		creds, err = a.openCreds(ctx, tx, rec)
+
+		return err
+	})
+	if errors.Is(err, errItemUnfit) {
+		return channelCreds{}, port.ProblemChannelItem, nil
+	}
+
+	return creds, "", err
+}
+
+// signIn signs in to spec's service with creds, sending nothing.
+func (a *agent) signIn(ctx context.Context, spec port.ChannelSpec, creds channelCreds) error {
+	switch s := spec.(type) {
+	case port.SlackChannel:
+		return a.ch.Slack.CheckSlack(ctx, creds.slack)
+	case port.TeamsChannel:
+		return a.ch.BotFramework.CheckTeams(ctx, creds.teams)
+	case port.MailboxChannel:
+		_, err := a.mail.ReadMail(ctx, port.MailQuery{
+			Host: s.IMAPHost, Port: s.IMAPPort, Username: creds.username, Password: creds.password, Folder: s.Folder, Max: 1,
+		})
+		if err != nil {
+			return err
+		}
+
+		return a.ch.SMTP.CheckSMTP(ctx, smtpLogin(s, creds))
+	case port.XChannel:
+		_, err := a.ch.X.XMentions(ctx, "")
+
+		return err
+	default:
+		return fmt.Errorf("unknown channel kind %q", spec.Kind())
+	}
+}
+
+// problemOf is the problem err, from a service, makes of a channel: none
+// for nil, credentials for a refused sign-in, and unreachable for any other
+// failure.
+func problemOf(err error) port.ChannelProblem {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, port.ErrChannelCredentials), errors.Is(err, port.ErrMailSignIn):
+		return port.ProblemChannelCredentials
+	default:
+		return port.ProblemChannelUnreachable
+	}
+}
+
+// recordState gives channel id the state problem makes, ready for none, and logs
+// channel.state_changed as actor's doing when that changes its state. It
+// returns the channel as stored.
+func (a *agent) recordState(ctx context.Context, id port.ChannelID, problem port.ChannelProblem, actor string) (port.Channel, error) {
+	state := port.ChannelReady
+	if problem != "" {
+		state = port.ChannelFailed
+	}
+
+	var c port.Channel
+
+	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		rec, err := tx.Channel(ctx, id)
+		if err != nil {
+			return err
+		}
+
+		c = rec.Channel
+		if c.State == state && c.Problem == problem {
+			return nil
+		}
+
+		c.State, c.Problem, c.UpdatedAt = state, problem, time.Now()
+		rec.Channel = c
+
+		if err := tx.UpdateChannel(ctx, rec); err != nil {
+			return err
+		}
+
+		changed := port.ChannelStateChanged{Channel: id, Kind: c.Spec.Kind(), State: state, Problem: problem}
+
+		return appendEvents(ctx, tx, actor, fact{botStream(c.Bot), changed})
+	})
+
+	return c, err
+}
+
+// errItemUnfit marks a channel whose vault item is gone, or no longer of
+// the kind or origins the channel needs.
+var errItemUnfit = errors.New("a vault item the channel names is gone, or no longer of the kind or origins it needs")
+
+// itemNeed is a vault item a channel signs in with: the spec field that
+// names it, and the kind and origins it must have.
+type itemNeed struct {
+	field   string
+	id      port.VaultItemID
+	kind    port.VaultItemKind
+	origins []port.Origin
+}
+
+// itemsOf returns the items spec signs in with. Each origin is the
+// service's, so no value goes to a host its owner did not list.
+func itemsOf(spec port.ChannelSpec) []itemNeed {
+	switch s := spec.(type) {
+	case port.SlackChannel:
+		slack := []port.Origin{"https://slack.com"}
+
+		return []itemNeed{
+			{"spec.app_token_item", s.AppToken, port.VaultSecureValue, slack},
+			{"spec.bot_token_item", s.BotToken, port.VaultSecureValue, slack},
+		}
+	case port.TeamsChannel:
+		return []itemNeed{{"spec.client_secret_item", s.ClientSecret, port.VaultSecureValue, []port.Origin{"https://login.microsoftonline.com"}}}
+	case port.MailboxChannel:
+		origins := []port.Origin{port.Origin("https://" + s.IMAPHost), port.Origin("https://" + s.SMTPHost)}
+
+		return []itemNeed{{"spec.login_item", s.Login, port.VaultLogin, origins}}
+	default:
+		return nil
+	}
+}
+
+// fits reports whether rec is an item owner saved to the vault, of n's kind,
+// whose origins list each of n's.
+func (n itemNeed) fits(rec port.VaultRecord, owner port.AccountID) bool {
+	return rec.Owner == owner && rec.Task == "" && rec.Item.Kind == n.kind &&
+		!slices.ContainsFunc(n.origins, func(o port.Origin) bool { return !slices.Contains(rec.Item.Origins, o) })
+}
+
+func (n itemNeed) refusal() *port.InvalidError {
+	origins := make([]string, len(n.origins))
+	for i, o := range n.origins {
+		origins[i] = string(o)
+	}
+
+	return &port.InvalidError{Field: n.field, Reason: fmt.Sprintf("must be a %s item of yours whose origins list %s", n.kind, strings.Join(origins, " and "))}
+}
+
+// channelItems returns owner's vault items that spec names, by ID. An item
+// that is missing, or does not fit, fails with an *InvalidError for its
+// field.
+func channelItems(ctx context.Context, tx port.RepoTx, owner port.AccountID, spec port.ChannelSpec) (map[port.VaultItemID]port.VaultRecord, error) {
+	recs := map[port.VaultItemID]port.VaultRecord{}
+
+	for _, n := range itemsOf(spec) {
+		rec, err := tx.VaultItem(ctx, n.id)
+
+		switch {
+		case errors.Is(err, port.ErrNotFound), err == nil && !n.fits(rec, owner):
+			return nil, n.refusal()
+		case err != nil:
+			return nil, err
+		}
+
+		recs[n.id] = rec
+	}
+
+	return recs, nil
+}
+
+// channelCreds is what a channel signs in with, opened from its vault
+// items: those of its kind are set.
+type channelCreds struct {
+	slack    port.SlackTokens
+	teams    port.TeamsApp
+	username string
+	password port.Secret
+}
+
+// openCreds opens the vault items of rec's channel. An item that is missing
+// or does not fit fails with errItemUnfit.
+func (a *agent) openCreds(ctx context.Context, tx port.RepoTx, rec port.ChannelRecord) (channelCreds, error) {
+	items, err := channelItems(ctx, tx, rec.Owner, rec.Channel.Spec)
+
+	switch {
+	case errors.As(err, new(*port.InvalidError)):
+		return channelCreds{}, errItemUnfit
+	case err != nil:
+		return channelCreds{}, err
+	case len(items) == 0:
+		return channelCreds{}, nil
+	}
+
+	key, err := a.keys.account(ctx, tx, rec.Owner)
+	if err != nil {
+		return channelCreds{}, err
+	}
+
+	value := func(id port.VaultItemID, field port.VaultField) (port.Secret, error) {
+		values, err := openValues(items[id].Values, key)
+
+		return values[field], err
+	}
+
+	var c channelCreds
+
+	switch s := rec.Channel.Spec.(type) {
+	case port.SlackChannel:
+		if c.slack.App, err = value(s.AppToken, port.FieldValue); err == nil {
+			c.slack.Bot, err = value(s.BotToken, port.FieldValue)
+		}
+	case port.TeamsChannel:
+		c.teams = port.TeamsApp{AppID: s.AppID, TenantID: s.TenantID}
+		c.teams.Secret, err = value(s.ClientSecret, port.FieldValue)
+	case port.MailboxChannel:
+		c.username = items[s.Login].Item.Username
+		c.password, err = value(s.Login, port.FieldPassword)
+	}
+
+	return c, err
+}
+
+func smtpLogin(s port.MailboxChannel, c channelCreds) port.SMTPLogin {
+	return port.SMTPLogin{Host: s.SMTPHost, Port: s.SMTPPort, Username: c.username, Password: c.password}
+}

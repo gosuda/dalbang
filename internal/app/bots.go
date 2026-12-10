@@ -201,6 +201,8 @@ func (a *agent) ArchiveBot(ctx context.Context, p port.Principal, id port.BotID)
 		return port.Bot{}, fmt.Errorf("archive bot: %w", err)
 	}
 
+	a.listen.stopBot(id)
+
 	if open != "" {
 		if err := a.stop(ctx, id, open, sessionStream(p.SessionID)); err != nil {
 			return port.Bot{}, fmt.Errorf("archive bot: %w", err)

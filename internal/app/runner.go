@@ -251,10 +251,18 @@ func (r *runner) exit() {
 	if r.a.runners[r.bot] == r {
 		delete(r.a.runners, r.bot)
 	}
+	closing := r.a.closing
 	r.a.mu.Unlock()
 
 	r.cancel(nil)
 	close(r.done)
+
+	// A channel message that came in while the bot worked starts its task
+	// now. The runner's own work.Go still counts, so this Go comes before
+	// shutdown's Wait can return.
+	if !closing && r.a.channelsServed() {
+		r.a.work.Go(func() { r.a.redispatch(context.WithoutCancel(r.ctx), r.bot) })
+	}
 }
 
 // drive runs the task until it ends: it returns a *taskEnd, or the error
@@ -272,7 +280,7 @@ func (r *runner) drive(ctx context.Context) error {
 
 	r.env = &taskEnv{r: r, owner: b.Owner, model: b.Model, caps: caps}
 
-	tools, err := r.a.toolsFor(ctx, b.Owner, caps)
+	tools, err := r.a.toolsFor(ctx, b.Owner, r.task, caps)
 	if err != nil {
 		return err
 	}
