@@ -150,9 +150,11 @@ func (p NetworkPolicy) Validate() error {
 
 // DefaultDestinations are the package registries and code hosts that
 // defaults_and_allowlist reaches besides the team's rules, so a bot can
-// install software and fetch code under a short list.
+// install software and fetch code under a short list. Launchpad's PPA host
+// is among them because the desktop image installs Chromium from a PPA,
+// whose index apt-get update reads.
 var DefaultDestinations = []NetworkRule{
-	"archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com",
+	"archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com", "ppa.launchpadcontent.net",
 	"pypi.org", "files.pythonhosted.org",
 	"registry.npmjs.org",
 	"proxy.golang.org", "sum.golang.org",

@@ -79,7 +79,7 @@ func (c *computers) sweep(ctx context.Context) {
 	}
 
 	for _, rec := range records {
-		if !destroyable(rec.Status.State) {
+		if !sweepable(rec.Status.State) {
 			continue
 		}
 
@@ -108,7 +108,7 @@ func (m *machine) destroyIfDue(ctx context.Context) (port.ComputerStatus, error)
 		return port.ComputerStatus{}, err
 	}
 
-	if !destroyable(rec.Status.State) {
+	if !sweepable(rec.Status.State) {
 		return rec.Status, nil
 	}
 
@@ -128,29 +128,20 @@ func (m *machine) destroyIfDue(ctx context.Context) (port.ComputerStatus, error)
 		return port.ComputerStatus{}, err
 	}
 
-	comp, holder := m.leaveReady(ctx, leaveNow)
-	stopQuietly(ctx, m.owner, comp)
 	m.discardQuietly(ctx, rec.Checkpoint)
 
 	if err := m.c.host.DestroyVolumes(ctx, m.owner); err != nil {
 		slog.ErrorContext(ctx, "a destroyed computer's files could not be deleted; its next wake deletes them first", "owner", m.owner, "err", err)
 	}
 
-	if also := m.humanChanged(holder); len(also) > 0 {
-		err := m.c.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-			return appendEvents(ctx, tx, instanceStream, also...)
-		})
-		if err != nil {
-			slog.ErrorContext(ctx, "the end of a person's screen control could not be logged", "owner", m.owner, "err", err)
-		}
-	}
-
 	return destroyed.Status, nil
 }
 
-// destroyable reports whether a computer in state s can be destroyed.
-func destroyable(s port.ComputerState) bool {
-	return port.CheckTransition(s, to(port.StateDestroyed)) == nil
+// sweepable reports whether the pass may destroy a computer in state s: a
+// hibernated or failed one. A Ready computer is in use, since the idle-out
+// hibernates one nobody uses and so stamps its last change.
+func sweepable(s port.ComputerState) bool {
+	return s == port.StateHibernated || s == port.StateFailed
 }
 
 // retentionDue decides, in tx, whether the retention policy of rec's

@@ -28,8 +28,13 @@ const (
 	systemdStub       = "127.0.0.53"
 )
 
-// lookupWait bounds one name lookup, both queries and every server.
-const lookupWait = 3 * time.Second
+// lookupWait bounds one name lookup, both queries and every server;
+// exchangeWait bounds one query to one server, so a server that does not
+// answer leaves time to ask the next.
+const (
+	lookupWait   = 3 * time.Second
+	exchangeWait = time.Second
+)
 
 // ednsPayload is the UDP answer size a query offers: the size that DNS Flag
 // Day 2020 settled on, which passes most paths unfragmented.
@@ -152,6 +157,9 @@ var (
 )
 
 func (r resolver) exchange(ctx context.Context, network string, server netip.AddrPort, q dnsmessage.Question) ([]netip.Addr, error) {
+	ctx, cancel := context.WithTimeout(ctx, exchangeWait)
+	defer cancel()
+
 	query, id, err := newQuery(q)
 	if err != nil {
 		return nil, err

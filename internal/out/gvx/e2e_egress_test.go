@@ -73,6 +73,10 @@ func TestEgress_everyModeKeepsTheGuestInside(t *testing.T) {
 				refused(ctx, t, comp, "http://"+host+"/")
 			}
 
+			if m.policy.Mode == port.NetworkAllowAll {
+				serverSpeaksFirst(ctx, t, comp)
+			}
+
 			if m.policy.Mode == port.NetworkAllowlistOnly {
 				// The guest sends the allowed name to the blocked host's
 				// address: the server's own lookup of the name must not
@@ -83,6 +87,22 @@ func TestEgress_everyModeKeepsTheGuestInside(t *testing.T) {
 
 			endsCleanly(ctx, t, comp)
 		})
+	}
+}
+
+// serverSpeaksFirst reads the SSH banner of github.com from the guest,
+// sending nothing first: the egress check finds no name, and once it gives
+// up waiting for one, it must relay the connection.
+func serverSpeaksFirst(ctx context.Context, t *testing.T, comp port.Computer) {
+	t.Helper()
+
+	const banner = `exec 3<>/dev/tcp/github.com/22 && timeout 15 head -c 4 <&3`
+
+	var out strings.Builder
+
+	status, err := comp.Exec(ctx, port.ExecSpec{Argv: []string{"bash", "-c", banner}, Stdout: &out})
+	if err != nil || status != 0 || out.String() != "SSH-" {
+		t.Errorf("the SSH banner of github.com = %d, %v, %q; want SSH-", status, err, out.String())
 	}
 }
 
@@ -164,11 +184,11 @@ func hostAddr(t *testing.T, name string) string {
 	return addrs[0].String()
 }
 
-// TestEgress_packageToolsUnderDefaults: under defaults_and_allowlist a bot
-// installs software and fetches code without a rule of its own: apt
+// TestEgress_packageToolsUnderDefaults: under defaults_and_allowlist with
+// no rule of the team's, a bot installs software and fetches code: apt
+// reads every source the image lists, the Chromium PPA's included, and
 // installs git, pip, npm, Go and Cargo from Ubuntu's archive, and each tool
-// then fetches from its registry or code host. The one rule names the
-// image's own Chromium archive, which apt-get update reads too.
+// then fetches from its registry or code host.
 func TestEgress_packageToolsUnderDefaults(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
@@ -177,7 +197,7 @@ func TestEgress_packageToolsUnderDefaults(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
 	defer cancel()
 
-	policy := port.NetworkPolicy{Mode: port.NetworkDefaultsAndAllowlist, Rules: []port.NetworkRule{"ppa.launchpadcontent.net"}}
+	policy := port.NetworkPolicy{Mode: port.NetworkDefaultsAndAllowlist}
 	comp := bootUnder(ctx, t, e2eHost(t), policy)
 
 	steps := []struct {
@@ -266,4 +286,28 @@ func TestEgress_restoreKeepsTheCheck(t *testing.T) {
 	udpStaysInside(ctx, t, restored, "after the restore")
 
 	endsCleanly(ctx, t, restored)
+}
+
+// TestEgress_checkpointAfterARefusal: a refused guest connection still had
+// its TCP handshake with the host and its relay endpoint in gvx's NAT; the
+// checkpoint right after it must still save, or a computer under an
+// allowlist cannot hibernate for a while after a refusal. At gvx main
+// 04efe8f it fails on kvm and systrap (gfire-sigs/gvx#487).
+func TestEgress_checkpointAfterARefusal(t *testing.T) {
+	if os.Getenv("DALBANG_E2E") != "1" {
+		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+	defer cancel()
+
+	comp := bootUnder(ctx, t, e2eHost(t), port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{allowedHost}})
+
+	refused(ctx, t, comp, "https://"+blockedHost+"/")
+
+	if _, err := comp.Checkpoint(ctx); err != nil {
+		t.Errorf("Checkpoint right after a refused connection: %v", err)
+	}
+
+	_ = comp.Stop(ctx)
 }

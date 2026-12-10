@@ -7,6 +7,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/computer"
+	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -177,5 +180,37 @@ func TestComputerRetention_countsFromTheLatestUse(t *testing.T) {
 		time.Sleep(2 * day)
 		synctest.Wait()
 		r.wantStatus(ada, port.StateDestroyed, "31 days after the last wake")
+	})
+}
+
+// TestComputerRetention_keepsAComputerInUse: a Ready computer is in use,
+// as one a person watches for good is, however old its last task: the pass
+// never destroys it under them.
+func TestComputerRetention_keepsAComputerInUse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &rig{t: t, repo: memrepo.New(), host: computer.NewHost(picture(64, 48, 1), nil), screens: &freezingScreens{frozen: make(chan struct{})}}
+		r.store = &flakyRepo{Repo: r.repo}
+		// An idle timeout past the period stands for a person who keeps
+		// the computer in use all along.
+		r.app = appWith(t, r.store, app.Computers{
+			Host:    r.host,
+			Screens: r.screens,
+			Options: port.ComputerOptions{IdleTimeout: 60 * day, LeaseTimeout: leaseTimeout},
+		}, app.Agent{})
+		t.Cleanup(func() { _ = r.app.Shutdown(context.Background()) })
+
+		ada := r.person("ada")
+
+		swept := port.DefaultTeamPolicy
+		swept.Retention.ComputersDays = 30
+		joinTeam(t, r.repo, ada.Account.ID, swept)
+
+		r.wake(ada)
+		r.app.StartComputerRetention(t.Context())
+
+		time.Sleep(31 * day)
+		synctest.Wait()
+
+		r.wantStatus(ada, port.StateReady, "in use for 31 days")
 	})
 }

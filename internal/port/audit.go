@@ -79,7 +79,8 @@ type BotSharingChanged struct {
 
 // RetentionSwept is the payload of retention.swept: what one sweep of the
 // team's retention policy removed, logged once for each sweep that removed
-// anything.
+// anything. The computers' pass logs one for each computer it destroys,
+// in the transaction that records the destroy.
 type RetentionSwept struct {
 	Messages  int         `json:"messages"`
 	Events    int         `json:"events"`

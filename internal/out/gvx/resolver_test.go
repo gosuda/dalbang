@@ -184,14 +184,14 @@ func TestResolver_retriesATruncatedAnswerOverTCP(t *testing.T) {
 	}
 }
 
-// TestResolver_movesToTheNextServer: a server that does not answer must
-// not decide the lookup while another server can.
+// TestResolver_movesToTheNextServer: a server that never answers must not
+// use up the lookup while another server can answer.
 func TestResolver_movesToTheNextServer(t *testing.T) {
 	dead, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = dead.Close()
+	t.Cleanup(func() { _ = dead.Close() })
 
 	srv := startDNS(t, &dnsServer{zone: zone})
 	r := resolver{servers: []netip.AddrPort{netip.MustParseAddrPort(dead.LocalAddr().String()), srv}, dial: dialNet}
