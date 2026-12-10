@@ -161,8 +161,15 @@ func askRunner(ctx context.Context, questions chan<- question, ask port.MCPElici
 // question that lapsed or whose task stopped. A question that is not
 // Askable, as a URL question whose page is not https, is declined unasked:
 // the client shows only what the contract promises it.
+//
+// The question's message is shown with every secret of the owner's masked
+// (Invariant 1). A question whose page or form holds one is declined
+// unasked instead: a masked page is not the server's, and a masked form
+// takes answers the server did not offer. So is every question when the
+// owner's secrets cannot be read to check it.
 func (env *taskEnv) elicit(ctx context.Context, server port.MCPServerName, deadline time.Time, ask port.MCPElicitation) port.MCPElicitAnswer {
-	if ask.Askable() != nil {
+	s, err := env.scrubber(ctx)
+	if err != nil || ask.Askable() != nil || s.text(ask.URL) != ask.URL || s.text(string(ask.Fields)) != string(ask.Fields) {
 		return port.MCPElicitAnswer{Action: port.ElicitDecline}
 	}
 
@@ -178,7 +185,7 @@ func (env *taskEnv) elicit(ctx context.Context, server port.MCPServerName, deadl
 	a.mcp.mu.Unlock()
 
 	requested := port.MCPElicitationRequested{
-		ID: id, Task: env.r.task, Server: server, Mode: ask.Mode, Message: ask.Message, Fields: ask.Fields, URL: ask.URL, ExpiresAt: deadline,
+		ID: id, Task: env.r.task, Server: server, Mode: ask.Mode, Message: port.UntrustedText(s.text(string(ask.Message))), Fields: ask.Fields, URL: ask.URL, ExpiresAt: deadline,
 	}
 
 	answer, outcome := env.awaitAnswer(ctx, requested, w)
@@ -188,7 +195,7 @@ func (env *taskEnv) elicit(ctx context.Context, server port.MCPServerName, deadl
 	a.mcp.mu.Unlock()
 
 	closed := port.MCPElicitationClosed{ID: id, Task: env.r.task, Outcome: outcome}
-	err := a.tx(context.WithoutCancel(ctx), func(ctx context.Context, tx port.RepoTx) error {
+	err = a.tx(context.WithoutCancel(ctx), func(ctx context.Context, tx port.RepoTx) error {
 		ended, err := resolve(ctx, tx, about{bot: env.r.bot, kind: port.AttentionMCPQuestion, subject: string(id)})
 		if err != nil {
 			return err

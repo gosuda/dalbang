@@ -546,9 +546,10 @@ type VaultStore interface {
 // RetiredVaultStore keeps the sealed values that left an account's vault.
 type RetiredVaultStore interface {
 	// RetireVaultValues keeps sealed, values of owner's that left the
-	// vault, as a deleted item's or a replaced value's, for the output
-	// scrubber alone: copies of them may stay on the computer's volumes,
-	// which outlive every reset. Nothing drops them while owner's account
+	// vault, as a deleted item's or a replaced value's, or the tokens and
+	// client secret of an MCP sign-in that were replaced or dropped, for the
+	// output scrubber alone: copies of them may stay on the computer's
+	// volumes, which outlive every reset, or with the MCP server. Nothing drops them while owner's account
 	// is stored. It fails as CreateVaultItem does for a missing account or
 	// values that fail Sealed.Validate.
 	RetireVaultValues(ctx context.Context, owner AccountID, sealed Sealed) error

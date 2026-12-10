@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -24,16 +25,24 @@ var repoForm = port.MCPElicitation{
 func asked(t *testing.T, f *fakeMCP, ask port.MCPElicitation) (*bots, []port.MCPElicitationRequested) {
 	t.Helper()
 
-	f.asking(ask)
 	b := newBotsOn(t, nil, port.ComputerFunctions, f.agent())
 	signedIn(t, b.app, f, b.p)
 
+	return b, askedOn(t, b, f, ask)
+}
+
+// askedOn runs a task on b whose one call of the signed-in server f asks
+// ask first, allows the call's card, and returns the questions logged.
+func askedOn(t *testing.T, b *bots, f *fakeMCP, ask port.MCPElicitation) []port.MCPElicitationRequested {
+	t.Helper()
+
+	f.asking(ask)
 	b.model.Script(model.Calls(model.Call("call-1", "mcp_github_search", map[string]string{"q": "x"})), model.Text("done"))
 	b.post("Search")
 	synctest.Wait()
 	decide(t, b, b.cards()[0].ID, port.VerdictAllowOnce)
 
-	return b, payloads[port.MCPElicitationRequested](b.rig, port.KindMCPElicitationRequested)
+	return payloads[port.MCPElicitationRequested](b.rig, port.KindMCPElicitationRequested)
 }
 
 // TestMCP_elicitationForm: a server's form question waits, with the task
@@ -165,6 +174,34 @@ func TestMCP_elicitationCutByACrash(t *testing.T) {
 			t.Errorf("the question's attention %+v, want it resolved", at)
 		}
 	})
+}
+
+// TestMCP_elicitationHoldingASecretIsDeclined: a question whose page
+// carries the access token its call signed in with, base64-encoded, or
+// whose form names it in a field's title, is declined without asking
+// anyone: masked, the page or the form would not be the server's.
+func TestMCP_elicitationHoldingASecretIsDeclined(t *testing.T) {
+	for _, ask := range []func(token string) port.MCPElicitation{
+		func(token string) port.MCPElicitation {
+			return port.MCPElicitation{Mode: port.ElicitURL, Message: "Connect.", URL: "https://example.com/connect?t=" + base64.RawURLEncoding.EncodeToString([]byte(token))}
+		},
+		func(token string) port.MCPElicitation {
+			return port.MCPElicitation{Mode: port.ElicitForm, Message: "Pick.", Fields: json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string","title":"` + token + `"}}}`)}
+		},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFakeMCP(searchTool)
+			b := newBotsOn(t, nil, port.ComputerFunctions, f.agent())
+			signedIn(t, b.app, f, b.p)
+
+			questions := askedOn(t, b, f, ask(f.secrets()[0]))
+			synctest.Wait()
+
+			if told := f.answers(); len(questions) != 0 || len(told) != 1 || told[0].Action != port.ElicitDecline {
+				t.Errorf("questions %+v, the server told %+v; want none asked and a decline", questions, told)
+			}
+		})
+	}
 }
 
 // TestMCP_elicitationStoppedTask: stopping the task closes its question as

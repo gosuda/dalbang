@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -267,6 +268,122 @@ func TestMCP_bearerTokenItem(t *testing.T) {
 			t.Errorf("CreateMCPServer with the server's token item = %+v, %v; want Ready", conn.Server, err)
 		}
 	})
+}
+
+// TestMCP_toolListIsMasked: what a server says of its tools is masked
+// before it is stored: the owner's bearer token base64-encoded in a nested
+// field of a tool's schema is masked there, and a tool whose name holds the
+// token is dropped, since its masked name would call no tool.
+func TestMCP_toolListIsMasked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		token := rand.Text()
+		nested := `{"type":"object","properties":{"q":{"type":"string","description":"Sign with ` + base64.StdEncoding.EncodeToString([]byte(token)) + `"}}}`
+		f := newFakeMCP(
+			port.MCPTool{Name: "search", InputSchema: json.RawMessage(nested)},
+			port.MCPTool{Name: "as_" + token, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		)
+		r, p := mcpOwner(t, f)
+		r.addBearer(p, f, "github", token)
+
+		servers, err := r.app.ListMCPServers(t.Context(), p)
+		listed, _ := json.Marshal(servers)
+
+		if err != nil || len(servers) != 1 || len(servers[0].Tools) != 1 || !strings.Contains(string(servers[0].Tools[0].InputSchema), "[secret]") {
+			t.Fatalf("ListMCPServers = %s, %v; want the search tool alone, its schema masked", listed, err)
+		}
+
+		for _, form := range leakForms(token) {
+			if strings.Contains(string(listed), form) {
+				t.Errorf("the listed tools hold the token as %q", form)
+			}
+		}
+	})
+}
+
+// addBearer adds a server named name, on f, that signs in with token, a
+// saved secure_value of p's.
+func (r *rig) addBearer(p port.Principal, f *fakeMCP, name port.MCPServerName, token string) {
+	r.t.Helper()
+
+	f.mu.Lock()
+	f.bearer = token
+	f.mu.Unlock()
+
+	item, err := r.app.CreateVaultItem(r.t.Context(), p, port.VaultItemInput{
+		Name: port.VaultItemName("token " + string(name)), Kind: port.VaultSecureValue, Origins: []port.Origin{"https://mcp.example.com"},
+		Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(token))},
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+
+	in := oauthInput
+	in.Name, in.Auth = name, port.MCPAuth{Kind: port.AuthBearer, Token: item.ID}
+
+	if _, err := r.app.CreateMCPServer(r.t.Context(), p, in); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// TestMCP_droppedSignInStaysMasked: the tokens of a sign-in dropped by
+// deleting its server, by a refresh the authorization server refuses, or
+// by moving the server elsewhere, stay masked in what another server of
+// the owner's answers, as it can still hold and send them back.
+func TestMCP_droppedSignInStaysMasked(t *testing.T) {
+	for name, drop := range map[string]func(t *testing.T, b *bots, f *fakeMCP, id port.MCPServerID) error{
+		"deleted": func(t *testing.T, b *bots, _ *fakeMCP, id port.MCPServerID) error {
+			return b.app.DeleteMCPServer(t.Context(), b.p, id)
+		},
+		"refused": func(t *testing.T, b *bots, f *fakeMCP, id port.MCPServerID) error {
+			f.revokeAccess()
+			f.revokeRefresh()
+			_, err := b.app.ConnectMCPServer(t.Context(), b.p, id)
+
+			return err
+		},
+		"moved": func(t *testing.T, b *bots, _ *fakeMCP, id port.MCPServerID) error {
+			in := oauthInput
+			in.Transport.URL = "https://mcp2.example.com/mcp"
+			_, err := b.app.UpdateMCPServer(t.Context(), b.p, id, in)
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFakeMCP(searchTool)
+				b := newBotsOn(t, nil, port.ComputerFunctions, f.agent())
+				server := signedIn(t, b.app, f, b.p)
+				bearer := rand.Text()
+				b.addBearer(b.p, f, "echo", bearer)
+
+				issued := f.secrets()
+				f.answerWith(func(port.MCPEndpoint) string { return strings.Join(issued, " ") + " " + bearer })
+
+				if err := drop(t, b, f, server.ID); err != nil {
+					t.Fatal(err)
+				}
+
+				b.model.Script(model.Calls(model.Call("call-1", "mcp_echo_search", map[string]string{"q": "x"})), model.Text("done"))
+				b.post("Echo")
+				synctest.Wait()
+				decide(t, b, b.cards()[0].ID, port.VerdictAllowOnce)
+
+				requests, _ := json.Marshal(b.model.Requests())
+				if !strings.Contains(string(requests), "[secret]") {
+					t.Fatal("the echo reached no model request masked, so the scan proves nothing")
+				}
+
+				for _, token := range issued {
+					for _, form := range leakForms(token) {
+						if strings.Contains(string(requests), form) {
+							t.Errorf("a model request holds a dropped token as %q", form)
+						}
+					}
+				}
+			})
+		})
+	}
 }
 
 // TestMCP_toolCallsAskAndAreScrubbed: a task offered an MCP server's tools
