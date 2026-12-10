@@ -270,8 +270,8 @@ func (c Channel) Check() error {
 }
 
 // ChannelRecord is a channel as storage keeps it, with the account that
-// owns its bot and the cursor its reader keeps: the mailbox's MailMark, in
-// the form the reader picks. Storage keeps the cursor as given.
+// owns its bot and the cursor its reader keeps: the mailbox's MailMark and
+// the folder it marks, in the form the reader picks. Storage keeps the cursor as given.
 type ChannelRecord struct {
 	Owner   AccountID
 	Channel Channel

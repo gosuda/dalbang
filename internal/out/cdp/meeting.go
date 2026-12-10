@@ -36,8 +36,6 @@ const (
 	// meetingWorld names the isolated world of the meeting tab. Only a join
 	// makes one, so it marks the tab a join opened.
 	meetingWorld = "dalbang-meeting"
-	// maxDisplayNameRunes caps the name the bot joins as.
-	maxDisplayNameRunes = 64
 	// The caps of the captions: the lines one read returns, the lines the
 	// page keeps, and the bytes of a line's speaker and text.
 	maxCaptionsRead   = 200
@@ -195,11 +193,12 @@ func (m *meeting) Close() error {
 	return m.b.Close()
 }
 
-// checkDisplayName accepts one line of 1 to maxDisplayNameRunes characters.
+// checkDisplayName accepts one line of 1 to port.MaxMeetingNameRunes
+// characters.
 func checkDisplayName(name string) error {
 	if strings.TrimSpace(name) == "" || !utf8.ValidString(name) ||
-		utf8.RuneCountInString(name) > maxDisplayNameRunes || strings.ContainsFunc(name, unicode.IsControl) {
-		return &port.InvalidError{Field: "name", Reason: fmt.Sprintf("must be one line of 1 to %d characters", maxDisplayNameRunes)}
+		utf8.RuneCountInString(name) > port.MaxMeetingNameRunes || strings.ContainsFunc(name, unicode.IsControl) {
+		return &port.InvalidError{Field: "name", Reason: fmt.Sprintf("must be one line of 1 to %d characters", port.MaxMeetingNameRunes)}
 	}
 
 	return nil

@@ -74,7 +74,7 @@ var joinMeetingTool = typedTool[joinMeetingArgs]{
 			return toolResult{}, errUngranted
 		}
 
-		name, err := env.botName(ctx)
+		name, err := env.meetingName(ctx)
 		if err != nil {
 			return toolResult{}, err
 		}
@@ -125,6 +125,12 @@ var readCaptionsTool = typedTool[readCaptionsArgs]{
 
 			return err
 		})
+		// The captions are page text, read through the browser a fill may
+		// have reached, so the browser tool's hold applies after the read.
+		if env.r.a.computers.machine(env.owner).pageHeld() {
+			return toolResult{}, errPageHeld
+		}
+
 		if err != nil {
 			return toolResult{}, err
 		}
@@ -211,8 +217,10 @@ func (env *taskEnv) meeting(ctx context.Context, open bool, use func(context.Con
 	return errors.Join(use(ctx, m), m.Close())
 }
 
-// botName is the name of the task's bot, which it joins a meeting as.
-func (env *taskEnv) botName(ctx context.Context) (string, error) {
+// meetingName is the name of the task's bot cut to the
+// MaxMeetingNameRunes a meeting takes, which it joins a meeting as. A bot
+// name may be longer, and the bot keeps it everywhere else.
+func (env *taskEnv) meetingName(ctx context.Context) (string, error) {
 	var b port.Bot
 
 	err := env.r.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
@@ -223,5 +231,5 @@ func (env *taskEnv) botName(ctx context.Context) (string, error) {
 		return err
 	})
 
-	return b.Name, err
+	return strings.TrimSpace(clipRunes(strings.TrimSpace(b.Name), port.MaxMeetingNameRunes)), err
 }

@@ -526,6 +526,54 @@ func TestMailbox_holdsItsCursorWhenFull(t *testing.T) {
 	})
 }
 
+// TestMailbox_rescopesOnANewSource: a mailbox channel moved to another
+// folder of the same UIDVALIDITY reads it from where it stands, however low
+// its UIDs, and stores a message whose UID a message of the old folder
+// had; an update that keeps the folder, server and login keeps the cursor,
+// so mail that came meanwhile is read.
+func TestMailbox_rescopesOnANewSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, folder string
+		change       func(port.MailboxChannel) port.MailboxChannel
+	}{
+		{"another folder", "Archive", func(s port.MailboxChannel) port.MailboxChannel { s.Folder = "Archive"; return s }},
+		{"the same source", "INBOX", func(s port.MailboxChannel) port.MailboxChannel { s.SMTPPort = 587; return s }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newChans(t)
+				c.model.Script(model.Hold())
+
+				in := c.mailboxInput()
+				ch := c.create(in)
+				c.startChannels()
+				synctest.Wait()
+
+				c.mail.deliver("first@example.com", "Hello", "Hi")
+				c.mail.deliver("second@example.com", "Hello", "Hi")
+				time.Sleep(5 * time.Minute)
+				synctest.Wait()
+
+				in.Spec = tc.change(in.Spec.(port.MailboxChannel))
+				if _, err := c.app.UpdateChannel(t.Context(), c.p, ch.ID, in); err != nil {
+					t.Fatalf("UpdateChannel: %v", err)
+				}
+
+				time.Sleep(5 * time.Minute)
+				synctest.Wait()
+
+				c.mail.deliverTo(tc.folder, "new@example.com", "Hello", "Hi")
+				time.Sleep(5 * time.Minute)
+				synctest.Wait()
+
+				if !slices.ContainsFunc(c.waiting(), func(m port.ChannelMessage) bool { return m.From == "new@example.com" }) {
+					t.Errorf("messages waiting %+v, want the one from new@example.com", c.waiting())
+				}
+			})
+		})
+	}
+}
+
 // TestDispatch_answersEachMessageOnce: Invariant 5 of the channels under
 // concurrent delivery: each message is taken up by exactly one task, each
 // task takes up one message, and every message is answered once the bot
