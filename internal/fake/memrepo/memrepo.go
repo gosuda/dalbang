@@ -69,6 +69,7 @@ func New() *Repo {
 		skills:    map[port.SkillID]port.Skill{},
 		mcp:       map[port.MCPServerID]port.MCPServerRecord{},
 		signIns:   map[port.TokenHash]port.MCPSignIn{},
+		landings:  map[port.MCPServerID]port.MCPLanding{},
 		pages:     map[port.PageID]port.Page{},
 		teams:     map[port.TeamID]port.Team{},
 		members:   map[port.AccountID]port.Membership{},
@@ -153,6 +154,7 @@ type data struct {
 	skills    map[port.SkillID]port.Skill
 	mcp       map[port.MCPServerID]port.MCPServerRecord
 	signIns   map[port.TokenHash]port.MCPSignIn
+	landings  map[port.MCPServerID]port.MCPLanding
 	pages     map[port.PageID]port.Page
 	teams     map[port.TeamID]port.Team
 	members   map[port.AccountID]port.Membership
@@ -212,6 +214,7 @@ func (d data) clone() data {
 	d.skills = maps.Clone(d.skills)
 	d.mcp = maps.Clone(d.mcp)
 	d.signIns = maps.Clone(d.signIns)
+	d.landings = maps.Clone(d.landings)
 	d.pages = maps.Clone(d.pages)
 	d.teams = maps.Clone(d.teams)
 	d.members = maps.Clone(d.members)
