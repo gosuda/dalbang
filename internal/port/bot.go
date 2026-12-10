@@ -29,6 +29,17 @@ type Bot struct {
 	Instructions string
 	Status       BotStatus
 	CreatedAt    time.Time
+	// Team is the team the bot is shared with, a Team Bot, and empty while
+	// it is private. Its owner is a member of that team, which storage
+	// enforces.
+	Team TeamID
+	// TeamBot makes this bot a member's own chat with that Team Bot: it runs
+	// on its owner's computer with its owner's vault, rules and cards, and
+	// keeps its own transcript, which no other member sees. Its settings are
+	// the Team Bot's, which the app copies on every change of them; its
+	// memory is the Team Bot's, where what its turns propose waits for the
+	// Team Bot's owner. Empty for every other bot. A chat is never shared.
+	TeamBot BotID
 }
 
 // BotSettings are what a bot's owner sets: everything a new bot starts with,

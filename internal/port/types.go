@@ -126,6 +126,10 @@ type Invite struct {
 	Role      Role
 	ExpiresAt time.Time
 	CreatedBy AccountID
+	// Team and TeamRole place the holder into a team; both are empty for an
+	// invite onto the server alone.
+	Team     TeamID
+	TeamRole TeamRole
 }
 
 // InviteAcceptance creates an account with an invite code.

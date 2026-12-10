@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/sync/semaphore"
 
@@ -44,7 +45,7 @@ func New() *Repo {
 		eventIDs:  map[port.EventID]bool{},
 		bots:      map[port.BotID]port.Bot{},
 		tasks:     map[port.TaskID]port.TaskRecord{},
-		messages:  map[port.BotID][][]byte{},
+		messages:  map[port.BotID][]storedMessage{},
 		held:      map[port.BotID][][]byte{},
 		calls:     map[callKey]storedCall{},
 		approvals: map[port.ApprovalID]port.ApprovalRecord{},
@@ -61,6 +62,12 @@ func New() *Repo {
 		mcp:       map[port.MCPServerID]port.MCPServerRecord{},
 		signIns:   map[port.TokenHash]port.MCPSignIn{},
 		pages:     map[port.PageID]port.Page{},
+		teams:     map[port.TeamID]port.Team{},
+		members:   map[port.AccountID]port.Membership{},
+		providers: map[port.TeamID]port.SSOProvider{},
+		idents:    map[identityKey]port.SSOIdentity{},
+		flows:     map[port.TokenHash]port.SSOFlow{},
+		grants:    map[port.TokenHash]port.SSOGrant{},
 	}, blobs: map[port.BlobRef][]byte{}}
 }
 
@@ -112,7 +119,7 @@ type data struct {
 	tasks        map[port.TaskID]port.TaskRecord
 	// messages holds each bot's transcript as MarshalJSON stored it, so a
 	// message is checked as dal checks it and no caller shares its parts.
-	messages map[port.BotID][][]byte
+	messages map[port.BotID][]storedMessage
 	// held holds each bot's held messages as messages holds its transcript.
 	held      map[port.BotID][][]byte
 	calls     map[callKey]storedCall
@@ -132,6 +139,20 @@ type data struct {
 	mcp       map[port.MCPServerID]port.MCPServerRecord
 	signIns   map[port.TokenHash]port.MCPSignIn
 	pages     map[port.PageID]port.Page
+	teams     map[port.TeamID]port.Team
+	members   map[port.AccountID]port.Membership
+	providers map[port.TeamID]port.SSOProvider
+	idents    map[identityKey]port.SSOIdentity
+	flows     map[port.TokenHash]port.SSOFlow
+	grants    map[port.TokenHash]port.SSOGrant
+	cursor    int64
+}
+
+// storedMessage is a transcript message as MarshalJSON stored it, with the
+// time it was appended.
+type storedMessage struct {
+	encoded  []byte
+	appended time.Time
 }
 
 // imageKey is one image an account keeps.
@@ -142,8 +163,8 @@ type imageKey struct {
 
 // clone copies every map and list. Stored event payloads, computer
 // failures, messages, cards, decisions, vault records, closures, routines'
-// triggers, runs' failures, skills' files and MCP servers' slices are never
-// written to, so the copies share them; an append to a copied list goes through slices.Clip, so it never
+// triggers, runs' failures, skills' files, MCP servers' slices and teams'
+// rules are never written to, so the copies share them; an append to a copied list goes through slices.Clip, so it never
 // writes into an array the original shares.
 func (d data) clone() data {
 	d.accounts = maps.Clone(d.accounts)
@@ -176,6 +197,12 @@ func (d data) clone() data {
 	d.mcp = maps.Clone(d.mcp)
 	d.signIns = maps.Clone(d.signIns)
 	d.pages = maps.Clone(d.pages)
+	d.teams = maps.Clone(d.teams)
+	d.members = maps.Clone(d.members)
+	d.providers = maps.Clone(d.providers)
+	d.idents = maps.Clone(d.idents)
+	d.flows = maps.Clone(d.flows)
+	d.grants = maps.Clone(d.grants)
 
 	return d
 }
@@ -416,6 +443,10 @@ func (t *tx) CreateInvite(_ context.Context, inv port.InviteRecord) error {
 
 	if _, stored := d.accounts[inv.CreatedBy]; !stored {
 		return fmt.Errorf("memrepo: invite %s names account %s, which is not stored", inv.ID, inv.CreatedBy)
+	}
+
+	if err := d.checkPlacement(inv); err != nil {
+		return err
 	}
 
 	d.invites[inv.ID] = inv

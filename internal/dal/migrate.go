@@ -426,6 +426,117 @@ var schema = []step{
 			updated_at TEXT NOT NULL
 		) STRICT;
 		CREATE INDEX pages_by_bot ON pages (bot)`},
+	// Teams, Team Bots, SSO, retention and the telemetry export. An account
+	// is in at most one team: team_members is keyed by account. Triggers keep
+	// an owner in every team, keep a member who shares a bot or skill in the
+	// team, and keep each shared bot's and skill's owner, and each chat's
+	// owner when it opens, in the bot's team; dal checks each of those first
+	// and answers ErrConflict, so a trigger firing is a storage failure. A
+	// policy holds the JSON of port.TeamPolicy; the client secret's check
+	// spells the age header as text, as create-automation's does. Transcript messages stored
+	// before this step age from the time it ran, so no sweep takes them for
+	// older than they can be.
+	{name: "create-teams", sql: `
+		CREATE TABLE teams (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			policy TEXT NOT NULL CHECK (json_valid(policy)),
+			created_at TEXT NOT NULL
+		) STRICT;
+		CREATE TABLE team_members (
+			account TEXT PRIMARY KEY REFERENCES accounts (id),
+			team TEXT NOT NULL REFERENCES teams (id),
+			role TEXT NOT NULL CHECK (role IN ('owner', 'manager', 'member')),
+			since TEXT NOT NULL
+		) STRICT;
+		CREATE INDEX team_members_by_team ON team_members (team);
+		CREATE TRIGGER team_members_stay_in_their_team BEFORE UPDATE OF account, team ON team_members BEGIN
+			SELECT RAISE(ABORT, 'a membership never moves');
+		END;
+		CREATE TRIGGER team_members_keep_an_owner_on_change BEFORE UPDATE OF role ON team_members
+		WHEN OLD.role = 'owner' AND NEW.role <> 'owner'
+			AND (SELECT count(*) FROM team_members WHERE team = OLD.team AND role = 'owner') = 1 BEGIN
+			SELECT RAISE(ABORT, 'a team keeps an owner');
+		END;
+		CREATE TRIGGER team_members_keep_an_owner_on_removal BEFORE DELETE ON team_members
+		WHEN OLD.role = 'owner' AND (SELECT count(*) FROM team_members WHERE team = OLD.team AND role = 'owner') = 1 BEGIN
+			SELECT RAISE(ABORT, 'a team keeps an owner');
+		END;
+		ALTER TABLE invites ADD COLUMN team TEXT REFERENCES teams (id);
+		ALTER TABLE invites ADD COLUMN team_role TEXT
+			CHECK ((team_role IS NULL) = (team IS NULL) AND (team_role IS NULL OR (team_role IN ('manager', 'member') AND role = 'member')));
+		ALTER TABLE bots ADD COLUMN team TEXT REFERENCES teams (id);
+		ALTER TABLE bots ADD COLUMN team_bot TEXT REFERENCES bots (id) CHECK (team IS NULL OR team_bot IS NULL);
+		CREATE INDEX bots_by_team ON bots (team) WHERE team IS NOT NULL;
+		CREATE UNIQUE INDEX bots_one_chat_per_member ON bots (team_bot, owner) WHERE team_bot IS NOT NULL;
+		CREATE TRIGGER bots_shared_by_a_member BEFORE INSERT ON bots
+		WHEN NEW.team IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_members WHERE account = NEW.owner AND team = NEW.team) BEGIN
+			SELECT RAISE(ABORT, 'a bot is shared only with its owner''s team');
+		END;
+		CREATE TRIGGER bots_shared_by_a_member_on_change BEFORE UPDATE OF team, owner ON bots
+		WHEN NEW.team IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_members WHERE account = NEW.owner AND team = NEW.team) BEGIN
+			SELECT RAISE(ABORT, 'a bot is shared only with its owner''s team');
+		END;
+		CREATE TRIGGER bots_chat_of_a_member BEFORE INSERT ON bots
+		WHEN NEW.team_bot IS NOT NULL AND NOT EXISTS (
+			SELECT 1 FROM bots shared JOIN team_members m ON m.team = shared.team
+			WHERE shared.id = NEW.team_bot AND m.account = NEW.owner) BEGIN
+			SELECT RAISE(ABORT, 'a chat opens only on a Team Bot of its owner''s team');
+		END;
+		CREATE TRIGGER bots_chat_stays_a_chat BEFORE UPDATE OF team_bot ON bots BEGIN
+			SELECT RAISE(ABORT, 'a chat stays the chat it opened as');
+		END;
+		CREATE TRIGGER skills_published_by_a_member BEFORE INSERT ON skills
+		WHEN NEW.team <> '' AND NOT EXISTS (SELECT 1 FROM team_members WHERE account = NEW.owner AND team = NEW.team) BEGIN
+			SELECT RAISE(ABORT, 'a skill is published only to its owner''s team');
+		END;
+		CREATE TRIGGER skills_published_by_a_member_on_change BEFORE UPDATE OF team, owner ON skills
+		WHEN NEW.team <> '' AND NOT EXISTS (SELECT 1 FROM team_members WHERE account = NEW.owner AND team = NEW.team) BEGIN
+			SELECT RAISE(ABORT, 'a skill is published only to its owner''s team');
+		END;
+		CREATE TRIGGER team_members_leave_nothing_shared BEFORE DELETE ON team_members
+		WHEN EXISTS (SELECT 1 FROM bots WHERE owner = OLD.account AND team = OLD.team)
+			OR EXISTS (SELECT 1 FROM skills WHERE owner = OLD.account AND team = OLD.team) BEGIN
+			SELECT RAISE(ABORT, 'a member who shares a bot or a skill stays in the team');
+		END;
+		CREATE TABLE sso_providers (
+			team TEXT PRIMARY KEY REFERENCES teams (id),
+			issuer TEXT NOT NULL,
+			client_id TEXT NOT NULL,
+			client_secret BLOB NOT NULL CHECK (substr(client_secret, 1, 22) = CAST('age-encryption.org/v1' || char(10) AS BLOB)),
+			email_domain TEXT NOT NULL UNIQUE,
+			updated_at TEXT NOT NULL
+		) STRICT;
+		CREATE TABLE sso_identities (
+			issuer TEXT NOT NULL,
+			subject TEXT NOT NULL,
+			account TEXT NOT NULL REFERENCES accounts (id),
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (issuer, subject),
+			UNIQUE (issuer, account)
+		) STRICT, WITHOUT ROWID;
+		CREATE TABLE sso_flows (
+			state_hash BLOB PRIMARY KEY CHECK (length(state_hash) = 32),
+			team TEXT NOT NULL REFERENCES teams (id),
+			nonce TEXT NOT NULL,
+			verifier BLOB NOT NULL CHECK (substr(verifier, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
+			client_challenge TEXT NOT NULL CHECK (length(client_challenge) = 43),
+			link TEXT REFERENCES accounts (id),
+			return_to TEXT NOT NULL CHECK (return_to IN ('web', 'app')),
+			expires_at TEXT NOT NULL
+		) STRICT, WITHOUT ROWID;
+		CREATE TABLE sso_grants (
+			code_hash BLOB PRIMARY KEY CHECK (length(code_hash) = 32),
+			account TEXT NOT NULL REFERENCES accounts (id),
+			client_challenge TEXT NOT NULL CHECK (length(client_challenge) = 43),
+			expires_at TEXT NOT NULL
+		) STRICT, WITHOUT ROWID;
+		ALTER TABLE transcript_messages ADD COLUMN appended_at TEXT NOT NULL DEFAULT '';
+		UPDATE transcript_messages SET appended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+		CREATE TABLE export_cursor (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			seq INTEGER NOT NULL CHECK (seq >= 0)
+		) STRICT`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

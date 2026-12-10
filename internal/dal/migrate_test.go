@@ -3,6 +3,7 @@ package dal_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -113,30 +114,12 @@ func writeOldApproval(t *testing.T, path string) {
 func TestRepo_Migrate_addsAutomationToAFilledDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dalbang.db")
 
-	old, err := dal.OpenBefore(path, "create-automation")
-	if err != nil {
-		t.Fatal(err)
-	}
+	at := oldDecided.Format(time.RFC3339Nano)
+	fillBefore(t, path, "create-automation",
+		query{`INSERT INTO accounts VALUES ('acc-1', 'ada@example.com', 'Ada', 'admin', 'hash', ?)`, []any{at}},
+		query{`INSERT INTO bots VALUES ('bot-1', 'acc-1', 'Scout', '', 'xai', 'grok-4.7', '', 'active', ?)`, []any{at}})
 
-	if err := old.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-
-	bot := port.Bot{
-		ID: "bot-1", Owner: "acc-1", Name: "Scout", Model: port.ModelRef{Provider: port.ProviderXAI, ID: "grok-4.7"},
-		Status: port.BotActive, CreatedAt: oldDecided,
-	}
-	if err := old.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
-		account := port.Account{ID: "acc-1", Email: "ada@example.com", Name: "Ada", Role: port.RoleAdmin, CreatedAt: oldDecided}
-
-		return errors.Join(tx.CreateAccount(ctx, account, "hash"), tx.CreateBot(ctx, bot))
-	}); err != nil {
-		t.Fatalf("fill the older database: %v", err)
-	}
-
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
+	bot := port.Bot{ID: "bot-1"}
 
 	repo := openRepo(t, path)
 
@@ -159,5 +142,97 @@ func TestRepo_Migrate_addsAutomationToAFilledDatabase(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Errorf("use the migrated database: %v", err)
+	}
+}
+
+// query is one SQL statement with its arguments.
+type query struct {
+	sql  string
+	args []any
+}
+
+// fillBefore migrates path to the steps before the one named before, as the
+// dalbang released before it would, and runs queries on it in that
+// dalbang's schema.
+func fillBefore(t *testing.T, path, before string, queries ...query) {
+	t.Helper()
+
+	old, err := dal.OpenBefore(path, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := errors.Join(old.Migrate(t.Context()), old.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	for _, q := range queries {
+		if _, err := db.ExecContext(t.Context(), q.sql, q.args...); err != nil {
+			t.Fatalf("%s: %v", q.sql, err)
+		}
+	}
+}
+
+// TestRepo_Migrate_agesOldMessagesFromTheTeamsStep: messages an older
+// dalbang stored age from the time the teams step ran, never from before
+// it, so the first retention sweep cannot take them for old; the bots that
+// were there stay private and can be shared once a team exists.
+func TestRepo_Migrate_agesOldMessagesFromTheTeamsStep(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	at := oldDecided.Format(time.RFC3339Nano)
+	encoded, err := json.Marshal(port.Message{Role: port.MessageUser, Parts: []port.Part{port.TextPart{Text: "Hello"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := string(encoded)
+
+	fillBefore(t, path, "create-teams",
+		query{`INSERT INTO accounts VALUES ('acc-1', 'ada@example.com', 'Ada', 'admin', 'hash', ?)`, []any{at}},
+		query{`INSERT INTO bots VALUES ('bot-1', 'acc-1', 'Scout', '', 'xai', 'grok-4.7', '', 'active', ?)`, []any{at}},
+		query{`INSERT INTO transcript_messages (bot, message) VALUES ('bot-1', ?), ('bot-1', ?)`, []any{message, message}})
+
+	migrating := time.Now().Truncate(time.Millisecond)
+	repo := openRepo(t, path)
+	migrated := time.Now()
+
+	var (
+		times []time.Time
+		bot   port.Bot
+	)
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+		if times, err = tx.TranscriptAppendTimes(ctx, "bot-1"); err != nil {
+			return err
+		}
+
+		team := port.Team{ID: "team-1", Name: "Team", Policy: port.DefaultTeamPolicy, CreatedAt: migrated}
+		if err := errors.Join(tx.CreateTeam(ctx, team, "acc-1"), tx.SetBotTeam(ctx, "bot-1", "team-1")); err != nil {
+			return err
+		}
+
+		bot, err = tx.Bot(ctx, "bot-1")
+
+		return err
+	}); err != nil {
+		t.Fatalf("use the migrated database: %v", err)
+	}
+
+	if len(times) != 2 {
+		t.Fatalf("%d append times for 2 messages", len(times))
+	}
+	for i, appended := range times {
+		if appended.Before(migrating) || appended.After(migrated) {
+			t.Errorf("message %d aged from %v, want within the migration [%v, %v]", i, appended, migrating, migrated)
+		}
+	}
+
+	if bot.Team != "team-1" || bot.TeamBot != "" {
+		t.Errorf("the old bot after sharing: team %q, chat of %q; want team-1 and no chat", bot.Team, bot.TeamBot)
 	}
 }

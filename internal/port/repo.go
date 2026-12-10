@@ -45,6 +45,13 @@ type InviteRecord struct {
 	ExpiresAt time.Time
 	CreatedBy AccountID
 	Accepted  bool
+	// Team is the team the invite places its holder into with TeamRole,
+	// and empty for an invite onto the server alone. An invite into a team
+	// makes an instance member, never an admin, and never a team owner;
+	// storage refuses any other with a storage failure, and refuses a team
+	// that is not stored.
+	Team     TeamID
+	TeamRole TeamRole
 }
 
 // ComputerRecord is an account's computer as storage keeps it: its status
@@ -115,6 +122,14 @@ type RepoTx interface {
 	MCPServerStore
 	MCPSignInStore
 	PageStore
+	TeamStore
+	MemberStore
+	SharingStore
+	SSOProviderStore
+	SSOIdentityStore
+	SSOFlowStore
+	RetentionStore
+	ExportCursorStore
 }
 
 // SetupStore keeps the setup token hash until the instance is claimed.
@@ -214,7 +229,8 @@ type ComputerStore interface {
 	Computers(ctx context.Context) ([]ComputerRecord, error)
 }
 
-// EventLog is append-only: no operation changes or removes an entry.
+// EventLog only grows at its end: no operation changes an entry, and only
+// RetentionStore.DropStreamEvents removes old ones.
 type EventLog interface {
 	// AppendEvents appends events in order and gives each the next Seq,
 	// ignoring any Seq they carry. It fails with ErrConflict when an ID is
@@ -281,7 +297,12 @@ type ImageStore interface {
 }
 
 // BotStore keeps bots. Each names a stored account as its owner, and
-// CreateBot refuses a bot of a missing one with a storage failure. Whether
+// CreateBot refuses a bot of a missing one with a storage failure. A bot
+// created with Team set needs an owner in that team, and one created with
+// TeamBot set needs a stored, shared Team Bot whose team holds its owner,
+// and is the owner's only chat with it: CreateBot refuses a second chat
+// with ErrConflict and every other breach with a storage failure. A bot
+// never sets both. Whether
 // the deployment offers the model and the blob store holds the avatar are
 // the app's to check.
 type BotStore interface {
@@ -296,8 +317,9 @@ type BotStore interface {
 	Bots(ctx context.Context, owner AccountID) ([]Bot, error)
 
 	// UpdateBot replaces the settings and the status of the stored bot b.ID
-	// with b's. Owner and CreatedAt stay as created, whatever b holds, since
-	// a bot never changes hands.
+	// with b's. Owner, CreatedAt, Team and TeamBot stay as stored, whatever
+	// b holds, since a bot never changes hands and SharingStore.SetBotTeam
+	// alone shares it.
 	UpdateBot(ctx context.Context, b Bot) error
 }
 
@@ -339,8 +361,9 @@ type TaskStore interface {
 }
 
 // TranscriptStore keeps each bot's transcript, the one conversation its
-// model requests carry across all its tasks. It is append-only, as Message
-// requires: no operation changes, reorders or removes a message.
+// model requests carry across all its tasks. It only grows at its end, as
+// Message requires: no operation changes or reorders a message, and only
+// RetentionStore.DropTranscriptPrefix removes old ones.
 type TranscriptStore interface {
 	// AppendMessages appends msgs to the end of bot's transcript, in order.
 	// A message MarshalJSON refuses, or a missing bot, fails with a storage

@@ -73,12 +73,12 @@ func (r *Repo) Blob(ctx context.Context, ref port.BlobRef) ([]byte, error) {
 	}
 }
 
-const botColumns = `id, owner, name, avatar, model_provider, model_id, instructions, status, created_at`
+const botColumns = `id, owner, name, avatar, model_provider, model_id, instructions, status, created_at, team, team_bot`
 
 func (t *tx) CreateBot(ctx context.Context, b port.Bot) error {
-	_, err := t.exec(ctx, `INSERT INTO bots (`+botColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := t.exec(ctx, `INSERT INTO bots (`+botColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(b.ID), string(b.Owner), b.Name, string(b.Avatar), string(b.Model.Provider), b.Model.ID, b.Instructions,
-		string(b.Status), timeText(b.CreatedAt))
+		string(b.Status), timeText(b.CreatedAt), nullable(b.Team), nullable(b.TeamBot))
 	if err != nil {
 		return fmt.Errorf("create bot %s: %w", b.ID, err)
 	}
@@ -98,10 +98,15 @@ func (t *tx) Bot(ctx context.Context, id port.BotID) (port.Bot, error) {
 // Bots sorts in Go, since created_at is text whose order is not the order
 // of the times it holds.
 func (t *tx) Bots(ctx context.Context, owner port.AccountID) ([]port.Bot, error) {
-	rows, err := t.sql.QueryContext(ctx, `SELECT `+botColumns+` FROM bots WHERE owner = ?`, string(owner))
+	return t.botsWhere(ctx, `SELECT `+botColumns+` FROM bots WHERE owner = ?`, string(owner))
+}
+
+// botsWhere returns the bots query selects with key, oldest first.
+func (t *tx) botsWhere(ctx context.Context, query, key string) ([]port.Bot, error) {
+	rows, err := t.sql.QueryContext(ctx, query, key)
 	bots, err := scanAll(rows, err, scanBot)
 	if err != nil {
-		return nil, fmt.Errorf("bots of %s: %w", owner, err)
+		return nil, fmt.Errorf("bots of %s: %w", key, err)
 	}
 
 	slices.SortFunc(bots, func(a, b port.Bot) int {
@@ -127,11 +132,56 @@ func (t *tx) UpdateBot(ctx context.Context, b port.Bot) error {
 }
 
 func scanBot(row scanner) (port.Bot, error) {
-	var b port.Bot
+	var (
+		b             port.Bot
+		team, teamBot sql.NullString
+	)
 	err := row.Scan(&b.ID, &b.Owner, &b.Name, &b.Avatar, &b.Model.Provider, &b.Model.ID, &b.Instructions, &b.Status,
-		timeColumn(&b.CreatedAt))
+		timeColumn(&b.CreatedAt), &team, &teamBot)
+	b.Team, b.TeamBot = port.TeamID(team.String), port.BotID(teamBot.String)
 
 	return b, err
+}
+
+// nullable stores an empty ID as NULL, which a foreign key does not check.
+func nullable[ID ~string](id ID) any {
+	if id == "" {
+		return nil
+	}
+
+	return string(id)
+}
+
+func (t *tx) SetBotTeam(ctx context.Context, id port.BotID, team port.TeamID) error {
+	b, err := t.Bot(ctx, id)
+	if err != nil {
+		return fmt.Errorf("set the team of bot %s: %w", id, err)
+	}
+
+	if team != "" {
+		in, err := t.inTeam(ctx, team, b.Owner)
+
+		switch {
+		case err != nil:
+			return fmt.Errorf("set the team of bot %s: %w", id, err)
+		case !in:
+			return fmt.Errorf("set the team of bot %s: its owner is not in team %s: %w", id, team, port.ErrConflict)
+		}
+	}
+
+	if _, err := t.exec(ctx, `UPDATE bots SET team = ? WHERE id = ?`, nullable(team), string(id)); err != nil {
+		return fmt.Errorf("set the team of bot %s: %w", id, err)
+	}
+
+	return nil
+}
+
+func (t *tx) TeamBots(ctx context.Context, team port.TeamID) ([]port.Bot, error) {
+	return t.botsWhere(ctx, `SELECT `+botColumns+` FROM bots WHERE team = ?`, string(team))
+}
+
+func (t *tx) TeamBotChats(ctx context.Context, teamBot port.BotID) ([]port.Bot, error) {
+	return t.botsWhere(ctx, `SELECT `+botColumns+` FROM bots WHERE team_bot = ?`, string(teamBot))
 }
 
 const taskColumns = `id, bot, state, problem, stopped, origin, created_at`
@@ -214,17 +264,18 @@ func (t *tx) AppendMessages(ctx context.Context, bot port.BotID, msgs ...port.Me
 		return nil
 	}
 
-	args := make([]any, 0, 2*len(msgs))
+	appended := timeText(time.Now())
+	args := make([]any, 0, 3*len(msgs))
 	for i, m := range msgs {
 		encoded, err := json.Marshal(m)
 		if err != nil {
 			return fmt.Errorf("append message %d for bot %s: %w", i, bot, err)
 		}
-		args = append(args, string(bot), string(encoded))
+		args = append(args, string(bot), string(encoded), appended)
 	}
 
-	const row = "(?, ?)"
-	_, err := t.exec(ctx, `INSERT INTO transcript_messages (bot, message) VALUES `+
+	const row = "(?, ?, ?)"
+	_, err := t.exec(ctx, `INSERT INTO transcript_messages (bot, message, appended_at) VALUES `+
 		strings.Repeat(row+", ", len(msgs)-1)+row, args...)
 	if err != nil {
 		return fmt.Errorf("append %d messages for bot %s: %w", len(msgs), bot, err)
@@ -271,8 +322,8 @@ func (t *tx) AppendHeld(ctx context.Context, bot port.BotID) (int, error) {
 		return 0, fmt.Errorf("append the held messages of bot %s: %w", bot, err)
 	}
 
-	_, err = t.exec(ctx, `INSERT INTO transcript_messages (bot, message)
-		SELECT bot, message FROM held_messages WHERE bot = ? ORDER BY seq`, string(bot))
+	_, err = t.exec(ctx, `INSERT INTO transcript_messages (bot, message, appended_at)
+		SELECT bot, message, ? FROM held_messages WHERE bot = ? ORDER BY seq`, timeText(time.Now()), string(bot))
 	if err != nil {
 		return 0, fmt.Errorf("append the held messages of bot %s: %w", bot, err)
 	}

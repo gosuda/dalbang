@@ -205,9 +205,10 @@ func (t *tx) RevokeSession(ctx context.Context, id port.SessionID) error {
 
 func (t *tx) CreateInvite(ctx context.Context, inv port.InviteRecord) error {
 	_, err := t.exec(ctx, `
-		INSERT INTO invites (id, code_hash, email, role, expires_at, created_by, accepted) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO invites (id, code_hash, email, role, expires_at, created_by, accepted, team, team_role)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(inv.ID), inv.CodeHash[:], inv.Email, string(inv.Role), timeText(inv.ExpiresAt), string(inv.CreatedBy),
-		inv.Accepted)
+		inv.Accepted, nullable(inv.Team), nullable(inv.TeamRole))
 	if err != nil {
 		return fmt.Errorf("create invite %s: %w", inv.ID, err)
 	}
@@ -216,14 +217,19 @@ func (t *tx) CreateInvite(ctx context.Context, inv port.InviteRecord) error {
 }
 
 func (t *tx) InviteByCode(ctx context.Context, h port.TokenHash) (port.InviteRecord, error) {
-	var inv port.InviteRecord
+	var (
+		inv            port.InviteRecord
+		team, teamRole sql.NullString
+	)
 	err := t.sql.QueryRowContext(ctx, `
-		SELECT id, code_hash, email, role, expires_at, created_by, accepted FROM invites WHERE code_hash = ?`, h[:]).
+		SELECT id, code_hash, email, role, expires_at, created_by, accepted, team, team_role FROM invites WHERE code_hash = ?`, h[:]).
 		Scan(&inv.ID, hashColumn(inv.CodeHash[:]), &inv.Email, &inv.Role, timeColumn(&inv.ExpiresAt), &inv.CreatedBy,
-			&inv.Accepted)
+			&inv.Accepted, &team, &teamRole)
 	if err != nil {
 		return port.InviteRecord{}, fmt.Errorf("invite by code: %w", classify(err))
 	}
+
+	inv.Team, inv.TeamRole = port.TeamID(team.String), port.TeamRole(teamRole.String)
 
 	return inv, nil
 }
