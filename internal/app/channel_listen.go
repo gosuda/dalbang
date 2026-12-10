@@ -252,7 +252,8 @@ func (l *listeners) spawnLocked(ctx context.Context, rec port.ChannelRecord) {
 }
 
 // listenOn listens on channel id in rounds, each on the channel as stored:
-// a round holds Slack's connection, or reads the mailbox once. After a
+// a round holds Slack's connection, or reads the mailbox once and signs in
+// to its outgoing server. After a
 // round the service failed, it waits as listenerBackoff says and goes
 // again. It ends when ctx ends, when the channel is gone, disabled or its
 // bot archived, and when the channel's items or credentials fail, until an
@@ -348,7 +349,8 @@ func (a *agent) stillListened(ctx context.Context, id port.ChannelID) (port.Chan
 
 // round listens on rec's channel once and returns the problem it found. A
 // Slack round holds the connection, marked ready once the tokens sign in,
-// until it fails; a mailbox round reads the folder once.
+// until it fails; a mailbox round reads the folder once and signs in to the
+// outgoing server.
 func (a *agent) round(ctx context.Context, rec port.ChannelRecord) (port.ChannelProblem, error) {
 	creds, problem, err := a.credsOf(ctx, rec)
 	if problem != "" || err != nil {
@@ -442,7 +444,9 @@ func mailCursorOf(cursor, source string) (mailCursor, error) {
 // never be stored, as one whose sender is no address, is passed over; one
 // that cannot be stored now, as when the channel keeps
 // MaxWaitingChannelMessages, holds the cursor before it, so the next read
-// gets it again.
+// gets it again. A read that stored what it could then signs in to the
+// outgoing server, sending nothing, so the state it records covers the
+// replies, as a Test's does.
 func (a *agent) readChannelMailbox(ctx context.Context, rec port.ChannelRecord, s port.MailboxChannel, creds channelCreds) (port.ChannelProblem, error) {
 	source := mailSource(s, creds.username)
 
@@ -475,7 +479,14 @@ func (a *agent) readChannelMailbox(ctx context.Context, rec port.ChannelRecord, 
 		held = nil
 	}
 
-	return "", held
+	if held != nil {
+		return "", held
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, channelCheckTimeout)
+	defer cancel()
+
+	return problemOf(a.ch.SMTP.CheckSMTP(checkCtx, smtpLogin(s, creds))), nil
 }
 
 // storeMail stores the messages of batch, read after after, oldest first,

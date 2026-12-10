@@ -321,3 +321,33 @@ func TestVaultItem_changeStopsTheListenerUsingIt(t *testing.T) {
 		})
 	}
 }
+
+// TestMailbox_aReadKeepsASendFailure: a mailbox whose outgoing server
+// refuses its login stays failed, credentials, through a read of its
+// folder that succeeds: replies still fail, so no read may clear the
+// failure a Test found.
+func TestMailbox_aReadKeepsASendFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		ch := c.create(c.mailboxInput())
+		c.smtp.Password = rand.Text()
+
+		if got, err := c.app.TestChannel(t.Context(), c.p, ch.ID); err != nil || got.Problem != port.ProblemChannelCredentials {
+			t.Fatalf("TestChannel of a mailbox whose SMTP login is refused: %+v, %v, want failed credentials", got, err)
+		}
+
+		c.startChannels()
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		if got := c.stateOf(ch.ID); got.State != port.ChannelFailed || got.Problem != port.ProblemChannelCredentials {
+			t.Errorf("after a read of its folder, the mailbox is %s %q, want failed credentials", got.State, got.Problem)
+		}
+
+		for _, change := range c.stateChanges() {
+			if change.Channel == ch.ID && change.State == port.ChannelReady {
+				t.Errorf("the mailbox went ready while its SMTP login is refused: %+v", c.stateChanges())
+			}
+		}
+	})
+}

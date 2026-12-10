@@ -1923,7 +1923,11 @@ A **channel** answer:
   the channel names is gone, or no longer of the kind or origins it needs)
   or `unreachable` (the service could not be reached, or broke its
   protocol). A Slack channel is `ready` while its Socket Mode connection
-  is open, and `failed` while none can open. Create and update store the
+  is open, and `failed` while none can open. A mailbox channel is `ready`
+  while each read of its folder and the sign-in to its SMTP server that
+  follows succeed, so a read does not clear a refused SMTP login; a
+  refused login, on either server, stops the reads until an update or a
+  Test. Create and update store the
   channel before they check it, and the listener follows what is stored,
   even when the check is cut short; changing or deleting a vault item
   restarts the listeners of the channels that sign in with it. The server
