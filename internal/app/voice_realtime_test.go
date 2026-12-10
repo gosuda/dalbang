@@ -298,6 +298,56 @@ func TestConverse_realtimeTranscriptCutAtWhatWasHeard(t *testing.T) {
 	})
 }
 
+// A provider's silence names only the line being spoken, but the client
+// stops every reply it holds as the person speaks (docs/api.md, Server
+// frames): an earlier line it played only part of is truncated at what the
+// person heard, as the line silenced is, and one it played to its end is
+// not.
+func TestConverse_realtimeTruncatesEveryLineCutShort(t *testing.T) {
+	cases := []struct {
+		name   string
+		played time.Duration
+		want   []port.RealtimeTruncate
+	}{
+		{"the earlier line cut short", 400 * time.Millisecond, []port.RealtimeTruncate{{Item: "item-1", Heard: 400 * time.Millisecond}, {Item: "item-2"}}},
+		{"the earlier line played out", time.Second, []port.RealtimeTruncate{{Item: "item-2"}}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newVoiceBots(t, 0, nil)
+				call := b.converse(port.VoiceRealtime)
+				defer call.end()
+
+				s := b.session()
+				const first = "one two three four five six seven eight nine ten"
+
+				s.Push(port.RealtimeSpeech{Item: "item-1", Audio: second}, port.RealtimeSpeechDone{Item: "item-1", Transcript: first})
+				s.Push(port.RealtimeSpeech{Item: "item-2", Audio: second})
+				synctest.Wait()
+				s.Push(port.RealtimeSpeechStarted{})
+				synctest.Wait()
+
+				replies := outputsOf[port.VoiceSpeech](call)
+				call.send(port.VoicePlayed{Reply: replies[0].Reply, Played: tc.played}, port.VoicePlayed{Reply: replies[len(replies)-1].Reply})
+				s.Push(port.RealtimeSpeechDone{Item: "item-2", Transcript: "And then"})
+				synctest.Wait()
+
+				if truncates := sentOf[port.RealtimeTruncate](s); !slices.Equal(truncates, tc.want) {
+					t.Errorf("truncates %+v, want %+v", truncates, tc.want)
+				}
+
+				heard, cut := mustPlayback(t, time.Second).HeardText(first, tc.played)
+				got := payloads[port.VoiceTranscript](b.rig, port.KindVoiceTranscript)
+				if len(got) == 0 || got[0].Text != heard || got[0].Cut != cut {
+					t.Errorf("voice.transcript %+v, want the first line logged as %q, cut %t", got, heard, cut)
+				}
+			})
+		})
+	}
+}
+
 // The client reads the frames in step (docs/api.md, Server frames): a
 // reply starts only once the one before it ended, and a silence names the
 // reply started last. A client that stops every reply it holds, as the

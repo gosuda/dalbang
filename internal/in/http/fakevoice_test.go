@@ -9,8 +9,9 @@ import (
 )
 
 // fakeVoice is a port.Voice whose answers each test sets. Every use case
-// records its call; Converse sends outputs, then keeps what recv returns
-// until recv fails or converseEnd gives it an error to return.
+// records its call; Converse sends outputs, then keeps what recv returns,
+// once hold is closed if it is set, until recv fails or converseEnd gives
+// it an error to return.
 type fakeVoice struct {
 	text string
 	memo port.VoiceMemo
@@ -19,6 +20,8 @@ type fakeVoice struct {
 
 	outputs     []port.VoiceOutput
 	converseEnd chan error
+	// hold, while open, keeps Converse busy, as a transcription can.
+	hold chan struct{}
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -120,6 +123,14 @@ func (f *fakeVoice) Converse(ctx context.Context, p port.Principal, setup port.V
 
 // keep keeps what the client sends until Recv fails, and returns why.
 func (f *fakeVoice) keep(ctx context.Context, client port.VoiceClient) error {
+	if f.hold != nil {
+		select {
+		case <-f.hold:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
+
 	for {
 		in, err := client.Recv(ctx)
 		if err != nil {

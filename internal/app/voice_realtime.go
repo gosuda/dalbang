@@ -52,9 +52,9 @@ type spokenLine struct {
 	// silenced is set once the person interrupted it, done once its
 	// transcript came, and reported once the client said how much it
 	// played.
-	silenced, done, reported, truncated bool
-	transcript                          string
-	played                              time.Duration
+	silenced, done, reported bool
+	transcript               string
+	played                   time.Duration
 }
 
 // talker is the state of a realtime conversation.
@@ -273,8 +273,11 @@ func (t *talker) interrupt(ctx context.Context, l *spokenLine) error {
 }
 
 // played takes the client's report that it played l for played: the model
-// forgets what the person did not hear of a silenced line, and the line is
-// logged once its transcript is in.
+// forgets what the person did not hear of the line, and the line is logged
+// once its transcript is in. A line need not have been silenced to be cut
+// short: a silence names only the line being spoken, and the client stops
+// every reply it holds. An unsilenced line is reported only after its
+// reply_end, so all it holds is known.
 func (t *talker) played(ctx context.Context, l *spokenLine, played time.Duration) error {
 	if l.reported {
 		return nil
@@ -282,15 +285,15 @@ func (t *talker) played(ctx context.Context, l *spokenLine, played time.Duration
 
 	l.played, l.reported = played, true
 
-	if l.silenced && !l.truncated {
-		l.truncated = true
+	playback, err := port.NewPlayback(l.spoken, l.sent)
+	if err != nil {
+		return err
+	}
 
-		playback, err := port.NewPlayback(l.spoken, l.sent)
-		if err != nil {
-			return err
-		}
-
-		if err := t.send(ctx, port.RealtimeTruncate{Item: l.item, Heard: playback.Heard(played)}); err != nil {
+	// A silenced line can still grow, by audio the cancel did not stop in
+	// time, so it is cut whatever it holds now.
+	if heard := playback.Heard(played); l.silenced || heard < l.spoken {
+		if err := t.send(ctx, port.RealtimeTruncate{Item: l.item, Heard: heard}); err != nil {
 			return err
 		}
 	}

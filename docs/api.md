@@ -2063,7 +2063,10 @@ message's task runs under.
 `played_ms` is 0 or more. A reply heard is the lesser of what the client
 played and what the server sent. A text frame longer than 4 KiB closes the
 socket with status 1009. A frame of another shape gets an error frame with
-code `invalid` and a close.
+code `invalid` and a close. While the server is busy with what came before,
+such as a transcription, it holds what the client sends after it: up to
+14,400,000 bytes in up to 16,384 frames. A frame past that gets an error
+frame with code `rate_limited` and a close.
 
 **Server frames.**
 

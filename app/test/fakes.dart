@@ -1036,9 +1036,12 @@ final class FakeVoice {
   /// What the next microphone's listen fails with, while set.
   Exception? microphoneFailure;
 
+  /// What each microphone's listen waits for before it starts, while set.
+  Completer<void>? microphoneStartup;
+
   VoiceDevices get devices => VoiceDevices(
     microphone: () {
-      final microphone = FakeMicrophone(microphoneFailure);
+      final microphone = FakeMicrophone(microphoneFailure, microphoneStartup);
       microphones.add(microphone);
       return microphone;
     },
@@ -1052,9 +1055,10 @@ final class FakeVoice {
 
 /// FakeMicrophone gives what a test says into it.
 final class FakeMicrophone implements Microphone {
-  FakeMicrophone(this._failure);
+  FakeMicrophone(this._failure, this._startup);
 
   final Exception? _failure;
+  final Completer<void>? _startup;
   final _audio = StreamController<Uint8List>(sync: true);
   var listening = false;
   var disposed = false;
@@ -1063,6 +1067,7 @@ final class FakeMicrophone implements Microphone {
 
   @override
   Future<Stream<Uint8List>> listen() async {
+    await _startup?.future;
     if (_failure case final failure?) {
       throw failure;
     }
