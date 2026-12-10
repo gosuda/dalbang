@@ -235,6 +235,10 @@ func TestChatMemory_proposalsWaitForTheTeamBotsOwner(t *testing.T) {
 		wantCode(t, "the proposer's own approval", err, port.CodeNotFound)
 		must(tm.app.DecideMemoryEntry(ctx, tm.p, proposal, true))(t, "DecideMemoryEntry")
 
+		if i := slices.IndexFunc(tm.memory(), func(e port.MemoryEntry) bool { return e.ID == proposal }); i < 0 || !tm.memory()[i].Untrusted {
+			t.Error("the approved proposal lost its untrusted mark, which only the owner's edit clears")
+		}
+
 		tm.model.Script(model.Text("Hi."))
 		must(tm.app.PostMessage(ctx, tm.bob, tm.chat.ID, port.ChatMessage{Text: "Hello"}))(t, "PostMessage")
 		synctest.Wait()

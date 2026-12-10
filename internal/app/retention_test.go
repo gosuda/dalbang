@@ -482,6 +482,9 @@ func TestRetention_noTeamSweepsNothing(t *testing.T) {
 type boundRepo struct {
 	*memrepo.Repo
 
+	// failOn is the bot whose transcript read fails, if any.
+	failOn port.BotID
+
 	mu sync.Mutex
 	// +checklocks:mu
 	botsPerTx []int
@@ -521,6 +524,10 @@ func (tx boundTx) Transcript(ctx context.Context, bot port.BotID) ([]port.Messag
 	tx.repo.decoded = append(tx.repo.decoded, bot)
 	tx.repo.mu.Unlock()
 
+	if bot == tx.repo.failOn {
+		return nil, port.ErrUnavailable
+	}
+
 	return tx.RepoTx.Transcript(ctx, bot)
 }
 
@@ -552,6 +559,37 @@ func TestRetention_holdsStorageOneBotAtATime(t *testing.T) {
 		want := []port.BotID{"ada-bot", "ada-straddle", "ada-straddle", "grace-chat"}
 		if got := slices.Sorted(slices.Values(repo.decoded)); !slices.Equal(got, want) {
 			t.Errorf("the sweeps decoded the transcripts of %v, want only those whose first message is old: %v", got, want)
+		}
+	})
+}
+
+// TestRetention_logsWhatItDroppedBeforeAFailure: each bot's drop commits on
+// its own, so when a later bot's sweep fails, the team's audit log still
+// records what the bots before it dropped, and the sweep reports the
+// failure.
+func TestRetention_logsWhatItDroppedBeforeAFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newRetentionWorld(t)
+		w.sayOldThenNew()
+		time.Sleep(11 * day)
+
+		repo := &boundRepo{Repo: w.repo, failOn: "grace-chat"}
+		if err := app.NewRetention(repo, false).Sweep(t.Context(), time.Now()); err == nil {
+			t.Fatal("the sweep with a failing bot reported no failure")
+		}
+
+		if got := firstTexts(w.transcript("ada-bot")); !slices.Equal(got, firstTexts(turn("new"))) {
+			t.Fatalf("ada-bot keeps %v, want the new turn alone", got)
+		}
+
+		logged := w.stream(port.TeamStream("team-a"))
+		if len(logged) != 1 || logged[0].Kind != port.KindRetentionSwept {
+			t.Fatalf("team-a's stream holds %d events, want one %s for the drops that committed", len(logged), port.KindRetentionSwept)
+		}
+
+		var swept port.RetentionSwept
+		if err := json.Unmarshal(logged[0].Payload, &swept); err != nil || swept.Messages == 0 {
+			t.Errorf("the sweep logged %+v, %v; want ada's dropped messages", swept, err)
 		}
 	})
 }

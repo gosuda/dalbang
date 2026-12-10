@@ -130,7 +130,8 @@ type reach struct {
 // sweepTeam sweeps every bot of every member of team, chats with Team Bots
 // included, each in a transaction of its own, so the sweep holds storage no
 // longer than one bot's turn reads its transcript; then it logs what it
-// dropped on the team's stream.
+// dropped on the team's stream, what the bots before a failing one dropped
+// included, since those drops have committed.
 func (r *Retention) sweepTeam(ctx context.Context, team port.TeamID, before time.Time) error {
 	var (
 		members []port.Membership
@@ -150,25 +151,30 @@ func (r *Retention) sweepTeam(ctx context.Context, team port.TeamID, before time
 		return err
 	}
 
-	var done port.RetentionSwept
+	var (
+		done   port.RetentionSwept
+		failed error
+	)
 
 	for _, m := range members {
 		swept, err := r.sweepMember(ctx, m.Account, in)
-		if err != nil {
-			return fmt.Errorf("member %s: %w", m.Account, err)
-		}
-
 		done.Messages += swept.Messages
 		done.Events += swept.Events
+
+		if err != nil {
+			failed = fmt.Errorf("member %s: %w", m.Account, err)
+
+			break
+		}
 	}
 
 	if done.Messages == 0 && done.Events == 0 {
-		return nil
+		return failed
 	}
 
-	return r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+	return errors.Join(failed, r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		return appendEvents(ctx, tx, instanceStream, fact{port.TeamStream(team), done})
-	})
+	}))
 }
 
 // exportedUpTo returns the Seq up to which events may go: the export

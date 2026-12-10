@@ -554,7 +554,9 @@ var schema = []step{
 	// message_images holds each image ref a stored or held message names,
 	// kept by triggers as messages come and go, so the blob and image
 	// sweeps read an index instead of walking every message's JSON. held
-	// tells held_messages' seqs from transcript_messages'.
+	// tells held_messages' seqs from transcript_messages'. Only an image
+	// part has the key png, always with a ref: a tool call's arguments and a
+	// continuation are stored as strings, so json_tree sees no key of theirs.
 	{name: "index-message-images", sql: `
 		CREATE TABLE message_images (
 			held INTEGER NOT NULL CHECK (held IN (0, 1)),
@@ -590,6 +592,17 @@ var schema = []step{
 	{name: "add-event-team-and-recording", sql: `
 		ALTER TABLE events ADD COLUMN team TEXT NOT NULL DEFAULT '';
 		ALTER TABLE events ADD COLUMN recorded INTEGER NOT NULL DEFAULT 0 CHECK (recorded IN (0, 1))`},
+	// An archived bot is shared with no team: archiving a Team Bot makes it
+	// private first.
+	{name: "keep-archived-bots-private", sql: `
+		CREATE TRIGGER bots_archived_stay_private BEFORE UPDATE OF status, team ON bots
+		WHEN NEW.status = 'archived' AND NEW.team IS NOT NULL BEGIN
+			SELECT RAISE(ABORT, 'an archived bot is shared with no team');
+		END;
+		CREATE TRIGGER bots_archived_created_private BEFORE INSERT ON bots
+		WHEN NEW.status = 'archived' AND NEW.team IS NOT NULL BEGIN
+			SELECT RAISE(ABORT, 'an archived bot is shared with no team');
+		END`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

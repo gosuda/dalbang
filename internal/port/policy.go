@@ -28,7 +28,7 @@ type TeamPolicy struct {
 // DefaultTeamPolicy is the policy of a new team and of an account in no
 // team: every public destination, no root commands, nothing swept and
 // nothing recorded.
-var DefaultTeamPolicy = TeamPolicy{Network: NetworkPolicy{Mode: NetworkAllowAll}}
+var DefaultTeamPolicy = TeamPolicy{Network: NetworkPolicy{Mode: NetworkAllowAll, Rules: []NetworkRule{}}}
 
 // Validate reports every invalid field; Classify shows the first.
 func (p TeamPolicy) Validate() error {

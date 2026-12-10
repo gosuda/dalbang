@@ -182,6 +182,10 @@ func (a *agent) SetTeamPolicy(ctx context.Context, p port.Principal, in port.Tea
 		}
 
 		t.Name, t.Policy = in.Name, in.Policy
+		if t.Policy.Network.Rules == nil {
+			t.Policy.Network.Rules = []port.NetworkRule{}
+		}
+
 		if err := t.Validate(); err != nil {
 			return err
 		}

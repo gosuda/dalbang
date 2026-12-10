@@ -69,8 +69,8 @@ func (t *tx) CreateBot(_ context.Context, b port.Bot) error {
 	switch {
 	case err != nil:
 		return err
-	case b.Team != "" && b.TeamBot != "":
-		return fmt.Errorf("memrepo: bot %s is both shared and a chat", b.ID)
+	case b.Team != "" && (b.TeamBot != "" || b.Status == port.BotArchived):
+		return fmt.Errorf("memrepo: bot %s is shared, yet a chat or archived", b.ID)
 	case hasKey(d.bots, b.ID), b.TeamBot != "" && d.hasChat(b.TeamBot, b.Owner):
 		return port.ErrConflict
 	case !hasKey(d.accounts, b.Owner):
@@ -129,6 +129,10 @@ func (t *tx) UpdateBot(_ context.Context, b port.Bot) error {
 	}
 
 	b.Owner, b.CreatedAt, b.Team, b.TeamBot, b.ReadOutside = stored.Owner, stored.CreatedAt, stored.Team, stored.TeamBot, stored.ReadOutside
+	if b.Status == port.BotArchived && b.Team != "" {
+		return fmt.Errorf("memrepo: bot %s is shared, so it cannot be archived", b.ID)
+	}
+
 	d.bots[b.ID] = b
 
 	return nil
@@ -171,6 +175,8 @@ func (t *tx) SetBotTeam(_ context.Context, id port.BotID, team port.TeamID) erro
 		return port.ErrNotFound
 	case team != "" && b.TeamBot != "":
 		return fmt.Errorf("memrepo: bot %s is a chat, which is never shared", id)
+	case team != "" && b.Status == port.BotArchived:
+		return fmt.Errorf("memrepo: bot %s is archived, which is shared with no team", id)
 	case team != "" && !d.inTeam(team, b.Owner):
 		return port.ErrConflict
 	default:

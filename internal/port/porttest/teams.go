@@ -22,6 +22,7 @@ var teamChecks = []check{
 	{"SSOIdentitiesByIssuerAndSubject", checkSSOIdentities},
 	{"SSOFlowsAndGrantsTakenOnce", checkSSOFlowsAndGrantsTakenOnce},
 	{"LapsedSignInsDropped", checkLapsedSignInsDropped},
+	{"ArchivedBotsStayPrivate", checkArchivedBotsStayPrivate},
 	{"RetentionTranscriptPrefix", checkRetentionTranscriptPrefix},
 	{"RetentionStreamEvents", checkRetentionStreamEvents},
 	{"RetentionLastTaskStart", checkRetentionLastTaskStart},
@@ -411,6 +412,27 @@ func checkSSOFlowsAndGrantsTakenOnce(t *testing.T, repo port.Repo) {
 	failsWith(t, repo, port.ErrConflict, createGrant)
 	deepEqual(t, "grant", read(t, repo, takeGrant), g)
 	failsWith(t, repo, port.ErrNotFound, onlyErr(takeGrant))
+}
+
+// checkArchivedBotsStayPrivate: a shared bot is not archived, an archived
+// bot is not shared and none is stored both; a private bot archives.
+func checkArchivedBotsStayPrivate(t *testing.T, repo port.Repo) {
+	owner := addTeam(t, repo, "team-1", "acc-owner")
+	shared := newBot("bot-shared", owner.ID, created)
+	commit(t, repo, createBot(shared))
+	commit(t, repo, setBotTeam(shared.ID, "team-1"))
+
+	archived := shared
+	archived.Status = port.BotArchived
+	refused(t, repo, "UpdateBot archiving a shared bot", func(ctx context.Context, tx port.RepoTx) error { return tx.UpdateBot(ctx, archived) })
+
+	commit(t, repo, setBotTeam(shared.ID, ""))
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.UpdateBot(ctx, archived) })
+	refused(t, repo, "SetBotTeam of an archived bot", setBotTeam(shared.ID, "team-1"))
+
+	born := newBot("bot-born", owner.ID, created)
+	born.Status, born.Team = port.BotArchived, "team-1"
+	refused(t, repo, "CreateBot of an archived shared bot", createBot(born))
 }
 
 // checkLapsedSignInsDropped: the flows and grants whose ExpiresAt is not

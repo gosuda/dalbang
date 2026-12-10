@@ -842,8 +842,10 @@ A **memory entry** answer:
 - `state` is `pending`, `active` or `rejected`.
 - `untrusted` is present, as `true`, on an entry that a turn which read
   outside content wrote. Its text may come from a page or a mail, so a turn
-  that reads it is tainted, as a turn that reads the page is. Editing the
-  entry clears the mark.
+  that reads it is tainted, as a turn that reads the page is. Every
+  entry a member's chat proposes carries it, since every chat turn is
+  tainted, and approving the entry keeps it, so the Team Bot owner's own
+  turns that read it are tainted too. Editing the entry clears the mark.
 
 **Memory input** is the request body of an edit:
 `{"kind":"fact","text":"..."}`. `text` is 1 to 1000 characters, with

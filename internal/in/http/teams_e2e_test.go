@@ -811,7 +811,7 @@ func TestTeamBot_twoMembersShareOne(t *testing.T) {
 // TestTeamAnswers_listRulesAsAList: a team's network rules are a list in
 // every answer, empty for none, as the answer to GET /v1/team gives them:
 // the answers to creating a team and to setting a policy without rules
-// too.
+// too, and the policy that change logs on the audit log.
 func TestTeamAnswers_listRulesAsAList(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newOrg(t, memrepo.New())
@@ -822,9 +822,10 @@ func TestTeamAnswers_listRulesAsAList(t *testing.T) {
 			{"root", "POST", "/v1/teams", created},
 			{"ownerA", "PUT", "/v1/teams/" + string(o.team["A"]) + "/policy", policy},
 			{"ownerA", "GET", "/v1/team", ""},
+			{"ownerA", "GET", "/v1/teams/" + string(o.team["A"]) + "/audit?limit=200", ""},
 		} {
 			status, raw := o.do(c.caller, c.method, c.path, c.body)
-			if status >= 300 || !strings.Contains(string(raw), `"rules":[]`) {
+			if status >= 300 || !strings.Contains(string(raw), `"rules":[]`) || strings.Contains(string(raw), `"rules":null`) {
 				t.Errorf("%s %s: %d %s, want the rules as []", c.method, c.path, status, raw)
 			}
 		}
