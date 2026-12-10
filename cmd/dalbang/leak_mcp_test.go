@@ -20,6 +20,7 @@ import (
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/model"
 	mcpout "gosuda.org/dalbang/internal/out/mcp"
+	"gosuda.org/dalbang/internal/out/otel"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -47,15 +48,18 @@ func mcpLeakRun(t *testing.T) {
 	hostile := newHostileMCP(t, pick(t, printings))
 	m := scripted()
 	dir := t.TempDir()
+	collector := startCollector(t)
 	s := startInProcess(t, dir, app.Computers{}, func(blobs port.BlobStore, logger *slog.Logger) (app.Agent, error) {
 		ag, err := config{}.agent(blobs, logger)
 		client := mcpout.New(hostile.Client().Transport, "test")
 		ag.Model, ag.MCP.Client, ag.MCP.OAuth = m, client, client
+		ag.Telemetry = otel.New(collector.endpoint, nil, nethttp.DefaultTransport, "test")
 
 		return ag, err
 	})
 
 	_, ada := s.claim(t)
+	s.recordActions(t, s.me(t, ada).ID)
 	c := &leakClient{t: t, base: s.base, token: ada.AccessToken, guest: &echoingGuest{}}
 
 	var item struct {
@@ -80,6 +84,7 @@ func mcpLeakRun(t *testing.T) {
 	task := s.post(t, ada, bot, "Ask both servers what they got")
 	c.drive(bot, task, "")
 	c.do(nethttp.MethodGet, "/v1/mcp-servers", nil, nethttp.StatusOK)
+	s.exported(t)
 
 	sinks := map[string][]byte{
 		"model requests": modelRequests(t, m),
@@ -88,6 +93,7 @@ func mcpLeakRun(t *testing.T) {
 		"log":            []byte(s.logs.String()),
 		"disk":           diskBytes(t, dir),
 		"events":         storedEventBytes(t, s),
+		"telemetry":      collector.bodies(),
 	}
 
 	hostile.wantOnlyWhereDue(t, handoff)
@@ -100,7 +106,7 @@ func mcpLeakRun(t *testing.T) {
 		}
 	}
 
-	for name, want := range map[string]string{"model requests": "[secret]", "disk": "age-encryption.org/v1", "socket frames": "approval.requested", "events": string(port.KindMCPElicitationRequested)} {
+	for name, want := range map[string]string{"model requests": "[secret]", "disk": "age-encryption.org/v1", "socket frames": "approval.requested", "events": string(port.KindMCPElicitationRequested), "telemetry": string(port.KindToolCalled)} {
 		if !strings.Contains(string(sinks[name]), want) {
 			t.Errorf("the %s hold no %q, so their scan proves nothing", name, want)
 		}

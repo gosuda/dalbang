@@ -22,6 +22,14 @@ func (m *machine) wake(ctx context.Context, actor string) (port.ComputerStatus, 
 		return rec.Status, nil
 	case port.StateAbsent:
 		return m.provision(ctx, rec, actor)
+	case port.StateDestroyed:
+		// A destroy whose volumes did not all go finishes first, so the new
+		// computer never boots on what the old one left.
+		if err := m.c.host.DestroyVolumes(ctx, m.owner); err != nil {
+			return port.ComputerStatus{}, fmt.Errorf("delete the destroyed computer's files: %w", err)
+		}
+
+		return m.provision(ctx, rec, actor)
 	case port.StateHibernated:
 		booting, err := m.move(ctx, rec, transition{to: to(port.StateBooting), checkpoint: rec.Checkpoint, heldSites: rec.HeldSites, cause: port.CauseRequested, actor: actor})
 		if err != nil {
@@ -62,8 +70,8 @@ type resumption struct {
 	fallback  port.StatusDetail
 }
 
-// boot starts the Booting computer of rec with a new screen password, from
-// where resume says. The computer ends Ready, which drops the checkpoint
+// boot starts the Booting computer of rec with a new screen password, under
+// its owner's policy now, from where resume says. The computer ends Ready, which drops the checkpoint
 // the record names since a restore uses it up, or Failed, which keeps it
 // for the recovery to delete.
 func (m *machine) boot(ctx context.Context, rec port.ComputerRecord, actor string, resume resumption) (port.ComputerStatus, error) {
@@ -77,6 +85,10 @@ func (m *machine) boot(ctx context.Context, rec port.ComputerRecord, actor strin
 	}
 
 	spec.Checkpoints = sealer
+
+	if err == nil {
+		spec.Policy, err = m.c.policy(ctx, m.owner)
+	}
 
 	var (
 		comp   port.Computer
@@ -101,7 +113,7 @@ func (m *machine) boot(ctx context.Context, rec port.ComputerRecord, actor strin
 		return port.ComputerStatus{}, err
 	}
 
-	m.enterReady(ctx, comp, spec.ScreenPassword)
+	m.enterReady(ctx, comp, spec.ScreenPassword, spec.Policy)
 
 	return ready.Status, nil
 }
@@ -124,9 +136,8 @@ func (m *machine) start(ctx context.Context, spec port.ComputerSpec, resume resu
 }
 
 // hibernate saves rec's Ready computer and stops it. Its lease and screen
-// connection end first, since the save needs every guest connection closed
-// and must not keep a key held. A save that fails still stops the computer,
-// and its next wake boots cold.
+// connection end first, so the save keeps no key held. A save that fails
+// still stops the computer, and its next wake boots cold.
 func (m *machine) hibernate(ctx context.Context, rec port.ComputerRecord, cause port.StateChangeCause, actor string) (port.ComputerStatus, error) {
 	if rec.Status.State == port.StateHibernated {
 		return rec.Status, nil

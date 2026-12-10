@@ -72,6 +72,25 @@ final class Workspace extends ChangeNotifier {
   /// Whether a wake or recover the person asked for is under way.
   var busy = false;
 
+  /// The signed-in account, once read: whether it is the instance admin.
+  Account? account;
+
+  /// The account's team and its place there; null while it is in none.
+  TeamView? team;
+
+  /// The team's members, Team Bots, as last read while in a team.
+  List<Member>? members;
+  List<Bot>? teamBots;
+
+  /// The name of the team the server stopped answering for the account,
+  /// which removed it (row 29), until the person dismisses it.
+  String? lostTeam;
+
+  /// The policy limits and retention the person dismissed (rows 31 and
+  /// 32); a change of them shows their banner again.
+  (NetworkPolicy, bool)? limitsSeen;
+  Retention? retentionSeen;
+
   Timer? _computerTimer;
   Timer? _serverTimer;
   var _disposed = false;
@@ -95,6 +114,7 @@ final class Workspace extends ChangeNotifier {
     _serverTimer = Timer.periodic(_serverPoll, (_) {
       unawaited(_readServer());
       unawaited(readMcpServers());
+      unawaited(readTeam());
     });
     _returnSubscription = returns?.listen((r) => unawaited(_takeUp(r)));
     await Future.wait([
@@ -102,7 +122,187 @@ final class Workspace extends ChangeNotifier {
       readComputer(),
       _readServer(),
       readMcpServers(),
+      _readAccount(),
+      readTeam(),
     ]);
+  }
+
+  Future<void> _readAccount() async {
+    try {
+      final me = await api.me();
+      if (!_disposed) {
+        account = me;
+        notifyListeners();
+      }
+    } on Exception {
+      // Without the account the admin's forms stay hidden; the server
+      // refuses them to anyone else in any case.
+    }
+  }
+
+  /// readTeam reads the account's team, then its members and Team Bots.
+  /// The team is not on any bot's stream, so the client polls it. A team
+  /// that answers not_found after it answered is one the account was
+  /// removed from: the server made its shared bots private and archived
+  /// its chats, so the bots are read again. Any other failure keeps what
+  /// was read; the next poll reads it again.
+  Future<void> readTeam() async {
+    final TeamView view;
+    try {
+      view = await api.team();
+    } on ApiException catch (e) {
+      if (e.code == ErrorCode.notFound) {
+        _leftTeam();
+      }
+      return;
+    } on Exception {
+      return;
+    }
+    if (_disposed) {
+      return;
+    }
+    team = view;
+    lostTeam = null;
+    notifier?.dismiss(teamNoticeId);
+    notifyListeners();
+    await Future.wait([
+      _readTeamLists(view.team.id),
+      if (bots != null) _refreshBots(),
+    ]);
+  }
+
+  void _leftTeam() {
+    final was = team;
+    if (_disposed || was == null) {
+      return;
+    }
+    team = null;
+    members = null;
+    teamBots = null;
+    lostTeam = was.team.name;
+    if (!_foreground) {
+      notifier?.show(
+        Notice(teamNoticeId, 'You were removed from ${was.team.name}', ''),
+      );
+    }
+    notifyListeners();
+    unawaited(_refreshBots());
+  }
+
+  Future<void> _readTeamLists(String teamId) async {
+    try {
+      final (people, shared) = await (api.members(teamId), api.teamBots()).wait;
+      if (!_disposed && team?.team.id == teamId) {
+        members = people;
+        teamBots = shared;
+        notifyListeners();
+      }
+    } on Object {
+      // As readTeam: the next poll reads them again.
+    }
+  }
+
+  /// _refreshBots reads the bots again, keeping the list shown when the
+  /// read fails.
+  Future<void> _refreshBots() async {
+    try {
+      final list = await api.bots();
+      if (!_disposed) {
+        bots = list;
+        list.forEach(_follow);
+        notifyListeners();
+      }
+    } on Exception {
+      // As readTeam: the next poll reads them again.
+    }
+  }
+
+  /// setTeam keeps a team a screen changed, such as a new policy.
+  void setTeam(Team changed) {
+    final view = team;
+    if (view != null && view.team.id == changed.id) {
+      team = TeamView(changed, view.membership);
+      notifyListeners();
+    }
+  }
+
+  /// joinTeam puts the account into the team of an invite code.
+  Future<void> joinTeam(String code) async {
+    await api.joinTeam(code);
+    await readTeam();
+  }
+
+  /// shareBot shares one of the account's bots with its team, or makes it
+  /// private, and reads the Team Bots again.
+  Future<void> shareBot(Bot bot, {required bool shared}) async {
+    _keepBot(await api.shareBot(bot.id, shared: shared));
+    if (team case final view?) {
+      await _readTeamLists(view.team.id);
+    }
+  }
+
+  /// openTeamBot opens the account's chat with a Team Bot, which the
+  /// server creates on first use, and puts it in front.
+  Future<void> openTeamBot(Bot teamBot) async {
+    final chat = await api.openTeamBotChat(teamBot.id);
+    _keepBot(chat);
+    select(chat.id);
+  }
+
+  void _keepBot(Bot bot) {
+    final list = bots ?? const <Bot>[];
+    bots = list.any((b) => b.id == bot.id)
+        ? [for (final b in list) b.id == bot.id ? bot : b]
+        : [...list, bot];
+    _follow(bot);
+    _notify();
+  }
+
+  /// Whether bot is a chat whose Team Bot its team no longer shares (row
+  /// 30). Only a list of Team Bots the server answered can say so.
+  bool chatUnshared(Bot bot) {
+    final shared = teamBots;
+    final teamBot = bot.teamBotId;
+    return teamBot != null &&
+        bot.status == BotStatus.archived &&
+        shared != null &&
+        !shared.any((b) => b.id == teamBot);
+  }
+
+  /// The name of the member with accountId, or the id while none is known.
+  String personName(String accountId) =>
+      members?.where((m) => m.accountId == accountId).firstOrNull?.name ??
+      accountId;
+
+  /// teamBanners are the banners every bot's chat shows for the team:
+  /// removed from it, its policy's limits and its retention, each until
+  /// the person dismisses it.
+  List<ChatBanner> get teamBanners {
+    final policy = team?.team.policy;
+    return [
+      if (lostTeam case final name?) lostTeamBanner(name),
+      if (policy != null && (policy.network, policy.rootCommands) != limitsSeen)
+        ?limitsBanner(policy),
+      if (policy != null && policy.retention != retentionSeen)
+        ?retentionBanner(policy.retention),
+    ];
+  }
+
+  void dismissLostTeam() {
+    lostTeam = null;
+    notifyListeners();
+  }
+
+  void dismissLimits() {
+    if (team?.team.policy case final policy?) {
+      limitsSeen = (policy.network, policy.rootCommands);
+      notifyListeners();
+    }
+  }
+
+  void dismissRetention() {
+    retentionSeen = team?.team.policy.retention;
+    notifyListeners();
   }
 
   Future<void> loadBots() async {

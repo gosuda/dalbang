@@ -33,9 +33,32 @@ func checkSkill(s port.Skill) (string, error) {
 	return string(b), err
 }
 
+// publishable fails with ErrConflict when s is published to a team its
+// owner is not in.
+func (t *tx) publishable(ctx context.Context, s port.Skill) error {
+	if s.Team == "" {
+		return nil
+	}
+
+	in, err := t.inTeam(ctx, s.Team, s.Owner)
+
+	switch {
+	case err != nil:
+		return err
+	case !in:
+		return fmt.Errorf("skill %s: its owner is not in team %s: %w", s.ID, s.Team, port.ErrConflict)
+	default:
+		return nil
+	}
+}
+
 func (t *tx) CreateSkill(ctx context.Context, s port.Skill) error {
 	files, err := checkSkill(s)
 	if err != nil {
+		return fmt.Errorf("create skill: %w", err)
+	}
+
+	if err := t.publishable(ctx, s); err != nil {
 		return fmt.Errorf("create skill: %w", err)
 	}
 
@@ -88,6 +111,16 @@ func (t *tx) UpdateSkill(ctx context.Context, s port.Skill) error {
 		return fmt.Errorf("update skill: %w", err)
 	}
 
+	stored, err := t.Skill(ctx, s.ID)
+	if err != nil {
+		return fmt.Errorf("update skill: %w", err)
+	}
+
+	s.Owner = stored.Owner
+	if err := t.publishable(ctx, s); err != nil {
+		return fmt.Errorf("update skill: %w", err)
+	}
+
 	n, err := t.exec(ctx, `
 		UPDATE skills SET name = ?, description = ?, instructions = ?, files = ?, team = ?, updated_at = ? WHERE id = ?`,
 		string(s.Name), s.Description, s.Instructions, files, string(s.Team), timeText(s.UpdatedAt), string(s.ID))
@@ -104,4 +137,14 @@ func (t *tx) UpdateSkill(ctx context.Context, s port.Skill) error {
 
 func (t *tx) DeleteSkill(ctx context.Context, id port.SkillID) error {
 	return t.deleteRow(ctx, `DELETE FROM skills WHERE id = ?`, "skill", string(id))
+}
+
+func (t *tx) TeamSkills(ctx context.Context, team port.TeamID) ([]port.Skill, error) {
+	rows, err := t.sql.QueryContext(ctx, `SELECT `+skillColumns+` FROM skills WHERE team = ? ORDER BY owner, name`, string(team))
+	skills, err := scanAll(rows, err, scanSkill)
+	if err != nil {
+		return nil, fmt.Errorf("skills of team %s: %w", team, err)
+	}
+
+	return skills, nil
 }

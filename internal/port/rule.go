@@ -379,9 +379,15 @@ func (r AutoReview) Validate() error {
 
 // BackgroundCardLifetime is how long a card raised by background work, such
 // as a routine or an incoming message, waits before it lapses and denies its
-// call. A card raised by a chat request has no expiry: it waits until it is
-// decided or its task stops.
+// call. A card raised by a chat request waits MaxChatCardAge.
 const BackgroundCardLifetime = 30 * time.Minute
+
+// MaxChatCardAge is how long a card or a Secure Form raised by a chat request
+// waits for its person before it lapses, as a background one does: the
+// shortest retention period. A task waiting on one has not ended, and the
+// retention sweeps skip what a task under way may still use, so a wait
+// without an end would hold them off for good.
+const MaxChatCardAge = MinRetentionDays * 24 * time.Hour
 
 // Delivery is what a tool that writes a message in the person's name does
 // with it. The zero Delivery is DeliverDraft, so an outgoing message is a

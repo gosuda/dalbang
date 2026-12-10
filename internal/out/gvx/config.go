@@ -51,6 +51,12 @@ type Config struct {
 	ControlSocket string `json:"control_socket"`
 	// MemoryBytes caps the guest; the sandbox kills a guest that passes it.
 	MemoryBytes int64 `json:"memory_bytes"`
+	// Network is the policy every new guest TCP connection is checked
+	// against, for the life of the worker.
+	Network port.NetworkPolicy `json:"network"`
+	// LAN is the operator's list of private ranges the guest may reach,
+	// where Network admits them. Every worker of a server gets the same.
+	LAN port.LANAllowlist `json:"lan_allowlist"`
 	// VNCPassword is the password of the guest VNC server on port 5901,
 	// which reaches the guest only as a root-owned password file. A restore
 	// writes it too, so a restored computer takes the password of its Config.
@@ -81,6 +87,28 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: platform %q, want %q or %q", ErrInvalidConfig, c.Platform, PlatformKVM, PlatformSystrap)
 	}
 
+	if err := c.checkPaths(); err != nil {
+		return err
+	}
+
+	if len(c.ControlSocket) > maxSocketPath {
+		return fmt.Errorf("%w: control socket path has %d bytes, limit %d", ErrInvalidConfig, len(c.ControlSocket), maxSocketPath)
+	}
+
+	if c.MemoryBytes < gvxsdk.MinMemoryLimit {
+		return fmt.Errorf("%w: memory limit %d bytes, want at least %d", ErrInvalidConfig, c.MemoryBytes, gvxsdk.MinMemoryLimit)
+	}
+
+	if err := c.Network.Validate(); err != nil {
+		return fmt.Errorf("%w: network policy: %w", ErrInvalidConfig, err)
+	}
+
+	return nil
+}
+
+// checkPaths reports the first of c's paths that is not clean and
+// absolute.
+func (c Config) checkPaths() error {
 	paths := []struct{ name, path string }{
 		{"image", c.Image},
 		{"layer cache dir", c.LayerCacheDir},
@@ -95,14 +123,6 @@ func (c Config) Validate() error {
 		if !filepath.IsAbs(p.path) || filepath.Clean(p.path) != p.path {
 			return fmt.Errorf("%w: %s %q is not a clean absolute path", ErrInvalidConfig, p.name, p.path)
 		}
-	}
-
-	if len(c.ControlSocket) > maxSocketPath {
-		return fmt.Errorf("%w: control socket path has %d bytes, limit %d", ErrInvalidConfig, len(c.ControlSocket), maxSocketPath)
-	}
-
-	if c.MemoryBytes < gvxsdk.MinMemoryLimit {
-		return fmt.Errorf("%w: memory limit %d bytes, want at least %d", ErrInvalidConfig, c.MemoryBytes, gvxsdk.MinMemoryLimit)
 	}
 
 	return nil

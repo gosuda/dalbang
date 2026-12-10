@@ -44,6 +44,12 @@ type Agent struct {
 	// cases then fail with ErrUnavailable, and sealed checkpoints, so a
 	// server with a computer host needs it.
 	VaultIdentity *age.HybridIdentity
+	// SSO reaches the providers teams sign in with; the zero SSO reaches
+	// none.
+	SSO SSO
+	// Telemetry is the operator's collector, which ExportTelemetry sends
+	// the audit log and Action Recording to; nil exports nothing.
+	Telemetry port.TelemetryExporter
 }
 
 var (

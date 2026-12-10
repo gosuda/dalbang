@@ -1,5 +1,6 @@
 import 'mcp_returns.dart';
 
-/// Native builds register no handler of dalbang:// links, which is how a
-/// native sign-in's return reaches the app, so none reaches them.
+/// A native sign-in's return reaches the app only as a dalbang://mcp-sign-in
+/// link, and the app reads dalbang://sso links alone, so no MCP return
+/// reaches a native build.
 Stream<McpReturn>? mcpReturns() => null;

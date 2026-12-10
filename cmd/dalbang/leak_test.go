@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math/big"
 	nethttp "net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/computer"
 	"gosuda.org/dalbang/internal/fake/model"
+	"gosuda.org/dalbang/internal/out/otel"
 	"gosuda.org/dalbang/internal/out/rfb"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -42,6 +44,10 @@ import (
 // plaintext and the encodings a leak takes. The scan decodes what
 // it finds rather than asking the server's scrubber, so it holds the server
 // to the values, not to its own idea of them.
+
+// leakRequest is the owner's message, which no record of the telemetry
+// export may carry.
+const leakRequest = "Sign in everywhere and check the API key"
 
 // leakRuns is how many random runs the oracle makes: each draws fresh
 // values, how the command prints its variable, and the order of the uses.
@@ -67,23 +73,27 @@ func leakRun(t *testing.T) {
 	m := scripted()
 	dir := t.TempDir()
 	host := computer.NewHost(testDesktop(), guest.exec)
+	collector := startCollector(t)
 	s := startInProcess(t, dir, app.Computers{Host: host, Screens: rfb.Dialer{}}, func(blobs port.BlobStore, logger *slog.Logger) (app.Agent, error) {
 		ag, err := config{}.agent(blobs, logger)
 		ag.Model, ag.Browsers = m, browser
+		ag.Telemetry = otel.New(collector.endpoint, nil, nethttp.DefaultTransport, "test")
 
 		return ag, err
 	})
 
 	_, ada := s.claim(t)
+	s.recordActions(t, s.me(t, ada).ID)
 	c := &leakClient{t: t, base: s.base, token: ada.AccessToken, guest: guest}
 	c.createItems(values)
 
 	bot := s.createBot(t, ada)
 	m.Script(append(shuffledUses(t), model.Text("All done."))...)
 
-	task := s.post(t, ada, bot, "Sign in everywhere and check the API key")
+	task := s.post(t, ada, bot, leakRequest)
 	c.drive(bot, task, values.forum)
 	c.do(nethttp.MethodPost, "/v1/computer/hibernate", nil, nethttp.StatusOK)
+	s.exported(t)
 
 	sinks := map[string][]byte{
 		"model requests":   modelRequests(t, m),
@@ -94,6 +104,7 @@ func leakRun(t *testing.T) {
 		"checkpoints":      checkpointBytes(host),
 		"events":           storedEventBytes(t, s),
 		"page and command": guest.printed(),
+		"telemetry":        collector.bodies(),
 	}
 
 	wantTyped(t, browser.typed(), values.shop, values.card, values.forum)
@@ -103,6 +114,10 @@ func leakRun(t *testing.T) {
 	if foreign := browser.typedIn(adsFrame); len(foreign) != 0 || len(browser.typed()) != 3 {
 		t.Errorf("the page received %d values, %d of them in the frame of %s; want the three fills of allowed origins only",
 			len(browser.typed()), len(foreign), adsFrame)
+	}
+
+	if form, ok := leakIn(sinks["telemetry"], []byte(leakRequest)); ok {
+		t.Errorf("the telemetry export gives the owner's message away as %q", form)
 	}
 
 	for name, sink := range sinks {
@@ -143,6 +158,7 @@ func wantLive(t *testing.T, sinks map[string][]byte, printedKey string) {
 		"checkpoints":      "age-encryption.org/v1",
 		"socket frames":    "approval.requested",
 		"log":              "request",
+		"telemetry":        string(port.KindToolCalled),
 	} {
 		if !bytes.Contains(sinks[name], []byte(want)) {
 			t.Errorf("the %s hold no %q, so their scan proves nothing", name, want)
@@ -716,4 +732,98 @@ func cardNumber(t *testing.T) string {
 	}
 
 	return b.String()
+}
+
+// otlpCollector is an OTLP/HTTP receiver that keeps every body it got, as
+// the bytes that left the server.
+type otlpCollector struct {
+	endpoint string
+
+	mu sync.Mutex
+	// +checklocks:mu
+	got bytes.Buffer
+}
+
+func startCollector(t *testing.T) *otlpCollector {
+	t.Helper()
+
+	c := &otlpCollector{}
+	srv := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(nethttp.StatusBadRequest)
+
+			return
+		}
+
+		c.mu.Lock()
+		c.got.Write(body)
+		c.mu.Unlock()
+	}))
+	t.Cleanup(srv.Close)
+	c.endpoint = srv.URL + "/v1/logs"
+
+	return c
+}
+
+func (c *otlpCollector) bodies() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return bytes.Clone(c.got.Bytes())
+}
+
+// recordActions puts owner in a team whose policy turns Action Recording
+// on, so the export sends its bots' tool calls.
+func (s *inProcess) recordActions(t *testing.T, owner port.AccountID) {
+	t.Helper()
+
+	policy := port.DefaultTeamPolicy
+	policy.ActionRecording = true
+
+	err := s.srv.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return tx.CreateTeam(ctx, port.Team{ID: "team-leak", Name: "Leak", Policy: policy, CreatedAt: time.Now()}, owner)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// exported waits until the telemetry export has handled every event
+// stored so far.
+func (s *inProcess) exported(t *testing.T) {
+	t.Helper()
+
+	deadline := time.Now().Add(time.Minute)
+
+	for {
+		var cursor, last int64
+
+		err := s.srv.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+			if cursor, err = tx.ExportCursor(ctx); err != nil {
+				return err
+			}
+
+			events, err := tx.Events(ctx, cursor, 1<<20)
+			if len(events) > 0 {
+				last = events[len(events)-1].Seq
+			}
+
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if last == 0 {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("the telemetry export stayed at %d of %d", cursor, last)
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
 }

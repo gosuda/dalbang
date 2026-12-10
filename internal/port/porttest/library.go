@@ -67,6 +67,8 @@ func checkSkillRoundTrip(t *testing.T, repo port.Repo) {
 	escaping.Files[0].Path = "../.bashrc"
 	refused(t, repo, "CreateSkill with a file outside the skill", createSkill(escaping))
 
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.CreateTeam(ctx, newTeam("team-1"), owner) })
+
 	next := s
 	next.Owner, next.CreatedAt = "acc-x", created.Add(time.Hour)
 	next.Name, next.Description, next.Files, next.Team, next.UpdatedAt = "monthly-report", "Use monthly.", nil, "team-1", created.Add(time.Minute)

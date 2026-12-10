@@ -12,6 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
+import 'team_fakes.dart';
+
 /// useMemoryPrefs makes the device's preferences an empty map, so read
 /// marks run through their real code without a platform channel.
 void useMemoryPrefs() => SharedPreferencesAsyncPlatform.instance =
@@ -71,13 +73,47 @@ final class FakeGateway implements Gateway {
     required String name,
     required String password,
   }) => _answer('acceptInvite $server $code $email $name $password');
+
+  /// The provider's page an organisation's sign-in starts at.
+  var ssoPage = Uri.parse('https://idp.example/authorize?state=s');
+
+  /// The challenges each organisation sign-in started with, and the
+  /// verifiers each exchange sent.
+  final challenges = <String>[];
+  final verifiers = <String>[];
+
+  @override
+  Future<Uri> startSso(
+    Uri server, {
+    required String email,
+    required String challenge,
+    required SsoReturnTo returnTo,
+  }) async {
+    calls.add('startSso $server $email ${returnTo.name}');
+    challenges.add(challenge);
+    if (failure case final failure?) {
+      throw failure;
+    }
+    return ssoPage;
+  }
+
+  @override
+  Future<Api> exchangeSso(
+    Uri server, {
+    required String code,
+    required String verifier,
+  }) {
+    verifiers.add(verifier);
+    return _answer('exchangeSso $server $code');
+  }
 }
 
 const notServed = ApiException(ErrorCode.notFound, 'not found');
 
 /// FakeApi serves what a test puts in it and records what the screens ask.
 /// Each bot has its own event stream, which a test feeds with emit.
-final class FakeApi implements Api {
+final class FakeApi with FakeTeams implements Api {
+  @override
   var botList = <Bot>[];
   var modelList = <ModelRef>[];
   Exception? createFailure;
@@ -142,6 +178,7 @@ final class FakeApi implements Api {
   var nextKeys = <WebhookKey>[];
   Exception? routineFailure;
 
+  @override
   var skillList = <Skill>[];
   final skillCalls = <String>[];
   final skillInputs = <SkillInput>[];
