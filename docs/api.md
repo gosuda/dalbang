@@ -1489,7 +1489,7 @@ message's task runs under.
 - A binary frame is the next piece of what the person says: 2 to 48000
   bytes, whole samples.
 - `{"type":"end_of_speech"}` ends an utterance in `pipeline`. Push to
-  talk sends it on release. `realtime` finds the ends itself and ignores
+  talk sends it when the person is done talking. `realtime` finds the ends itself and ignores
   it.
 - `{"type":"barge_in","reply_id":"...","played_ms":1200}` stops the
   reply being spoken: the person spoke over it or tapped. The task goes on.
@@ -1512,7 +1512,8 @@ code `invalid` and a close.
 - `{"type":"reply_end","reply_id":"..."}`: every piece of the reply was
   sent. Answer `played` once it has played.
 - `{"type":"silence","reply_id":"..."}`: stop playing the reply now and
-  drop what is held of it. Answer `played`.
+  drop what is held of it. Answer `played`. It names only the reply
+  started last; a reply whose `reply_end` came gets none.
 - `{"type":"denied","approval_id":"..."}`: the person denied that card by
   voice in this conversation. The events socket carries its
   `approval.decided` as for any person's deny.

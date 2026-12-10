@@ -42,7 +42,8 @@ type RealtimeSession interface {
 	// a rate-limit update, is consumed without being returned. An unknown or
 	// malformed event fails Recv rather than being skipped, since the
 	// conversation would then be out of step with what the provider made.
-	// Once the session has ended, Recv fails with why.
+	// The provider refusing an input or failing a reply is an output, as the
+	// session goes on; Recv fails only once the session has ended, with why.
 	Recv(ctx context.Context) (RealtimeOutput, error)
 
 	// Close ends the session.
@@ -97,7 +98,8 @@ func (RealtimeCancel) realtimeInput()     {}
 
 // RealtimeOutput is one thing a realtime model sends: RealtimeSpeech,
 // RealtimeSpeechDone, RealtimePersonSaid, RealtimeSpeechStarted,
-// RealtimeToolCall, or the TokenUsage of one reply.
+// RealtimeToolCall, RealtimeRefused, RealtimeReplyFailed, or the TokenUsage
+// of one reply.
 type RealtimeOutput interface{ realtimeOutput() }
 
 // RealtimeSpeech is the next piece of the audio of the model's reply Item.
@@ -131,9 +133,21 @@ type RealtimeToolCall struct {
 	Arguments json.RawMessage
 }
 
+// RealtimeRefused is the provider refusing an input, such as a cancel once
+// its own turn detection has ended the reply; Code is the provider's.
+type RealtimeRefused struct {
+	Code string
+}
+
+// RealtimeReplyFailed says the provider ended the reply under way as
+// failed: no more of it comes.
+type RealtimeReplyFailed struct{}
+
 func (RealtimeSpeech) realtimeOutput()        {}
 func (RealtimeSpeechDone) realtimeOutput()    {}
 func (RealtimePersonSaid) realtimeOutput()    {}
 func (RealtimeSpeechStarted) realtimeOutput() {}
 func (RealtimeToolCall) realtimeOutput()      {}
+func (RealtimeRefused) realtimeOutput()       {}
+func (RealtimeReplyFailed) realtimeOutput()   {}
 func (TokenUsage) realtimeOutput()            {}

@@ -265,7 +265,8 @@ func bargeIn(t *testing.T, s port.RealtimeSession, conn *realtimeserver.Conn, si
 
 // lastEvents: the person's transcript; a reply without usage, as xAI's
 // example has, counts nothing and the next one with usage counts it; an
-// unknown event and an error event fail Recv.
+// unknown event fails Recv; an error event refuses one input and the
+// session goes on.
 func lastEvents(t *testing.T, s port.RealtimeSession, conn *realtimeserver.Conn) {
 	t.Helper()
 
@@ -286,9 +287,13 @@ func lastEvents(t *testing.T, s port.RealtimeSession, conn *realtimeserver.Conn)
 	}
 
 	send(t, conn, `{"event_id":"event_err01","type":"error","error":{"type":"invalid_request_error","code":"invalid_audio_format","message":"Audio format not supported."}}`)
-	_, err := s.Recv(t.Context())
-	if pe, ok := errors.AsType[*realtime.ProviderError](err); !ok || pe.Code != "invalid_audio_format" {
-		t.Errorf("an error event: %v, want a ProviderError with its code", err)
+	if out := recv(t, s); out != (port.RealtimeRefused{Code: "invalid_audio_format"}) {
+		t.Errorf("an error event: %+v, want the refusal with its code", out)
+	}
+
+	send(t, conn, `{"type":"input_audio_buffer.speech_started","item_id":"msg_11","audio_start_ms":900}`)
+	if out := recv(t, s); out != (port.RealtimeSpeechStarted{}) {
+		t.Errorf("after a refusal: %+v, want the session going on", out)
 	}
 }
 
@@ -346,9 +351,9 @@ func TestSession_xAITranscription(t *testing.T) {
 	}
 }
 
-// TestRecv_failedReply: a reply that failed fails Recv with a
-// ProviderError, after its usage when it has one, so the tokens still
-// count and the caller learns the reply will not finish.
+// TestRecv_failedReply: a reply that failed is RealtimeReplyFailed, after
+// its usage when it has one, so the tokens still count and the caller
+// learns the reply will not finish.
 func TestRecv_failedReply(t *testing.T) {
 	r := newRig(t, providers[1], 0)
 	s, conn := r.dial(t, port.RealtimeSetup{})
@@ -357,13 +362,13 @@ func TestRecv_failedReply(t *testing.T) {
 	if out := recv(t, s); out != (port.TokenUsage{Input: 10, Output: 2}) {
 		t.Errorf("a failed reply with usage: %+v, want its usage first", out)
 	}
-	if _, err := s.Recv(t.Context()); !errors.As(err, new(*realtime.ProviderError)) {
-		t.Errorf("after a failed reply's usage: %v, want a ProviderError", err)
+	if out := recv(t, s); out != (port.RealtimeReplyFailed{}) {
+		t.Errorf("after a failed reply's usage: %+v, want the reply failed", out)
 	}
 
 	send(t, conn, `{"type":"response.done","response":{"id":"resp_2","status":"failed"}}`)
-	if _, err := s.Recv(t.Context()); !errors.As(err, new(*realtime.ProviderError)) {
-		t.Errorf("a failed reply without usage: %v, want a ProviderError", err)
+	if out := recv(t, s); out != (port.RealtimeReplyFailed{}) {
+		t.Errorf("a failed reply without usage: %+v, want the reply failed", out)
 	}
 
 	send(t, conn, `{"type":"input_audio_buffer.speech_started"}`)

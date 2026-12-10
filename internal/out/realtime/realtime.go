@@ -47,8 +47,7 @@ import (
 // sample.
 var ErrProtocol = errors.New("realtime: provider protocol violation")
 
-// ProviderError is an error event of the provider: the session stays open
-// unless the provider closes it.
+// ProviderError is the provider refusing a session's setup.
 type ProviderError struct {
 	Type    string
 	Code    string

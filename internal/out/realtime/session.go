@@ -26,10 +26,10 @@ type session struct {
 	// endedBy is the cause of the ctx of Dial once it ended the session.
 	// +checklocks:mu
 	endedBy error
-	// failed is the failure of a reply whose usage Recv returned first; the
-	// next Recv returns it.
+	// pending is the failure of a reply whose usage Recv returned first;
+	// the next Recv returns it.
 	// +checklocks:mu
-	failed error
+	pending port.RealtimeOutput
 	// +checklocks:mu
 	items map[port.RealtimeItemID]*reply
 }
@@ -87,9 +87,12 @@ func (s *session) awaitSetup(ctx context.Context) error {
 		case kind == "session.updated":
 			return nil
 		case kind == "error":
-			_, err := providerError(s, data)
+			refusal, err := errorEvent(data)
+			if err != nil {
+				return err
+			}
 
-			return err
+			return refusal
 		case !s.dialect.isSilent(kind):
 			return fmt.Errorf("%w: %q before the session was set up", ErrProtocol, kind)
 		}
@@ -100,12 +103,12 @@ func (s *session) awaitSetup(ctx context.Context) error {
 // nothing an output holds.
 func (s *session) Recv(ctx context.Context) (port.RealtimeOutput, error) {
 	s.mu.Lock()
-	failed := s.failed
-	s.failed = nil
+	pending := s.pending
+	s.pending = nil
 	s.mu.Unlock()
 
-	if failed != nil {
-		return nil, failed
+	if pending != nil {
+		return pending, nil
 	}
 
 	for {
@@ -319,7 +322,7 @@ var outputs = map[string]func(s *session, data []byte) (port.RealtimeOutput, err
 	"input_audio_buffer.speech_started":                     speechStarted,
 	"response.function_call_arguments.done":                 toolCall,
 	"response.done":                                         (*session).replyDone,
-	"error":                                                 providerError,
+	"error":                                                 refused,
 }
 
 func malformed(kind string, err error) error {
@@ -456,7 +459,7 @@ func toolCall(_ *session, data []byte) (port.RealtimeOutput, error) {
 
 // replyDone returns the tokens of one finished reply; xAI may leave a
 // reply's usage out, and then there is nothing to count. A reply that
-// failed is a ProviderError, after its usage when it has one.
+// failed is RealtimeReplyFailed, after its usage when it has one.
 func (s *session) replyDone(data []byte) (port.RealtimeOutput, error) {
 	var e struct {
 		Response struct {
@@ -477,14 +480,14 @@ func (s *session) replyDone(data []byte) (port.RealtimeOutput, error) {
 		return nil, malformed(kind, err)
 	}
 
-	var failed error
+	var failed port.RealtimeOutput
 	if e.Response.Status == "failed" {
-		failed = &ProviderError{Type: "response_failed", Code: "failed", Message: "the provider ended the reply as failed"}
+		failed = port.RealtimeReplyFailed{}
 	}
 
 	u := e.Response.Usage
 	if u == nil {
-		return nil, failed
+		return failed, nil
 	}
 
 	if u.InputTokens < 0 || u.OutputTokens < 0 || u.InputTokenDetails.CachedTokens < 0 || u.InputTokenDetails.CachedTokens > u.InputTokens {
@@ -492,13 +495,25 @@ func (s *session) replyDone(data []byte) (port.RealtimeOutput, error) {
 	}
 
 	s.mu.Lock()
-	s.failed = failed
+	s.pending = failed
 	s.mu.Unlock()
 
 	return port.TokenUsage{Input: u.InputTokens, CachedInput: u.InputTokenDetails.CachedTokens, Output: u.OutputTokens}, nil
 }
 
-func providerError(_ *session, data []byte) (port.RealtimeOutput, error) {
+// refused is an error event during the session, which refuses one input
+// and leaves the session open.
+func refused(_ *session, data []byte) (port.RealtimeOutput, error) {
+	e, err := errorEvent(data)
+	if err != nil {
+		return nil, err
+	}
+
+	return port.RealtimeRefused{Code: e.Code}, nil
+}
+
+// errorEvent decodes the provider's error event.
+func errorEvent(data []byte) (*ProviderError, error) {
 	var e struct {
 		Error struct {
 			Type    string `json:"type"`
@@ -515,5 +530,5 @@ func providerError(_ *session, data []byte) (port.RealtimeOutput, error) {
 		return nil, malformed("error", errors.New("no error type"))
 	}
 
-	return nil, &ProviderError{Type: e.Error.Type, Code: e.Error.Code, Message: e.Error.Message}
+	return &ProviderError{Type: e.Error.Type, Code: e.Error.Code, Message: e.Error.Message}, nil
 }

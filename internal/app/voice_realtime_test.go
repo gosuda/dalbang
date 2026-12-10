@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -192,6 +193,113 @@ func TestConverse_realtimeTranscriptCutAtWhatWasHeard(t *testing.T) {
 			t.Errorf("silences %+v, want one for each interrupted line", silences)
 		}
 	})
+}
+
+// The client reads the frames in step (docs/api.md, Server frames): a
+// reply starts only once the one before it ended, and a silence names the
+// reply started last. A client that stops every reply it holds, as the
+// person speaks over a reply while the next waits to play, must not be
+// told to silence one whose every piece it already has. A reply the
+// provider fails ends, and the conversation goes on.
+func TestConverse_realtimeKeepsTheClientInStep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 0, nil)
+		call := b.converse(port.VoiceRealtime)
+
+		s := b.session()
+		s.Push(port.RealtimeSpeech{Item: "item-1", Audio: second}, port.RealtimeSpeechDone{Item: "item-1", Transcript: "First."})
+		s.Push(port.RealtimeSpeech{Item: "item-2", Audio: second})
+		synctest.Wait()
+
+		var replies []port.VoiceReplyID
+		for _, sp := range outputsOf[port.VoiceSpeech](call) {
+			if !slices.Contains(replies, sp.Reply) {
+				replies = append(replies, sp.Reply)
+			}
+		}
+
+		if len(replies) != 2 {
+			t.Fatalf("replies %v, want two", replies)
+		}
+
+		call.send(port.VoiceBargeIn{Reply: replies[0], Played: 300 * time.Millisecond}, port.VoiceBargeIn{Reply: replies[1]})
+
+		s.Push(port.RealtimeSpeech{Item: "item-3", Audio: second}, port.RealtimeReplyFailed{})
+		s.Push(port.RealtimeRefused{Code: "response_cancel_not_active"})
+		s.Push(port.RealtimeSpeech{Item: "item-4", Audio: second}, port.RealtimeSpeechDone{Item: "item-4", Transcript: "Still here."})
+		synctest.Wait()
+
+		wantInStep(t, call.outputs())
+
+		if ends := outputsOf[port.VoiceReplyEnd](call); len(ends) != 3 {
+			t.Errorf("reply ends %+v, want the first, the failed and the last reply's", ends)
+		}
+
+		select {
+		case err := <-call.ended:
+			t.Fatalf("the conversation ended with %v, want it going on", err)
+		default:
+			_ = call.end()
+		}
+	})
+}
+
+// wantInStep checks outputs against the client's reading of the frames.
+func wantInStep(t *testing.T, outputs []port.VoiceOutput) {
+	t.Helper()
+
+	var r frameReader
+
+	for i, o := range outputs {
+		if problem := r.read(o); problem != "" {
+			t.Errorf("output %d: %s", i, problem)
+		}
+	}
+}
+
+// frameReader is the client's reading of the reply frames: open is the
+// reply whose audio may still come, last the reply started last.
+type frameReader struct {
+	open, last port.VoiceReplyID
+}
+
+// read takes o and returns what is out of step in it, if anything.
+func (r *frameReader) read(o port.VoiceOutput) string {
+	switch o := o.(type) {
+	case port.VoiceSpeech:
+		return r.audio(o.Reply)
+	case port.VoiceReplyEnd:
+		open := r.open
+		r.open = ""
+
+		return outOfStep("reply_end", o.Reply, open)
+	case port.VoiceSilence:
+		if r.open == o.Reply {
+			r.open = ""
+		}
+
+		return outOfStep("silence", o.Reply, r.last)
+	default:
+		return ""
+	}
+}
+
+func (r *frameReader) audio(reply port.VoiceReplyID) string {
+	if r.open != "" && r.open != reply {
+		return fmt.Sprintf("reply %s starts before reply %s ended", reply, r.open)
+	}
+
+	r.open, r.last = reply, reply
+
+	return ""
+}
+
+func outOfStep(frame string, reply, want port.VoiceReplyID) string {
+	if reply == want {
+		return ""
+	}
+
+	return fmt.Sprintf("%s for %s, want %q", frame, reply, want)
 }
 
 // halfSecond is half a second of audio.

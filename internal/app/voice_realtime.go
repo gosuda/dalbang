@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -129,7 +130,11 @@ func (t *talker) step(ctx context.Context, inputs <-chan heardInput, outputs <-c
 	case h := <-inputs:
 		return t.input(ctx, h)
 	case o := <-outputs:
-		return t.output(ctx, o)
+		if o.err != nil {
+			return fmt.Errorf("realtime: %w", o.err)
+		}
+
+		return t.output(ctx, o.out)
 	case e := <-feed:
 		return t.note(ctx, e)
 	case <-ctx.Done():
@@ -246,12 +251,15 @@ func (t *talker) interrupt(ctx context.Context, l *spokenLine) error {
 		t.current = nil
 	}
 
-	if err := t.c.send(port.VoiceSilence{Reply: l.reply}); err != nil {
-		return err
-	}
-
+	// A line whose reply_end the client has holds every piece of it, and
+	// the client reading the frames takes a silence only for the reply
+	// started last.
 	if l.done {
 		return nil
+	}
+
+	if err := t.c.send(port.VoiceSilence{Reply: l.reply}); err != nil {
+		return err
 	}
 
 	return t.send(ctx, port.RealtimeCancel{})
@@ -327,12 +335,8 @@ func (t *talker) line(item port.RealtimeItemID) *spokenLine {
 	return l
 }
 
-func (t *talker) output(ctx context.Context, o realtimeOutput) error {
-	if o.err != nil {
-		return fmt.Errorf("realtime: %w", o.err)
-	}
-
-	switch out := o.out.(type) {
+func (t *talker) output(ctx context.Context, o port.RealtimeOutput) error {
+	switch out := o.(type) {
 	case port.RealtimeSpeech:
 		return t.speech(out)
 	case port.RealtimeSpeechDone:
@@ -345,8 +349,16 @@ func (t *talker) output(ctx context.Context, o realtimeOutput) error {
 		return t.answerCall(ctx, out)
 	case port.TokenUsage:
 		return t.spent(ctx, out)
+	case port.RealtimeRefused:
+		// A provider whose turn detection already ended the reply refuses
+		// the cancel of a barge-in; what it refuses changes nothing here.
+		slog.InfoContext(ctx, "the realtime model refused an input", "bot", t.c.bot.ID, "code", out.Code)
+
+		return nil
+	case port.RealtimeReplyFailed:
+		return t.replyFailed()
 	default:
-		return fmt.Errorf("realtime: unknown output %T", o.out)
+		return fmt.Errorf("realtime: unknown output %T", o)
 	}
 }
 
@@ -395,6 +407,26 @@ func (t *talker) speech(out port.RealtimeSpeech) error {
 	l.sent += length
 
 	return t.c.send(port.VoiceSpeech{Reply: l.reply, Audio: out.Audio})
+}
+
+// replyFailed ends the line under way, which the provider ended as failed:
+// the client plays what it got, and the line, whose transcript never
+// comes, is not logged.
+func (t *talker) replyFailed() error {
+	l := t.current
+	if l == nil {
+		return nil
+	}
+
+	t.current = nil
+	delete(t.lines, l.item)
+	delete(t.replies, l.reply)
+
+	if l.silenced {
+		return nil
+	}
+
+	return t.c.send(port.VoiceReplyEnd{Reply: l.reply})
 }
 
 func (t *talker) speechDone(ctx context.Context, out port.RealtimeSpeechDone) error {
