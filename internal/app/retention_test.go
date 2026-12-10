@@ -372,8 +372,8 @@ func (w retentionWorld) stored(ref port.BlobRef) bool {
 
 // TestRetention_deletesImagesOnlyDroppedMessagesNamed: the sweep forgets an
 // image only dropped messages showed and deletes its bytes, keeps a kept
-// image a recent message shows, and keeps a blob nothing names while the
-// task that put it is open, or for a day after its put.
+// image a recent message shows, and keeps a blob nothing names while a
+// task that has not ended holds it, or for a day after its put.
 func TestRetention_deletesImagesOnlyDroppedMessagesNamed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newRetentionWorld(t)
@@ -389,7 +389,8 @@ func TestRetention_deletesImagesOnlyDroppedMessagesNamed(t *testing.T) {
 			return tx.CreateTask(ctx, port.TaskRecord{ID: "task-carl", Bot: "carl-bot", Status: port.TaskStatus{State: port.TaskWorking}, Origin: port.OriginBackground, CreatedAt: time.Now()})
 		})
 		time.Sleep(time.Hour)
-		duringTask := w.put("made during carl's task")
+		duringTask, stray := w.put("made by a call of carl's task"), w.put("put while carl's task was open, by none of its calls")
+		w.commit(func(ctx context.Context, tx port.RepoTx) error { return tx.HoldBlobs(ctx, "task-carl", duringTask) })
 
 		time.Sleep(11*day - 12*time.Hour)
 		fresh := w.put("put half a day before the sweep")
@@ -419,6 +420,7 @@ func TestRetention_deletesImagesOnlyDroppedMessagesNamed(t *testing.T) {
 			"the image only dropped messages showed": {gone, false, false},
 			"the image a recent message shows":       {shown, true, true},
 			"the blob of an open task":               {duringTask, true, false},
+			"a blob put while a task was open":       {stray, false, false},
 			"the blob put half a day ago":            {fresh, true, false},
 		} {
 			if got := w.stored(c.ref); got != c.stored {
@@ -444,6 +446,31 @@ func TestRetention_deletesImagesOnlyDroppedMessagesNamed(t *testing.T) {
 		}
 		if !w.stored(fresher) {
 			t.Error("a blob put half a day before the sweep, with no task open, was deleted")
+		}
+	})
+}
+
+// TestRetention_aTaskUnderWayShieldsNoOtherBlob: a blob that nothing names
+// goes once it is a day old, however long a task of another bot has been
+// open: the task holds back its own blobs only, not every blob put since it
+// started.
+func TestRetention_aTaskUnderWayShieldsNoOtherBlob(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newRetentionWorld(t)
+		w.commit(func(ctx context.Context, tx port.RepoTx) error {
+			return tx.CreateTask(ctx, port.TaskRecord{ID: "task-carl", Bot: "carl-bot", Status: port.TaskStatus{State: port.TaskWaiting}, Origin: port.OriginChat, CreatedAt: time.Now()})
+		})
+
+		time.Sleep(20 * day)
+		stray := w.put("put by no call of carl's task")
+		time.Sleep(2 * day)
+
+		if err := app.NewRetention(w.repo, false).Sweep(t.Context(), time.Now()); err != nil {
+			t.Fatalf("Sweep: %v", err)
+		}
+
+		if w.stored(stray) {
+			t.Error("a blob nothing names, two days old, was kept because carl's task has been open for 22 days")
 		}
 	})
 }

@@ -16,9 +16,10 @@ const (
 	// sweepEvery is how often the retention sweep runs: the policy counts
 	// in days.
 	sweepEvery = 24 * time.Hour
-	// blobGrace is how long a blob nothing names outlives its put. Outside a
-	// task a use case names the blob it put within one request; a task's
-	// blobs are covered by its start, which bounds the cutoff too.
+	// blobGrace is how long a blob nothing names outlives its put: a use
+	// case names the blob it put within one request. A task's calls make
+	// blobs it names only when the step ends, so the task holds them
+	// (port.BlobHoldStore), whatever their age, until it ends.
 	blobGrace = 24 * time.Hour
 )
 
@@ -283,32 +284,11 @@ func cutTranscript(ctx context.Context, tx port.RepoTx, bot port.BotID, before t
 }
 
 // sweepBlobs deletes the blobs nothing names that were put before blobGrace
-// ago and before the oldest open task started.
+// ago, but those a task that has not ended holds.
 func (r *Retention) sweepBlobs(ctx context.Context, now time.Time) error {
-	cutoff := now.Add(-blobGrace)
-
-	if err := r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		open, err := tx.OpenTasks(ctx)
-		for _, task := range open {
-			cutoff = minTime(cutoff, task.CreatedAt)
-		}
-
-		return err
-	}); err != nil {
-		return fmt.Errorf("sweep blobs: %w", err)
-	}
-
-	if _, err := r.repo.SweepBlobs(ctx, cutoff); err != nil {
+	if _, err := r.repo.SweepBlobs(ctx, now.Add(-blobGrace)); err != nil {
 		return fmt.Errorf("sweep blobs: %w", err)
 	}
 
 	return nil
-}
-
-func minTime(a, b time.Time) time.Time {
-	if b.Before(a) {
-		return b
-	}
-
-	return a
 }

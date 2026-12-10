@@ -603,6 +603,22 @@ var schema = []step{
 		WHEN NEW.status = 'archived' AND NEW.team IS NOT NULL BEGIN
 			SELECT RAISE(ABORT, 'an archived bot is shared with no team');
 		END`},
+	// task_blobs is port.BlobHoldStore: the blobs a task's calls made,
+	// which the blob sweep spares until the task ends. Before this step the
+	// sweep spared every blob put since the oldest task that had not ended
+	// began, so each task that has not ended now holds the blobs put since it
+	// began, which is what it may still name. ref has no foreign key, since
+	// HoldBlobs does not read blobs.
+	{name: "create-task-blobs", sql: `
+		CREATE TABLE task_blobs (
+			task TEXT NOT NULL REFERENCES tasks (id),
+			ref TEXT NOT NULL,
+			PRIMARY KEY (task, ref)
+		) STRICT, WITHOUT ROWID;
+		INSERT INTO task_blobs (task, ref)
+			SELECT t.id, b.ref FROM tasks t JOIN blobs b
+				ON b.put_at >= CAST(unixepoch(t.created_at, 'subsec') * 1000000000 AS INTEGER)
+			WHERE t.state NOT IN ('done', 'failed')`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

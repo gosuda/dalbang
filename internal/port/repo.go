@@ -69,9 +69,11 @@ type Repo interface {
 
 	// SweepBlobs deletes, in one step, every blob put before before that no
 	// stored record names: no transcript or held message, at any depth of
-	// its parts, no bot's avatar, no skill's file and no kept image. It
-	// returns how many it deleted. It works outside transactions, as the
-	// BlobStore does, and fails with ErrUnavailable as Tx does.
+	// its parts, no bot's avatar, no skill's file and no kept image; and that
+	// no task that has not ended holds (BlobHoldStore). It forgets the
+	// holds of tasks that have ended, and returns how many blobs it deleted.
+	// It works outside transactions, as the BlobStore does, and fails with
+	// ErrUnavailable as Tx does.
 	SweepBlobs(ctx context.Context, before time.Time) (int, error)
 
 	// Tx runs fn exactly once, in one transaction with serializable
@@ -115,6 +117,7 @@ type RepoTx interface {
 	ApprovalStore
 	UsageStore
 	ImageStore
+	BlobHoldStore
 	RuleStore
 	VaultKeyStore
 	VaultStore
@@ -371,6 +374,18 @@ type TaskStore interface {
 	// OpenTasks returns every task that has not ended, in the byte order of
 	// ID, so a starting server can settle the tasks that ran when it stopped.
 	OpenTasks(ctx context.Context) ([]TaskRecord, error)
+}
+
+// BlobHoldStore keeps which blobs the tasks hold: those their calls made,
+// which no stored record names until the task appends the results.
+type BlobHoldStore interface {
+	// HoldBlobs records that task holds refs. Repo.SweepBlobs keeps a held
+	// blob however old its put, until the task has ended, so a task that
+	// waits for a person holds back its own blobs and no one else's. Holding
+	// a ref again changes nothing, and the blobs need not be stored. A task
+	// that is not stored fails with a storage failure; with no refs HoldBlobs
+	// does nothing.
+	HoldBlobs(ctx context.Context, task TaskID, refs ...BlobRef) error
 }
 
 // TranscriptStore keeps each bot's transcript, the one conversation its

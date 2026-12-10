@@ -23,6 +23,8 @@ var retentionChecks = []check{
 	{"SweepKeepsBlobOfSkillFile", sweepKeeps(nameBySkillFile)},
 	{"SweepKeepsBlobOfKeptImage", sweepKeeps(nameByKeptImage)},
 	{"SweepSparesAFreshPut", checkSweepSparesAFreshPut},
+	{"SweepSparesBlobsOfOpenTasks", checkSweepSparesBlobsOfOpenTasks},
+	{"HoldBlobsNeedsAStoredTask", checkHoldBlobsNeedsAStoredTask},
 	{"DropOldImagesKeepsNamedAndRecent", checkDropOldImagesKeepsNamedAndRecent},
 	{"EventSeqsOutliveDroppedEvents", checkEventSeqsOutliveDroppedEvents},
 	{"TeamsOldestFirst", checkTeamsOldestFirst},
@@ -150,6 +152,50 @@ func checkSweepSparesAFreshPut(t *testing.T, repo port.Repo) {
 	equal(t, "blobs swept", sweep(t, repo, cut), 1)
 	equal(t, "blob put again stored", blobStored(t, repo, again), true)
 	equal(t, "blob put once before the cutoff stored", blobStored(t, repo, old), false)
+}
+
+func holdBlobs(task port.TaskID, refs ...port.BlobRef) txFunc {
+	return func(ctx context.Context, tx port.RepoTx) error { return tx.HoldBlobs(ctx, task, refs...) }
+}
+
+// checkSweepSparesBlobsOfOpenTasks: a sweep past every put keeps a blob a
+// task that has not ended holds and deletes the blobs no such task holds;
+// a blob two tasks hold stays until both have ended.
+func checkSweepSparesBlobsOfOpenTasks(t *testing.T, repo port.Repo) {
+	addBot(t, repo)
+	commit(t, repo, createBot(newBot("bot-2", "acc-ada", created)))
+	commit(t, repo, createTask(newTask("task-a", "bot-1", port.TaskWaiting)))
+	commit(t, repo, createTask(newTask("task-b", "bot-2", port.TaskWorking)))
+
+	heldByA, heldByBoth, heldByNone := putBlob(t, repo), putBlob(t, repo), putBlob(t, repo)
+	commit(t, repo, holdBlobs("task-a", heldByA, heldByBoth))
+	commit(t, repo, holdBlobs("task-b", heldByBoth, heldByBoth))
+	commit(t, repo, holdBlobs("task-b", heldByBoth))
+
+	future := time.Now().Add(time.Hour)
+
+	equal(t, "blobs swept with both tasks open", sweep(t, repo, future), 1)
+	equal(t, "blob nobody holds stored", blobStored(t, repo, heldByNone), false)
+	equal(t, "blob task-a holds stored", blobStored(t, repo, heldByA), true)
+	equal(t, "blob both tasks hold stored", blobStored(t, repo, heldByBoth), true)
+
+	commit(t, repo, setTaskStatus("task-a", port.TaskStatus{State: port.TaskDone}))
+	equal(t, "blobs swept once task-a ended", sweep(t, repo, future), 1)
+	equal(t, "blob task-a held stored", blobStored(t, repo, heldByA), false)
+	equal(t, "blob task-b still holds stored", blobStored(t, repo, heldByBoth), true)
+
+	commit(t, repo, setTaskStatus("task-b", port.TaskStatus{State: port.TaskFailed, Problem: port.ProblemBudget}))
+	equal(t, "blobs swept once both ended", sweep(t, repo, future), 1)
+	equal(t, "blob both tasks held stored", blobStored(t, repo, heldByBoth), false)
+}
+
+// checkHoldBlobsNeedsAStoredTask: a task that is not stored holds nothing,
+// with a storage failure, and holding no refs does nothing for any task.
+func checkHoldBlobsNeedsAStoredTask(t *testing.T, repo port.Repo) {
+	ref := putBlob(t, repo)
+
+	refused(t, repo, "HoldBlobs for a task that is not stored", holdBlobs("task-missing", ref))
+	commit(t, repo, holdBlobs("task-missing"))
 }
 
 func dropOldImages(account port.AccountID, before time.Time) func(ctx context.Context, tx port.RepoTx) (int, error) {

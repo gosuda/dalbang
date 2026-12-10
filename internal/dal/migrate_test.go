@@ -317,3 +317,56 @@ func TestRepo_Migrate_agesOldMessagesFromTheTeamsStep(t *testing.T) {
 		t.Errorf("the old bot after sharing: team %q, chat of %q; want team-1 and no chat", bot.Team, bot.TeamBot)
 	}
 }
+
+// TestRepo_Migrate_holdsTheBlobsOfOpenTasks: each task that has not ended
+// when the step runs holds the blobs put since it began, which the sweep
+// before the step spared with its cutoff; a blob put before it began, and a
+// task that had ended, hold nothing back.
+func TestRepo_Migrate_holdsTheBlobsOfOpenTasks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	began := time.Date(2026, 12, 1, 9, 0, 0, 500, time.UTC)
+	at := began.Format(time.RFC3339Nano)
+	older, newer := port.BlobRefOf([]byte("put before the task began")), port.BlobRefOf([]byte("put after the task began"))
+
+	fillBefore(t, path, "create-task-blobs",
+		query{`INSERT INTO accounts VALUES ('acc-1', 'ada@example.com', 'Ada', 'admin', 'hash', ?)`, []any{at}},
+		query{`INSERT INTO bots (id, owner, name, avatar, model_provider, model_id, instructions, status, created_at)
+			VALUES ('bot-1', 'acc-1', 'Scout', '', 'xai', 'grok-4.7', '', 'active', ?), ('bot-2', 'acc-1', 'Pilot', '', 'xai', 'grok-4.7', '', 'active', ?)`, []any{at, at}},
+		query{`INSERT INTO tasks (id, bot, state, problem, stopped, created_at)
+			VALUES ('task-open', 'bot-1', 'waiting', '', 0, ?), ('task-ended', 'bot-2', 'done', '', 0, ?)`, []any{at, at}},
+		query{
+			`INSERT INTO blobs (ref, data, put_at) VALUES (?, X'01', ?), (?, X'02', ?)`,
+			[]any{string(older), began.Add(-time.Hour).UnixNano(), string(newer), began.Add(time.Hour).UnixNano()},
+		})
+
+	repo := openRepo(t, path)
+	future := time.Now().Add(time.Hour)
+
+	sweep := func() int {
+		n, err := repo.SweepBlobs(t.Context(), future)
+		if err != nil {
+			t.Fatalf("SweepBlobs: %v", err)
+		}
+
+		return n
+	}
+
+	if n := sweep(); n != 1 {
+		t.Errorf("a sweep after the migration deleted %d blobs, want the one put before the open task began", n)
+	}
+
+	if _, err := repo.Blob(t.Context(), newer); err != nil {
+		t.Errorf("the blob put after the open task began: %v, want it held", err)
+	}
+
+	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return tx.SetTaskStatus(ctx, "task-open", port.TaskStatus{State: port.TaskDone})
+	})
+	if err != nil {
+		t.Fatalf("end the open task: %v", err)
+	}
+
+	if n := sweep(); n != 1 {
+		t.Errorf("a sweep once the open task ended deleted %d blobs, want the one it held", n)
+	}
+}

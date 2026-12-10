@@ -11,7 +11,8 @@ import (
 )
 
 // SweepBlobs takes the turn as PutBlob does, so it sees only committed
-// data and no transaction or put runs beside it.
+// data and no transaction or put runs beside it. A blob a task that has not
+// ended holds counts as named, and the holds of ended tasks go.
 func (r *Repo) SweepBlobs(ctx context.Context, before time.Time) (int, error) {
 	if err := r.turn.Acquire(ctx, 1); err != nil {
 		return 0, fmt.Errorf("memrepo: sweep blobs: %w: %w", port.ErrUnavailable, context.Cause(ctx))
@@ -32,6 +33,8 @@ func (r *Repo) SweepBlobs(ctx context.Context, before time.Time) (int, error) {
 	for key := range r.data.images {
 		named[key.ref] = true
 	}
+
+	r.data.nameHeldBlobs(named)
 
 	swept := 0
 	for ref, stored := range r.blobs {
@@ -105,6 +108,43 @@ func imagesIn(parts []port.Part, named map[port.BlobRef]bool) {
 			named[p.PNG] = true
 		case port.ToolResultPart:
 			imagesIn(p.Parts, named)
+		}
+	}
+}
+
+// holdKey is one blob a task holds.
+type holdKey struct {
+	task port.TaskID
+	ref  port.BlobRef
+}
+
+func (t *tx) HoldBlobs(_ context.Context, task port.TaskID, refs ...port.BlobRef) error {
+	d, err := t.live()
+
+	switch {
+	case err != nil:
+		return err
+	case len(refs) == 0:
+		return nil
+	case !hasKey(d.tasks, task):
+		return fmt.Errorf("memrepo: hold blobs for task %s, which is not stored", task)
+	}
+
+	for _, ref := range refs {
+		d.holds[holdKey{task, ref}] = true
+	}
+
+	return nil
+}
+
+// nameHeldBlobs counts the blobs a task that has not ended holds as named,
+// and forgets the holds of the tasks that have ended.
+func (d *data) nameHeldBlobs(named map[port.BlobRef]bool) {
+	for key := range d.holds {
+		if d.tasks[key.task].Status.State.Ended() {
+			delete(d.holds, key)
+		} else {
+			named[key.ref] = true
 		}
 	}
 }

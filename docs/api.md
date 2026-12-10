@@ -1254,15 +1254,16 @@ A **member** answer:
 - `retention.messages_days` deletes, once a day, from every bot of the
   team's members, chats with Team Bots included, the transcript messages
   and the bot's events older than the period. A bot with a task under way
-  waits for the next day. A deletion ends just before a user message, so a
+  waits for the next day; a task waits on a card 30 days at most, since a
+  card lapses by then. A deletion ends just before a user message, so a
   conversation never opens with an answer or a tool result, and a few
   messages past the period can stay until a later day. A bot whose deleted
   messages held outside content, such as a page or another member's skill,
   stays tainted, since the messages it keeps may repeat that content. The
   images that only deleted messages showed go with them. While any team deletes messages,
   the server also deletes, once a day, the stored images and files that
-  nothing names any more, once they are a day old and older than every task
-  under way. Every server also deletes, once a day, the single sign-on
+  nothing names any more, once they are a day old, but not those a task
+  under way made and has not named yet. Every server also deletes, once a day, the single sign-on
   flows and grants that lapsed unused. With the telemetry export on, no
   event goes before the export has sent it. Each sweep that deleted anything logs `retention.swept` to
   the team's audit log.

@@ -426,7 +426,9 @@ func (r *runner) runCall(ctx context.Context, call port.ToolCall, tools toolbox)
 
 	rec.Status, rec.ResultBytes = out.status(), out.bytes
 
-	return port.ToolResultPart{CallID: call.ID, Parts: out.parts, Untrusted: info.untrusted, Failed: out.failed}, r.finishCall(ctx, rec)
+	res := port.ToolResultPart{CallID: call.ID, Parts: out.parts, Untrusted: info.untrusted, Failed: out.failed}
+
+	return res, r.finishCall(ctx, rec, imagesOf(res))
 }
 
 // prepare decodes args for t into a call ready to run, acting on the path
@@ -548,10 +550,17 @@ func (r *runner) storeCall(ctx context.Context, rec port.ToolCallRecord, after .
 	})
 }
 
-// finishCall stores how a call ended and logs tool.finished.
-func (r *runner) finishCall(ctx context.Context, rec port.ToolCallRecord) error {
+// finishCall stores how a call ended and logs tool.finished. The images the
+// call's result shows are held for the task: the transcript names them only
+// once every call of the step has ended, and a call that waits on a card
+// can take 30 days.
+func (r *runner) finishCall(ctx context.Context, rec port.ToolCallRecord, images []port.BlobRef) error {
 	return r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		if err := tx.UpdateToolCall(ctx, rec); err != nil {
+			return err
+		}
+
+		if err := tx.HoldBlobs(ctx, r.task, images...); err != nil {
 			return err
 		}
 

@@ -57,6 +57,7 @@ func New() *Repo {
 		calls:     map[callKey]storedCall{},
 		approvals: map[port.ApprovalID]port.ApprovalRecord{},
 		images:    map[imageKey]time.Time{},
+		holds:     map[holdKey]bool{},
 		rules:     map[port.RuleID]port.RuleRecord{},
 		vaultKeys: map[port.AccountID]port.AccountKeyRecord{},
 		vault:     map[port.VaultItemID]port.VaultRecord{},
@@ -137,7 +138,10 @@ type data struct {
 	approvals map[port.ApprovalID]port.ApprovalRecord
 	usage     []usedTokens
 	// images holds when each image was last kept.
-	images    map[imageKey]time.Time
+	images map[imageKey]time.Time
+	// holds holds each blob a task holds; the blob sweep drops the holds of
+	// tasks that have ended.
+	holds     map[holdKey]bool
 	rules     map[port.RuleID]port.RuleRecord
 	vaultKeys map[port.AccountID]port.AccountKeyRecord
 	vault     map[port.VaultItemID]port.VaultRecord
@@ -196,6 +200,7 @@ func (d data) clone() data {
 	d.approvals = maps.Clone(d.approvals)
 	d.usage = slices.Clip(d.usage)
 	d.images = maps.Clone(d.images)
+	d.holds = maps.Clone(d.holds)
 	d.rules = maps.Clone(d.rules)
 	d.vaultKeys = maps.Clone(d.vaultKeys)
 	d.vault = maps.Clone(d.vault)
