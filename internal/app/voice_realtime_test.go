@@ -87,6 +87,109 @@ func TestConverse_realtimeHandsOffAndSpeaksAnswers(t *testing.T) {
 	})
 }
 
+// A task started after the conversation opened, here by a message typed
+// on another device, is the bot's task the conversation follows: the model
+// is told its answer and its card, saying deny denies the card, and saying
+// stop stops the task.
+func TestConverse_realtimeFollowsATaskStartedElsewhere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 0, nil)
+		call := b.converse(port.VoiceRealtime)
+		defer call.end()
+
+		s := b.session()
+		b.model.Script(answerThenAsk("Sending."), model.Text("Not sent."))
+		first := b.post("Send it to Bob")
+		synctest.Wait()
+
+		card := b.cards()[0]
+		wantNotes(t, s, "Sending.", card.Action)
+
+		s.Push(toolCall("call-deny", "deny_card", "{}"))
+		synctest.Wait()
+
+		if rec := b.card(card.ID); rec.Decision == nil || rec.Decision.Verdict != port.VerdictDeny {
+			t.Errorf("the card's decision is %+v, want the person's deny", rec.Decision)
+		}
+
+		wait := make(chan struct{})
+		defer close(wait)
+
+		b.model.Script(model.Answer{Wait: wait, Events: model.Text("Found one.").Events})
+		second := b.post("Find a flight")
+		synctest.Wait()
+
+		s.Push(toolCall("call-stop", "stop_task", "{}"))
+		synctest.Wait()
+
+		if st := b.status(second); second == first || st.State != port.TaskDone || !st.Stopped {
+			t.Errorf("the task typed elsewhere is %+v, want done and stopped", st)
+		}
+
+		if b.sent.Load() != 0 {
+			t.Error("the denied call ran")
+		}
+	})
+}
+
+// wantNotes checks that the model was told one note holding each of
+// want, in order.
+func wantNotes(t *testing.T, s *realtime.Session, want ...string) {
+	t.Helper()
+
+	notes := sentOf[port.RealtimeNote](s)
+	if len(notes) != len(want) {
+		t.Fatalf("notes %+v, want %d", notes, len(want))
+	}
+
+	for i, w := range want {
+		if !strings.Contains(notes[i].Text, w) {
+			t.Errorf("note %d is %q, want it to tell %q", i, notes[i].Text, w)
+		}
+	}
+}
+
+// Saying stop stops a task that waits to start, which has logged no
+// change of state yet: here it waits for the account's spending slot,
+// which a task of another bot holds.
+func TestConverse_realtimeStopsATaskThatWaitsToStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 1_000_000, nil)
+
+		other, err := b.app.CreateBot(t.Context(), b.p, port.BotSettings{Name: "Other", Model: testModel})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		wait := make(chan struct{})
+		defer close(wait)
+
+		b.model.Script(model.Answer{Wait: wait, Events: model.Text("Done.").Events})
+		if _, err := b.app.PostMessage(t.Context(), b.p, other.ID, port.ChatMessage{Text: "Think long"}); err != nil {
+			t.Fatal(err)
+		}
+
+		synctest.Wait()
+
+		call := b.converse(port.VoiceRealtime)
+		defer call.end()
+
+		task := b.post("Find a flight")
+		synctest.Wait()
+
+		if st := b.status(task); st.State != port.TaskIdle {
+			t.Fatalf("the task is %s, want idle while it waits for the slot", st.State)
+		}
+
+		b.session().Push(toolCall("call-stop", "stop_task", "{}"))
+		synctest.Wait()
+
+		if st := b.status(task); st.State != port.TaskDone || !st.Stopped {
+			t.Errorf("the task is %+v, want done and stopped", st)
+		}
+	})
+}
+
 // wantRealtimeSetup checks that setup starts from instructions and memory
 // and offers the hand-off and the two commands.
 func wantRealtimeSetup(t *testing.T, setup port.RealtimeSetup, instructions, memory string) {

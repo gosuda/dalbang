@@ -1506,7 +1506,8 @@ code `invalid` and a close.
 
 - `{"type":"state","state":"listening","task_id":"..."}`: `state` is
   `listening`, `thinking` or `speaking`. `task_id` is the bot's task
-  the conversation follows, absent before its first.
+  the conversation follows, absent before its first: the bot's open task,
+  whether the conversation, a typed message or a routine started it.
 - `{"type":"reply","reply_id":"..."}` starts a reply. The binary frames
   after it are its audio, to play in order.
 - `{"type":"reply_end","reply_id":"..."}`: every piece of the reply was

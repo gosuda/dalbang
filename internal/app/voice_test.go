@@ -108,6 +108,37 @@ func TestConverse_pipelineReplyWithoutAudio(t *testing.T) {
 	}
 }
 
+// The answer of a task typed on another device while the conversation is
+// open is spoken, and the state the client is shown names that task. A
+// conversation opened after the bot's last task ended follows none.
+func TestConverse_pipelineFollowsATaskStartedElsewhere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 0, nil)
+		b.model.Script(model.Text("Earlier."), model.Text("Booked."))
+		b.post("Hi")
+		synctest.Wait()
+
+		call := b.converse(port.VoicePipeline)
+		defer call.end()
+
+		if states := outputsOf[port.VoiceStateChanged](call); len(states) == 0 || states[0].Task != "" {
+			t.Errorf("states %+v, want the first to follow no task: the bot's last one ended", states)
+		}
+
+		task := b.post("Book a table")
+		synctest.Wait()
+
+		ends := outputsOf[port.VoiceReplyEnd](call)
+		if len(ends) != 1 || heardText(call, ends[0].Reply) != "Booked." {
+			t.Errorf("reply ends %+v, want the answer of the task typed elsewhere spoken", ends)
+		}
+
+		if states := outputsOf[port.VoiceStateChanged](call); states[len(states)-1].Task != task {
+			t.Errorf("states %+v, want the last to name the task typed elsewhere", states)
+		}
+	})
+}
+
 // wantStates checks the states the client was shown, in order.
 func wantStates(t *testing.T, call *voiceCall, want ...port.VoiceState) {
 	t.Helper()

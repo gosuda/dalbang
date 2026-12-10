@@ -465,6 +465,13 @@ func (t *talker) call(ctx context.Context, call port.RealtimeToolCall) (string, 
 	}
 
 	if cmd, ok := commandOf(call.Name); ok {
+		// A task that waits to start, for the account's spending slot or
+		// for the bot's last runner to end, has logged no change of state
+		// for the conversation to follow.
+		if err := t.c.followOpen(ctx); err != nil {
+			return "", err
+		}
+
 		return t.c.do(ctx, cmd)
 	}
 

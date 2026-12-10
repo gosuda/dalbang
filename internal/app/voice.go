@@ -191,8 +191,9 @@ type conversation struct {
 }
 
 // openConversation checks that the bot is p's and not archived, and reads
-// where its events stand: the cards that wait and the open task, which the
-// conversation follows from the start. It returns the Seq of the last
+// where its events stand: the cards that wait, then the open task, which
+// the conversation follows from the start; with none open it follows none,
+// whichever task the events read last. It returns the Seq of the last
 // event read, after which the conversation follows the bot's events live.
 func (a *agent) openConversation(ctx context.Context, p port.Principal, bot port.BotID) (*conversation, int64, error) {
 	c := &conversation{a: a, p: p, id: port.VoiceSessionID(rand.Text()), cards: map[port.ApprovalID]port.ApprovalCard{}}
@@ -208,15 +209,6 @@ func (a *agent) openConversation(ctx context.Context, p port.Principal, bot port
 		}
 
 		c.bot = b
-
-		open, err := tx.OpenTask(ctx, bot)
-
-		switch {
-		case err == nil:
-			c.task, c.open = open.ID, true
-		case !errors.Is(err, port.ErrNotFound):
-			return err
-		}
 
 		return nil
 	})
@@ -234,10 +226,18 @@ func (a *agent) openConversation(ctx context.Context, p port.Principal, bot port
 
 			return nil
 		})
-		if err != nil || !full {
-			return c, after, err
+		if err != nil {
+			return nil, 0, err
+		}
+
+		if !full {
+			break
 		}
 	}
+
+	c.task, c.open = "", false
+
+	return c, after, c.followOpen(ctx)
 }
 
 // follow hands each event of bot's stream after after to feed as it
@@ -306,10 +306,20 @@ var trackers = map[port.EventKind]func(c *conversation, payload json.RawMessage)
 
 		return ""
 	},
+	// A bot has at most one task that has not ended, so a task that moves
+	// to such a state is the bot's open task, which the conversation
+	// follows wherever it started.
 	port.KindTaskStateChanged: func(c *conversation, payload json.RawMessage) string {
 		var s port.TaskStateChanged
-		if json.Unmarshal(payload, &s) == nil && s.Task == c.task {
-			c.open = !s.To.Ended()
+		if json.Unmarshal(payload, &s) != nil {
+			return ""
+		}
+
+		switch {
+		case !s.To.Ended():
+			c.task, c.open = s.Task, true
+		case s.Task == c.task:
+			c.open = false
 		}
 
 		return ""
