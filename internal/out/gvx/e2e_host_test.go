@@ -96,7 +96,7 @@ func TestHost_restoredBrowserKeepsItsTabs(t *testing.T) {
 	defer cancel()
 
 	h := e2eHost(t)
-	first := port.ComputerSpec{Owner: "e2e-tabs", ScreenPassword: rand.Text()[:8], Checkpoints: gvx.NewSealer(t)}
+	first := port.ComputerSpec{Owner: "e2e-tabs", ScreenPassword: rand.Text()[:8], Checkpoints: gvx.NewSealer(t), Policy: port.DefaultTeamPolicy}
 
 	comp := bootDesktop(ctx, t, h, first)
 	launchQuietBrowser(ctx, t, comp)
@@ -111,7 +111,7 @@ func TestHost_restoredBrowserKeepsItsTabs(t *testing.T) {
 
 	endsCleanly(ctx, t, comp)
 
-	wake := port.ComputerSpec{Owner: first.Owner, ScreenPassword: rand.Text()[:8], Checkpoints: first.Checkpoints}
+	wake := port.ComputerSpec{Owner: first.Owner, ScreenPassword: rand.Text()[:8], Checkpoints: first.Checkpoints, Policy: first.Policy}
 
 	restored, err := h.Restore(ctx, wake, ref)
 	if err != nil {
