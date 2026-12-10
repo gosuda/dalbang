@@ -15,7 +15,8 @@ import (
 )
 
 // session is one open realtime conversation. Recv and Send may run at once:
-// the only state they share, the reply items, is under mu.
+// the state they share, the reply items and the phase of the replies, is under
+// mu.
 type session struct {
 	conn    *websocket.Conn
 	dialect dialect
@@ -32,6 +33,71 @@ type session struct {
 	pending port.RealtimeOutput
 	// +checklocks:mu
 	items map[port.RealtimeItemID]*reply
+	// phase is where the provider's reply stands, as its events and our own
+	// response.create say. owed is set when a reply was asked for while one
+	// was under way, which the end of that reply sends.
+	// +checklocks:mu
+	phase phase
+	// +checklocks:mu
+	owed bool
+}
+
+// phase is where a session's reply stands. The provider lets one response at
+// a time write to the default conversation and refuses a response.create made
+// while another does (OpenAI's reference for ResponseCreateEventParam: "Only
+// one Response can write to the default Conversation at a time"). Its turn
+// detection starts replies of its own, so the phase follows its events and
+// not only what the session sends.
+type phase int
+
+const (
+	// quiet: no reply is under way.
+	quiet phase = iota
+	// asked: the session sent response.create, and the provider has not
+	// said that a reply began or that it refuses.
+	asked
+	// replying: the provider has a reply under way, which response.done
+	// ends.
+	replying
+)
+
+// responseCreate asks the provider for a reply.
+const responseCreate = `{"type":"response.create"}`
+
+// askReply asks the provider for a reply unless one is under way: then the
+// request waits for its end, with every other made meanwhile, since the one
+// reply it starts reads the whole conversation.
+func (s *session) askReply(ctx context.Context) error {
+	s.mu.Lock()
+	if s.phase != quiet {
+		s.owed = true
+		s.mu.Unlock()
+
+		return nil
+	}
+
+	s.phase = asked
+	s.mu.Unlock()
+
+	return s.write(ctx, []byte(responseCreate))
+}
+
+// sendOwed asks for the reply that waited for the last one, once none is
+// under way.
+func (s *session) sendOwed(ctx context.Context) error {
+	s.mu.Lock()
+	send := s.owed && s.phase == quiet
+
+	if send {
+		s.owed, s.phase = false, asked
+	}
+	s.mu.Unlock()
+
+	if !send {
+		return nil
+	}
+
+	return s.write(ctx, []byte(responseCreate))
 }
 
 // reply is the audio state of one reply item: the content part its audio
@@ -121,7 +187,7 @@ func (s *session) Recv(ctx context.Context) (port.RealtimeOutput, error) {
 
 		switch {
 		case ok:
-			out, err := decode(s, data)
+			out, err := s.decoded(ctx, decode, data)
 			if err != nil || out != nil {
 				return out, err
 			}
@@ -129,6 +195,21 @@ func (s *session) Recv(ctx context.Context) (port.RealtimeOutput, error) {
 			return nil, fmt.Errorf("%w: unknown event %q", ErrProtocol, kind)
 		}
 	}
+}
+
+// decoded returns what decode makes of the event data, after it asks for the
+// reply that waited for a reply the event ended.
+func (s *session) decoded(ctx context.Context, decode func(*session, []byte) (port.RealtimeOutput, error), data []byte) (port.RealtimeOutput, error) {
+	out, err := decode(s, data)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.sendOwed(ctx); err != nil {
+		return nil, err
+	}
+
+	return out, nil
 }
 
 // read returns the type and body of the next event.
@@ -173,9 +254,11 @@ func (s *session) ended(ctx context.Context, err error) error {
 	}
 }
 
-// Send sends in as the client events the provider documents for it.
+// Send sends in as the client events the provider documents for it. The
+// reply that a note or a tool result asks for is sent by askReply, when no
+// other is under way.
 func (s *session) Send(ctx context.Context, in port.RealtimeInput) error {
-	events, err := s.clientEvents(in)
+	events, wantsReply, err := s.clientEvents(in)
 	if err != nil {
 		return err
 	}
@@ -184,6 +267,10 @@ func (s *session) Send(ctx context.Context, in port.RealtimeInput) error {
 		if err := s.write(ctx, event); err != nil {
 			return err
 		}
+	}
+
+	if wantsReply {
+		return s.askReply(ctx)
 	}
 
 	return nil
@@ -223,22 +310,22 @@ type bare struct {
 	Type string `json:"type"`
 }
 
-// clientEvents returns the events that send in, encoded.
-func (s *session) clientEvents(in port.RealtimeInput) ([][]byte, error) {
-	var events []any
-
-	var err error
+// clientEvents returns the events that send in, encoded, and whether in asks
+// for a reply, which follows them.
+func (s *session) clientEvents(in port.RealtimeInput) ([][]byte, bool, error) {
+	var (
+		events     []any
+		wantsReply bool
+		err        error
+	)
 
 	switch in := in.(type) {
 	case port.RealtimeAudio:
 		events, err = appendAudio(in)
 	case port.RealtimeNote:
-		events = note(in)
+		events, wantsReply = []any{note(in)}, in.Respond
 	case port.RealtimeToolResult:
-		events = []any{
-			itemCreate{Type: "conversation.item.create", Item: functionCallOutput{Type: "function_call_output", CallID: in.Call, Output: in.Output}},
-			bare{Type: "response.create"},
-		}
+		events, wantsReply = []any{itemCreate{Type: "conversation.item.create", Item: functionCallOutput{Type: "function_call_output", CallID: in.Call, Output: in.Output}}}, true
 	case port.RealtimeTruncate:
 		events, err = s.truncate(in)
 	case port.RealtimeCancel:
@@ -248,19 +335,19 @@ func (s *session) clientEvents(in port.RealtimeInput) ([][]byte, error) {
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	encoded := make([][]byte, len(events))
 	for i, e := range events {
 		data, err := json.Marshal(e)
 		if err != nil {
-			return nil, fmt.Errorf("realtime: encode %T: %w", in, err)
+			return nil, false, fmt.Errorf("realtime: encode %T: %w", in, err)
 		}
 		encoded[i] = data
 	}
 
-	return encoded, nil
+	return encoded, wantsReply, nil
 }
 
 // appendAudio sends the person's audio, whole samples only.
@@ -275,16 +362,11 @@ func appendAudio(in port.RealtimeAudio) ([]any, error) {
 	}{Type: "input_audio_buffer.append", Audio: base64.StdEncoding.EncodeToString(in.Audio)}}, nil
 }
 
-// note adds a system message, then asks for a reply when it says to.
-func note(in port.RealtimeNote) []any {
-	events := []any{itemCreate{Type: "conversation.item.create", Item: systemMessage{
+// note adds a system message.
+func note(in port.RealtimeNote) itemCreate {
+	return itemCreate{Type: "conversation.item.create", Item: systemMessage{
 		Type: "message", Role: "system", Content: []messageContent{{Type: "input_text", Text: in.Text}},
-	}}}
-	if in.Respond {
-		events = append(events, bare{Type: "response.create"})
-	}
-
-	return events
+	}}
 }
 
 type truncateEvent struct {
@@ -321,8 +403,9 @@ var outputs = map[string]func(s *session, data []byte) (port.RealtimeOutput, err
 	"conversation.item.input_audio_transcription.completed": personSaid,
 	"input_audio_buffer.speech_started":                     speechStarted,
 	"response.function_call_arguments.done":                 toolCall,
+	"response.created":                                      (*session).replyCreated,
 	"response.done":                                         (*session).replyDone,
-	"error":                                                 refused,
+	"error":                                                 (*session).refused,
 }
 
 func malformed(kind string, err error) error {
@@ -457,9 +540,22 @@ func toolCall(_ *session, data []byte) (port.RealtimeOutput, error) {
 	return port.RealtimeToolCall{Call: e.CallID, Name: e.Name, Arguments: []byte(e.Arguments)}, nil
 }
 
+// replyCreated notes that the provider has a reply under way, whoever asked
+// for it: its turn detection starts one when the person stops speaking.
+func (s *session) replyCreated([]byte) (port.RealtimeOutput, error) {
+	s.mu.Lock()
+	s.phase = replying
+	s.mu.Unlock()
+
+	return nil, nil
+}
+
 // replyDone returns the tokens of one finished reply; xAI may leave a
 // reply's usage out, and then there is nothing to count. A reply that
-// failed is RealtimeReplyFailed, after its usage when it has one.
+// failed is RealtimeReplyFailed, after its usage when it has one. Once the
+// reply is over, a reply asked for while it was under way is sent, unless the
+// reply was cancelled: the person took the turn, and the reply to what they
+// say next has the request in view.
 func (s *session) replyDone(data []byte) (port.RealtimeOutput, error) {
 	var e struct {
 		Response struct {
@@ -479,6 +575,11 @@ func (s *session) replyDone(data []byte) (port.RealtimeOutput, error) {
 	if err := json.Unmarshal(data, &e); err != nil {
 		return nil, malformed(kind, err)
 	}
+
+	s.mu.Lock()
+	s.phase = quiet
+	s.owed = s.owed && e.Response.Status != "cancelled"
+	s.mu.Unlock()
 
 	var failed port.RealtimeOutput
 	if e.Response.Status == "failed" {
@@ -502,12 +603,20 @@ func (s *session) replyDone(data []byte) (port.RealtimeOutput, error) {
 }
 
 // refused is an error event during the session, which refuses one input
-// and leaves the session open.
-func refused(_ *session, data []byte) (port.RealtimeOutput, error) {
+// and leaves the session open. A reply that the session asked for and the
+// provider answers with an error will never begin, so none is under way for
+// the requests that wait for it.
+func (s *session) refused(data []byte) (port.RealtimeOutput, error) {
 	e, err := errorEvent(data)
 	if err != nil {
 		return nil, err
 	}
+
+	s.mu.Lock()
+	if s.phase == asked {
+		s.phase = quiet
+	}
+	s.mu.Unlock()
 
 	return port.RealtimeRefused{Code: e.Code}, nil
 }

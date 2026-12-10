@@ -66,14 +66,20 @@ type RealtimeAudio struct {
 
 // RealtimeNote tells the model something that happened outside the
 // conversation, such as the agent's answer or a card it raised, as a
-// system item. Respond asks the model to speak now.
+// system item. Respond asks the model to speak: now, or once the reply under
+// way has ended, as one reply for every request made meanwhile, since the
+// provider makes one reply at a time. A reply that ends cancelled, as
+// RealtimeCancel or the person speaking over it makes it, takes those
+// requests with it: the person has the turn, and the reply to what they say
+// has the note in view.
 type RealtimeNote struct {
 	Text    string
 	Respond bool
 }
 
 // RealtimeToolResult answers the model's call Call with Output, and the
-// model goes on speaking.
+// model goes on speaking, once the reply under way has ended, as Respond of a
+// RealtimeNote has it.
 type RealtimeToolResult struct {
 	Call   ToolCallID
 	Output string
@@ -87,7 +93,8 @@ type RealtimeTruncate struct {
 	Heard time.Duration
 }
 
-// RealtimeCancel stops the reply the model is making.
+// RealtimeCancel stops the reply the model is making, and the replies asked
+// for while it was under way (RealtimeNote).
 type RealtimeCancel struct{}
 
 func (RealtimeAudio) realtimeInput()      {}

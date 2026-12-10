@@ -28,6 +28,14 @@
 //
 // Audio is port.Audio both ways: each session asks for audio/pcm at 24 kHz
 // in and out, so the adapter only base64-encodes and decodes it.
+//
+// A session asks for one reply at a time. OpenAI's reference lets one
+// response at a time write to the default conversation (the documentation of
+// ResponseCreateEventParam: "Only one Response can write to the default
+// Conversation at a time"); xAI's reference is silent on it and shares the
+// wire, so a session treats both alike. It sends response.create only when no
+// reply is under way, as response.created and response.done tell, and holds
+// a request made meanwhile until the reply ends.
 package realtime
 
 import (
