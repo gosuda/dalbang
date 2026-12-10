@@ -227,10 +227,17 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `providers.xai.api_key` | none | The xAI key. `providers.openai` and `providers.anthropic` take the same keys. A provider without a key offers nothing |
 | `providers.xai.api_key_env` | none | In place of `api_key`: the name of the environment variable that holds the key |
 | `providers.xai.base_url` | the provider's API | The endpoint, for a gateway in front of the provider |
-| `providers.xai.models` | none | The models offered, each a `[[providers.xai.models]]` table with `id` and what the model can do: `image_input`, `computer` (`functions`; `toolset` for Anthropic's computer toolset or `actions` for OpenAI's computer tool; or empty for none), `screenshot_long_edge` and `screenshot_pixels` (the largest screenshot it reads, needed with `image_input`), `web_search` and `x_search` (xAI only). A provider with a key needs at least one. The environment cannot set them |
+| `providers.xai.models` | none | The models offered, each a `[[providers.xai.models]]` table with `id` and what the model can do: `image_input`, `computer` (`functions`; `toolset` for Anthropic's computer toolset or `actions` for OpenAI's computer tool; or empty for none), `screenshot_long_edge` and `screenshot_pixels` (the largest screenshot it reads, needed with `image_input`), `web_search` and `x_search` (xAI only). A provider with a key needs at least one, unless the key pays only for the realtime model or a media model. The environment cannot set them |
 | `default_model` | the first model listed | The model clients offer first, as `provider/id` |
 | `auto_review_model` | each bot's own model | The model Auto Review asks, as `provider/id`. It must be listed under a provider with a key |
 | `monthly_token_budget` | `0`, none | The most tokens each account's bots may use in a calendar month (UTC) |
+| `speech.base_url` | none | The speech endpoint's API root, `/v1` included: OpenAI, xAI or a local server. Without it the server takes no voice |
+| `speech.api_key`, `speech.api_key_env` | none | The speech endpoint's key, or the name of the environment variable that holds it. A local server may take none |
+| `speech.dialect` | `openai` | `openai` for `/audio/transcriptions` and `/audio/speech`, or `xai` for `/stt` and `/tts` |
+| `speech.transcription_model`, `speech.speech_model`, `speech.voice` | none | The models that transcribe and speak, and the voice. The `openai` dialect needs all three; `xai` takes no speech model |
+| `speech.realtime_model` | none | The realtime voice model, as `xai/...` or `openai/...`, which its provider's key pays for. It needs `speech.base_url` |
+| `speech.realtime_voice` | the provider's | The realtime model's voice |
+| `speech.realtime_transcription_model` | none | The model that transcribes the person in a realtime conversation. OpenAI's realtime models need one; xAI's transcribe without one, and `grok-transcribe` adds live updates |
 | `media.image`, `media.video` | none | The image and video models of the media tools, as `provider/model`: `xai` or `openai` for images, `xai` for videos. Their provider's key pays for them |
 | `computers.image` | none | The desktop OCI archive. Without it the server runs no computers. Computers run on Linux only |
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |

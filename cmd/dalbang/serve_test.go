@@ -59,7 +59,7 @@ func TestServe_firstRunAndRestart(t *testing.T) {
 	wantSetupClaimed(t, first, false)
 	admin, member := enroll(t, first, token)
 	wantSetupClaimed(t, first, true)
-	wantServerStatus(t, first, admin)
+	wantServerStatus(t, first, admin, port.ServerStatus{Voice: port.Unavailable, Realtime: port.Unavailable})
 	refusesComputers(t, first, admin)
 	first.expect(t, get("/healthz"), nethttp.StatusOK)
 	first.expect(t, get("/readyz"), nethttp.StatusOK)
@@ -84,6 +84,37 @@ func TestServe_firstRunAndRestart(t *testing.T) {
 	}
 	if strings.Contains(secondLog, token) {
 		t.Error("the restart logged the old setup token")
+	}
+}
+
+// TestServe_voiceStatus runs the binary with a speech endpoint and an
+// OpenAI realtime model whose provider key pays for nothing else: the
+// server starts, which no provider is asked to allow, and reports voice and
+// realtime available. No log line holds either key.
+func TestServe_voiceStatus(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "dalbang.toml")
+	config := "[speech]\nbase_url = \"http://127.0.0.1:9/v1\"\ndialect = \"xai\"\napi_key_env = \"SPEECH_KEY\"\n" +
+		"realtime_model = \"openai/gpt-realtime-2.1\"\nrealtime_transcription_model = \"gpt-4o-transcribe\"\n" +
+		"[providers.openai]\napi_key_env = \"OPENAI_API_KEY\"\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	speechKey, openAIKey := rand.Text(), rand.Text()
+	p := startServe(t, bin, configPath, []string{
+		"DALBANG_DATA_DIR=" + filepath.Join(dir, "data"),
+		"DALBANG_LISTEN_ADDR=127.0.0.1:0",
+		"SPEECH_KEY=" + speechKey,
+		"OPENAI_API_KEY=" + openAIKey,
+	})
+
+	admin, _ := enroll(t, p, p.onlySetupToken(t))
+	wantServerStatus(t, p, admin, port.ServerStatus{Voice: port.Available, Realtime: port.Available})
+
+	if log := p.stop(t, syscall.SIGTERM); strings.Contains(log, speechKey) || strings.Contains(log, openAIKey) {
+		t.Error("the log holds a key")
 	}
 }
 
@@ -230,19 +261,18 @@ func wantSetupClaimed(t *testing.T, p *serveProcess, want bool) {
 	}
 }
 
-// wantServerStatus checks GET /v1/server/status for c's session: no voice
-// and no realtime conversations on a server whose config names no speech
-// endpoint, and a disk state measured on the data directory, whichever state
-// the test host's disk is in.
-func wantServerStatus(t *testing.T, p *serveProcess, c credentialsBody) {
+// wantServerStatus checks GET /v1/server/status for c's session: voice and
+// realtime as want says, and a disk state measured on the data directory,
+// whichever state the test host's disk is in, so want.Disk is not read.
+func wantServerStatus(t *testing.T, p *serveProcess, c credentialsBody, want port.ServerStatus) {
 	t.Helper()
 
 	session := decodeAnswer[sessionBody](t, p.expect(t, post("/v1/sessions", c), nethttp.StatusCreated))
 	p.expect(t, get("/v1/server/status"), nethttp.StatusUnauthorized)
 
 	got := decodeAnswer[map[string]any](t, p.expect(t, get("/v1/server/status").as(session.AccessToken), nethttp.StatusOK))
-	if disk := got["disk"]; len(got) != 3 || got["voice"] != "unavailable" || got["realtime"] != "unavailable" || disk != "ok" && disk != "nearly_full" {
-		t.Errorf("GET /v1/server/status = %v, want voice and realtime unavailable and the disk ok or nearly_full", got)
+	if disk := got["disk"]; len(got) != 3 || got["voice"] != string(want.Voice) || got["realtime"] != string(want.Realtime) || disk != "ok" && disk != "nearly_full" {
+		t.Errorf("GET /v1/server/status = %v, want voice %s, realtime %s and the disk ok or nearly_full", got, want.Voice, want.Realtime)
 	}
 }
 
