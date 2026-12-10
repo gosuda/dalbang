@@ -411,11 +411,15 @@ class _ChannelDialogState extends State<ChannelDialog> {
     super.dispose();
   }
 
+  /// What c holds as the server keeps it: hosts, addresses and GUIDs are
+  /// lowercase, and a value in another case is refused.
+  static String _lower(TextEditingController c) => c.text.trim().toLowerCase();
+
   /// The origins the mailbox's login must list, from the hosts typed; null
   /// while a host is empty.
   List<String>? get _mailOrigins {
     final hosts = [
-      for (final c in [_imapHost, _smtpHost]) c.text.trim().toLowerCase(),
+      for (final c in [_imapHost, _smtpHost]) _lower(c),
     ];
     return hosts.any((h) => h.isEmpty)
         ? null
@@ -447,8 +451,8 @@ class _ChannelDialogState extends State<ChannelDialog> {
         return secret == null
             ? null
             : TeamsSettings(
-                appId: _appId.text.trim(),
-                tenantId: _tenantId.text.trim(),
+                appId: _lower(_appId),
+                tenantId: _lower(_tenantId),
                 clientSecretItem: secret,
               );
       case ChannelKind.mailbox:
@@ -462,10 +466,10 @@ class _ChannelDialogState extends State<ChannelDialog> {
             ? null
             : MailboxSettings(
                 loginItem: login,
-                address: _address.text.trim(),
-                imapHost: _imapHost.text.trim(),
+                address: _lower(_address),
+                imapHost: _lower(_imapHost),
                 imapPort: imapPort,
-                smtpHost: _smtpHost.text.trim(),
+                smtpHost: _lower(_smtpHost),
                 smtpPort: smtpPort,
                 folder: _folder.text.trim(),
               );

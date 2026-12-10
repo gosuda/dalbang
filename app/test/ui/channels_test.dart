@@ -147,7 +147,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(
       find.widgetWithText(TextField, 'App ID'),
-      '00000000-0000-0000-0000-000000000001',
+      '0000000A-0000-0000-0000-00000000000B',
     );
     await tester.enterText(
       find.widgetWithText(TextField, 'Tenant ID'),
@@ -161,7 +161,7 @@ void main() {
     expect(api.channelInputs.single.toJson(), {
       'spec': {
         'kind': 'teams',
-        'app_id': '00000000-0000-0000-0000-000000000001',
+        'app_id': '0000000a-0000-0000-0000-00000000000b',
         'tenant_id': '00000000-0000-0000-0000-000000000002',
         'client_secret_item': 's',
       },
@@ -175,7 +175,7 @@ void main() {
   });
 
   testWidgets('a mailbox offers only logins for both hosts typed, and sends '
-      'every setting', (tester) async {
+      'every setting, hosts and address in lowercase', (tester) async {
     api.items = [
       item('both', VaultKind.login, [
         'https://imap.example.com',
@@ -193,7 +193,7 @@ void main() {
     expect(find.text('Type both hosts to choose the login.'), findsOneWidget);
     await tester.enterText(
       find.widgetWithText(TextField, 'Address'),
-      'scout@example.com',
+      'Scout@Example.com',
     );
     await tester.enterText(
       find.widgetWithText(TextField, 'IMAP host'),
@@ -201,7 +201,7 @@ void main() {
     );
     await tester.enterText(
       find.widgetWithText(TextField, 'SMTP host'),
-      'smtp.example.com',
+      'SMTP.Example.com',
     );
     await tester.pump();
     expect(await offered(tester, 'Login'), ['Item both']);
@@ -214,7 +214,7 @@ void main() {
         'kind': 'mailbox',
         'login_item': 'both',
         'address': 'scout@example.com',
-        'imap_host': 'IMAP.example.com',
+        'imap_host': 'imap.example.com',
         'imap_port': 993,
         'smtp_host': 'smtp.example.com',
         'smtp_port': 465,
