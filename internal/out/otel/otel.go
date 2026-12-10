@@ -53,9 +53,10 @@ func New(endpoint string, headers map[string]string, base http.RoundTripper, ver
 	}
 }
 
-// ExportTelemetry sends records in one request. A 2xx answer acknowledges
-// them, a partial success included, whose rejected records the OTLP
-// specification says not to send again; any other answer fails the call.
+// ExportTelemetry sends records in one request. Only a 2xx answer that
+// rejects none of them acknowledges them: a partial success fails the
+// call, since its rejected records would otherwise be gone without a
+// trace.
 // An error never quotes the headers or the collector's answer.
 func (e *Exporter) ExportTelemetry(ctx context.Context, records []port.TelemetryRecord) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -77,10 +78,90 @@ func (e *Exporter) ExportTelemetry(ctx context.Context, records []port.Telemetry
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAnswerBytes))
+	if err := acknowledged(resp); err != nil {
+		return fmt.Errorf("%d records: %w", len(records), err)
+	}
 
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("the collector answered %d %s to %d records", resp.StatusCode, http.StatusText(resp.StatusCode), len(records))
+	return nil
+}
+
+// acknowledged fails unless resp acknowledges every record it answers: a
+// 2xx answer that is empty, or a protobuf body that rejects none.
+func acknowledged(resp *http.Response) error {
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("read the collector's answer: %w", err)
+	case resp.StatusCode < 200 || resp.StatusCode > 299:
+		return fmt.Errorf("the collector answered %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	case len(answer) == 0:
+		return nil
+	case resp.Header.Get("Content-Type") != "application/x-protobuf":
+		return fmt.Errorf("the collector answered in %q, not the protobuf it was sent", resp.Header.Get("Content-Type"))
+	}
+
+	rejected, err := rejectedRecords(answer)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("the collector's answer: %w", err)
+	case rejected > 0:
+		return fmt.Errorf("the collector rejected %d of them", rejected)
+	default:
+		return nil
+	}
+}
+
+// rejectedRecords reads an ExportLogsServiceResponse: the
+// rejected_log_records of its partial_success, zero without one.
+func rejectedRecords(answer []byte) (uint64, error) {
+	var rejected uint64
+
+	err := walk(answer, func(num protowire.Number, typ protowire.Type, partial []byte) error {
+		if num != 1 || typ != protowire.BytesType {
+			return nil
+		}
+
+		return walk(partial, func(num protowire.Number, typ protowire.Type, v []byte) error {
+			if num == 1 && typ == protowire.VarintType {
+				rejected, _ = protowire.ConsumeVarint(v)
+			}
+
+			return nil
+		})
+	})
+
+	return rejected, err
+}
+
+// walk calls visit with each field of the message m and its value: the
+// bytes of a varint, the contents of a length-delimited field. A malformed
+// message fails.
+func walk(m []byte, visit func(num protowire.Number, typ protowire.Type, value []byte) error) error {
+	for len(m) > 0 {
+		num, typ, n := protowire.ConsumeTag(m)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+
+		m = m[n:]
+
+		size := protowire.ConsumeFieldValue(num, typ, m)
+		if size < 0 {
+			return protowire.ParseError(size)
+		}
+
+		value := m[:size]
+		if typ == protowire.BytesType {
+			value, _ = protowire.ConsumeBytes(value)
+		}
+
+		if err := visit(num, typ, value); err != nil {
+			return err
+		}
+
+		m = m[size:]
 	}
 
 	return nil

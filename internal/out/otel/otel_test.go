@@ -23,6 +23,8 @@ import (
 // has the wire form of LogsData, whose field 1 is the same resource_logs.
 type collector struct {
 	status int
+	// answer is the body of every answer, an ExportLogsServiceResponse.
+	answer []byte
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -48,6 +50,7 @@ func (c *collector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(c.status)
+	_, _ = w.Write(c.answer)
 }
 
 func startCollector(t *testing.T, status int) (*collector, string) {
@@ -163,10 +166,41 @@ func TestExportTelemetry_failsUnlessAcknowledged(t *testing.T) {
 		}
 	}
 
+	rejecting, endpoint := startCollector(t, http.StatusOK)
+	rejecting.answer = partialSuccess(t, 1)
+
+	if err := otel.New(endpoint, nil, http.DefaultTransport, "v1").ExportTelemetry(t.Context(), []port.TelemetryRecord{{Seq: 1}, {Seq: 2}}); err == nil {
+		t.Error("a partial success that rejected a record acknowledged the records")
+	}
+
+	accepting, endpoint := startCollector(t, http.StatusOK)
+	accepting.answer = partialSuccess(t, 0)
+
+	if err := otel.New(endpoint, nil, http.DefaultTransport, "v1").ExportTelemetry(t.Context(), []port.TelemetryRecord{{Seq: 1}}); err != nil {
+		t.Errorf("a partial success that rejected nothing: %v, want the records acknowledged", err)
+	}
+
 	for _, status := range []int{http.StatusOK, http.StatusAccepted} {
 		_, endpoint := startCollector(t, status)
 		if err := otel.New(endpoint, nil, http.DefaultTransport, "v1").ExportTelemetry(t.Context(), []port.TelemetryRecord{{Seq: 1}}); err != nil {
 			t.Errorf("an answer %d: %v, want the records acknowledged", status, err)
 		}
 	}
+}
+
+// partialSuccess is an ExportLogsServiceResponse whose partial_success
+// rejected n records and says why, written byte by byte from the OTLP
+// proto, whose generated service would bring gRPC into the test: field 1,
+// a message of rejected_log_records (1, varint) and error_message (2).
+func partialSuccess(t *testing.T, n byte) []byte {
+	t.Helper()
+
+	if n > 127 {
+		t.Fatal("n must fit one varint byte")
+	}
+
+	inner := []byte{0x08, n, 0x12, 0x08}
+	inner = append(inner, "rejected"...)
+
+	return append([]byte{0x0a, byte(len(inner))}, inner...)
 }

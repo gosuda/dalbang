@@ -307,7 +307,12 @@ type takenFlow struct {
 func (a *App) FinishSSO(ctx context.Context, state, code string) (string, error) {
 	taken, err := a.takeFlow(ctx, state)
 	if err != nil {
-		return a.ssoReturn(port.SSOReturnWeb, "", err), fmt.Errorf("finish a sign-in: %w", err)
+		to := taken.flow.ReturnTo
+		if to == "" {
+			to = port.SSOReturnWeb
+		}
+
+		return a.ssoReturn(to, "", err), fmt.Errorf("finish a sign-in: %w", err)
 	}
 
 	grant, err := a.finish(ctx, taken, code)
@@ -319,19 +324,28 @@ func (a *App) FinishSSO(ctx context.Context, state, code string) (string, error)
 }
 
 // ssoReturn is where a finished sign-in sends the browser: to, with the
-// grant code or, when err is set, its code.
+// grant code or, when err is set, its code as sso_error. A server without
+// single sign-on has no return, and answers with none.
 func (a *App) ssoReturn(to port.SSOReturn, grant string, err error) string {
+	if a.sso.WebReturn == "" {
+		return ""
+	}
+
 	key, value := "code", grant
 	if err != nil {
 		code, _ := port.Classify(err)
-		key, value = "error", string(code)
+		key, value = "sso_error", string(code)
 	}
 
 	if to == port.SSOReturnApp {
 		return ssoAppReturn + "#" + key + "=" + value
 	}
 
-	return a.sso.WebReturn + "#sso_" + key + "=" + value
+	if err == nil {
+		key = "sso_code"
+	}
+
+	return a.sso.WebReturn + "#" + key + "=" + value
 }
 
 // takeFlow takes state's flow and commits the take before it judges the

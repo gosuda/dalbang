@@ -333,8 +333,8 @@ func TestSSO_linksOnlyTheLinkingAccountsOwnEmail(t *testing.T) {
 			t.Errorf("the link returned to %q, want the app's link with a grant code", to)
 		}
 
-		if err != nil && to != "dalbang://sso#error=unauthenticated" {
-			t.Errorf("the refused link returned to %q, want the app's link with error=unauthenticated", to)
+		if err != nil && to != "dalbang://sso#sso_error=unauthenticated" {
+			t.Errorf("the refused link returned to %q, want the app's link with sso_error=unauthenticated", to)
 		}
 
 		return err
@@ -398,6 +398,20 @@ func TestSSO_flowsAndGrantsAreUsedOnceAndLapse(t *testing.T) {
 
 		_, err = w.a.FinishSSO(t.Context(), state, code)
 		wantCode(t, "a lapsed flow again", err, port.CodeUnauthenticated)
+
+		app := newClient("bo@example.com", port.SSOReturnApp)
+
+		appURL, err := w.a.StartSSO(t.Context(), app.start)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		state, code = w.idp.signIn(t, appURL, claims)
+		time.Sleep(10 * time.Minute)
+
+		if to, _ := w.a.FinishSSO(t.Context(), state, code); to != "dalbang://sso#sso_error=expired" {
+			t.Errorf("a lapsed app flow returns to %q, want the app's link with sso_error=expired", to)
+		}
 
 		c, authURL := started()
 		state, code = w.idp.signIn(t, authURL, claims)
@@ -560,4 +574,18 @@ func TestSSO_limitsStartsForAnEmail(t *testing.T) {
 	if _, err := w.a.StartSSO(t.Context(), newClient("cy@example.com", port.SSOReturnWeb).start); err != nil {
 		t.Errorf("another email's start: %v", err)
 	}
+}
+
+func TestSSO_withoutAPublicOriginHasNoReturn(t *testing.T) {
+	a, _ := newApp(t)
+
+	to, err := a.FinishSSO(t.Context(), rand.Text(), rand.Text())
+	wantCode(t, "a callback on a server without single sign-on", err, port.CodeUnavailable)
+
+	if to != "" {
+		t.Errorf("a server without single sign-on returns to %q, want none", to)
+	}
+
+	_, err = a.StartSSO(t.Context(), newClient("bo@example.com", port.SSOReturnWeb).start)
+	wantCode(t, "a start on a server without single sign-on", err, port.CodeNotFound)
 }

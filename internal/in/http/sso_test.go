@@ -116,6 +116,20 @@ func TestNew_ssoRoutes(t *testing.T) {
 	}
 }
 
+// TestNew_ssoCallback_withoutSingleSignOn: a use case that returns no
+// return answers with the error contract, never a redirect.
+func TestNew_ssoCallback_withoutSingleSignOn(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeApp()
+	f.fakeSSO.url, f.fakeSSO.err = "", port.ErrUnavailable
+
+	rec, got := serve(t, newAgentHandler(t, f, slog.New(slog.DiscardHandler)), newRequest(t, "GET", "/v1/sso/callback?state=st&code=c", ""))
+	if rec.Code != nethttp.StatusServiceUnavailable || rec.Header().Get("Location") != "" || got["code"] != "unavailable" {
+		t.Errorf("answer %d %v to %q, want 503 unavailable and no redirect", rec.Code, got, rec.Header().Get("Location"))
+	}
+}
+
 // TestNew_ssoCallback: the provider's redirect needs no session, hands the
 // use case its state and code, or no code when the provider sent an error,
 // and answers 303 to where the use case says, failed or not.

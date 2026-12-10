@@ -119,7 +119,8 @@ func (h *handler) writeSSOURL(w nethttp.ResponseWriter, r *nethttp.Request) func
 
 // finishSSO completes a sign-in from the provider's redirect, which carries
 // no session, and sends the browser on to where the use case says, in
-// success and failure alike. A redirect with the provider's error carries
+// success and failure alike; a server without single sign-on has nowhere
+// to send it, and answers with the error. A redirect with the provider's error carries
 // no code, which the use case reads as the provider's refusal.
 func (h *handler) finishSSO(w nethttp.ResponseWriter, r *nethttp.Request) {
 	q := r.URL.Query()
@@ -130,7 +131,13 @@ func (h *handler) finishSSO(w nethttp.ResponseWriter, r *nethttp.Request) {
 	}
 
 	to, err := h.app.FinishSSO(r.Context(), q.Get("state"), code)
-	if err != nil {
+
+	switch {
+	case to == "":
+		h.writeError(w, r, err)
+
+		return
+	case err != nil:
 		// errorBody logs a failure of the server's own with the request ID.
 		_ = h.errorBody(r.Context(), err, w.Header().Get(requestIDHeader))
 	}

@@ -152,12 +152,28 @@ func newExportWorld(t *testing.T) exportWorld {
 	w.append(t, port.TeamStream("team-1"), "account/acc-admin", port.TeamCreated{Team: "team-1", Name: w.marker, Owner: admin.ID})
 	w.append(t, port.TeamStream("team-1"), "account/acc-admin", port.TeamPolicyChanged{Name: w.marker, Policy: policy})
 	w.append(t, "bot/bot-team", "account/acc-admin", port.MessagePosted{Task: "task-1", From: port.MessageUser, Text: w.marker})
+	w.append(t, "session/s-1", "account/acc-admin", port.SessionStarted{SessionID: "s-1", AccountID: admin.ID})
+	w.append(t, "session/s-1", "account/acc-admin", port.SessionRevoked{SessionID: "s-1", Reason: port.RevokedBySignOut})
+	w.append(t, "invite/inv-1", "account/acc-admin", port.InviteAccepted{InviteID: "inv-1", AccountID: admin.ID})
+
+	team := port.TeamStream("team-1")
+	for _, p := range []port.EventPayload{
+		port.TeamMemberAdded{Account: admin.ID, Role: port.TeamOwner},
+		port.TeamMemberRoleChanged{Account: admin.ID, From: port.TeamMember, To: port.TeamManager},
+		port.TeamMemberRemoved{Account: admin.ID, Role: port.TeamManager},
+		port.TeamSSOChanged{Issuer: "https://idp.example.com", ClientID: "dalbang", EmailDomain: "example.com"},
+		port.BotSharingChanged{Bot: "bot-team", Shared: true},
+		port.RetentionSwept{Messages: 3, Events: 4, Computers: []port.AccountID{admin.ID}},
+	} {
+		w.append(t, team, "account/acc-admin", p)
+	}
 
 	for _, bot := range []string{"bot-team", "bot-loner"} {
 		seqs := []int64{
 			w.append(t, "bot/"+bot, "bot/"+bot, port.ToolCalled{Task: "task-1", Call: "call-1", Tool: "shell", Effect: port.EffectExternal}),
 			w.append(t, "bot/"+bot, "bot/"+bot, port.ReviewDenied{Task: "task-1", Call: "call-1", Tool: "shell", Action: w.marker, Target: w.marker, Reason: w.marker}),
 			w.append(t, "bot/"+bot, "bot/"+bot, port.ToolFinished{Task: "task-1", Call: "call-1", Status: port.ToolCallStatus("denied")}),
+			w.append(t, "bot/"+bot, "account/acc-admin", port.ApprovalDecided{Approval: "ap-1", Verdict: port.Verdict("deny"), Source: port.DecisionSource("card")}),
 		}
 
 		if bot == "bot-team" {
@@ -298,10 +314,21 @@ func TestExportTelemetry_sendsTheExportedKindsWithoutFreeText(t *testing.T) {
 		c := &fakeCollector{}
 		export(t, w, c)
 
-		var seqs []int64
+		var (
+			seqs []int64
+			sent []port.EventKind
+		)
+
 		for _, r := range c.received() {
 			seqs = append(seqs, r.Seq)
+			sent = append(sent, r.Kind)
 			w.wantAllowed(t, r)
+		}
+
+		for _, kind := range slices.Concat(port.AuditKinds, port.ActionKinds) {
+			if !slices.Contains(sent, kind) {
+				t.Errorf("the export sent no record of %s", kind)
+			}
 		}
 
 		if want := w.wantExported(t); !slices.Equal(seqs, want) {

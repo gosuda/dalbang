@@ -1400,12 +1400,13 @@ The provider sends the browser here. The server answers 303 to the flow's
 return: `<public origin>/#sso_code=<code>` for `web`, or
 `dalbang://sso#code=<code>` for `app`. A failed sign-in answers 303 to the
 same place with the error code in place of the grant code,
-`<public origin>/#sso_error=<code>` or `dalbang://sso#error=<code>`, and an
-unknown or used `state` to the web client's: `unauthenticated` for an
+`<public origin>/#sso_error=<code>` or `dalbang://sso#sso_error=<code>`,
+and an unknown or used `state` to the web client's: `unauthenticated` for an
 unknown state, an `error` parameter from the provider or a sign-in the rules
 above refuse, `expired` for a flow older than 10 minutes, and `unavailable`
-when the provider could not be reached. The grant code lasts two minutes and
-works once. Every answer carries `Cache-Control: no-store` and
+when the provider could not be reached. A server without a public origin
+has no single sign-on and answers 503 `unavailable` with no redirect. The
+grant code lasts two minutes and works once. Every answer carries `Cache-Control: no-store` and
 `Referrer-Policy: no-referrer`.
 
 #### `POST /v1/sso/exchange`
@@ -1451,10 +1452,11 @@ kind, a role, a count or a time. No record holds free text: no name, email,
 message, policy rule, or Auto Review's action, target or reason.
 
 The export is at least once: a batch the collector has not acknowledged
-with a 2xx answer is sent again, so a collector drops a record whose
-`dalbang.event.seq` it has seen. A batch the collector refuses holds the
-export, which retries, waiting up to a minute, until the operator fixes
-the collector; retention deletes no event the export has not sent.
+is sent again, so a collector drops a record whose `dalbang.event.seq` it
+has seen. Only a 2xx answer that rejects no record acknowledges a batch: a
+refusal, and a partial success that rejects records, hold the export,
+which logs the failure and retries, waiting up to a minute, until the
+operator fixes the collector.
 
 ## MCP servers
 

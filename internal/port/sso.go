@@ -276,7 +276,8 @@ type SSOSignIn interface {
 	// the web client's for a state that names no flow. An unknown state, a
 	// refusal and a token the sign-in rules do not admit fail with
 	// ErrUnauthenticated, a lapsed state with ErrExpired, and a provider
-	// that cannot be reached with ErrUnavailable.
+	// that cannot be reached with ErrUnavailable. A server without single
+	// sign-on returns no return beside its ErrUnavailable.
 	FinishSSO(ctx context.Context, state, code string) (string, error)
 
 	// ExchangeSSO trades a grant code and the verifier of its client's
