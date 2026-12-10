@@ -103,6 +103,7 @@ var routeAccess = map[string]access{
 	"DELETE /v1/mcp-servers/{id}":                {who: ownAccount},
 	"POST /v1/mcp-servers/{id}/connect":          {who: ownAccount},
 	"GET /v1/mcp/oauth/callback":                 {who: anyone},
+	"POST /v1/mcp/oauth/finish":                  {who: ownAccount},
 	"POST /v1/mcp-elicitations/{id}/answer":      {who: ownAccount},
 	"POST /v1/speech/transcriptions":             {who: ownAccount},
 	"POST /v1/bots/{id}/voice-memos":             {who: ownAccount},

@@ -169,12 +169,12 @@ func (t *tx) DeleteMCPServer(ctx context.Context, id port.MCPServerID) error {
 }
 
 func (t *tx) CreateMCPSignIn(ctx context.Context, s port.MCPSignIn) error {
-	if s.Verifier.Validate() != nil {
-		return fmt.Errorf("create MCP sign-in for %s: the verifier is not sealed", s.Server)
+	if s.Verifier.Validate() != nil || s.Return.Validate() != nil {
+		return fmt.Errorf("create MCP sign-in for %s: the verifier is not sealed, or the return is none of web and app", s.Server)
 	}
 
-	if _, err := t.exec(ctx, `INSERT INTO mcp_sign_ins (state_hash, server, verifier, redirect_uri, expires_at) VALUES (?, ?, ?, ?, ?)`,
-		s.StateHash[:], string(s.Server), []byte(s.Verifier), s.RedirectURI, timeText(s.ExpiresAt)); err != nil {
+	if _, err := t.exec(ctx, `INSERT INTO mcp_sign_ins (state_hash, server, verifier, redirect_uri, return_to, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		s.StateHash[:], string(s.Server), []byte(s.Verifier), s.RedirectURI, string(s.Return), timeText(s.ExpiresAt)); err != nil {
 		return fmt.Errorf("create MCP sign-in for %s: %w", s.Server, err)
 	}
 
@@ -185,11 +185,43 @@ func (t *tx) TakeMCPSignIn(ctx context.Context, h port.TokenHash) (port.MCPSignI
 	s := port.MCPSignIn{StateHash: h}
 
 	err := t.sql.QueryRowContext(ctx, `
-		DELETE FROM mcp_sign_ins WHERE state_hash = ? RETURNING server, verifier, redirect_uri, expires_at`, h[:]).
-		Scan(&s.Server, &s.Verifier, &s.RedirectURI, timeColumn(&s.ExpiresAt))
+		DELETE FROM mcp_sign_ins WHERE state_hash = ? RETURNING server, verifier, redirect_uri, return_to, expires_at`, h[:]).
+		Scan(&s.Server, &s.Verifier, &s.RedirectURI, &s.Return, timeColumn(&s.ExpiresAt))
 	if err != nil {
 		return port.MCPSignIn{}, fmt.Errorf("take MCP sign-in: %w", classify(err))
 	}
 
 	return s, nil
+}
+
+func (t *tx) ParkMCPLanding(ctx context.Context, l port.MCPLanding) error {
+	if l.Verifier.Validate() != nil || l.Code.Validate() != nil {
+		return fmt.Errorf("park MCP landing for %s: the verifier or the code is not sealed", l.Server)
+	}
+
+	if _, err := t.exec(ctx, `
+		INSERT OR REPLACE INTO mcp_landings (server, state_hash, verifier, redirect_uri, code, handoff_hash, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		string(l.Server), l.StateHash[:], []byte(l.Verifier), l.RedirectURI, []byte(l.Code), l.Handoff[:], timeText(l.ExpiresAt)); err != nil {
+		return fmt.Errorf("park MCP landing for %s: %w", l.Server, err)
+	}
+
+	return nil
+}
+
+func (t *tx) TakeMCPLanding(ctx context.Context, h port.TokenHash) (port.MCPLanding, error) {
+	l := port.MCPLanding{StateHash: h}
+
+	var handoff []byte
+
+	err := t.sql.QueryRowContext(ctx, `
+		DELETE FROM mcp_landings WHERE state_hash = ? RETURNING server, verifier, redirect_uri, code, handoff_hash, expires_at`, h[:]).
+		Scan(&l.Server, &l.Verifier, &l.RedirectURI, &l.Code, &handoff, timeColumn(&l.ExpiresAt))
+	if err != nil {
+		return port.MCPLanding{}, fmt.Errorf("take MCP landing: %w", classify(err))
+	}
+
+	copy(l.Handoff[:], handoff)
+
+	return l, nil
 }

@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/state/mcp_returns.dart';
 import 'package:dalbang/state/workspace.dart';
 import 'package:dalbang/ui/mcp.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,16 +28,26 @@ const github = McpServer(
 void main() {
   late FakeApi api;
   late FakeBrowser browser;
+  late StreamController<McpReturn> returns;
   late Workspace workspace;
 
   setUp(() {
     useMemoryPrefs();
     api = FakeApi();
     browser = FakeBrowser();
-    workspace = Workspace(api: api, marks: memoryMarks(), browser: browser);
+    returns = StreamController.broadcast();
+    workspace = Workspace(
+      api: api,
+      marks: memoryMarks(),
+      browser: browser,
+      returns: returns.stream,
+    );
   });
 
-  tearDown(() => workspace.dispose());
+  tearDown(() async {
+    workspace.dispose();
+    await returns.close();
+  });
 
   Future<void> open(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1000, 2000);
@@ -213,6 +226,39 @@ void main() {
     expect(api.mcpCalls, ['connect mcp-1']);
     expect(browser.windows.single.closed, isTrue);
     expect(browser.shown, isEmpty);
+  });
+
+  testWidgets('Sign in on a platform that hears no return says so, opens no '
+      'sign-in and closes its window', (tester) async {
+    workspace.dispose();
+    workspace = Workspace(
+      api: api,
+      marks: memoryMarks(),
+      browser: browser,
+      returns: null,
+    );
+    api
+      ..signInUrl = Uri.parse('https://auth.example.com/authorize?state=s')
+      ..mcpList = [
+        const McpServer(
+          id: 'mcp-1',
+          name: 'github',
+          transport: RemoteTransport(RemoteKind.sse, 'https://mcp.example.com'),
+          auth: OAuthAuth([]),
+          enabled: true,
+          state: McpState.needsSignIn,
+        ),
+      ];
+    await open(tester);
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('This app cannot finish an MCP sign-in'),
+      findsOneWidget,
+    );
+    expect(browser.shown, isEmpty);
+    expect(browser.windows.single.closed, isTrue);
   });
 
   testWidgets('deletes a server after asking', (tester) async {

@@ -11,10 +11,11 @@ Follow the go-ultimate skill except where this list says otherwise. Both deviati
 
 ## Gates
 
-- `scripts/gates.sh` is the gate command of the Go code, and it must pass before every commit. `scripts/client-gates.sh` must pass for a change to `app/`, `internal/in/web/`, `scripts/build-web.sh` or `scripts/client-gates.sh`; the hook runs it when the staged change touches one of them, so such a commit needs Flutter 3.50.2. On a fresh checkout, run `scripts/gates.sh tools` once: it installs the pinned sloplint, then runs the gates.
+- `scripts/gates.sh` is the gate command of the Go code, and it must pass before every commit. `scripts/client-gates.sh` must pass for a change to `app/`, `internal/in/web/`, `scripts/build-web.sh` or `scripts/client-gates.sh`; the hook runs it when the staged change touches one of them, so such a commit needs Flutter 3.50.2 and Chrome, which runs the web platform's tests. On a fresh checkout, run `scripts/gates.sh tools` once: it installs the pinned sloplint, then runs the gates.
 - The gates need network access. Go modules and the sloplint release are fetched once, and govulncheck fetches the Go vulnerability database on every run.
 - Turn on the hook with `git config core.hooksPath .githooks`. The hook runs the gates on the whole working tree, not on the staged change. An unstaged edit or an untracked file can fail an unrelated commit, or let a broken staged change pass. Commit from a worktree that holds only the change being committed.
 - Fix each finding in the code. A `//nolint`, `sloplint-allow`, `[[exclude]]`, baseline or mode change needs the approval that REVIEW.md describes.
+- CI runs as GitHub Actions workflows on Depot runners. `.github/workflows/pr.yml` runs these gates on every pull request, and the client gates when the client changed. `.github/workflows/image.yml` builds the desktop image when `image/` changes. `.github/workflows/e2e.yml` runs the end-to-end tests on `main`, every night and on demand, on gvx's kvm backend when the runner has a usable `/dev/kvm` and on systrap when it has not.
 
 ## Dependencies and workflows
 
@@ -22,6 +23,8 @@ Follow the go-ultimate skill except where this list says otherwise. Both deviati
 - Pin each Go tool with `go get -tool` and run it through `go tool`.
 - gglint is pinned to the release v0.1.4, never to unreleased commits.
 - In `.github/workflows`, pin every action by its full commit SHA with the version in a comment. Give each job only the permissions it uses.
+- Every job runs on a Depot runner: `depot-ubuntu-24.04` for amd64 and `depot-ubuntu-24.04-arm` for arm64, with `-4` or `-8` after the architecture for more vCPUs. Depot's runner types page lists the labels.
+- Depot presets `GOCACHEPROG` to a Go build cache that every branch shares. A step that runs `go` unsets it, sets `GOENV=off`, and fails unless `go env GOCACHEPROG` is empty. setup-go sets `cache: false`, and a job restores no cache that another branch wrote. A cache key that you add holds the ref, the operating system, the architecture, the Go version and the job.
 
 ## Publication boundary
 

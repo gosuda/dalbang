@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'api/api.dart';
 import 'api/http_api.dart';
 import 'state/browser.dart';
+import 'state/mcp_returns.dart';
 import 'state/notifier.dart';
 import 'state/device_marks.dart';
 import 'state/sso.dart';
@@ -39,6 +40,7 @@ Future<void> main() async {
       local: const DeviceFiles(),
       browser: platformBrowser(),
       voice: deviceVoice(),
+      returns: platformMcpReturns(),
       ssoReturns: ssoReturns,
       opened: opened,
     ),
@@ -55,6 +57,7 @@ class DalbangApp extends StatelessWidget {
     required this.local,
     required this.browser,
     required this.voice,
+    required this.returns,
     required this.ssoReturns,
     this.opened,
   });
@@ -68,6 +71,10 @@ class DalbangApp extends StatelessWidget {
 
   /// Where sign-ins and link pages open.
   final Browser browser;
+
+  /// The returns of MCP sign-ins that reach this device, or null where the
+  /// platform hears none.
+  final Stream<McpReturn>? returns;
 
   /// How an organisation's sign-in comes back, and the return the client
   /// opened on, if any.
@@ -110,6 +117,7 @@ class DalbangApp extends StatelessWidget {
       local: local,
       browser: browser,
       voice: voice,
+      returns: returns,
       ssoReturns: ssoReturns,
       signOut: () async {
         await api.signOut();

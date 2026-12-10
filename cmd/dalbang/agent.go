@@ -94,8 +94,10 @@ func (c config) voice() (port.Speech, port.Realtime, error) {
 }
 
 // mcp builds the client of the MCP servers accounts connect, which reaches
-// public addresses only, with the OAuth callback at the API's public
-// origin; without one, no OAuth sign-in can return.
+// public addresses only, with the OAuth redirect at the API's landing route
+// on the public origin, where it was before sign-ins finished in a session,
+// so no client registered since needs another; without one, no OAuth sign-in
+// can return.
 func (c config) mcp() app.MCP {
 	client := mcpout.New(mcpout.Transport(egress.System()), buildVersion())
 	ag := app.MCP{Client: client, OAuth: client}

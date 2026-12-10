@@ -3,12 +3,7 @@ package dal
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
-	"log/slog"
-	"os"
-	"path/filepath"
-	"time"
 )
 
 // step is one forward-only schema change. Its name is what the database
@@ -623,6 +618,20 @@ var schema = []step{
 			SELECT t.id, b.ref FROM tasks t JOIN blobs b
 				ON b.put_at >= CAST(unixepoch(t.created_at, 'subsec') * 1000000000 AS INTEGER)
 			WHERE t.state NOT IN ('done', 'failed')`},
+	// A sign-in's redirect lands once and parks its sealed code, with the hash
+	// of the handoff secret that finishes it, in mcp_landings. The server is
+	// the key, so a server parks at most one landing, which bounds the table.
+	{name: "park-mcp-sign-in-landings", sql: `
+		ALTER TABLE mcp_sign_ins ADD COLUMN return_to TEXT NOT NULL DEFAULT 'web' CHECK (return_to IN ('web', 'app'));
+		CREATE TABLE mcp_landings (
+			server TEXT PRIMARY KEY REFERENCES mcp_servers (id) ON DELETE CASCADE,
+			state_hash BLOB NOT NULL UNIQUE CHECK (length(state_hash) = 32),
+			verifier BLOB NOT NULL CHECK (substr(verifier, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
+			redirect_uri TEXT NOT NULL,
+			code BLOB NOT NULL CHECK (substr(code, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
+			handoff_hash BLOB NOT NULL CHECK (length(handoff_hash) = 32),
+			expires_at TEXT NOT NULL
+		) STRICT, WITHOUT ROWID`},
 	// usage is rebuilt because SQLite cannot drop a NOT NULL in place: a
 	// realtime voice conversation spends tokens before it hands any task
 	// over, so a record names its task or its conversation, exactly one.
@@ -708,30 +717,6 @@ func apply(ctx context.Context, db *sql.DB, steps []step) error {
 	}
 
 	return tx.Commit()
-}
-
-// backup copies the database next to its file before the step named before
-// runs, so an operator can go back to the copy if the migration goes wrong.
-func backup(ctx context.Context, db *sql.DB, path, before string) error {
-	name := filepath.Clean(fmt.Sprintf("%s.%s.before-%s.bak", path, time.Now().UTC().Format("20060102T150405Z"), before))
-
-	// VACUUM INTO accepts an empty file, and creating it here keeps the copy
-	// of the password hashes as private as the database.
-	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("create backup: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("create backup: %w", err)
-	}
-
-	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, name); err != nil {
-		return fmt.Errorf("back up %s to %s: %w", path, name, errors.Join(err, os.Remove(name)))
-	}
-
-	slog.InfoContext(ctx, "backed up the database before migrating it", "backup", name, "next_step", before)
-
-	return nil
 }
 
 type querier interface {

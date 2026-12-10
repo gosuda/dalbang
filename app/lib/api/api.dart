@@ -219,6 +219,11 @@ abstract interface class McpApi {
   /// Connects the server again, and starts a sign-in when it needs one.
   Future<McpConnection> connectMcpServer(String id);
 
+  /// Finishes the caller's sign-in with the state it started with and the
+  /// handoff secret that its redirect's page gave the browser, and returns
+  /// the server, connected again.
+  Future<McpServer> finishMcpSignIn(String state, String handoff);
+
   /// Answers an MCP server's question; content, the form's fields, comes
   /// only with a form's accept.
   Future<void> answerMcpElicitation(
