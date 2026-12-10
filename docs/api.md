@@ -1239,7 +1239,9 @@ A **run** answer:
 ### `DELETE /v1/routines/{id}` (auth)
 
 This deletes the routine and its triggers; its history goes with it. A run
-under way goes on to its end.
+under way goes on to its end. One that fails then raises no `routine_failed`
+attention, having no routine to name; the task's own `task_failed` attention
+tells the owner.
 
 - 204, with no body.
 - Errors: `not_found`, `conflict` (the bot is archived).
