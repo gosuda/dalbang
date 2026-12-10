@@ -5,13 +5,17 @@ package gvx_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"gosuda.org/dalbang/internal/out/gvx"
+	"gosuda.org/dalbang/internal/port"
 )
 
 // workerConfig is a valid config whose files live under a fresh directory.
@@ -34,6 +38,7 @@ func workerConfig(t *testing.T) gvx.Config {
 		VolumeDir:     filepath.Join(dir, "volumes"),
 		ControlSocket: filepath.Join(sockDir, "c.sock"),
 		MemoryBytes:   1 << 30,
+		Network:       port.DefaultTeamPolicy.Network,
 	}
 }
 
@@ -117,5 +122,55 @@ func TestRunWorker_refusesASocketALiveWorkerServes(t *testing.T) {
 
 	if _, err := os.Lstat(cfg.ControlSocket); err != nil {
 		t.Fatalf("the live socket was removed: %v", err)
+	}
+}
+
+// TestSandboxConfig_dropsEveryGuestUDPFlow: gvx asks the filter about every
+// guest UDP flow that would leave the sandbox, after its LAN isolation has
+// refused private and local addresses; the filter must drop the public ones
+// too, so no guest process can send UDP past the host. DNS queries to gvx's
+// resolver never reach the filter.
+func TestSandboxConfig_dropsEveryGuestUDPFlow(t *testing.T) {
+	filter := gvx.SandboxConfig(workerConfig(t), nil, nil, io.Discard).UDPEgressFilter
+	if filter == nil {
+		t.Fatal("the sandbox config sets no UDP egress filter, so gvx relays guest UDP to any public address")
+	}
+
+	for _, dst := range []string{
+		"1.1.1.1:53",                // a public resolver, past gvx's own
+		"8.8.8.8:443",               // QUIC
+		"203.0.113.7:123",           // NTP
+		"[2606:4700:4700::1111]:53", // IPv6
+		"192.0.2.1:51820",           // a tunnel
+	} {
+		if filter(netip.MustParseAddrPort(dst)) {
+			t.Errorf("the UDP egress filter admits %s", dst)
+		}
+	}
+}
+
+// TestSandboxConfig_routesGuestTCPThroughTheEgressCheck: gvx relays guest
+// TCP straight to its address without a stream interceptor, and lets no NAT
+// policy stand beside one, so the config must carry the interceptor and no
+// policy. The guest's DNS relay must ask the servers the egress check's
+// lookups ask, or a name could resolve differently for the two.
+func TestSandboxConfig_routesGuestTCPThroughTheEgressCheck(t *testing.T) {
+	dns := []netip.AddrPort{netip.MustParseAddrPort("127.0.0.53:53"), netip.MustParseAddrPort("192.0.2.53:53")}
+
+	cfg := gvx.SandboxConfig(workerConfig(t), dns, nil, io.Discard)
+	if cfg.StreamInterceptor == nil {
+		t.Error("the sandbox config sets no stream interceptor, so guest TCP reaches every address LAN isolation admits")
+	}
+
+	if cfg.NetworkPolicy != nil {
+		t.Error("the sandbox config sets a NAT policy beside the interceptor, which gvx refuses")
+	}
+
+	if !cfg.IsolateLAN {
+		t.Error("the sandbox config turns LAN isolation off, so the host dials private addresses before the egress check")
+	}
+
+	if want := []string{"127.0.0.53:53", "192.0.2.53:53"}; !slices.Equal(cfg.HostDNSServers, want) {
+		t.Errorf("HostDNSServers = %q, want %q", cfg.HostDNSServers, want)
 	}
 }

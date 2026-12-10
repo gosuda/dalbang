@@ -120,7 +120,7 @@ func sealerOf(t *testing.T, owner port.AccountID) gvx.Sealer {
 func spec(t *testing.T, owner port.AccountID) port.ComputerSpec {
 	t.Helper()
 
-	return port.ComputerSpec{Owner: owner, ScreenPassword: rand.Text()[:8], Checkpoints: sealerOf(t, owner)}
+	return port.ComputerSpec{Owner: owner, ScreenPassword: rand.Text()[:8], Checkpoints: sealerOf(t, owner), Policy: port.DefaultTeamPolicy}
 }
 
 // TestHost_restoreUsesUpTheCheckpoint: a restore that fails still uses its
@@ -547,5 +547,70 @@ func TestHost_refusesAStartWithoutASealer(t *testing.T) {
 
 	if _, err := h.Boot(t.Context(), unsealed); !errors.Is(err, gvx.ErrInvalidConfig) {
 		t.Errorf("Boot() without a sealer = %v, want ErrInvalidConfig", err)
+	}
+}
+
+// TestHost_destroyVolumesWaitsForTheWorker: a worker keeps its volumes open
+// until it exits, so deleting them under it would leave the guest writing
+// into deleted files. Once the worker is gone the volumes go for good, and
+// destroying them again succeeds.
+func TestHost_destroyVolumesWaitsForTheWorker(t *testing.T) {
+	h, _ := newHost(t, nil)
+
+	var (
+		exit    func()
+		volumes string
+		network port.NetworkPolicy
+	)
+
+	h.SetLaunch(func(_ context.Context, cfg gvx.Config) (*gvx.Computer, error) {
+		exit, volumes, network = cfg.OnExit(), cfg.VolumeDir, cfg.Network
+
+		return nil, os.MkdirAll(filepath.Join(cfg.VolumeDir, "home"), 0o700)
+	})
+
+	s := spec(t, "ada")
+	s.Policy.Network = port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{"example.com"}}
+
+	if _, err := h.Boot(t.Context(), s); err != nil {
+		t.Fatalf("Boot() = %v", err)
+	}
+
+	if !slices.Equal(network.Rules, s.Policy.Network.Rules) || network.Mode != s.Policy.Network.Mode {
+		t.Errorf("the worker got network policy %+v, want the spec's %+v", network, s.Policy.Network)
+	}
+
+	if err := h.DestroyVolumes(t.Context(), "ada"); err == nil {
+		t.Fatal("DestroyVolumes() succeeded while the worker runs")
+	}
+
+	if _, err := os.Stat(volumes); err != nil {
+		t.Fatalf("the volumes went while the worker runs: %v", err)
+	}
+
+	exit()
+
+	for range 2 {
+		if err := h.DestroyVolumes(t.Context(), "ada"); err != nil {
+			t.Fatalf("DestroyVolumes() after the worker exited = %v", err)
+		}
+	}
+
+	if _, err := os.Stat(volumes); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the volumes are still there: %v", err)
+	}
+}
+
+// TestHost_refusesAStartWithoutAValidPolicy: a spec whose policy fails its
+// Validate, the zero one included, must start no worker: the worker would
+// have no network policy to check guest connections against.
+func TestHost_refusesAStartWithoutAValidPolicy(t *testing.T) {
+	h, _ := newHost(t, nil)
+
+	s := spec(t, "ada")
+	s.Policy = port.TeamPolicy{}
+
+	if _, err := h.Boot(t.Context(), s); !errors.Is(err, gvx.ErrInvalidConfig) {
+		t.Errorf("Boot() without a policy = %v, want ErrInvalidConfig", err)
 	}
 }

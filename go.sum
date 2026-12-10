@@ -454,5 +454,5 @@ mvdan.cc/unparam v0.0.0-20261102141913-394cd0a56cd5 h1:+w/oD0+NrvT39TwXLC5ElQte8
 mvdan.cc/unparam v0.0.0-20261102141913-394cd0a56cd5/go.mod h1:BEImwwhtsPZ0eyZhBtvrirFOvbQ7HmEnmfdFl3tz9M0=
 pgregory.net/rapid v1.3.0 h1:vBvO0VSqti75J1jjYqpgPNBLKMd1+gxa9fYo7vk/Exc=
 pgregory.net/rapid v1.3.0/go.mod h1:dPlE4OBBxgXPqkP79flB6sJL1dx5azpI7HQ9MY9Z7uk=
-z.gfire.dev/gvx v0.35.10002026113000 h1:qorbpBvchOe6IpH/gRVn/rYb1hUAbElH7sF4dwOiTgM=
-z.gfire.dev/gvx v0.35.10002026113000/go.mod h1:Ae6snxR/fDObKxZiqh/kWXBbS/9iFKmC4WTqtd218h4=
+z.gfire.dev/gvx v0.37.10002026120701-0.20261209102650-04efe8fdb79d h1:09o63ZOKvw0ZWjQ+fb/33wPv56d9YoaO0HjTSgy0BNo=
+z.gfire.dev/gvx v0.37.10002026120701-0.20261209102650-04efe8fdb79d/go.mod h1:cxeKQNglp/dfZAZKfvUo4aCwE04IhzbqwPqZV4ARl4k=

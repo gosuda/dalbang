@@ -2,7 +2,7 @@
 
 An open-source, self-hosted alternative to Grok Bot, written in Go. Unofficial; not affiliated with xAI.
 
-> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, memory, routines, skills, MCP servers and published pages, but egress control, voice, channels and the rest of the plan are still to come.
+> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, memory, routines, skills, MCP servers and published pages, but voice, channels and the rest of the plan are still to come.
 
 dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view; Wave 4: approval rules with Auto Review, the credentials vault with Secure Forms, sealed checkpoints, and the client screens for them; and Wave 5: each bot's memory, routines that run on schedules, webhooks, page watches and email, a skill library, MCP servers, published pages, and the client screens for them.
 
@@ -73,6 +73,7 @@ What works now:
 | Each account's computer: wake, hibernate, reset and recover, settled at start and hibernated at stop | `internal/app` |
 | The computer backend: each desktop in a locked gvx worker of its own, which boots the desktop itself, with the account's volumes and checkpoints on disk. Each checkpoint is sealed with its owner's vault key as it is written. A restore unpacks it to disk in plaintext, since gvx restores only from files, and removes it once the worker has read it | `internal/out/gvx` |
 | The live screen: tiles over a WebSocket, with a screen lease the server holds | `internal/app`, `internal/in/http`, `internal/out/rfb` |
+| A team's policy over its members' computers, set when each computer starts: guest TCP in one of four network modes, checked by TLS server name, HTTP Host and address, and no guest UDP past the sandbox's resolver; shell commands as root, each on a card; and a daily pass that destroys a computer unused for the team's period | `internal/app`, `internal/out/gvx` ([API](docs/api.md#teams)) |
 | Files: list, download and upload the computer's files under `/home/ubuntu` and `/workspace` with the desktop user's rights, never through a symbolic link; an upload replaces its file at once or not at all | `internal/app`, `internal/in/http` ([API](docs/api.md#files)) |
 | Browser driving over the Chrome DevTools Protocol, offered to bots whose computer runs | `internal/out/cdp` |
 | Bots: create, list, update and archive; chat, and each bot's events over a WebSocket | `internal/app`, `internal/in/http` ([API](docs/api.md)) |
@@ -93,7 +94,6 @@ What works now:
 
 What does not exist yet:
 
-- Egress control for the computers.
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Answering an MCP server's questions in the client; the API takes the answers.
 - Voice.

@@ -251,12 +251,18 @@ func (tb toolbox) specs() []port.ToolSpec {
 
 // toolsFor returns the tools a task of owner's on a model with caps gets:
 // those whose backend the server has, the computer only for a model that
-// can see the screen, and those of owner's MCP servers.
+// can see the screen, the shell that runs commands as root only when
+// owner's team allows them, and those of owner's MCP servers.
 func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.ModelCapabilities) (toolbox, error) {
 	tb := toolbox{tools: map[port.ToolName]tool{}}
 
 	if a.computers.backend() == nil {
-		a.addComputerTools(&tb, caps)
+		policy, err := a.computers.policy(ctx, owner)
+		if err != nil {
+			return toolbox{}, err
+		}
+
+		a.addComputerTools(&tb, caps, policy.RootCommands)
 	}
 
 	if a.web != nil {
@@ -287,13 +293,13 @@ func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.Mo
 // addComputerTools adds the tools that use the computer. A media tool is
 // one: what it makes is saved on the computer, the one place both the
 // person and the agent reach.
-func (a *agent) addComputerTools(tb *toolbox, caps port.ModelCapabilities) {
+func (a *agent) addComputerTools(tb *toolbox, caps port.ModelCapabilities, rootCommands bool) {
 	if caps.ImageInput && caps.Computer != "" {
 		tb.add(computerTool)
 		tb.builtinComputer = caps.Computer != port.ComputerFunctions
 	}
 
-	tb.add(shellTool)
+	tb.add(shellFor(rootCommands))
 	tb.add(readFilesTool)
 	tb.add(writeFileTool)
 
