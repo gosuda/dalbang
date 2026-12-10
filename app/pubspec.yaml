@@ -13,8 +13,10 @@ dependencies:
     sdk: flutter
   flutter_file_dialog: ^3.3.6
   flutter_markdown_plus: 1.0.12
+  flutter_soloud: ^5.5.2
   http: ^1.6.0
   material_ui: ^1.13.0
+  record: ^7.2.0
   shared_preferences: ^2.5.6
   url_launcher: ^6.3.3
   web: ^1.1.2
@@ -30,3 +32,11 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+# Voice plays raw PCM only, so flutter_soloud builds without the Ogg, Opus,
+# Vorbis and FLAC libraries, which its build hook would otherwise download
+# prebuilt.
+hooks:
+  user_defines:
+    flutter_soloud:
+      no_xiph_libs: true

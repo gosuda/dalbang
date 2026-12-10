@@ -758,8 +758,11 @@ void main() {
       'since': '2026-12-09T09:30:00Z',
       'failure': {'cause': 'running', 'fix': 'free disk'},
     });
-    server.routes['GET /v1/server/status'] = (r, _) =>
-        answer(r, 200, {'voice': 'unavailable', 'disk': 'nearly_full'});
+    server.routes['GET /v1/server/status'] = (r, _) => answer(r, 200, {
+      'voice': 'available',
+      'realtime': 'available',
+      'disk': 'nearly_full',
+    });
     server.routes['GET /v1/usage'] = (r, _) => answer(r, 200, {
       'from': '2026-12-01T00:00:00Z',
       'to': '2027-01-01T00:00:00Z',
@@ -774,7 +777,10 @@ void main() {
     expect(failed.failure!.cause, FailureCause.running);
     expect(failed.failure!.fix, 'free disk');
     final status = await api.serverStatus();
-    expect((status.voice, status.diskNearlyFull), (false, true));
+    expect(
+      (status.voice, status.diskNearlyFull),
+      (VoiceSupport.realtime, true),
+    );
     final usage = await api.usage();
     expect(
       (usage.input, usage.cachedInput, usage.output),

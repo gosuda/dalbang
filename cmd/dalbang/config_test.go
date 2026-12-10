@@ -11,6 +11,7 @@ import (
 	"filippo.io/age"
 
 	httpin "gosuda.org/dalbang/internal/in/http"
+	"gosuda.org/dalbang/internal/out/speech"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -398,5 +399,182 @@ func saysAll(t *testing.T, err error, want, hidden []string) {
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("error %q holds %q", err, secret)
 		}
+	}
+}
+
+// TestLoadConfig_speech: every speech key is read from the file and from
+// its environment variable, the dialect defaults to openai, a provider key
+// that pays only for the realtime model is accepted, and each setting the
+// adapters could not use is refused, naming the key and its variable and
+// never quoting a secret.
+func TestLoadConfig_speech(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	key, speechKey, password := rand.Text(), rand.Text(), rand.Text()
+
+	cases := []struct {
+		name    string
+		file    string
+		env     map[string]string
+		check   func(t *testing.T, c config)
+		wantErr []string
+		hidden  []string
+	}{
+		{
+			name: "every key from the environment",
+			env: map[string]string{
+				"DALBANG_SPEECH_BASE_URL":                     "http://127.0.0.1:8000/v1",
+				"DALBANG_SPEECH_API_KEY":                      speechKey,
+				"DALBANG_SPEECH_DIALECT":                      "openai",
+				"DALBANG_SPEECH_TRANSCRIPTION_MODEL":          "whisper-large-v3",
+				"DALBANG_SPEECH_SPEECH_MODEL":                 "kokoro",
+				"DALBANG_SPEECH_VOICE":                        "af_heart",
+				"DALBANG_SPEECH_REALTIME_MODEL":               "openai/gpt-realtime-2.1",
+				"DALBANG_SPEECH_REALTIME_VOICE":               "marin",
+				"DALBANG_SPEECH_REALTIME_TRANSCRIPTION_MODEL": "gpt-4o-transcribe",
+				"DALBANG_PROVIDERS_OPENAI_API_KEY":            key,
+			},
+			check: func(t *testing.T, c config) {
+				want := speechSettings{
+					BaseURL: "http://127.0.0.1:8000/v1", APIKey: speechKey, Dialect: speech.DialectOpenAI,
+					TranscriptionModel: "whisper-large-v3", SpeechModel: "kokoro", Voice: "af_heart",
+					RealtimeModel: "openai/gpt-realtime-2.1", RealtimeVoice: "marin", RealtimeTranscriptionModel: "gpt-4o-transcribe",
+				}
+				if c.Speech != want {
+					t.Errorf("speech %+v, want %+v", c.Speech, want)
+				}
+			},
+		},
+		{
+			name: "the file, its key by variable, the dialect defaulted and one key overridden",
+			file: "[speech]\nbase_url = \"https://api.openai.com/v1\"\napi_key_env = \"SPEECH_KEY\"\n" +
+				"transcription_model = \"gpt-4o-transcribe\"\nspeech_model = \"gpt-4o-mini-tts\"\nvoice = \"alloy\"\n" +
+				"realtime_model = \"xai/grok-voice-3.0\"\nrealtime_voice = \"eve\"\n" +
+				"[providers.xai]\napi_key_env = \"XAI_KEY\"\n[[providers.xai.models]]\nid = \"grok-5\"\n",
+			env: map[string]string{"SPEECH_KEY": speechKey, "XAI_KEY": key, "DALBANG_SPEECH_VOICE": "coral"},
+			check: func(t *testing.T, c config) {
+				s := c.Speech
+				if s.APIKey != speechKey || s.Dialect != speech.DialectOpenAI || s.Voice != "coral" || s.RealtimeModel != "xai/grok-voice-3.0" || s.RealtimeVoice != "eve" {
+					t.Errorf("speech %+v, want the key from SPEECH_KEY, the openai dialect, the environment's voice and the file's realtime model", s)
+				}
+			},
+		},
+		{
+			name: "an xAI endpoint with its defaults and no key",
+			env:  map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai"},
+			check: func(t *testing.T, c config) {
+				if c.Speech.Dialect != speech.DialectXAI || c.Speech.APIKey != "" {
+					t.Errorf("speech %+v, want the xai dialect without a key", c.Speech)
+				}
+			},
+		},
+		{
+			name:    "a realtime model without the speech endpoint",
+			env:     map[string]string{"DALBANG_SPEECH_REALTIME_MODEL": "xai/grok-voice-3.0", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			wantErr: []string{"speech.realtime_model", "DALBANG_SPEECH_REALTIME_MODEL", "speech.base_url", "DALBANG_SPEECH_BASE_URL"},
+			hidden:  []string{key},
+		},
+		{
+			name:    "a dialect without the speech endpoint",
+			env:     map[string]string{"DALBANG_SPEECH_DIALECT": "xai"},
+			wantErr: []string{"speech.dialect", "speech.base_url", "DALBANG_SPEECH_BASE_URL"},
+		},
+		{
+			name:    "an unknown dialect",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "azure"},
+			wantErr: []string{"speech.dialect", "DALBANG_SPEECH_DIALECT", "openai", "xai"},
+		},
+		{
+			name:    "the openai dialect without a voice",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.openai.com/v1", "DALBANG_SPEECH_TRANSCRIPTION_MODEL": "whisper-1", "DALBANG_SPEECH_SPEECH_MODEL": "tts-1"},
+			wantErr: []string{"speech.voice", "DALBANG_SPEECH_VOICE"},
+		},
+		{
+			name:    "a speech model on xAI's speech route, which takes none",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai", "DALBANG_SPEECH_SPEECH_MODEL": "tts-1"},
+			wantErr: []string{"speech.speech_model", "DALBANG_SPEECH_SPEECH_MODEL"},
+		},
+		{
+			name:    "a base URL with credentials",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://user:" + password + "@speech.example/v1", "DALBANG_SPEECH_DIALECT": "xai"},
+			wantErr: []string{"speech.base_url", "DALBANG_SPEECH_BASE_URL"},
+			hidden:  []string{password},
+		},
+		{
+			name:    "both a speech key and its variable",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai"},
+			file:    "[speech]\napi_key = \"" + speechKey + "\"\napi_key_env = \"SPEECH_KEY\"\n",
+			wantErr: []string{"speech sets both api_key and api_key_env"},
+			hidden:  []string{speechKey},
+		},
+		{
+			name:    "a speech key variable that is not set",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai", "DALBANG_SPEECH_API_KEY_ENV": "SPEECH_KEY"},
+			wantErr: []string{"speech.api_key_env names SPEECH_KEY, which is not set"},
+		},
+		{
+			name:    "a realtime model of a provider without one",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai", "DALBANG_SPEECH_REALTIME_MODEL": "anthropic/claude-opus-5-5", "DALBANG_PROVIDERS_ANTHROPIC_API_KEY": key},
+			wantErr: []string{"speech.realtime_model", "DALBANG_SPEECH_REALTIME_MODEL", "xai or openai"},
+			hidden:  []string{key},
+		},
+		{
+			name:    "a realtime model whose provider has no key",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai", "DALBANG_SPEECH_REALTIME_MODEL": "xai/grok-voice-3.0"},
+			wantErr: []string{"providers.xai.api_key", "DALBANG_PROVIDERS_XAI_API_KEY"},
+		},
+		{
+			name:    "an OpenAI realtime model without a transcription model",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai", "DALBANG_SPEECH_REALTIME_MODEL": "openai/gpt-realtime-2.1", "DALBANG_PROVIDERS_OPENAI_API_KEY": key},
+			wantErr: []string{"speech.realtime_transcription_model", "DALBANG_SPEECH_REALTIME_TRANSCRIPTION_MODEL"},
+			hidden:  []string{key},
+		},
+		{
+			name: "an xAI realtime model with its live transcription model",
+			env:  map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai", "DALBANG_SPEECH_REALTIME_MODEL": "xai/grok-voice-3.0", "DALBANG_SPEECH_REALTIME_TRANSCRIPTION_MODEL": "grok-transcribe", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			check: func(t *testing.T, c config) {
+				if c.Speech.RealtimeTranscriptionModel != "grok-transcribe" {
+					t.Errorf("speech %+v, want the realtime transcription model kept", c.Speech)
+				}
+			},
+		},
+		{
+			name:    "a realtime model that is not provider/id",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai", "DALBANG_SPEECH_REALTIME_MODEL": "grok-voice-3.0"},
+			wantErr: []string{"speech.realtime_model", "provider/id"},
+		},
+		{
+			name:    "a realtime voice without a realtime model",
+			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai", "DALBANG_SPEECH_REALTIME_VOICE": "eve"},
+			wantErr: []string{"speech.realtime_voice", "speech.realtime_model", "DALBANG_SPEECH_REALTIME_MODEL"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.file != "" {
+				if err := os.WriteFile(defaultConfigPath, []byte(tc.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Remove(defaultConfigPath) })
+			}
+
+			c, err := loadConfig("", func(name string) (string, bool) {
+				v, ok := tc.env[name]
+
+				return v, ok
+			})
+
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("loadConfig: %v", err)
+				}
+				tc.check(t, c)
+
+				return
+			}
+
+			saysAll(t, err, tc.wantErr, tc.hidden)
+		})
 	}
 }

@@ -17,6 +17,13 @@ final class ChatMessage extends FeedEntry {
   final MessagePosted posted;
 }
 
+/// One line of a realtime voice conversation, from any device.
+final class TranscriptEntry extends FeedEntry {
+  const TranscriptEntry(this.line);
+
+  final VoiceTranscript line;
+}
+
 /// Why this device's decision on a card did not count.
 enum Refusal {
   /// Another device decided first.
@@ -41,9 +48,14 @@ final class CardEntry extends FeedEntry {
   var decidedHere = false;
   Refusal? refusal;
 
+  /// Whether the person denied the card by voice in a conversation on this
+  /// device, which the server's decision then confirms as a person's deny.
+  var deniedByVoice = false;
+
   /// Whether the card still waits for a person: no decision, none sent
-  /// from this device, and no refusal that ends it.
-  bool get open => decided == null && refusal == null && !decidedHere;
+  /// from this device, none spoken, and no refusal that ends it.
+  bool get open =>
+      decided == null && refusal == null && !decidedHere && !deniedByVoice;
 }
 
 /// A call Auto Review denied, which ran nothing and raised no card.
@@ -123,6 +135,12 @@ final class BotFeed extends ChangeNotifier {
 
   /// The latest state of the bot's latest task.
   TaskStateChanged? task;
+
+  /// The bot's tasks the events said ended.
+  final _endedTasks = <String>{};
+
+  /// taskEnded reports whether the events said task id ended.
+  bool taskEnded(String id) => _endedTasks.contains(id);
 
   /// The bot's routines by id, as the server last listed them. A deleted
   /// routine sends no event, so the list, not the stream, says which
@@ -275,6 +293,9 @@ final class BotFeed extends ChangeNotifier {
         entries.add(ChatMessage(event.seq, payload));
       case TaskStateChanged():
         task = payload;
+        if (payload.to.ended) {
+          _endedTasks.add(payload.taskId);
+        }
       case ApprovalRequested():
         final card = CardEntry(payload)
           ..decidedHere = _decidedHere.contains(payload.approvalId);
@@ -338,6 +359,8 @@ final class BotFeed extends ChangeNotifier {
           for (final e in _pendingMemory)
             if (e.id != entryId) e,
         ];
+      case VoiceTranscript():
+        entries.add(TranscriptEntry(payload));
       case MemoryProposed():
     }
     _lastSeq = event.seq;
@@ -459,6 +482,15 @@ final class BotFeed extends ChangeNotifier {
   Future<void> _keepDecided(String id) {
     _decidedHere.add(id);
     return _marks.addDecided(bot.id, id);
+  }
+
+  /// deniedByVoice marks card approvalId as denied by voice in a
+  /// conversation on this device.
+  void deniedByVoice(String approvalId) {
+    if (_cards[approvalId] case final card?) {
+      card.deniedByVoice = true;
+      _notifyUnlessDisposed();
+    }
   }
 
   Future<String> post(String text) => _chat.postMessage(bot.id, text);

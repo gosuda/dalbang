@@ -16,7 +16,9 @@ import (
 	"gosuda.org/dalbang/internal/out/imap"
 	mcpout "gosuda.org/dalbang/internal/out/mcp"
 	"gosuda.org/dalbang/internal/out/media"
+	"gosuda.org/dalbang/internal/out/realtime"
 	"gosuda.org/dalbang/internal/out/responses"
+	"gosuda.org/dalbang/internal/out/speech"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -38,6 +40,21 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 	// checkAutoReviewModel has parsed it; empty leaves each bot's own model.
 	if ref, err := parseModel(c.AutoReviewModel); err == nil {
 		ag.ReviewModel = ref
+	}
+
+	if c.Speech.BaseURL != "" {
+		if ag.Speech, err = speech.New(http.DefaultTransport, c.Speech.speechConfig()); err != nil {
+			return app.Agent{}, err
+		}
+	}
+
+	// resolve has checked the realtime model; empty offers none.
+	if ref, err := parseModel(c.Speech.RealtimeModel); err == nil {
+		rt, err := realtime.New(c.Speech.realtimeConfig(ref, c.Providers.of(ref.Provider)))
+		if err != nil {
+			return app.Agent{}, err
+		}
+		ag.Realtime = rt
 	}
 
 	mediaModels := c.mediaModels(logger)
@@ -97,7 +114,8 @@ func (c config) models(blobs port.BlobStore, logger *slog.Logger) (*offeredModel
 }
 
 // model builds the adapter of provider name: Anthropic's Messages API, or
-// the Responses API of xAI and OpenAI. A provider without a key has none,
+// the Responses API of xAI and OpenAI. A provider without a key or without
+// models, whose key pays only for the realtime or media models, has none,
 // and nil comes back.
 func (p provider) model(name port.Provider, blobs port.BlobStore, logger *slog.Logger) (port.Model, error) {
 	switch {
@@ -105,7 +123,7 @@ func (p provider) model(name port.Provider, blobs port.BlobStore, logger *slog.L
 		logger.Warn("a provider lists models but has no API key, so they are not offered", slog.String("provider", string(name)))
 
 		return nil, nil
-	case p.APIKey == "":
+	case p.APIKey == "" || len(p.Models) == 0:
 		return nil, nil
 	}
 

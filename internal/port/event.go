@@ -17,10 +17,11 @@ type EventID string
 // KindVersion together.
 type EventKind string
 
-// The event kinds, each at version 1 but approval.requested and
-// approval.decided, at version 2: cards gained their review, taint, vault
-// item and rule scope, and chat cards lost their expiry, and decisions
-// gained always_allow.
+// The event kinds, each at version 1 but approval.requested,
+// approval.decided and usage.recorded, at version 2: cards gained their
+// review, taint, vault item and rule scope, and chat cards lost their
+// expiry, decisions gained always_allow, and usage gained the realtime
+// conversation, in place of a task, as what spent it.
 const (
 	KindSetupClaimed            EventKind = "setup.claimed"
 	KindAccountCreated          EventKind = "account.created"
@@ -49,6 +50,7 @@ const (
 	KindMemoryDecided           EventKind = "memory.decided"
 	KindMCPElicitationRequested EventKind = "mcp.elicitation_requested"
 	KindMCPElicitationClosed    EventKind = "mcp.elicitation_closed"
+	KindVoiceTranscript         EventKind = "voice.transcript"
 )
 
 // Event is one entry of the append-only event log. Storage assigns Seq on
@@ -320,10 +322,22 @@ type MemoryDecided struct {
 	State MemoryState   `json:"state"`
 }
 
+// VoiceTranscript is the payload of voice.transcript: one line of a
+// realtime conversation, said by the person (MessageUser) or spoken by the
+// realtime model (MessageAssistant), with every vault value masked. Cut
+// marks a line of the model's that the person interrupted: Text then holds
+// only what they heard.
+type VoiceTranscript struct {
+	Session VoiceSessionID `json:"session_id"`
+	From    MessageRole    `json:"from"`
+	Text    string         `json:"text"`
+	Cut     bool           `json:"cut,omitempty"`
+}
+
 func (ApprovalCard) kindVersion() (EventKind, int)            { return KindApprovalRequested, 2 }
 func (ApprovalDecided) kindVersion() (EventKind, int)         { return KindApprovalDecided, 2 }
 func (ReviewDenied) kindVersion() (EventKind, int)            { return KindReviewDenied, 1 }
-func (UsageRecord) kindVersion() (EventKind, int)             { return KindUsageRecorded, 1 }
+func (UsageRecord) kindVersion() (EventKind, int)             { return KindUsageRecorded, 2 }
 func (SecureFormRequest) kindVersion() (EventKind, int)       { return KindSecureFormRequested, 1 }
 func (SecureFormClosure) kindVersion() (EventKind, int)       { return KindSecureFormClosed, 1 }
 func (RoutineRunStarted) kindVersion() (EventKind, int)       { return KindRoutineRunStarted, 1 }
@@ -333,3 +347,4 @@ func (MemoryProposed) kindVersion() (EventKind, int)          { return KindMemor
 func (MemoryDecided) kindVersion() (EventKind, int)           { return KindMemoryDecided, 1 }
 func (MCPElicitationRequested) kindVersion() (EventKind, int) { return KindMCPElicitationRequested, 1 }
 func (MCPElicitationClosed) kindVersion() (EventKind, int)    { return KindMCPElicitationClosed, 1 }
+func (VoiceTranscript) kindVersion() (EventKind, int)         { return KindVoiceTranscript, 1 }

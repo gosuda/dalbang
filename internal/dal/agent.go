@@ -444,15 +444,21 @@ func (t *tx) DecideApproval(ctx context.Context, id port.ApprovalID, d port.Card
 
 func (t *tx) RecordUsage(ctx context.Context, at time.Time, rec port.UsageRecord) error {
 	_, err := t.exec(ctx, `
-		INSERT INTO usage (account, bot, task, model_provider, model_id, input, cached_input, output, at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		string(rec.Account), string(rec.Bot), string(rec.Task), string(rec.Model.Provider), rec.Model.ID,
+		INSERT INTO usage (account, bot, task, voice_session, model_provider, model_id, input, cached_input, output, at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(rec.Account), string(rec.Bot), nullable(string(rec.Task)), nullable(string(rec.Session)), string(rec.Model.Provider), rec.Model.ID,
 		rec.Tokens.Input, rec.Tokens.CachedInput, rec.Tokens.Output, at.UnixNano())
 	if err != nil {
-		return fmt.Errorf("record usage of task %s: %w", rec.Task, err)
+		return fmt.Errorf("record usage of task %q or conversation %q: %w", rec.Task, rec.Session, err)
 	}
 
 	return nil
+}
+
+// nullable stores an empty ID as NULL, which is how the usage table tells a
+// record of a task from one of a conversation.
+func nullable(id string) sql.NullString {
+	return sql.NullString{String: id, Valid: id != ""}
 }
 
 func (t *tx) AccountTokens(ctx context.Context, account port.AccountID, from, to time.Time) (port.TokenUsage, error) {

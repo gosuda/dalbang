@@ -9,6 +9,7 @@ import 'state/device_marks.dart';
 import 'ui/local_files.dart';
 import 'ui/shell.dart';
 import 'ui/sign_in.dart';
+import 'voice/devices.dart';
 
 void main() => runApp(
   DalbangApp(
@@ -17,6 +18,7 @@ void main() => runApp(
     marks: DeviceMarks.new,
     local: const DeviceFiles(),
     browser: platformBrowser(),
+    voice: deviceVoice(),
   ),
 );
 
@@ -29,6 +31,7 @@ class DalbangApp extends StatelessWidget {
     required this.marks,
     required this.local,
     required this.browser,
+    required this.voice,
   });
 
   final Gateway gateway;
@@ -40,6 +43,9 @@ class DalbangApp extends StatelessWidget {
 
   /// Where sign-ins and link pages open.
   final Browser browser;
+
+  /// The microphone and speakers voice uses.
+  final VoiceDevices voice;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -68,6 +74,7 @@ class DalbangApp extends StatelessWidget {
       notifier: notifier,
       local: local,
       browser: browser,
+      voice: voice,
       signOut: () async {
         await api.signOut();
         if (context.mounted) {

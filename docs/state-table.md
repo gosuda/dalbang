@@ -53,6 +53,11 @@ English wording; the meaning, not the words, is what a test checks.
 | 26 | Webhook key shown once | `POST /v1/bots/{id}/routines` or `PUT /v1/routines/{id}` answers `webhook_keys` | - | A dialog over the routine editor: "Copy this key now. It is shown only once; requests to <endpoint> carry it as `Authorization: Bearer <key>`.", with Copy and Done; closing it drops the key from the client | - | - |
 | 27 | MCP server asks a question | `mcp.elicitation_requested` with no `mcp.elicitation_closed` for its `elicitation_id`, and no `tool.finished` of its `task_id` after it | Bot "Needs attention" | By `mode`: `form`: "<server> asks: <message>", the form of `fields`, with Submit and Decline; `url`: "<server> asks you to open <host of url>: <message>", with Open, which opens `url` in the browser, Done and Decline. The message reads as the server's words, not the bot's | - | "<bot>: <server> needs your answer" |
 | 28 | MCP question closed elsewhere | `mcp.elicitation_closed`, or the next `tool.finished` of its task, for a question this device did not answer | Clears "Needs attention" | The question shows "Answered on another device", "Declined", "Expired" or "Stopped", by `outcome` | - | Dismiss |
+| 29 | Realtime unavailable | `GET /v1/server/status` answers `"voice": "available"` and `"realtime": "unavailable"` | - | - ; the voice screen offers no realtime switch, and its conversations run in `pipeline` | - | - |
+| 30 | Voice not answering | The voice socket closes after an error frame with code `unavailable`, or `POST /v1/speech/transcriptions` or `POST /v1/bots/{id}/voice-memos` answers 503 `unavailable` | - | On the voice screen or the composer: the error frame's or answer's message, such as "The speech service is not answering. Typing still works.", with Retry | - | - |
+| 31 | Voice conversation | A `state` frame on the voice socket | - | The voice screen shows "Listening", "Thinking" or "Speaking" by `state`, with Stop speaking while it speaks, which sends `barge_in`, and Stop now while its `task_id` has not ended, which calls `POST /v1/tasks/{id}/stop` | - | - |
+| 32 | Spoken line | `voice.transcript` | - | The line in the chat, as said by the person (`from` `user`) or spoken by the bot (`assistant`), marked "Interrupted" when `cut`; on every device of the account, live or from the history | - | - |
+| 33 | Card waiting in a conversation | Row 5's signal while the voice socket is open | Bot "Needs attention" | The voice screen shows the card with Allow once, Always allow (only with `scope`) and Deny, and "Say deny, or tap to allow: voice cannot allow". After a `denied` frame for the card it shows "Denied by voice"; other devices show row 7 | "Needs your approval" strip | - |
 
 The cause words of row 17 are those of `failure.cause`: `provisioning`
 reads "being set up", `booting` "starting", `resetting` "resetting" and
@@ -66,3 +71,5 @@ the server", `source` "the watched page or mailbox could not be read" and
 `credentials` "the mailbox would not sign in". A memory entry can be
 proposed only by a member of a team that shares the bot, so row 25 is
 reached once teams exist; its client test feeds the signal all the same.
+An open voice screen has the bot's chat in front, so row 33 sends no
+notification.
