@@ -31,12 +31,12 @@ func (m *machine) wake(ctx context.Context, actor string) (port.ComputerStatus, 
 
 		return m.provision(ctx, rec, actor)
 	case port.StateHibernated:
-		booting, err := m.move(ctx, rec, transition{to: to(port.StateBooting), checkpoint: rec.Checkpoint, heldTabs: rec.HeldTabs, cause: port.CauseRequested, actor: actor})
+		booting, err := m.move(ctx, rec, transition{to: to(port.StateBooting), checkpoint: rec.Checkpoint, heldSites: rec.HeldSites, heldTabs: rec.HeldTabs, cause: port.CauseRequested, actor: actor})
 		if err != nil {
 			return port.ComputerStatus{}, err
 		}
 
-		return m.boot(ctx, booting, actor, resumption{ref: rec.Checkpoint, heldTabs: rec.HeldTabs, fallback: port.DetailColdBootFallback})
+		return m.boot(ctx, booting, actor, resumption{ref: rec.Checkpoint, heldSites: rec.HeldSites, heldTabs: rec.HeldTabs, fallback: port.DetailColdBootFallback})
 	case port.StateFailed:
 		return port.ComputerStatus{}, fmt.Errorf("the computer failed; recover it instead: %w", port.ErrConflict)
 	default:
@@ -61,13 +61,14 @@ func (m *machine) provision(ctx context.Context, rec port.ComputerRecord, actor 
 }
 
 // resumption is where a boot starts from: the checkpoint ref, whose tabs of
-// heldTabs stay held, when it restores, and otherwise the volumes, with
-// fallback as the detail of the Ready status. The zero resumption boots
-// cold.
+// heldTabs stay held, or every tab when it names heldSites and no tab, when
+// it restores, and otherwise the volumes, with fallback as the detail of the
+// Ready status. The zero resumption boots cold.
 type resumption struct {
-	ref      port.CheckpointRef
-	heldTabs []port.TabID
-	fallback port.StatusDetail
+	ref       port.CheckpointRef
+	heldSites []string
+	heldTabs  []port.TabID
+	fallback  port.StatusDetail
 }
 
 // boot starts the Booting computer of rec with a new screen password, under
@@ -122,7 +123,7 @@ func (m *machine) start(ctx context.Context, spec port.ComputerSpec, resume resu
 	if resume.ref != "" {
 		comp, err := m.c.host.Restore(ctx, spec, resume.ref)
 		if err == nil {
-			m.holds.restore(resume.heldTabs)
+			m.holds.restore(resume.heldTabs, resume.heldSites)
 
 			return comp, "", nil
 		}
@@ -131,6 +132,9 @@ func (m *machine) start(ctx context.Context, spec port.ComputerSpec, resume resu
 	}
 
 	comp, err := m.c.host.Boot(ctx, spec)
+	if err == nil {
+		m.holds.restore(nil, nil)
+	}
 
 	return comp, resume.fallback, err
 }
@@ -164,7 +168,8 @@ func (m *machine) hibernate(ctx context.Context, rec port.ComputerRecord, cause 
 	if err != nil {
 		slog.WarnContext(ctx, "the computer could not be saved; it stops, and its next wake boots cold", "owner", m.owner, "err", err)
 	} else {
-		tr.checkpoint, tr.heldTabs = ref, m.holds.tabs()
+		tr.checkpoint = ref
+		tr.heldTabs, tr.heldSites = m.holds.checkpoint()
 	}
 
 	stopQuietly(ctx, m.owner, comp)
@@ -198,7 +203,7 @@ func (m *machine) reset(ctx context.Context, actor string) (port.ComputerStatus,
 		return port.ComputerStatus{}, err
 	}
 
-	resetting, err := m.move(ctx, rec, transition{to: to(port.StateResetting), checkpoint: rec.Checkpoint, heldTabs: rec.HeldTabs, cause: port.CauseRequested, actor: actor})
+	resetting, err := m.move(ctx, rec, transition{to: to(port.StateResetting), checkpoint: rec.Checkpoint, heldSites: rec.HeldSites, heldTabs: rec.HeldTabs, cause: port.CauseRequested, actor: actor})
 	if err != nil {
 		return port.ComputerStatus{}, err
 	}

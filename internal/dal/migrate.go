@@ -415,10 +415,10 @@ var schema = []step{
 			updated_at TEXT NOT NULL
 		) STRICT;
 		CREATE INDEX pages_by_bot ON pages (bot)`},
-	// held_tabs is the JSON array of port.ComputerRecord.HeldTabs. A
+	// held_sites is the JSON array of port.ComputerRecord.HeldSites. A
 	// checkpoint saved before it was kept restores holding nothing.
-	{name: "add-computer-held-tabs", sql: `
-		ALTER TABLE computers ADD COLUMN held_tabs TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_tabs) = 'array')`},
+	{name: "add-computer-held-sites", sql: `
+		ALTER TABLE computers ADD COLUMN held_sites TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_sites) = 'array')`},
 	// A channel's owner is its bot's, which dal checks on write; the partial
 	// index keeps one X channel per account, and x_user_id one account per
 	// X user. A message keeps the task that took it up, at most one per
@@ -674,4 +674,10 @@ var schema = []step{
 			handoff_hash BLOB NOT NULL CHECK (length(handoff_hash) = 32),
 			expires_at TEXT NOT NULL
 		) STRICT, WITHOUT ROWID`},
+	// held_tabs is the JSON array of port.ComputerRecord.HeldTabs: the tabs of
+	// the checkpoint's browser that a fill held. A checkpoint saved before it
+	// was kept names its sites in held_sites and no tab, and restores holding
+	// every tab.
+	{name: "add-computer-held-tabs", sql: `
+		ALTER TABLE computers ADD COLUMN held_tabs TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_tabs) = 'array')`},
 }
