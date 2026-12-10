@@ -392,6 +392,19 @@ type tabbedBrowser struct {
 	tabs []*pageTab // the last one is in front
 	// +checklocks:mu
 	opened int
+	// afterReads run one after each read of the tab in front, ActiveTab or
+	// ReadPage, once the read has taken what it read, as a person moves
+	// between the tabs while the answer is on its way.
+	// +checklocks:mu
+	afterReads []func()
+	// submitOpens is the address of the tab that a fill's submit opens, in
+	// front, and shows what the fill wrote as the page it came from does.
+	// +checklocks:mu
+	submitOpens string
+	// tabsFail makes each call of Tabs take the next of its entries and fail
+	// when it is true.
+	// +checklocks:mu
+	tabsFail []bool
 }
 
 // pageTab is one tab of a tabbedBrowser.
@@ -424,11 +437,41 @@ func (b *tabbedBrowser) open(url string) port.TabID {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	return b.openLocked(url).id
+}
+
+// +checklocks:b.mu
+func (b *tabbedBrowser) openLocked(url string) *pageTab {
 	b.opened++
 	tab := &pageTab{id: port.TabID(fmt.Sprintf("tab-%d", b.opened)), url: url, loads: 1}
 	b.tabs = append(b.tabs, tab)
 
-	return tab.id
+	return tab
+}
+
+// afterNextRead makes the next read of the tab in front that no earlier
+// afterNextRead is waiting for run move once it has taken what it read.
+func (b *tabbedBrowser) afterNextRead(move func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.afterReads = append(b.afterReads, move)
+}
+
+// ranRead runs the move that waits for a read that has returned what it read.
+func (b *tabbedBrowser) ranRead() {
+	b.mu.Lock()
+
+	var move func()
+	if len(b.afterReads) > 0 {
+		move, b.afterReads = b.afterReads[0], b.afterReads[1:]
+	}
+
+	b.mu.Unlock()
+
+	if move != nil {
+		move()
+	}
 }
 
 // show brings the tab id to the front.
@@ -482,6 +525,8 @@ func (t *pageTab) info() port.BrowserTab {
 }
 
 func (b *tabbedBrowser) ActiveTab(context.Context) (port.BrowserTab, error) {
+	defer b.ranRead()
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -508,6 +553,8 @@ func (b *tabbedBrowser) Navigate(_ context.Context, url string) (port.BrowserTab
 }
 
 func (b *tabbedBrowser) ReadPage(context.Context) (port.BrowserPage, error) {
+	defer b.ranRead()
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -522,6 +569,15 @@ func (b *tabbedBrowser) ReadPage(context.Context) (port.BrowserPage, error) {
 func (b *tabbedBrowser) Tabs(context.Context) ([]port.TabID, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	if len(b.tabsFail) > 0 {
+		failed := b.tabsFail[0]
+		b.tabsFail = b.tabsFail[1:]
+
+		if failed {
+			return nil, errors.New("the browser did not answer")
+		}
+	}
 
 	ids := make([]port.TabID, len(b.tabs))
 	for i, t := range b.tabs {
@@ -560,6 +616,10 @@ func (b *tabbedBrowser) FillForm(ctx context.Context, req port.FillRequest) erro
 
 			return nil
 		})
+	}
+
+	if b.submitOpens != "" {
+		b.openLocked(b.submitOpens).typed = slices.Clone(tab.typed)
 	}
 
 	return nil
@@ -753,6 +813,205 @@ func TestFillForm_closingTheHeldTabEndsItsHold(t *testing.T) {
 		}
 
 		wantResult(t, b, fresh.ID, "Pay here.")
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// opensOnSubmit makes the submit of each later fill open a tab at url, which
+// shows what the fill wrote.
+func (b *tabbedBrowser) opensOnSubmit(url string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.submitOpens = url
+}
+
+// failTabs makes the next calls of Tabs fail where failed is true and answer
+// where it is false.
+func (b *tabbedBrowser) failTabs(failed ...bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.tabsFail = failed
+}
+
+// TestFillForm_heldTabThatClosesAfterTheReadStaysHeldForIt: a hold ends with
+// its tab for a read that began afterwards, not for one that read the tab
+// while it was open. A person brings the held tab to the front after the tool
+// admitted the page in front, at the filled site, and closes it after the tool
+// read it: the tab is refused, as it is while open, and the model never sees
+// the code that page showed.
+func TestFillForm_heldTabThatClosesAfterTheReadStaysHeldForIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, filled := newTabbedBrowser()
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		code, expiry := "108", "10/28"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Filled."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		browser.open(payOrigin + "second")
+		browser.afterNextRead(func() { browser.show(filled) })
+		browser.afterNextRead(func() { browser.closeTab(filled) })
+
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(read), model.Text("Read."))
+		b.post("What does the page show?")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		bare := model.Call("call-bare", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(bare), model.Text("Read."))
+		b.post("What does the page show now?")
+		b.allowAsAskedAfter(decided)
+
+		if res, _ := lastResult(b.transcript(), read.ID); !res.Failed || !strings.Contains(resultText(res), "no mask can hide") {
+			t.Errorf("a read of a held tab that closed before its check answered %q, want the refusal that a fill holds the tab", resultText(res))
+		}
+
+		wantResult(t, b, bare.ID, "Pay here.")
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// TestFillForm_cardWithholdsTheAddressOfAHeldTabThatClosesAfterItsRead: the
+// card of a fill names the address of the tab in front unless a fill holds
+// it, and a held tab that closes after its address was read is held for that
+// read, so its address, which the expiry went into, is on no card or event.
+func TestFillForm_cardWithholdsTheAddressOfAHeldTabThatClosesAfterItsRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, filled := newTabbedBrowser()
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		code, expiry := "512", "05/29"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Filled."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		browser.afterNextRead(func() { browser.closeTab(filled) })
+
+		refill := model.Call("call-refill", "fill_form", fillVisa)
+		b.model.Script(model.Calls(refill), model.Text("Tried."))
+		b.post("Pay with the Visa again")
+		b.allowAsAskedAfter(decided)
+
+		cards := b.cards()
+		if i := slices.IndexFunc(cards, func(c port.ApprovalCard) bool { return c.Call == refill.ID }); i < 0 || !strings.Contains(cards[i].Target, "withheld") {
+			t.Errorf("cards %+v, want the second fill's to withhold the address of the held tab that closed after it was read", cards)
+		}
+
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// TestFillForm_tabTheSubmitOpenedIsHeld: a fill of a short value holds each tab
+// that opened while it ran, such as the tab its submit opens the answer in,
+// which shows the value as the filled page does. A tab that was open before
+// the fill and was not filled reads as usual.
+func TestFillForm_tabTheSubmitOpenedIsHeld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, filled := newTabbedBrowser()
+		beside := browser.open("https://example.com/")
+		browser.show(filled)
+		browser.opensOnSubmit(payOrigin + "receipt")
+
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		code, expiry := "246", "02/31"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Filled."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		receipt := model.Call("call-receipt", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(receipt), model.Text("Read."))
+		b.post("What does the receipt show?")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		browser.show(beside)
+
+		other := model.Call("call-other", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(other), model.Text("Read."))
+		b.post("What does the other tab show?")
+		b.allowAsAskedAfter(decided)
+
+		if res, _ := lastResult(b.transcript(), receipt.ID); !res.Failed {
+			t.Errorf("the tab the submit opened answered %q, want it refused: the fill held it", resultText(res))
+		}
+
+		wantResult(t, b, other.ID, "Another site")
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// TestFillForm_fillWhoseTabsWereNotListedHoldsEveryTab: when the browser does
+// not list its tabs after a fill of a short value, the tabs the fill opened are
+// not known, so every tab is held, the first read is refused whatever tab it
+// reads, and the tabs the browser then lists stay held. A hibernation before
+// that read keeps the sites the fill's value went to and names no tab.
+func TestFillForm_fillWhoseTabsWereNotListedHoldsEveryTab(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, filled := newTabbedBrowser()
+		beside := browser.open("https://example.com/")
+		browser.show(filled)
+		browser.failTabs(false, true)
+
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		code, expiry := "357", "03/32"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Filled."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		b.hibernate(b.p)
+
+		if rec := b.record(b.p.Account.ID); len(rec.HeldTabs) != 0 || !slices.Contains(rec.HeldSites, "pay.example.com") {
+			t.Fatalf("the saved computer is %+v, want a checkpoint that names the sites the fill went to and no tab", rec)
+		}
+
+		browser.show(beside)
+
+		first := model.Call("call-first", "browser", map[string]string{"action": "read_page"})
+		second := model.Call("call-second", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(first, second), model.Text("Read."))
+		b.post("What does the tab beside show?")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		browser.open("https://example.org/")
+
+		fresh := model.Call("call-fresh", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(fresh), model.Text("Read."))
+		b.post("What does the new tab show?")
+		b.allowAsAskedAfter(decided)
+
+		for _, id := range []port.ToolCallID{first.ID, second.ID} {
+			if res, _ := lastResult(b.transcript(), id); !res.Failed {
+				t.Errorf("call %s answered %q, want it refused: no listing named the tabs, then each tab is held", id, resultText(res))
+			}
+		}
+
+		wantResult(t, b, fresh.ID, "Another site")
 		wantModelNeverSaw(t, b, code)
 		wantNothingHolds(t, b, expiry)
 	})
