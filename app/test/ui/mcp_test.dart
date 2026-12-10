@@ -228,6 +228,39 @@ void main() {
     expect(browser.shown, isEmpty);
   });
 
+  testWidgets('Sign in on a platform that hears no return says so, opens no '
+      'sign-in and closes its window', (tester) async {
+    workspace.dispose();
+    workspace = Workspace(
+      api: api,
+      marks: memoryMarks(),
+      browser: browser,
+      returns: null,
+    );
+    api
+      ..signInUrl = Uri.parse('https://auth.example.com/authorize?state=s')
+      ..mcpList = [
+        const McpServer(
+          id: 'mcp-1',
+          name: 'github',
+          transport: RemoteTransport(RemoteKind.sse, 'https://mcp.example.com'),
+          auth: OAuthAuth([]),
+          enabled: true,
+          state: McpState.needsSignIn,
+        ),
+      ];
+    await open(tester);
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('This app cannot finish an MCP sign-in'),
+      findsOneWidget,
+    );
+    expect(browser.shown, isEmpty);
+    expect(browser.windows.single.closed, isTrue);
+  });
+
   testWidgets('deletes a server after asking', (tester) async {
     api.mcpList = [github];
     await open(tester);
