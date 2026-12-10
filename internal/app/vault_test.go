@@ -499,6 +499,100 @@ func TestFillForm_heldPageKeepsAShortValue(t *testing.T) {
 	})
 }
 
+// TestFillForm_heldPageOutlivesARestart: a server that stops saves the
+// computer with the page a fill wrote a value too short to mask into, so
+// the next server holds that page back as the first did: no page text or
+// address, a page of the fill's site included, until navigate opens a page
+// at another site.
+func TestFillForm_heldPageOutlivesARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser := &paymentPage{fillingBrowser: &fillingBrowser{}}
+		b, restart := newRestartingBots(t, browser)
+		code, expiry := "980", "12/30"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Paid."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+		decided := len(b.cards())
+
+		restart()
+
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		receipt := model.Call("call-receipt", "browser", map[string]string{"action": "navigate", "url": "https://pay.example.com/receipt"})
+		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
+		again := model.Call("call-again", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(read, receipt), model.Calls(away), model.Calls(again), model.Text("Done."))
+
+		b.post("Show me the receipt")
+		b.allowAsAskedAfter(decided)
+
+		for _, id := range []port.ToolCallID{read.ID, receipt.ID} {
+			if res, _ := lastResult(b.transcript(), id); !res.Failed {
+				t.Errorf("call %s after the restart answered %q, want it refused while the fill's page may show the code", id, resultText(res))
+			}
+		}
+
+		wantResult(t, b, away.ID, "URL: https://example.org/")
+		wantResult(t, b, again.ID, "Another site")
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// TestFillForm_liftedHoldStaysLiftedAfterARestart: a hold that navigate
+// ended before the server stopped does not come back with the restored
+// computer, so its pages read as before.
+func TestFillForm_liftedHoldStaysLiftedAfterARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, restart := newRestartingBots(t, &paymentPage{fillingBrowser: &fillingBrowser{}})
+		b.addItem(visa("4417", "07/31"))
+
+		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Calls(away), model.Text("Paid."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+		decided := len(b.cards())
+
+		restart()
+
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(read), model.Text("Done."))
+		b.post("What is on the page?")
+		b.allowAsAskedAfter(decided)
+
+		wantResult(t, b, read.ID, "Another site")
+	})
+}
+
+// newRestartingBots returns bots whose browser is browser, and a restart
+// that shuts their server down, which saves the computer, and puts a new
+// server on the same storage, computer host and vault identity in its
+// place, whose wake must restore the saved computer.
+func newRestartingBots(t *testing.T, browser port.BrowserDialer) (*bots, func()) {
+	t.Helper()
+
+	ag := app.Agent{Browsers: browser, VaultIdentity: newVaultIdentity(t)}
+	b := newBotsOn(t, nil, port.ComputerFunctions, ag)
+	ag.Model = b.reviewer
+
+	return b, func() {
+		t.Helper()
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		b.app = appWith(t, b.store, app.Computers{
+			Host: b.host, Screens: b.screens, Options: port.ComputerOptions{IdleTimeout: idleTimeout, LeaseTimeout: leaseTimeout},
+		}, ag)
+
+		if s := b.wake(b.p); s.State != port.StateReady || s.Detail != "" {
+			t.Fatalf("the wake after the restart = %+v, want Ready from the saved computer", s)
+		}
+	}
+}
+
 // wantModelNeverSaw fails the test when a model request holds secret in a
 // form a leak would take.
 func wantModelNeverSaw(t *testing.T, b *bots, secret string) {
@@ -1058,7 +1152,13 @@ func TestToolCuts_showNoPartOfAValue(t *testing.T) {
 // allowAsAsked allows each card the task raises until it raises no more:
 // a task that read a page asks before what an allow rule covers.
 func (b *bots) allowAsAsked() {
-	for allowed := 0; ; {
+	b.allowAsAskedAfter(0)
+}
+
+// allowAsAskedAfter is allowAsAsked for a task that started once the first
+// decided cards had been decided.
+func (b *bots) allowAsAskedAfter(decided int) {
+	for allowed := decided; ; {
 		synctest.Wait()
 
 		cards := b.cards()
@@ -1248,30 +1348,35 @@ func wantClosedAs(t *testing.T, b *bots, want port.SecureFormClosure) {
 }
 
 // TestSecureForm_closes: a request the owner declines fails the call, one
-// whose task stops closes as stopped, and one of background work that
-// lapses closes as expired and refuses a late answer; a chat request's has
-// no expiry.
+// whose task stops closes as stopped, and one that lapses closes as expired
+// and refuses a late answer: after 30 minutes for background work, after 30
+// days for a chat request.
 func TestSecureForm_closes(t *testing.T) {
+	lapse := func(b *bots, form port.SecureFormRequest, _ port.TaskID) {
+		time.Sleep(time.Until(form.ExpiresAt))
+		synctest.Wait()
+
+		_, err := b.app.AnswerSecureForm(b.t.Context(), b.p, form.ID, port.SecureFormAnswer{
+			Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte("late"))},
+		})
+		wantCode(b.t, "an answer after the lapse", err, port.CodeExpired)
+	}
+
 	for _, tc := range []struct {
-		name  string
-		close func(b *bots, form port.SecureFormRequest, task port.TaskID)
-		want  port.SecureFormOutcome
+		name       string
+		background bool
+		lifetime   time.Duration
+		close      func(b *bots, form port.SecureFormRequest, task port.TaskID)
+		want       port.SecureFormOutcome
 	}{
-		{"declined", func(b *bots, form port.SecureFormRequest, _ port.TaskID) {
+		{"declined", false, 30 * 24 * time.Hour, func(b *bots, form port.SecureFormRequest, _ port.TaskID) {
 			if err := b.app.DeclineSecureForm(b.t.Context(), b.p, form.ID); err != nil {
 				b.t.Fatalf("DeclineSecureForm: %v", err)
 			}
 		}, port.FormDeclined},
-		{"stopped", func(b *bots, _ port.SecureFormRequest, task port.TaskID) { b.stop(task) }, port.FormStopped},
-		{"expired", func(b *bots, form port.SecureFormRequest, _ port.TaskID) {
-			time.Sleep(time.Until(form.ExpiresAt))
-			synctest.Wait()
-
-			_, err := b.app.AnswerSecureForm(b.t.Context(), b.p, form.ID, port.SecureFormAnswer{
-				Values: port.VaultValues{port.FieldPassword: port.NewSecret([]byte("late"))},
-			})
-			wantCode(b.t, "an answer after the lapse", err, port.CodeExpired)
-		}, port.FormExpired},
+		{"stopped", false, 30 * 24 * time.Hour, func(b *bots, _ port.SecureFormRequest, task port.TaskID) { b.stop(task) }, port.FormStopped},
+		{"expired in the background", true, 30 * time.Minute, lapse, port.FormExpired},
+		{"expired in a chat", false, 30 * 24 * time.Hour, lapse, port.FormExpired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1279,7 +1384,7 @@ func TestSecureForm_closes(t *testing.T) {
 				b.model.Script(model.Calls(secureForm), model.Text("I could not sign in."))
 
 				post := b.post
-				if tc.want == port.FormExpired {
+				if tc.background {
 					post = b.postBackground
 				}
 
@@ -1287,8 +1392,8 @@ func TestSecureForm_closes(t *testing.T) {
 				synctest.Wait()
 
 				form := payloads[port.SecureFormRequest](b.rig, port.KindSecureFormRequested)[0]
-				if form.ExpiresAt.IsZero() != (tc.want != port.FormExpired) {
-					t.Fatalf("the request lapses at %v; want an expiry only for background work", form.ExpiresAt)
+				if want := time.Now().Add(tc.lifetime); !form.ExpiresAt.Equal(want) {
+					t.Fatalf("the request lapses at %v, want %v", form.ExpiresAt, want)
 				}
 
 				tc.close(b, form, task)

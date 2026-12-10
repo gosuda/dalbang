@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../fakes.dart';
+import '../team_fakes.dart';
 
 void main() {
   late FakeApi api;
@@ -51,6 +52,9 @@ void main() {
           api: api,
           notifier: withNotifier ? notifier : null,
           signOut: () async => signedOut++,
+          browser: FakeBrowser(),
+          ssoReturns: FakeSsoReturns(),
+          inTeam: false,
         ),
       ),
     );

@@ -233,6 +233,23 @@ func (m *machine) unholdPages(sites []string) {
 	}
 }
 
+// heldPages returns the sites holdPages holds, for a checkpoint to keep.
+func (m *machine) heldPages() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return slices.Clone(m.shortFills)
+}
+
+// restorePageHolds makes sites, the held sites a checkpoint kept, all that
+// the computer restored from it holds.
+func (m *machine) restorePageHolds(sites []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.shortFills = slices.Clone(sites)
+}
+
 // errScreenHeld refuses the computer while the tab in front may show a
 // page a fill wrote vault values into. It quotes nothing of the page.
 var errScreenHeld = errors.New("a fill wrote vault values into the page the browser shows in front, and a page can draw them outside " +

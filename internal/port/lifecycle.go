@@ -10,7 +10,8 @@ import (
 // ComputerState is where a computer is in its life. Its moves are the ones
 // CheckTransition allows: a computer is provisioned and booted once, then
 // sleeps and wakes between Ready and Hibernated, and a reset or a failure
-// sends it back through Booting.
+// sends it back through Booting. A destroyed computer is provisioned anew,
+// with empty volumes, when its owner wakes it.
 type ComputerState string
 
 const (
@@ -32,7 +33,8 @@ const (
 	// StateFailed: a step failed or it ended by itself; ComputerStatus.Failure
 	// says which and what the operator does about it.
 	StateFailed ComputerState = "failed"
-	// StateDestroyed: it and its volumes are gone for good.
+	// StateDestroyed: it and its volumes are gone for good; a wake
+	// provisions a new one.
 	StateDestroyed ComputerState = "destroyed"
 )
 
@@ -68,6 +70,8 @@ func (s ComputerState) next() []ComputerState {
 		return []ComputerState{StateBooting, StateFailed}
 	case StateFailed:
 		return []ComputerState{StateProvisioning, StateBooting, StateDestroyed}
+	case StateDestroyed:
+		return []ComputerState{StateProvisioning}
 	default:
 		return nil
 	}
@@ -173,4 +177,7 @@ const (
 	CauseFinished StateChangeCause = "finished"
 	// CauseFailed: the step it was in failed, or it ended by itself.
 	CauseFailed StateChangeCause = "failed"
+	// CauseRetention: the retention policy of its owner's team destroyed
+	// it, unused for the policy's period.
+	CauseRetention StateChangeCause = "retention"
 )

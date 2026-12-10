@@ -63,6 +63,12 @@ type Config struct {
 	// the address it listens on, and in the other modes no page may open the
 	// live view.
 	PublicOrigin string
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For the API
+	// believes, as CIDR prefixes in canonical form, such as 127.0.0.1/32. A
+	// request whose connection comes from none of them counts as coming from
+	// that connection, whatever header it sends; one over a Unix socket
+	// counts as coming from 127.0.0.1. Empty, no header is believed.
+	TrustedProxies []string
 }
 
 // ErrNotLoopback means a plain HTTP address would accept connections from
@@ -71,7 +77,8 @@ var ErrNotLoopback = errors.New("plain HTTP listens on loopback addresses only")
 
 // FieldError is a Config field that Listen refuses or cannot bind. Field is
 // the field's name in snake case, as a config file spells it: mode, addr,
-// acme_hosts, acme_cache_dir, acme_http_addr or public_origin.
+// acme_hosts, acme_cache_dir, acme_http_addr, public_origin or
+// trusted_proxies.
 type FieldError struct {
 	Field string
 	Err   error
@@ -111,9 +118,37 @@ func (c Config) Validate() error {
 		return err
 	}
 
-	_, err = c.Origin()
+	if _, err = c.Origin(); err != nil {
+		return err
+	}
+
+	_, err = c.proxies()
 
 	return err
+}
+
+// proxies parses TrustedProxies. Each is a prefix in canonical form, the way
+// a network rule is, and an IPv4 one is written as IPv4, since the API
+// compares the IPv4 address of a mapped one.
+func (c Config) proxies() ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, len(c.TrustedProxies))
+
+	for i, s := range c.TrustedProxies {
+		p, err := netip.ParsePrefix(s)
+
+		switch {
+		case err != nil:
+			return nil, &FieldError{Field: "trusted_proxies", Err: fmt.Errorf("%q is not a CIDR prefix such as 127.0.0.1/32 or 10.0.0.0/8", s)}
+		case p.Masked() != p:
+			return nil, &FieldError{Field: "trusted_proxies", Err: fmt.Errorf("%q must be written as %s", s, p.Masked())}
+		case p.Addr().Is4In6():
+			return nil, &FieldError{Field: "trusted_proxies", Err: fmt.Errorf("%q is an IPv4 prefix written as IPv6; write it as IPv4", s)}
+		}
+
+		prefixes[i] = p
+	}
+
+	return prefixes, nil
 }
 
 // Origin is where browsers reach the API: the origin whose pages the live

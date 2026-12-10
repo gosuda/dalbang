@@ -30,6 +30,13 @@ type App struct {
 	passwords passwords
 	dummyHash port.PasswordHash
 	disk      port.DiskMeter
+	// sso reaches teams' providers, ssoStarts counts the sign-ins started
+	// for each email and ssoAddrs those each client address started.
+	sso       SSO
+	ssoStarts *limiter
+	ssoAddrs  *limiter
+	// telemetry is the operator's collector; nil exports nothing.
+	telemetry port.TelemetryExporter
 	*computers
 	*agent
 }
@@ -68,6 +75,10 @@ func New(repo port.Repo, c Computers, ag Agent, disk port.DiskMeter) (*App, erro
 		return nil, errors.New("computers need the vault identity, which seals their checkpoints")
 	}
 
+	if err := ag.SSO.check(); err != nil {
+		return nil, err
+	}
+
 	c.Options = opts
 	comps := newComputers(repo, c, keyring{server: ag.VaultIdentity})
 
@@ -78,10 +89,14 @@ func New(repo port.Repo, c Computers, ag Agent, disk port.DiskMeter) (*App, erro
 
 	return &App{
 		repo:      repo,
-		signIns:   newLimiter(),
+		signIns:   newLimiter(maxFailures),
 		passwords: newPasswords(),
 		dummyHash: encodePassword(make([]byte, saltBytes), make([]byte, keyBytes)),
 		disk:      disk,
+		sso:       ag.SSO,
+		ssoStarts: newLimiter(maxFailures),
+		ssoAddrs:  newLimiter(maxStartsPerClient),
+		telemetry: ag.Telemetry,
 		computers: comps,
 		agent:     bots,
 	}, nil
@@ -154,10 +169,15 @@ func inviteStream(id port.InviteID) string   { return "invite/" + string(id) }
 
 func appendEvents(ctx context.Context, tx port.RepoTx, actor string, facts ...fact) error {
 	now := time.Now()
+	teams := newTeamLookup(tx)
 	events := make([]port.Event, len(facts))
 	for i, f := range facts {
 		events[i] = port.Event{ID: port.EventID(rand.Text()), Stream: f.stream, Time: now, Actor: actor}
 		if err := events[i].SetPayload(f.payload); err != nil {
+			return err
+		}
+
+		if err := teams.stamp(ctx, &events[i]); err != nil {
 			return err
 		}
 	}

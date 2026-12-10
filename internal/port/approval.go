@@ -44,10 +44,11 @@ type ApprovalCard struct {
 	// as when an Ask-first rule raised it, since an Allow rule could not
 	// change what that rule decides.
 	Scope *RuleScope `json:"scope,omitempty"`
-	// ExpiresAt ends the time left to decide a card raised by background
-	// work, BackgroundCardLifetime after it was raised. A card that lapses
-	// undecided denies its call. A card raised by a chat request has the
-	// zero ExpiresAt: it waits until it is decided or its task stops.
+	// ExpiresAt ends the time left to decide a card: BackgroundCardLifetime
+	// after it was raised by background work, MaxChatCardAge after it was
+	// raised by a chat request (TaskOrigin.CardExpiry). A card that lapses
+	// undecided denies its call. A card stored before chat cards lapsed has
+	// the zero ExpiresAt, which never lapses.
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 

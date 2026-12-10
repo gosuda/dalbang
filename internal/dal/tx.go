@@ -205,9 +205,10 @@ func (t *tx) RevokeSession(ctx context.Context, id port.SessionID) error {
 
 func (t *tx) CreateInvite(ctx context.Context, inv port.InviteRecord) error {
 	_, err := t.exec(ctx, `
-		INSERT INTO invites (id, code_hash, email, role, expires_at, created_by, accepted) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO invites (id, code_hash, email, role, expires_at, created_by, accepted, team, team_role)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(inv.ID), inv.CodeHash[:], inv.Email, string(inv.Role), timeText(inv.ExpiresAt), string(inv.CreatedBy),
-		inv.Accepted)
+		inv.Accepted, nullable(inv.Team), nullable(inv.TeamRole))
 	if err != nil {
 		return fmt.Errorf("create invite %s: %w", inv.ID, err)
 	}
@@ -216,14 +217,19 @@ func (t *tx) CreateInvite(ctx context.Context, inv port.InviteRecord) error {
 }
 
 func (t *tx) InviteByCode(ctx context.Context, h port.TokenHash) (port.InviteRecord, error) {
-	var inv port.InviteRecord
+	var (
+		inv            port.InviteRecord
+		team, teamRole sql.NullString
+	)
 	err := t.sql.QueryRowContext(ctx, `
-		SELECT id, code_hash, email, role, expires_at, created_by, accepted FROM invites WHERE code_hash = ?`, h[:]).
+		SELECT id, code_hash, email, role, expires_at, created_by, accepted, team, team_role FROM invites WHERE code_hash = ?`, h[:]).
 		Scan(&inv.ID, hashColumn(inv.CodeHash[:]), &inv.Email, &inv.Role, timeColumn(&inv.ExpiresAt), &inv.CreatedBy,
-			&inv.Accepted)
+			&inv.Accepted, &team, &teamRole)
 	if err != nil {
 		return port.InviteRecord{}, fmt.Errorf("invite by code: %w", classify(err))
 	}
+
+	inv.Team, inv.TeamRole = port.TeamID(team.String), port.TeamRole(teamRole.String)
 
 	return inv, nil
 }
@@ -244,7 +250,7 @@ func (t *tx) AcceptInvite(ctx context.Context, id port.InviteID) error {
 	return nil
 }
 
-const computerColumns = `owner, state, since, detail, failure_cause, failure_fix, checkpoint`
+const computerColumns = `owner, state, since, detail, failure_cause, failure_fix, checkpoint, held_sites`
 
 func (t *tx) Computer(ctx context.Context, owner port.AccountID) (port.ComputerRecord, error) {
 	rec, err := scanComputer(t.sql.QueryRowContext(ctx, `SELECT `+computerColumns+` FROM computers WHERE owner = ?`, string(owner)))
@@ -262,12 +268,18 @@ func (t *tx) PutComputer(ctx context.Context, rec port.ComputerRecord) error {
 		fix = sql.NullString{String: f.Fix, Valid: true}
 	}
 
-	_, err := t.exec(ctx, `
-		INSERT INTO computers (`+computerColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?)
+	held, err := json.Marshal(append([]string{}, rec.HeldSites...))
+	if err != nil {
+		return fmt.Errorf("put computer of %s: %w", rec.Owner, err)
+	}
+
+	_, err = t.exec(ctx, `
+		INSERT INTO computers (`+computerColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (owner) DO UPDATE SET state = excluded.state, since = excluded.since, detail = excluded.detail,
-			failure_cause = excluded.failure_cause, failure_fix = excluded.failure_fix, checkpoint = excluded.checkpoint`,
+			failure_cause = excluded.failure_cause, failure_fix = excluded.failure_fix, checkpoint = excluded.checkpoint,
+			held_sites = excluded.held_sites`,
 		string(rec.Owner), string(rec.Status.State), timeText(rec.Status.Since), string(rec.Status.Detail),
-		cause, fix, string(rec.Checkpoint))
+		cause, fix, string(rec.Checkpoint), string(held))
 	if err != nil {
 		return fmt.Errorf("put computer of %s: %w", rec.Owner, err)
 	}
@@ -301,11 +313,18 @@ func scanComputer(row interface{ Scan(dest ...any) error }) (port.ComputerRecord
 	var (
 		rec        port.ComputerRecord
 		cause, fix sql.NullString
+		held       string
 	)
 	err := row.Scan(&rec.Owner, &rec.Status.State, timeColumn(&rec.Status.Since), &rec.Status.Detail, &cause, &fix,
-		&rec.Checkpoint)
+		&rec.Checkpoint, &held)
 	if err != nil {
 		return port.ComputerRecord{}, err
+	}
+	if err := json.Unmarshal([]byte(held), &rec.HeldSites); err != nil {
+		return port.ComputerRecord{}, fmt.Errorf("held sites of %s: %w", rec.Owner, err)
+	}
+	if len(rec.HeldSites) == 0 {
+		rec.HeldSites = nil
 	}
 	if cause.Valid {
 		rec.Status.Failure = &port.ComputerFailure{Cause: port.FailureCause(cause.String), Fix: fix.String}
@@ -321,14 +340,14 @@ func (t *tx) AppendEvents(ctx context.Context, events ...port.Event) error {
 		return nil
 	}
 
-	const row = "(?, ?, ?, ?, ?, ?, ?)"
-	args := make([]any, 0, 7*len(events))
+	const row = "(?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	args := make([]any, 0, 9*len(events))
 	for _, e := range events {
 		args = append(args, string(e.ID), e.Stream, string(e.Kind), e.KindVersion, timeText(e.Time), e.Actor,
-			string(e.Payload))
+			string(e.Payload), string(e.Team), e.Recorded)
 	}
 
-	_, err := t.exec(ctx, `INSERT INTO events (id, stream, kind, kind_version, time, actor, payload) VALUES `+
+	_, err := t.exec(ctx, `INSERT INTO events (id, stream, kind, kind_version, time, actor, payload, team, recorded) VALUES `+
 		strings.Repeat(row+", ", len(events)-1)+row, args...)
 	if err != nil {
 		return fmt.Errorf("append %d events: %w", len(events), err)
@@ -339,7 +358,7 @@ func (t *tx) AppendEvents(ctx context.Context, events ...port.Event) error {
 
 func (t *tx) Events(ctx context.Context, after int64, limit int) ([]port.Event, error) {
 	events, err := t.events(ctx, limit, `
-		SELECT seq, id, stream, kind, kind_version, time, actor, payload FROM events
+		SELECT seq, id, stream, kind, kind_version, time, actor, payload, team, recorded FROM events
 		WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("events after %d: %w", after, err)
@@ -350,7 +369,7 @@ func (t *tx) Events(ctx context.Context, after int64, limit int) ([]port.Event, 
 
 func (t *tx) StreamEvents(ctx context.Context, stream string, after int64, limit int) ([]port.Event, error) {
 	events, err := t.events(ctx, limit, `
-		SELECT seq, id, stream, kind, kind_version, time, actor, payload FROM events
+		SELECT seq, id, stream, kind, kind_version, time, actor, payload, team, recorded FROM events
 		WHERE stream = ? AND seq > ? ORDER BY seq LIMIT ?`, stream, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("events of %s after %d: %w", stream, after, err)
@@ -378,7 +397,7 @@ func (t *tx) events(ctx context.Context, limit int, query string, args ...any) (
 		var e port.Event
 		var payload string
 		if err := rows.Scan(&e.Seq, &e.ID, &e.Stream, &e.Kind, &e.KindVersion, timeColumn(&e.Time), &e.Actor,
-			&payload); err != nil {
+			&payload, &e.Team, &e.Recorded); err != nil {
 			return nil, err
 		}
 		e.Payload = json.RawMessage(payload)
