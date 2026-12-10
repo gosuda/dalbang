@@ -9,7 +9,9 @@ import 'mcp_returns.dart';
 /// handoff on, which docs/api.md names.
 const _channelName = 'dalbang-mcp-sign-in';
 
-/// The returns the landing page posts, while the stream has a listener.
+/// The returns the landing page posts, while the stream has a listener. A
+/// shell listens again after a sign-out on the same stream, so the stream is
+/// a broadcast one, which opens the channel again for each first listener.
 Stream<McpReturn>? mcpReturns() {
   web.BroadcastChannel? channel;
   late final StreamController<McpReturn> out;
@@ -21,7 +23,7 @@ Stream<McpReturn>? mcpReturns() {
       }
     }
   }).toJS;
-  out = StreamController(
+  out = StreamController.broadcast(
     onListen: () =>
         channel = web.BroadcastChannel(_channelName)
           ..addEventListener('message', listener),
