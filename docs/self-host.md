@@ -168,7 +168,7 @@ realtime_voice = "eve"
 api_key_env = "XAI_API_KEY"
 ```
 
-OpenAI's realtime models transcribe what the person says only when they are given a transcription model, so `openai/gpt-realtime-2.1` also needs `realtime_transcription_model`, such as `"gpt-4o-transcribe"`. xAI's transcribe on their own and refuse one. `GET /v1/server/status` reports `"realtime": "available"` once the model is set.
+OpenAI's realtime models transcribe what the person says only when they are given a transcription model, so `openai/gpt-realtime-2.1` also needs `realtime_transcription_model`, such as `"gpt-4o-transcribe"`. xAI's transcribe without one; `realtime_transcription_model = "grok-transcribe"` adds live updates as the person speaks. `GET /v1/server/status` reports `"realtime": "available"` once the model is set.
 
 These settings were checked against fakes of each provider's wire and against the config tests only. No call has reached a live speech endpoint or realtime model yet.
 

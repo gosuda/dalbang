@@ -147,8 +147,9 @@ type speechSettings struct {
 	Voice              string         `toml:"voice"`
 	RealtimeModel      string         `toml:"realtime_model"`
 	RealtimeVoice      string         `toml:"realtime_voice"`
-	// RealtimeTranscriptionModel transcribes the person in an OpenAI
-	// realtime conversation, which transcribes nothing without one.
+	// RealtimeTranscriptionModel transcribes the person in a realtime
+	// conversation: OpenAI's transcribes nothing without one, and xAI's
+	// adds live updates with grok-transcribe.
 	RealtimeTranscriptionModel string `toml:"realtime_transcription_model"`
 }
 

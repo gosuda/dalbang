@@ -26,6 +26,10 @@ type session struct {
 	// endedBy is the cause of the ctx of Dial once it ended the session.
 	// +checklocks:mu
 	endedBy error
+	// failed is the failure of a reply whose usage Recv returned first; the
+	// next Recv returns it.
+	// +checklocks:mu
+	failed error
 	// +checklocks:mu
 	items map[port.RealtimeItemID]*reply
 }
@@ -79,15 +83,14 @@ func (s *session) awaitSetup(ctx context.Context) error {
 			return err
 		}
 
-		switch kind {
-		case "session.created", "conversation.created":
-		case "session.updated":
+		switch {
+		case kind == "session.updated":
 			return nil
-		case "error":
+		case kind == "error":
 			_, err := providerError(s, data)
 
 			return err
-		default:
+		case !s.dialect.isSilent(kind):
 			return fmt.Errorf("%w: %q before the session was set up", ErrProtocol, kind)
 		}
 	}
@@ -96,6 +99,15 @@ func (s *session) awaitSetup(ctx context.Context) error {
 // Recv returns the next output, consuming the documented events that report
 // nothing an output holds.
 func (s *session) Recv(ctx context.Context) (port.RealtimeOutput, error) {
+	s.mu.Lock()
+	failed := s.failed
+	s.failed = nil
+	s.mu.Unlock()
+
+	if failed != nil {
+		return nil, failed
+	}
+
 	for {
 		kind, data, err := s.read(ctx)
 		if err != nil {
@@ -306,7 +318,7 @@ var outputs = map[string]func(s *session, data []byte) (port.RealtimeOutput, err
 	"conversation.item.input_audio_transcription.completed": personSaid,
 	"input_audio_buffer.speech_started":                     speechStarted,
 	"response.function_call_arguments.done":                 toolCall,
-	"response.done":                                         usage,
+	"response.done":                                         (*session).replyDone,
 	"error":                                                 providerError,
 }
 
@@ -442,12 +454,14 @@ func toolCall(_ *session, data []byte) (port.RealtimeOutput, error) {
 	return port.RealtimeToolCall{Call: e.CallID, Name: e.Name, Arguments: []byte(e.Arguments)}, nil
 }
 
-// usage returns the tokens of one finished reply. xAI may leave a reply's
-// usage out, and then there is nothing to count.
-func usage(_ *session, data []byte) (port.RealtimeOutput, error) {
+// replyDone returns the tokens of one finished reply; xAI may leave a
+// reply's usage out, and then there is nothing to count. A reply that
+// failed is a ProviderError, after its usage when it has one.
+func (s *session) replyDone(data []byte) (port.RealtimeOutput, error) {
 	var e struct {
 		Response struct {
-			Usage *struct {
+			Status string `json:"status"`
+			Usage  *struct {
 				InputTokens       int64 `json:"input_tokens"`
 				OutputTokens      int64 `json:"output_tokens"`
 				InputTokenDetails struct {
@@ -463,14 +477,23 @@ func usage(_ *session, data []byte) (port.RealtimeOutput, error) {
 		return nil, malformed(kind, err)
 	}
 
+	var failed error
+	if e.Response.Status == "failed" {
+		failed = &ProviderError{Type: "response_failed", Code: "failed", Message: "the provider ended the reply as failed"}
+	}
+
 	u := e.Response.Usage
 	if u == nil {
-		return nil, nil
+		return nil, failed
 	}
 
 	if u.InputTokens < 0 || u.OutputTokens < 0 || u.InputTokenDetails.CachedTokens < 0 || u.InputTokenDetails.CachedTokens > u.InputTokens {
 		return nil, malformed(kind, errors.New("token counts that are negative or cache more than the input"))
 	}
+
+	s.mu.Lock()
+	s.failed = failed
+	s.mu.Unlock()
 
 	return port.TokenUsage{Input: u.InputTokens, CachedInput: u.InputTokenDetails.CachedTokens, Output: u.OutputTokens}, nil
 }

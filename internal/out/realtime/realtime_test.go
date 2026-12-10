@@ -333,6 +333,45 @@ func jsonEqual(t *testing.T, a, b []byte) bool {
 	return fmt.Sprint(x) == fmt.Sprint(y)
 }
 
+// TestSession_xAITranscription: a transcription model set for xAI, whose
+// grok-transcribe adds live updates, reaches the session; without one none
+// is sent, as TestSession's setup shows.
+func TestSession_xAITranscription(t *testing.T) {
+	p := providers[0]
+	p.transcription = "grok-transcribe"
+
+	_, conn := newRig(t, p, 0).dial(t, port.RealtimeSetup{})
+	if conn.Setup.TranscriptionModel != "grok-transcribe" {
+		t.Errorf("transcription model %q, want grok-transcribe", conn.Setup.TranscriptionModel)
+	}
+}
+
+// TestRecv_failedReply: a reply that failed fails Recv with a
+// ProviderError, after its usage when it has one, so the tokens still
+// count and the caller learns the reply will not finish.
+func TestRecv_failedReply(t *testing.T) {
+	r := newRig(t, providers[1], 0)
+	s, conn := r.dial(t, port.RealtimeSetup{})
+
+	send(t, conn, `{"type":"response.done","response":{"id":"resp_1","status":"failed","usage":{"input_tokens":10,"output_tokens":2}}}`)
+	if out := recv(t, s); out != (port.TokenUsage{Input: 10, Output: 2}) {
+		t.Errorf("a failed reply with usage: %+v, want its usage first", out)
+	}
+	if _, err := s.Recv(t.Context()); !errors.As(err, new(*realtime.ProviderError)) {
+		t.Errorf("after a failed reply's usage: %v, want a ProviderError", err)
+	}
+
+	send(t, conn, `{"type":"response.done","response":{"id":"resp_2","status":"failed"}}`)
+	if _, err := s.Recv(t.Context()); !errors.As(err, new(*realtime.ProviderError)) {
+		t.Errorf("a failed reply without usage: %v, want a ProviderError", err)
+	}
+
+	send(t, conn, `{"type":"input_audio_buffer.speech_started"}`)
+	if out := recv(t, s); out != (port.RealtimeSpeechStarted{}) {
+		t.Errorf("after the failure: %+v, want the session going on", out)
+	}
+}
+
 // TestSession_noTools: a setup without tools offers none, rather than
 // leaving the provider's own.
 func TestSession_noTools(t *testing.T) {
@@ -589,7 +628,6 @@ func TestConfig_Validate(t *testing.T) {
 		{"model", realtime.Config{Model: port.ModelRef{Provider: port.ProviderXAI}, APIKey: "k"}},
 		{"api_key", realtime.Config{Model: providers[0].ref}},
 		{"transcription_model", realtime.Config{Model: providers[1].ref, APIKey: "k"}},
-		{"transcription_model", realtime.Config{Model: providers[0].ref, APIKey: "k", TranscriptionModel: "whisper-1"}},
 		{"base_url", realtime.Config{Model: providers[0].ref, APIKey: "k", BaseURL: "wss://api.x.ai/v1"}},
 	}
 

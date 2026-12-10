@@ -237,7 +237,7 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `speech.transcription_model`, `speech.speech_model`, `speech.voice` | none | The models that transcribe and speak, and the voice. The `openai` dialect needs all three; `xai` takes no speech model |
 | `speech.realtime_model` | none | The realtime voice model, as `xai/...` or `openai/...`, which its provider's key pays for. It needs `speech.base_url` |
 | `speech.realtime_voice` | the provider's | The realtime model's voice |
-| `speech.realtime_transcription_model` | none | The model that transcribes the person in an OpenAI realtime conversation, which needs one; xAI's takes none |
+| `speech.realtime_transcription_model` | none | The model that transcribes the person in a realtime conversation. OpenAI's realtime models need one; xAI's transcribe without one, and `grok-transcribe` adds live updates |
 | `media.image`, `media.video` | none | The image and video models of the media tools, as `provider/model`: `xai` or `openai` for images, `xai` for videos. Their provider's key pays for them |
 | `computers.image` | none | The desktop OCI archive. Without it the server runs no computers. Computers run on Linux only |
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |

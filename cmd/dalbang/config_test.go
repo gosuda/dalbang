@@ -530,10 +530,13 @@ func TestLoadConfig_speech(t *testing.T) {
 			hidden:  []string{key},
 		},
 		{
-			name:    "an xAI realtime model with a transcription model",
-			env:     map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai", "DALBANG_SPEECH_REALTIME_MODEL": "xai/grok-voice-3.0", "DALBANG_SPEECH_REALTIME_TRANSCRIPTION_MODEL": "whisper-1", "DALBANG_PROVIDERS_XAI_API_KEY": key},
-			wantErr: []string{"speech.realtime_transcription_model", "take none"},
-			hidden:  []string{key},
+			name: "an xAI realtime model with its live transcription model",
+			env:  map[string]string{"DALBANG_SPEECH_BASE_URL": "https://api.x.ai/v1", "DALBANG_SPEECH_DIALECT": "xai", "DALBANG_SPEECH_REALTIME_MODEL": "xai/grok-voice-3.0", "DALBANG_SPEECH_REALTIME_TRANSCRIPTION_MODEL": "grok-transcribe", "DALBANG_PROVIDERS_XAI_API_KEY": key},
+			check: func(t *testing.T, c config) {
+				if c.Speech.RealtimeTranscriptionModel != "grok-transcribe" {
+					t.Errorf("speech %+v, want the realtime transcription model kept", c.Speech)
+				}
+			},
 		},
 		{
 			name:    "a realtime model that is not provider/id",

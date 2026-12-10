@@ -20,7 +20,11 @@
 //     The schema nests a function tool under "function", while the guide and
 //     xAI's cookbook (examples/voice-agent-phone/xai/src/index.ts in
 //     github.com/xai-org/xai-cookbook) send it flat, as OpenAI does; the
-//     working code wins, so both providers get the flat shape.
+//     working code wins, so both providers get the flat shape. By the same
+//     rule xAI's response.cancelled, which only the cookbook handles, is
+//     consumed. xAI takes audio.input.transcription.model, "grok-transcribe",
+//     per the guide's section on OpenAI compatibility, though its schema
+//     lists no such field.
 //
 // Audio is port.Audio both ways: each session asks for audio/pcm at 24 kHz
 // in and out, so the adapter only base64-encodes and decodes it.
@@ -80,7 +84,7 @@ type Config struct {
 	Voice string
 	// TranscriptionModel transcribes what the person says. OpenAI needs it,
 	// since its realtime models transcribe nothing without one; xAI
-	// transcribes on its own and takes none.
+	// transcribes without one, and grok-transcribe adds live updates.
 	TranscriptionModel string
 }
 
@@ -96,8 +100,7 @@ func (e *FieldError) Error() string { return e.Field + ": " + e.Err.Error() }
 func (e *FieldError) Unwrap() error { return e.Err }
 
 // Validate checks that c names a valid model of xAI or OpenAI, a key, a
-// usable base URL, and the transcription model its provider needs or
-// refuses.
+// usable base URL, and the transcription model OpenAI needs.
 func (c Config) Validate() error {
 	_, err := c.endpoint()
 
@@ -149,8 +152,6 @@ func (c Config) check() error {
 		return &FieldError{Field: "api_key", Err: fmt.Errorf("%s needs an API key for its realtime model", c.Model.Provider)}
 	case c.Model.Provider == port.ProviderOpenAI && c.TranscriptionModel == "":
 		return &FieldError{Field: "transcription_model", Err: errors.New("OpenAI's realtime models transcribe the person only with a transcription model")}
-	case c.Model.Provider == port.ProviderXAI && c.TranscriptionModel != "":
-		return &FieldError{Field: "transcription_model", Err: errors.New("xAI's realtime models transcribe on their own and take none")}
 	default:
 		return nil
 	}

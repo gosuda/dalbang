@@ -59,14 +59,15 @@ func encodeUpdate(session any) ([]byte, error) {
 	return data, nil
 }
 
-type openAITranscription struct {
+// transcriptionModel is both providers' transcription object.
+type transcriptionModel struct {
 	Model string `json:"model"`
 }
 
 type openAIInput struct {
-	Format        pcm                 `json:"format"`
-	TurnDetection serverVAD           `json:"turn_detection"`
-	Transcription openAITranscription `json:"transcription"`
+	Format        pcm                `json:"format"`
+	TurnDetection serverVAD          `json:"turn_detection"`
+	Transcription transcriptionModel `json:"transcription"`
 }
 
 type openAIOutput struct {
@@ -98,7 +99,7 @@ var openAI = dialect{
 				Input: openAIInput{
 					Format:        pcm24k,
 					TurnDetection: serverVAD{Type: "server_vad"},
-					Transcription: openAITranscription{Model: cfg.TranscriptionModel},
+					Transcription: transcriptionModel{Model: cfg.TranscriptionModel},
 				},
 				Output: openAIOutput{Format: pcm24k, Voice: cfg.Voice},
 			},
@@ -150,9 +151,17 @@ type xAISide struct {
 	Format pcm `json:"format"`
 }
 
+// xAIInput names a transcription model only when one is set: xAI
+// transcribes the person without one, and with grok-transcribe adds live
+// updates.
+type xAIInput struct {
+	Format        pcm                 `json:"format"`
+	Transcription *transcriptionModel `json:"transcription,omitzero"`
+}
+
 type xAIAudio struct {
-	Input  xAISide `json:"input"`
-	Output xAISide `json:"output"`
+	Input  xAIInput `json:"input"`
+	Output xAISide  `json:"output"`
 }
 
 type xAISession struct {
@@ -163,16 +172,21 @@ type xAISession struct {
 	Audio         xAIAudio       `json:"audio"`
 }
 
-// xAI takes the voice and the turn detection at the top of the session and
-// transcribes without being asked.
+// xAI takes the voice and the turn detection at the top of the session, and
+// transcribes the person whether or not it is given a transcription model.
 var xAI = dialect{
 	sessionUpdate: func(setup port.RealtimeSetup, cfg Config) ([]byte, error) {
+		var transcription *transcriptionModel
+		if cfg.TranscriptionModel != "" {
+			transcription = &transcriptionModel{Model: cfg.TranscriptionModel}
+		}
+
 		return encodeUpdate(xAISession{
 			Instructions:  setup.Instructions,
 			Voice:         cfg.Voice,
 			TurnDetection: serverVAD{Type: "server_vad"},
 			Tools:         tools(setup),
-			Audio:         xAIAudio{Input: xAISide{Format: pcm24k}, Output: xAISide{Format: pcm24k}},
+			Audio:         xAIAudio{Input: xAIInput{Format: pcm24k, Transcription: transcription}, Output: xAISide{Format: pcm24k}},
 		})
 	},
 	silent: []string{
@@ -205,6 +219,9 @@ var xAI = dialect{
 		"response.mcp_call.in_progress",
 		"response.mcp_call.completed",
 		"response.mcp_call.failed",
+		// Not in xAI's reference, but handled by its cookbook's working
+		// phone agent; response.done follows with the status cancelled.
+		"response.cancelled",
 	},
 }
 

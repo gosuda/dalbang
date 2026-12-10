@@ -302,7 +302,8 @@ func decodeOpenAISession(data []byte) (Session, []function, error) {
 }
 
 // decodeXAISession reads xAI's session: the voice and turn detection at its
-// top, the formats under audio.
+// top, the formats under audio, and an optional transcription model under
+// audio.input, which the guide's OpenAI compatibility section names.
 func decodeXAISession(data []byte) (Session, []function, error) {
 	type side struct {
 		Format Format `json:"format"`
@@ -314,7 +315,12 @@ func decodeXAISession(data []byte) (Session, []function, error) {
 		TurnDetection vad        `json:"turn_detection"`
 		Tools         []function `json:"tools"`
 		Audio         struct {
-			Input  side `json:"input"`
+			Input struct {
+				Format        Format `json:"format"`
+				Transcription struct {
+					Model string `json:"model"`
+				} `json:"transcription"`
+			} `json:"input"`
 			Output side `json:"output"`
 		} `json:"audio"`
 	}
@@ -326,6 +332,7 @@ func decodeXAISession(data []byte) (Session, []function, error) {
 	return Session{
 		Instructions: session.Instructions, Voice: session.Voice, TurnDetection: session.TurnDetection.Type,
 		Input: session.Audio.Input.Format, Output: session.Audio.Output.Format,
+		TranscriptionModel: session.Audio.Input.Transcription.Model,
 	}, session.Tools, nil
 }
 
