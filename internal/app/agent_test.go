@@ -610,50 +610,63 @@ func TestDecideApproval_othersCardIsNotFound(t *testing.T) {
 	})
 }
 
-// TestApproval_expiryDenies: a card of background work that nobody decides
-// lapses after 30 minutes and denies its call, which never runs; a decision
-// after that fails with ErrExpired.
+// TestApproval_expiryDenies: a card that nobody decides lapses after its
+// origin's lifetime and denies its call, which never runs: 30 minutes for
+// background work, and 30 days, the shortest retention period, for a chat
+// request, whose open task would otherwise stand in the way of every
+// retention sweep for good. A decision after that fails with ErrExpired.
 func TestApproval_expiryDenies(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBots(t, nil, 0)
-		b.model.Script(model.Calls(sendToBob), model.Text("I could not send it."))
+	for _, tc := range []struct {
+		name     string
+		post     func(b *bots) port.TaskID
+		lifetime time.Duration
+	}{
+		{"background", func(b *bots) port.TaskID { return b.postBackground("Tell Bob") }, 30 * time.Minute},
+		{"chat", func(b *bots) port.TaskID { return b.post("Tell Bob") }, 30 * 24 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBots(t, nil, 0)
+				b.model.Script(model.Calls(sendToBob), model.Text("I could not send it."))
 
-		task := b.postBackground("Tell Bob")
-		synctest.Wait()
+				task := tc.post(b)
+				synctest.Wait()
 
-		card := b.cards()[0]
-		if want := time.Now().Add(30 * time.Minute); !card.ExpiresAt.Equal(want) {
-			t.Fatalf("the card lapses at %v, want %v", card.ExpiresAt, want)
-		}
+				card := b.cards()[0]
+				if want := time.Now().Add(tc.lifetime); !card.ExpiresAt.Equal(want) {
+					t.Fatalf("the card lapses at %v, want %v", card.ExpiresAt, want)
+				}
 
-		time.Sleep(30*time.Minute - time.Second)
-		synctest.Wait()
+				time.Sleep(tc.lifetime - time.Second)
+				synctest.Wait()
 
-		if b.card(card.ID).Decision != nil {
-			t.Fatalf("the card was decided before it lapsed")
-		}
+				if b.card(card.ID).Decision != nil {
+					t.Fatalf("the card was decided before it lapsed")
+				}
 
-		time.Sleep(time.Second)
-		synctest.Wait()
+				time.Sleep(time.Second)
+				synctest.Wait()
 
-		rec := b.card(card.ID)
-		if rec.Decision == nil || rec.Decision.Verdict != port.VerdictDeny || rec.Decision.Source != port.DecidedOnExpiry {
-			t.Fatalf("the lapsed card holds %+v, want a deny by its expiry", rec.Decision)
-		}
+				rec := b.card(card.ID)
+				if rec.Decision == nil || rec.Decision.Verdict != port.VerdictDeny || rec.Decision.Source != port.DecidedOnExpiry {
+					t.Fatalf("the lapsed card holds %+v, want a deny by its expiry", rec.Decision)
+				}
 
-		wantDeniedAndDone(t, b, task)
+				wantDeniedAndDone(t, b, task)
 
-		err := b.app.DecideApproval(t.Context(), b.p, card.ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce})
-		if !errors.Is(err, port.ErrExpired) {
-			t.Errorf("an allow after the lapse: %v, want ErrExpired", err)
-		}
-	})
+				err := b.app.DecideApproval(t.Context(), b.p, card.ID, port.ApprovalDecision{Verdict: port.VerdictAllowOnce})
+				if !errors.Is(err, port.ErrExpired) {
+					t.Errorf("an allow after the lapse: %v, want ErrExpired", err)
+				}
+			})
+		})
+	}
 }
 
-// TestApproval_chatCardWaits: a card a chat request raised has no expiry
-// and waits for its person however long they take; their allow a day later
-// still runs the call.
-func TestApproval_chatCardWaits(t *testing.T) {
+// TestApproval_chatCardWaitsForItsPerson: a card a chat request raised
+// waits for its person however long they take within its 30 days; their
+// allow a day later still runs the call.
+func TestApproval_chatCardWaitsForItsPerson(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
 		b.model.Script(model.Calls(sendToBob), model.Text("Sent."))
@@ -662,9 +675,6 @@ func TestApproval_chatCardWaits(t *testing.T) {
 		synctest.Wait()
 
 		card := b.cards()[0]
-		if !card.ExpiresAt.IsZero() {
-			t.Fatalf("a chat card lapses at %v, want no expiry", card.ExpiresAt)
-		}
 
 		time.Sleep(24 * time.Hour)
 		synctest.Wait()

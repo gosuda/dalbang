@@ -433,12 +433,13 @@ the screen still shows what that screenshot showed where the call acts, and
 anywhere else but for a change as small as a clock's tick; otherwise it answers with a fresh screenshot and runs nothing, and the bot
 plans again.
 
-A card raised by a task that a chat message started waits until it is
-decided or its task stops, and carries no `expires_at`. A card raised by a
-task that background work started, such as a routine or an incoming
-message, carries `expires_at`, 30 minutes after it was raised; when it
-lapses, it denies the call. A message posted to a task that has not ended
-joins it and does not change what started it.
+Every card carries `expires_at`. A task that a chat message started raises
+cards that lapse 30 days after, the shortest retention period, so a card
+nobody decides cannot hold its task open past what a team's retention
+promises. A task that background work started, such as a routine or an
+incoming message, raises cards that lapse 30 minutes after. A card that
+lapses denies the call. A message posted to a task that has not ended joins
+it and does not change what started it.
 
 Rules compare a call's target in canonical form, below. A call whose target
 has no canonical form, such as a page addressed by IP, always asks.
@@ -659,8 +660,7 @@ The values never enter the chat, the model's context or any event.
 1. The bot's stream carries `secure_form.requested`, whose payload is
    `{"form_id","task_id","kind","name","origins"?,"env_name"?,"reason","expires_at"?}`.
    Show `reason` as the bot's words, and `origins`, where the values will
-   be filled. `expires_at` is present only for background work, as on a
-   card.
+   be filled. `expires_at` is set as on a card.
 2. The person fills the form, then the client sends the answer, or declines.
 3. The stream carries `secure_form.closed`:
    `{"form_id","task_id","outcome","item_id"?,"at"}`. `outcome` is
@@ -1851,7 +1851,7 @@ A task in `done` or `failed` has ended.
 | `review` | Auto Review's verdict: `{"verdict","reason"}`. `verdict` is `allow`, `ask` or `deny`, and `reason` is the review model's words. Absent when Auto Review did not run. |
 | `taint` | Why the turn that planned the call is tainted: the outside content it read, such as a page. Absent when it read none. |
 | `scope` | The rule scope an `always_allow` would save. Absent when the card offers no `always_allow`, as when an Ask-first rule raised it. |
-| `expires_at` | When the card lapses. Absent for a card that waits until it is decided. |
+| `expires_at` | When the card lapses: 30 days after a chat message's task raised it, 30 minutes after background work's. Absent only from a card an older server raised, which waits until it is decided. |
 
 Show these fields in the card, with the time left when `expires_at` is present. Decide it with
 [`POST /v1/approvals/{id}/decision`](#post-v1approvalsiddecision-auth).

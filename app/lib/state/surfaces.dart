@@ -554,10 +554,15 @@ NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
 /// The time left on a card or form that lapses at expiresAt.
 Duration? timeLeft(DateTime? expiresAt) => expiresAt?.difference(clock.now());
 
-/// clockText writes d as m:ss, or h:mm:ss from an hour on.
+/// clockText writes d as m:ss, h:mm:ss from an hour on, and as days and
+/// hours from a day on, which a chat card that lapses in 30 days needs.
 String clockText(Duration d) {
   final seconds = (d.inMilliseconds / 1000).ceil();
   String two(int n) => n.toString().padLeft(2, '0');
   final (h, m, s) = (seconds ~/ 3600, seconds ~/ 60 % 60, seconds % 60);
-  return h > 0 ? '$h:${two(m)}:${two(s)}' : '$m:${two(s)}';
+  return switch (h) {
+    >= 24 => '${h ~/ 24} d ${h % 24} h',
+    > 0 => '$h:${two(m)}:${two(s)}',
+    _ => '$m:${two(s)}',
+  };
 }

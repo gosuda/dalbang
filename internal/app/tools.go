@@ -656,14 +656,8 @@ func (r *runner) awaitDecision(ctx context.Context, card port.ApprovalCard) (por
 		return port.ApprovalRecord{}, err
 	}
 
-	// A card without an expiry never lapses: its nil channel never fires.
-	var lapse <-chan time.Time
-	if !card.ExpiresAt.IsZero() {
-		timer := time.NewTimer(time.Until(card.ExpiresAt))
-		defer timer.Stop()
-
-		lapse = timer.C
-	}
+	timer := time.NewTimer(time.Until(card.ExpiresAt))
+	defer timer.Stop()
 
 	for {
 		rec, err := r.card(ctx, card.ID)
@@ -675,7 +669,7 @@ func (r *runner) awaitDecision(ctx context.Context, card port.ApprovalCard) (por
 			return rec, r.move(ctx, port.TaskStatus{State: port.TaskWorking}, botStream(r.bot))
 		}
 
-		if err := r.awaitChange(ctx, lapse, card.ID); err != nil {
+		if err := r.awaitChange(ctx, timer.C, card.ID); err != nil {
 			return port.ApprovalRecord{}, err
 		}
 	}
