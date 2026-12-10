@@ -271,7 +271,11 @@ func (r *runner) drive(ctx context.Context) error {
 	}
 
 	r.env = &taskEnv{r: r, owner: b.Owner, model: b.Model, caps: caps}
-	tools := r.a.toolsFor(caps)
+
+	tools, err := r.a.toolsFor(ctx, b.Owner, caps)
+	if err != nil {
+		return err
+	}
 	r.env.screenAnswers = tools.builtinComputer && caps.Computer == port.ComputerActions
 	r.steps = taken
 
@@ -313,11 +317,16 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 		return answer{}, err
 	}
 
-	r.tainted = r.tainted || readsOutside(transcript)
+	memory, err := r.recall(ctx)
+	if err != nil {
+		return answer{}, err
+	}
+
+	r.tainted = r.tainted || readsOutside(transcript) || memory.untrusted || tools.outside()
 
 	return r.ask(ctx, port.ModelRequest{
 		Model:           b.Model,
-		Instructions:    b.Instructions,
+		Instructions:    b.Instructions + memory.text,
 		Transcript:      transcript,
 		Tools:           tools.specs(),
 		Computer:        tools.builtinComputer,
@@ -447,11 +456,16 @@ func (r *runner) resume(ctx context.Context) (port.Bot, int, error) {
 	return b, taken, err
 }
 
-// readsOutside reports whether transcript holds an untrusted result. The
+// readsOutside reports whether transcript holds an untrusted result or an
+// answer written with a search. The
 // model reads the whole transcript, the bot's earlier tasks included, so
 // outside content taints every turn after it, in this task and the next.
 func readsOutside(transcript []port.Message) bool {
 	for _, m := range transcript {
+		if m.Searched {
+			return true
+		}
+
 		for _, p := range m.Parts {
 			if res, ok := p.(port.ToolResultPart); ok && res.Untrusted {
 				return true
@@ -551,7 +565,7 @@ func (r *runner) keepAnswer(ctx context.Context, ans answer) error {
 		facts := []fact{usage}
 
 		if len(ans.parts) > 0 {
-			if err := tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageAssistant, Parts: ans.parts}); err != nil {
+			if err := tx.AppendMessages(ctx, r.bot, port.Message{Role: port.MessageAssistant, Parts: ans.parts, Searched: ans.searched}); err != nil {
 				return err
 			}
 		}
@@ -686,6 +700,10 @@ func (r *runner) finish(status port.TaskStatus, actor string) {
 			return err
 		}
 
+		if err := r.endRun(ctx, tx, status); err != nil {
+			return err
+		}
+
 		return r.store(ctx, tx, statusChange{from: rec.Status.State, to: status, actor: actor})
 	})
 	if err != nil {
@@ -699,6 +717,8 @@ type answer struct {
 	calls []port.ToolCall
 	usage port.TokenUsage
 	stop  port.StopReason
+	// searched is set for an answer whose request let the model search.
+	searched bool
 }
 
 // text is what the answer says, for the chat.

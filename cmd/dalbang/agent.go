@@ -11,7 +11,10 @@ import (
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/out/anthropic"
 	"gosuda.org/dalbang/internal/out/cdp"
+	"gosuda.org/dalbang/internal/out/egress"
 	"gosuda.org/dalbang/internal/out/fetch"
+	"gosuda.org/dalbang/internal/out/imap"
+	mcpout "gosuda.org/dalbang/internal/out/mcp"
 	"gosuda.org/dalbang/internal/out/media"
 	"gosuda.org/dalbang/internal/out/responses"
 	"gosuda.org/dalbang/internal/port"
@@ -30,7 +33,7 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 		return app.Agent{}, err
 	}
 
-	ag := app.Agent{Model: models, Web: fetch.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget}
+	ag := app.Agent{Model: models, Web: fetch.New(), Mail: imap.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget, MCP: c.mcp()}
 
 	// checkAutoReviewModel has parsed it; empty leaves each bot's own model.
 	if ref, err := parseModel(c.AutoReviewModel); err == nil {
@@ -45,6 +48,21 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 	}
 
 	return ag, nil
+}
+
+// mcp builds the client of the MCP servers accounts connect, which reaches
+// public addresses only, with the OAuth callback at the API's public
+// origin; without one, no OAuth sign-in can return.
+func (c config) mcp() app.MCP {
+	client := mcpout.New(mcpout.Transport(egress.System()), buildVersion())
+	ag := app.MCP{Client: client, OAuth: client}
+
+	// listen.resolve has checked the origin.
+	if origin, err := c.Listen.http().Origin(); err == nil && origin != "" {
+		ag.RedirectURI = origin + "/v1/mcp/oauth/callback"
+	}
+
+	return ag
 }
 
 // models builds the adapter of each provider with a key, and offers their

@@ -5,6 +5,7 @@ library;
 
 import 'dart:convert';
 
+import 'automation_wire.dart';
 import 'safety_wire.dart';
 
 /// The error codes of the API's error contract.
@@ -95,6 +96,9 @@ extension type const JsonObject(Map<String, Object?> _fields) {
 
   /// has reports whether key is present and not null.
   bool has(String key) => _fields[key] != null;
+
+  /// The keys of the object, in the order the server sent them.
+  Iterable<String> get keys => _fields.keys;
 
   String string(String key) => _read<String>(key);
   String? optString(String key) => _read<String?>(key);
@@ -405,6 +409,169 @@ final class SecureFormClosed extends EventPayload {
   final FormOutcome outcome;
 }
 
+/// A tool call ended; its task's next tool.finished also closes a question
+/// of an MCP server that stopped before it could close it.
+final class ToolFinished extends EventPayload {
+  const ToolFinished({required this.taskId, required this.callId});
+
+  final String taskId;
+  final String callId;
+}
+
+/// How an MCP server asks: in a form the app shows, or on a page of its own
+/// in the browser, for anything secret.
+enum McpQuestionMode { form, url }
+
+/// The type of one field of an MCP server's form.
+enum McpFieldType { string, number, integer, boolean, array }
+
+/// One field of an MCP server's form, as its JSON schema says it.
+final class McpField {
+  const McpField({
+    required this.name,
+    required this.type,
+    this.title,
+    this.description,
+    this.required = false,
+    this.choices = const [],
+  });
+
+  /// decode reads the schema of field name. A string field's enum, or an
+  /// array field's items' enum, gives its choices.
+  factory McpField.decode(String name, JsonObject o, {required bool required}) {
+    final type = o.oneOf('type', McpFieldType.values, (t) => t.name);
+    final choices = switch (type) {
+      McpFieldType.string when o.has('enum') => o.strings('enum'),
+      McpFieldType.array when o.has('items') && o.object('items').has('enum') =>
+        o.object('items').strings('enum'),
+      _ => const <String>[],
+    };
+    return McpField(
+      name: name,
+      type: type,
+      title: o.optString('title'),
+      description: o.optString('description'),
+      required: required,
+      choices: choices,
+    );
+  }
+
+  final String name;
+  final McpFieldType type;
+  final String? title;
+  final String? description;
+  final bool required;
+  final List<String> choices;
+}
+
+/// mcpFields reads the fields of a form's JSON schema, in its order.
+List<McpField> mcpFields(JsonObject schema) {
+  final required = schema.has('required')
+      ? schema.strings('required')
+      : const <String>[];
+  final properties = schema.has('properties')
+      ? schema.object('properties')
+      : const JsonObject({});
+  return [
+    for (final name in properties.keys)
+      McpField.decode(
+        name,
+        properties.object(name),
+        required: required.contains(name),
+      ),
+  ];
+}
+
+/// An MCP server asks the bot's owner a question during a tool call, which
+/// waits for the answer. Every word of it is the server's.
+final class McpElicitationRequested extends EventPayload {
+  const McpElicitationRequested({
+    required this.elicitationId,
+    required this.taskId,
+    required this.server,
+    required this.mode,
+    required this.message,
+    required this.expiresAt,
+    this.fields = const [],
+    this.url,
+  });
+
+  final String elicitationId;
+  final String taskId;
+  final String server;
+  final McpQuestionMode mode;
+  final String message;
+
+  /// The fields of a form question.
+  final List<McpField> fields;
+
+  /// The https page a URL question asks the person to open.
+  final Uri? url;
+  final DateTime expiresAt;
+}
+
+enum McpQuestionOutcome { accepted, declined, cancelled, expired, stopped }
+
+final class McpElicitationClosed extends EventPayload {
+  const McpElicitationClosed({
+    required this.elicitationId,
+    required this.taskId,
+    required this.outcome,
+  });
+
+  final String elicitationId;
+  final String taskId;
+  final McpQuestionOutcome outcome;
+}
+
+/// How the person answers an MCP server's question.
+enum McpAnswerAction { accept, decline, cancel }
+
+/// A routine's run ended, once for each run.
+final class RoutineRunFinished extends EventPayload {
+  const RoutineRunFinished({
+    required this.routineId,
+    required this.runId,
+    required this.outcome,
+  });
+
+  final String routineId;
+  final String runId;
+  final RunOutcome outcome;
+}
+
+final class RoutinePauseChanged extends EventPayload {
+  const RoutinePauseChanged({required this.routineId, this.pausedBy});
+
+  final String routineId;
+
+  /// Why the routine is paused now; null when it runs again.
+  final PauseCause? pausedBy;
+}
+
+/// A memory entry waits for the owner's decision. It carries no text: the
+/// entry is read from the bot's memory.
+final class MemoryProposed extends EventPayload {
+  const MemoryProposed({
+    required this.entryId,
+    required this.kind,
+    required this.proposedBy,
+  });
+
+  final String entryId;
+  final MemoryKind kind;
+  final String proposedBy;
+}
+
+final class MemoryDecided extends EventPayload {
+  const MemoryDecided({required this.entryId, required this.approved});
+
+  final String entryId;
+
+  /// Whether the owner approved the entry, which is active; else rejected.
+  final bool approved;
+}
+
 /// decodeEventPayload decodes the payload of kind at version, or returns
 /// null for a kind or version the client does not render, which docs/api.md
 /// asks it to skip.
@@ -455,8 +622,67 @@ EventPayload? decodeEventPayload(String kind, int version, JsonObject p) {
       taskId: p.string('task_id'),
       outcome: p.oneOf('outcome', FormOutcome.values, (o) => o.name),
     ),
+    ('tool.finished', 1) => ToolFinished(
+      taskId: p.string('task_id'),
+      callId: p.string('call_id'),
+    ),
+    ('mcp.elicitation_requested', 1) => _mcpQuestion(p),
+    ('mcp.elicitation_closed', 1) => McpElicitationClosed(
+      elicitationId: p.string('elicitation_id'),
+      taskId: p.string('task_id'),
+      outcome: p.oneOf('outcome', McpQuestionOutcome.values, (o) => o.name),
+    ),
+    ('routine.run_finished', 1) => RoutineRunFinished(
+      routineId: p.string('routine_id'),
+      runId: p.string('run_id'),
+      outcome: RunOutcome.decode(p),
+    ),
+    ('routine.pause_changed', 1) => RoutinePauseChanged(
+      routineId: p.string('routine_id'),
+      pausedBy: PauseCause.decode(p, 'paused_by'),
+    ),
+    ('memory.proposed', 1) => MemoryProposed(
+      entryId: p.string('entry_id'),
+      kind: MemoryKind.decode(p, 'kind'),
+      proposedBy: p.string('proposed_by'),
+    ),
+    ('memory.decided', 1) => MemoryDecided(
+      entryId: p.string('entry_id'),
+      approved: switch (p.string('state')) {
+        'active' => true,
+        'rejected' => false,
+        final other => throw ProtocolException('memory.decided state $other'),
+      },
+    ),
     _ => null,
   };
+}
+
+/// _mcpQuestion reads mcp.elicitation_requested: a form question carries
+/// its fields, and a URL question an https page.
+McpElicitationRequested _mcpQuestion(JsonObject p) {
+  final mode = p.oneOf('mode', McpQuestionMode.values, (m) => m.name);
+  final url = mode == McpQuestionMode.url
+      ? Uri.tryParse(p.string('url'))
+      : null;
+  if (mode == McpQuestionMode.url &&
+      (url == null || !url.isScheme('https') || url.host.isEmpty)) {
+    throw ProtocolException(
+      'the page of an MCP question is not https: ${p.string('url')}',
+    );
+  }
+  return McpElicitationRequested(
+    elicitationId: p.string('elicitation_id'),
+    taskId: p.string('task_id'),
+    server: p.string('server'),
+    mode: mode,
+    message: p.string('message'),
+    fields: mode == McpQuestionMode.form
+        ? mcpFields(p.object('fields'))
+        : const [],
+    url: url,
+    expiresAt: p.time('expires_at'),
+  );
 }
 
 /// _taskState reads task.state_changed, whose problem is present exactly

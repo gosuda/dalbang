@@ -42,6 +42,10 @@ type toolInfo struct {
 	spec      port.ToolSpec
 	effect    port.EffectClass
 	untrusted bool
+	// outside marks a tool whose spec itself is outside content, such as
+	// what an MCP server says of its tool: a turn that offers it reads it
+	// (Invariant 5).
+	outside bool
 	// targets is the kind of target the tool's calls act on, empty for a
 	// tool whose calls name none.
 	targets port.TargetKind
@@ -55,16 +59,20 @@ type prepared struct {
 	// cardTarget, when set, says on a card where the call acts with what
 	// only the computer knows, in place of target.
 	cardTarget func(ctx context.Context, env *taskEnv) (string, error)
+	// targetNow, when set, writes target from what storage holds now, for
+	// Auto Review and the card alike, or fails the call before either.
+	targetNow func(ctx context.Context, env *taskEnv) (string, error)
 	// resolve, set for a call whose target only the computer knows, returns
 	// the call as it acts on that target: the path the guest resolves its
 	// path to, or the page the browser's tab in front shows. Until then the
 	// call's scope has a target with no value, which is not canonical, so a
 	// call that is never resolved asks first.
-	resolve   func(ctx context.Context, env *taskEnv) (prepared, error)
-	vaultItem port.VaultItemName
-	effect    port.EffectClass
-	scope     port.CallScope
-	digest    port.CallDigest
+	resolve      func(ctx context.Context, env *taskEnv) (prepared, error)
+	vaultItem    port.VaultItemName
+	effect       port.EffectClass
+	writesMemory bool
+	scope        port.CallScope
+	digest       port.CallDigest
 }
 
 // granted is what a frozen call runs with: the grant that let it run and the
@@ -103,7 +111,9 @@ func textResult(text string) toolResult {
 // need the grant they run with: to open vault values, or to check the
 // screen a person's allow was given for. describe says what a
 // call does and where, for its card; a tool without one is described by its
-// name. target returns the raw text of what a call acts on, a path or a URL
+// name. targetNow, when set, writes the target of a call that changes what
+// storage holds from what it holds now, such as the memory entry a call
+// replaces. target returns the raw text of what a call acts on, a path or a URL
 // as targets says, for rules; a tool without one acts on nothing a rule
 // names. cardTarget, when set, writes a card's target from the computer, as
 // the diff of a file a call writes. effect, when set, classes one call by
@@ -119,11 +129,14 @@ type typedTool[A port.ToolArgs] struct {
 	runGranted func(ctx context.Context, env *taskEnv, args A, g granted) (toolResult, error)
 	describe   func(args A) (action, target string)
 	cardTarget func(ctx context.Context, env *taskEnv, args A) (string, error)
+	targetNow  func(ctx context.Context, env *taskEnv, args A) (string, error)
 	targets    port.TargetKind
 	target     func(args A) string
 	effect     func(args A) port.EffectClass
 	vaultItem  func(args A) port.VaultItemName
 	resolve    func(ctx context.Context, env *taskEnv, args A) (A, bool, error)
+	// writesMemory marks a tool whose calls change the bot's memory.
+	writesMemory bool
 }
 
 func (t typedTool[A]) info() toolInfo {
@@ -155,9 +168,10 @@ func (t typedTool[A]) prepare(raw json.RawMessage) (prepared, error) {
 // prepared returns the call args make.
 func (t typedTool[A]) prepared(args A) prepared {
 	p := prepared{
-		run:    func(ctx context.Context, env *taskEnv, _ granted) (toolResult, error) { return t.run(ctx, env, args) },
-		action: fmt.Sprintf("Use the %s tool", t.Name),
-		effect: t.Effect,
+		run:          func(ctx context.Context, env *taskEnv, _ granted) (toolResult, error) { return t.run(ctx, env, args) },
+		action:       fmt.Sprintf("Use the %s tool", t.Name),
+		effect:       t.Effect,
+		writesMemory: t.writesMemory,
 	}
 	if t.runGranted != nil {
 		p.run = func(ctx context.Context, env *taskEnv, g granted) (toolResult, error) {
@@ -190,6 +204,10 @@ func (t typedTool[A]) describeCall(p *prepared, args A) {
 	if t.cardTarget != nil {
 		p.cardTarget = func(ctx context.Context, env *taskEnv) (string, error) { return t.cardTarget(ctx, env, args) }
 	}
+
+	if t.targetNow != nil {
+		p.targetNow = func(ctx context.Context, env *taskEnv) (string, error) { return t.targetNow(ctx, env, args) }
+	}
 }
 
 // toolbox is the tools one task offers its model.
@@ -207,6 +225,17 @@ func (tb *toolbox) add(t tool) {
 	tb.order = append(tb.order, name)
 }
 
+// outside reports whether a tool of tb has a spec of outside content.
+func (tb toolbox) outside() bool {
+	for _, t := range tb.tools {
+		if t.info().outside {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (tb toolbox) specs() []port.ToolSpec {
 	specs := make([]port.ToolSpec, 0, len(tb.order))
 	for _, name := range tb.order {
@@ -220,10 +249,10 @@ func (tb toolbox) specs() []port.ToolSpec {
 	return specs
 }
 
-// toolsFor returns the tools a task on a model with caps gets: those whose
-// backend the server has, and the computer only for a model that can see
-// the screen.
-func (a *agent) toolsFor(caps port.ModelCapabilities) toolbox {
+// toolsFor returns the tools a task of owner's on a model with caps gets:
+// those whose backend the server has, the computer only for a model that
+// can see the screen, and those of owner's MCP servers.
+func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.ModelCapabilities) (toolbox, error) {
 	tb := toolbox{tools: map[port.ToolName]tool{}}
 
 	if a.computers.backend() == nil {
@@ -234,17 +263,25 @@ func (a *agent) toolsFor(caps port.ModelCapabilities) toolbox {
 		tb.add(fetchTool)
 	}
 
+	for _, t := range memoryTools {
+		tb.add(t)
+	}
+
 	if a.keys.server != nil {
 		tb.add(vaultItemsTool)
 		tb.add(secureFormTool)
 	}
+
+	tb.add(listSkillsTool)
+	tb.add(loadSkillTool)
+	tb.add(publishPageTool)
 	a.mu.Lock()
 	for _, t := range a.extra {
 		tb.add(t)
 	}
 	a.mu.Unlock()
 
-	return tb
+	return tb, a.addMCPTools(ctx, &tb, owner)
 }
 
 // addComputerTools adds the tools that use the computer. A media tool is
@@ -369,6 +406,10 @@ func (r *runner) prepare(ctx context.Context, t tool, args json.RawMessage) (pre
 		p, err = p.resolve(ctx, r.env)
 	}
 
+	if err == nil && p.targetNow != nil {
+		p.target, err = p.targetNow(ctx, r.env)
+	}
+
 	if err != nil {
 		return p, err
 	}
@@ -399,7 +440,7 @@ func (r *runner) admit(ctx context.Context, call port.ToolCall, rec port.ToolCal
 		return approval.Grant{}, err
 	}
 
-	c := approval.Call{Digest: p.digest, Effect: p.effect, Match: match.Kind, Tainted: r.tainted}
+	c := approval.Call{Digest: p.digest, Effect: p.effect, Match: match.Kind, Tainted: r.tainted, WritesMemory: p.writesMemory}
 
 	var review *port.AutoReview
 	if c.Reviewed() {

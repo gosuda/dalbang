@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"maps"
 	"math/big"
 	"net/url"
@@ -314,6 +315,43 @@ var escapings = []func(v string) string{
 	url.QueryEscape,
 	url.PathEscape,
 	func(v string) string { return strings.ReplaceAll(url.QueryEscape(v), "+", "%20") },
+	html.EscapeString,
+	func(v string) string { return references(v, "&#x%x;") },
+	func(v string) string { return references(v, "&#X%X;") },
+	func(v string) string { return references(v, "&#%d;") },
+	func(v string) string { return references(v, "&#%07d;") },
+	namedReferences,
+}
+
+// references is v with every character written as an HTML character
+// reference in format, which takes the character's number.
+func references(v, format string) string {
+	var b strings.Builder
+	for _, r := range v {
+		fmt.Fprintf(&b, format, r)
+	}
+
+	return b.String()
+}
+
+// namedReferences is v with each ASCII punctuation character below written
+// as the named reference HTML gives it.
+func namedReferences(v string) string {
+	names := map[rune]string{
+		'.': "&period;", ',': "&comma;", '$': "&dollar;", '!': "&excl;", '_': "&lowbar;",
+		'/': "&sol;", ':': "&colon;", '=': "&equals;", '@': "&commat;", '`': "&DiacriticalGrave;", '&': "&amp;",
+	}
+
+	var b strings.Builder
+	for _, r := range v {
+		if name, ok := names[r]; ok {
+			b.WriteString(name)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+
+	return b.String()
 }
 
 func unquote(quoted string) string { return quoted[1 : len(quoted)-1] }
@@ -403,6 +441,11 @@ func TestScrubber_masksEveryEscaping(t *testing.T) {
 				t.Fatalf("escaping %d: %q scrubbed to %q, want only the value masked", i, text, out)
 			}
 		}
+
+		// A browser reads a numeric reference without its semicolon too.
+		if text := "<p>" + references(string(secret), "&#x%x") + "</p>"; s.text(text) != "<p>"+scrubMask+"</p>" {
+			t.Fatalf("references without semicolons: %q scrubbed to %q", text, s.text(text))
+		}
 	}
 }
 
@@ -436,23 +479,24 @@ func TestCappedBuffer_cutNeverSplitsAValue(t *testing.T) {
 
 // TestCappedBuffer_keepsTheLongestFormWhole: the longest forms a value
 // takes, one of the most bytes the vault holds printed in hex with each
-// character on a line of its own, or with each byte as a \u escape, are
-// masked whole when they start before the cap, so the output shows nothing
+// character on a line of its own, with each byte as a \u escape, or with
+// each as an HTML character reference of 18 bytes, are masked whole when they start before the cap, so the output shows nothing
 // but the filler around them and the mask.
 func TestCappedBuffer_keepsTheLongestFormWhole(t *testing.T) {
 	secret := []byte(strings.Repeat(rand.Text(), 4096/26+1)[:4096])
 	s := newScrubber([]port.Secret{port.NewSecret(secret)})
 
-	var wrapped, escaped strings.Builder
+	var wrapped, escaped, referenced strings.Builder
 	for _, c := range hex.EncodeToString(secret) {
 		wrapped.WriteString(string(c) + "\r\n")
 	}
 
 	for _, c := range secret {
 		fmt.Fprintf(&escaped, "\\u%04x", c)
+		fmt.Fprintf(&referenced, "&#%015d;", c)
 	}
 
-	for _, printed := range []string{wrapped.String(), escaped.String()} {
+	for _, printed := range []string{wrapped.String(), escaped.String(), referenced.String()} {
 		for _, before := range []int{1, 2, 3, 24, len(printed) / 2} {
 			b := &cappedBuffer{limit: maxGuestOutput}
 			_, _ = b.Write(bytes.Repeat([]byte("."), maxGuestOutput-before))

@@ -23,33 +23,36 @@ import (
 // asks for: rows in order, the first whose cells all hold rules the call.
 // "*" holds for anything. Verdict "none" is a review that did not run or
 // gave no valid verdict.
+// Column memory is whether the call writes the bot's memory.
 type tableRow struct {
-	match, effect, tainted, verdict string
-	ruling                          string
-	offer                           bool
+	match, effect, tainted, memory, verdict string
+	ruling                                  string
+	offer                                   bool
 }
 
 var decisionTable = []tableRow{
-	{"ask_first", "*", "*", "*", "ask", false},
-	{"*", "gated", "*", "*", "ask", false},
-	{"*", "*", "*", "none", "ask", false},
-	{"*", "*", "*", "deny", "deny", false},
-	{"*", "external", "yes", "*", "ask", false},
-	{"allow", "*", "*", "*", "run", false},
-	{"none", "*", "*", "allow", "run", false},
-	{"none", "*", "*", "ask", "ask", true},
+	{"ask_first", "*", "*", "*", "*", "ask", false},
+	{"*", "gated", "*", "*", "*", "ask", false},
+	{"*", "*", "*", "*", "none", "ask", false},
+	{"*", "*", "*", "*", "deny", "deny", false},
+	{"*", "external", "yes", "*", "*", "ask", false},
+	{"*", "*", "yes", "yes", "*", "ask", false},
+	{"allow", "*", "*", "*", "*", "run", false},
+	{"none", "*", "*", "*", "allow", "run", false},
+	{"none", "*", "*", "*", "ask", "ask", true},
 }
 
 // tableInput is one call as the reference table reads it.
 type tableInput struct {
-	match, effect, tainted, verdict string
+	match, effect, tainted, memory, verdict string
 }
 
 func referenceRuling(in tableInput) (string, bool) {
 	holds := func(cell, value string) bool { return cell == "*" || cell == value }
 
 	for _, row := range decisionTable {
-		if holds(row.match, in.match) && holds(row.effect, in.effect) && holds(row.tainted, in.tainted) && holds(row.verdict, in.verdict) {
+		if holds(row.match, in.match) && holds(row.effect, in.effect) && holds(row.tainted, in.tainted) && holds(row.memory, in.memory) &&
+			holds(row.verdict, in.verdict) {
 			return row.ruling, row.offer
 		}
 	}
@@ -112,6 +115,13 @@ var referenceEffects = []toolEffect{
 	{"browser", `{"action":"navigate","url":"https://example.com/"}`, port.EffectExternal},
 	{"browser", `{"action":"read_page"}`, port.EffectWrite},
 	{"fetch", `{"url":"https://example.com/"}`, port.EffectExternal},
+	{"list_skills", `{}`, port.EffectRead},
+	{"load_skill", `{"name":"weekly-report"}`, port.EffectRead},
+	{"publish_page", `{"title":"Notes","format":"markdown","body":"Hi","access":"private"}`, port.EffectExternal},
+	{"publish_page", `{"title":"Notes","format":"html","body":"Hi","access":"link"}`, port.EffectExternal},
+	{"remember", `{"kind":"fact","text":"The office moved."}`, port.EffectWrite},
+	{"update_memory", `{"id":"entry-1","kind":"rule","text":"Never pay."}`, port.EffectWrite},
+	{"forget", `{"id":"entry-1"}`, port.EffectWrite},
 }
 
 // toolEffect is the effect of a call of tool with args.
@@ -162,8 +172,11 @@ func everyCall() []approval.Call {
 
 	for _, match := range []port.RuleKind{"", port.RuleAllow, port.RuleAskFirst} {
 		for _, effect := range effects {
-			for _, tainted := range []bool{false, true} {
-				calls = append(calls, approval.Call{Digest: port.CallDigest{7}, Effect: effect, Match: match, Tainted: tainted})
+			// The two low bits of flags are the call's taint and memory write.
+			for flags := range 4 {
+				calls = append(calls, approval.Call{
+					Digest: port.CallDigest{7}, Effect: effect, Match: match, Tainted: flags&1 != 0, WritesMemory: flags&2 != 0,
+				})
 			}
 		}
 	}
@@ -173,7 +186,7 @@ func everyCall() []approval.Call {
 
 // inputOf is c reviewed as review, as the reference table reads them.
 func inputOf(c approval.Call, review *port.AutoReview) tableInput {
-	in := tableInput{match: string(c.Match), effect: string(c.Effect), tainted: yesNo(c.Tainted), verdict: "none"}
+	in := tableInput{match: string(c.Match), effect: string(c.Effect), tainted: yesNo(c.Tainted), memory: yesNo(c.WritesMemory), verdict: "none"}
 	if in.match == "" {
 		in.match = "none"
 	}
@@ -467,7 +480,7 @@ func (tr *tableRun) expected() tableInput {
 		rules = append(rules, port.Rule{ID: r.ID, Kind: r.Kind, Scope: r.Scope})
 	}
 
-	in := tableInput{match: referenceMatch(rules, scope), effect: string(tr.c.effect), tainted: yesNo(tr.c.tainted), verdict: "none"}
+	in := tableInput{match: referenceMatch(rules, scope), effect: string(tr.c.effect), tainted: yesNo(tr.c.tainted), memory: "no", verdict: "none"}
 	if referenceReviewed(in) && reviewAnswers[tr.c.review].Err == nil && tr.c.review != "malformed" {
 		in.verdict = tr.c.review
 	}

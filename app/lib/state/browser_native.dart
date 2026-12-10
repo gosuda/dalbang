@@ -1,0 +1,28 @@
+import 'package:url_launcher/url_launcher.dart';
+
+import 'browser.dart';
+
+Browser browser() => const _SystemBrowser();
+
+final class _SystemBrowser implements Browser {
+  const _SystemBrowser();
+
+  @override
+  BrowserWindow open() => const _SystemWindow();
+}
+
+/// A page in the system browser, which holds none of the app's tokens, so a
+/// sign-in there finishes in the browser and not in the app.
+final class _SystemWindow implements BrowserWindow {
+  const _SystemWindow();
+
+  @override
+  Future<void> show(Uri url) async {
+    if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
+      throw Exception('This device opened no browser for $url');
+    }
+  }
+
+  @override
+  void close() {}
+}

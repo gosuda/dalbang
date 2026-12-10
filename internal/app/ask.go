@@ -97,7 +97,7 @@ func backoff(attempt int) time.Duration {
 // generate ranges over the model's answer to req. Parts yielded before a
 // failure belong to no answer, so a failure returns none.
 func (r *runner) generate(ctx context.Context, req port.ModelRequest) (answer, error) {
-	var ans answer
+	ans := answer{searched: req.Search.Web || req.Search.X}
 
 	for e, err := range r.a.model.Generate(ctx, req) {
 		if err != nil {

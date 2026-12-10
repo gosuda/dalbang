@@ -11,6 +11,8 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/go-co-op/gocron/v2"
+
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/dal"
 	httpin "gosuda.org/dalbang/internal/in/http"
@@ -58,19 +60,25 @@ func openServer(cfg config, computers app.Computers, agent agentFor, logger *slo
 
 	ag.VaultIdentity = cfg.Vault.identity
 
+	if ag.Scheduler, err = gocron.NewScheduler(gocron.WithLocation(time.UTC)); err != nil {
+		return nil, errors.Join(err, repo.Close())
+	}
+
+	release := func(err error) error { return errors.Join(err, ag.Scheduler.Shutdown(), repo.Close()) }
+
 	a, err := app.New(repo, computers, ag, disk.Dir(cfg.DataDir))
 	if err != nil {
-		return nil, errors.Join(err, repo.Close())
+		return nil, release(err)
 	}
 
 	site, err := web.Handler()
 	if err != nil {
-		return nil, errors.Join(err, repo.Close())
+		return nil, release(err)
 	}
 
 	handler, err := httpin.New(a, cfg.Listen.http(), httpin.Build{Version: buildVersion(), Site: site}, logger)
 	if err != nil {
-		return nil, errors.Join(err, repo.Close())
+		return nil, release(err)
 	}
 
 	return &server{
@@ -81,11 +89,22 @@ func openServer(cfg config, computers app.Computers, agent agentFor, logger *slo
 	}, nil
 }
 
-// run migrates storage, settles the computers that ran when the server last
-// stopped, resumes the bots' tasks that had not ended, logs a setup token
-// while the instance is unclaimed, and serves on listeners until ctx ends. The listeners are bound already, so a logged
-// token belongs to a server that accepts connections.
+// run starts the server and serves on listeners until ctx ends. The
+// listeners are bound already, so a setup token start logs belongs to a
+// server that accepts connections.
 func (s *server) run(ctx context.Context, listeners *httpin.Listeners) error {
+	if err := s.start(ctx); err != nil {
+		return errors.Join(err, listeners.Close())
+	}
+
+	return httpin.Serve(ctx, listeners, s.handler, s.logger)
+}
+
+// start migrates storage, settles the computers that ran when the server
+// last stopped, resumes the bots' tasks that had not ended, starts the
+// routines' scheduler with every stored routine, and logs a setup token
+// while the instance is unclaimed.
+func (s *server) start(ctx context.Context) error {
 	err := s.repo.Migrate(ctx)
 	if err == nil {
 		err = s.app.ReconcileComputers(ctx)
@@ -96,14 +115,14 @@ func (s *server) run(ctx context.Context, listeners *httpin.Listeners) error {
 	}
 
 	if err == nil {
+		err = s.app.StartRoutines(ctx)
+	}
+
+	if err == nil {
 		err = s.announceSetup(ctx)
 	}
 
-	if err != nil {
-		return errors.Join(err, listeners.Close())
-	}
-
-	return httpin.Serve(ctx, listeners, s.handler, s.logger)
+	return err
 }
 
 // announceSetup issues a setup token and logs it, the only time it is
@@ -126,8 +145,8 @@ func (s *server) announceSetup(ctx context.Context) error {
 	return nil
 }
 
-// close stops the bots' tasks, leaving them open for the next start, and
-// hibernates every running computer, then closes storage, which both write
+// close stops the routines' scheduler and the bots' tasks, leaving the
+// tasks open for the next start, and hibernates every running computer, then closes storage, which both write
 // to. The signal context has ended by the time a stop
 // gets here, so the hibernations wait on a deadline of their own.
 func (s *server) close(ctx context.Context) error {

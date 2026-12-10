@@ -140,7 +140,8 @@ func storedItems(t *testing.T, repo port.Repo, account port.AccountID) []port.Va
 }
 
 // wantNothingHolds fails the test when any of what reaches the model, a
-// client or storage holds a secret in a form a leak would take.
+// client or storage, the pages the bots published included, holds a secret
+// in a form a leak would take.
 func wantNothingHolds(t *testing.T, b *bots, secrets ...string) {
 	t.Helper()
 
@@ -149,10 +150,16 @@ func wantNothingHolds(t *testing.T, b *bots, secrets ...string) {
 		if err := port.WriteJSON(&sent, req.Transcript); err != nil {
 			t.Fatalf("encode a request: %v", err)
 		}
+
+		sent.WriteString(req.Instructions)
 	}
 
 	if err := port.WriteJSON(&sent, b.transcript()); err != nil {
 		t.Fatalf("encode the transcript: %v", err)
+	}
+
+	if err := port.WriteJSON(&sent, b.memory()); err != nil {
+		t.Fatalf("encode the memory: %v", err)
 	}
 
 	for _, rec := range storedItems(t, b.repo, b.p.Account.ID) {
@@ -163,7 +170,11 @@ func wantNothingHolds(t *testing.T, b *bots, secrets ...string) {
 		sent.Write(rec.Values)
 	}
 
-	wantNoForms(t, "the model requests, the transcript and the vault", sent.String(), secrets...)
+	for _, pg := range b.pages() {
+		sent.WriteString(pg.Title + "\n" + string(pg.Body))
+	}
+
+	wantNoForms(t, "the model requests, the transcript, the memory, the vault and the pages", sent.String(), secrets...)
 	wantNoSecrets(t, storedEvents(t, b.repo), secrets)
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -13,9 +14,9 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// maxBodyBytes caps a request body. Every body the API takes is a few
-// short strings, so the cap only bounds what a hostile client can make the
-// server read.
+// maxBodyBytes caps a request body. Every body the API takes but a skill's
+// is a few short strings, so the cap only bounds what a hostile client can
+// make the server read.
 const maxBodyBytes = 1 << 20
 
 // The request bodies have the fields of their port types in the same order,
@@ -257,12 +258,17 @@ func writeJSON(w nethttp.ResponseWriter, status int, body any) {
 // readJSON decodes the body of r into dst. It takes one JSON object, at most
 // maxBodyBytes long, with no field that dst lacks.
 func readJSON(w nethttp.ResponseWriter, r *nethttp.Request, dst any) error {
+	return readJSONUpTo(w, r, dst, maxBodyBytes)
+}
+
+// readJSONUpTo is readJSON for a body of at most limit bytes.
+func readJSONUpTo(w nethttp.ResponseWriter, r *nethttp.Request, dst any, limit int64) error {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
 		return &port.InvalidError{Field: "content_type", Reason: "must be application/json"}
 	}
 
-	return decodeObject(nethttp.MaxBytesReader(w, r.Body, maxBodyBytes), dst)
+	return decodeObject(nethttp.MaxBytesReader(w, r.Body, limit), dst)
 }
 
 // decodeObject decodes the one JSON object that r holds into dst. The object
@@ -285,8 +291,8 @@ func decodeObject(r io.Reader, dst any) error {
 // bodyError turns a decoding failure into the field a client must fix. A
 // nil err means data followed the object.
 func bodyError(err error) error {
-	if _, ok := errors.AsType[*nethttp.MaxBytesError](err); ok {
-		return &port.InvalidError{Field: "body", Reason: "must be at most 1 MiB"}
+	if tooLong, ok := errors.AsType[*nethttp.MaxBytesError](err); ok {
+		return &port.InvalidError{Field: "body", Reason: fmt.Sprintf("must be at most %d MiB", tooLong.Limit>>20)}
 	}
 
 	if typeErr, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && typeErr.Field != "" {

@@ -134,12 +134,16 @@ const ReviewInstructions = reviewInstructions
 // allTools returns every tool the app can offer a task, by name.
 func allTools() map[port.ToolName]tool {
 	tools := map[port.ToolName]tool{}
-	for _, t := range []tool{computerTool, shellTool, readFilesTool, writeFileTool, browserTool, fetchTool, vaultItemsTool, fillFormTool, secureFormTool} {
+	for _, t := range []tool{computerTool, shellTool, readFilesTool, writeFileTool, browserTool, fetchTool, vaultItemsTool, fillFormTool, secureFormTool, listSkillsTool, loadSkillTool, publishPageTool} {
 		tools[t.info().spec.Name] = t
 	}
 
 	for _, m := range mediaTools {
 		tools[m.tool.info().spec.Name] = m.tool
+	}
+
+	for _, t := range memoryTools {
+		tools[t.info().spec.Name] = t
 	}
 
 	return tools
@@ -163,3 +167,6 @@ func ScopeOf(name port.ToolName, args string) (port.CallScope, error) {
 
 	return p.scope, err
 }
+
+// MCPCallTimeout bounds one MCP tool call, the person's answers included.
+const MCPCallTimeout = mcpCallTimeout

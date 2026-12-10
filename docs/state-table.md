@@ -46,7 +46,23 @@ English wording; the meaning, not the words, is what a test checks.
 | 19 | Voice unavailable | `GET /v1/server/status` answers `"voice": "unavailable"` | - | - ; the microphone button is disabled and says "Voice is not set up on this server" | - | - |
 | 20 | Unread | `message.posted` with `"from": "assistant"` whose `seq` is past the last one this device showed | Bot "Unread" | - | - | "<bot>: <first line of the message>" |
 | 21 | Screen lost | Computer `ready`, and the screen socket closed without an error frame with code `unavailable` | - | - | "Screen disconnected", what ended the socket and Reconnect, in place of the last picture | - |
+| 22 | Routine paused by a limit | `routine.pause_changed` with `paused_by` `run_limit` or `budget`; `GET /v1/bots/{id}/routines` answers the routine with that `paused_by` | Bot "Routine paused" | By `paused_by`: "<routine> is paused: your routines started 300 runs in the last hour. It runs again by itself when the hour's runs fall below that." or "<routine> is paused: this month's token budget is used up. It runs again when the month turns in UTC, or when the operator raises the budget." | - | "<bot>: <routine> is paused" |
+| 23 | Routine run failed | `routine.run_finished` with `outcome` `failed`, `failure.cause` and `failure.fix` | Bot "Failed" | "<routine> failed: <cause>. Fix: <fix>", with the run's start time | - | "<bot>: <routine> failed" |
+| 24 | MCP server needs sign-in | `GET /v1/mcp-servers` answers a server with `state` `needs_sign_in` | - | On every bot's chat: "<server> needs you to sign in before your bots can use its tools.", with Sign in, which calls `POST /v1/mcp-servers/{id}/connect` and opens its `sign_in_url` | - | - |
+| 25 | Memory entry awaiting approval | `memory.proposed` with no `memory.decided` for its `entry_id`; `GET /v1/bots/{id}/memory` answers an entry with `state` `pending` | Bot "Needs attention" | "<proposer> proposed a <kind> for <bot>'s memory: <text>", with Approve and Reject | - | "<bot> has a memory entry to approve" |
+| 26 | Webhook key shown once | `POST /v1/bots/{id}/routines` or `PUT /v1/routines/{id}` answers `webhook_keys` | - | A dialog over the routine editor: "Copy this key now. It is shown only once; requests to <endpoint> carry it as `Authorization: Bearer <key>`.", with Copy and Done; closing it drops the key from the client | - | - |
+| 27 | MCP server asks a question | `mcp.elicitation_requested` with no `mcp.elicitation_closed` for its `elicitation_id`, and no `tool.finished` of its `task_id` after it | Bot "Needs attention" | By `mode`: `form`: "<server> asks: <message>", the form of `fields`, with Submit and Decline; `url`: "<server> asks you to open <host of url>: <message>", with Open, which opens `url` in the browser, Done and Decline. The message reads as the server's words, not the bot's | - | "<bot>: <server> needs your answer" |
+| 28 | MCP question closed elsewhere | `mcp.elicitation_closed`, or the next `tool.finished` of its task, for a question this device did not answer | Clears "Needs attention" | The question shows "Answered on another device", "Declined", "Expired" or "Stopped", by `outcome` | - | Dismiss |
 
 The cause words of row 17 are those of `failure.cause`: `provisioning`
 reads "being set up", `booting` "starting", `resetting` "resetting" and
 `running` "running".
+
+The cause words of row 23 are those of `failure.cause`: `model` reads "the
+model refused or kept cutting its answer short", `computer` "the computer
+was not there", `step_limit` "it used every step a task may take", `budget`
+"this month's token budget is used up", `internal` "something went wrong on
+the server", `source` "the watched page or mailbox could not be read" and
+`credentials` "the mailbox would not sign in". A memory entry can be
+proposed only by a member of a team that shares the bot, so row 25 is
+reached once teams exist; its client test feeds the signal all the same.

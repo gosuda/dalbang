@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/state/browser.dart';
 import 'package:dalbang/state/notifier.dart';
 import 'package:dalbang/state/device_marks.dart';
 import 'package:dalbang/ui/local_files.dart';
@@ -121,6 +123,44 @@ final class FakeApi implements Api {
   Exception? vaultFailure;
   final answers = <String, FormAnswer>{};
   final declined = <String>[];
+
+  /// Each bot's memory entries, by bot id.
+  var memoryEntries = <String, List<MemoryEntry>>{};
+
+  /// While set, a memory read answers what it read only once the gate
+  /// completes, as a slow server would.
+  Completer<void>? memoryGate;
+  final memoryCalls = <String>[];
+
+  /// Each bot's routines, by bot id, and each routine's runs.
+  var routineList = <String, List<Routine>>{};
+  var runList = <String, List<RoutineRun>>{};
+  final routineCalls = <String>[];
+  final routineInputs = <RoutineInput>[];
+
+  /// The keys the next create or update of a routine answers.
+  var nextKeys = <WebhookKey>[];
+  Exception? routineFailure;
+
+  var skillList = <Skill>[];
+  final skillCalls = <String>[];
+  final skillInputs = <SkillInput>[];
+
+  var mcpList = <McpServer>[];
+  final mcpCalls = <String>[];
+  final mcpInputs = <McpServerInput>[];
+  Exception? mcpFailure;
+
+  /// What the next create, update or connect of an MCP server answers as
+  /// its sign-in.
+  Uri? signInUrl;
+
+  /// Each answer to an MCP question: its id, action and content as JSON.
+  final mcpAnswers = <String>[];
+
+  var pageList = <PublishedPage>[];
+  final pageDocs = <String, String>{};
+  final pageCalls = <String>[];
 
   var dirs = <String, List<FileEntry>>{};
   var contents = <String, Uint8List>{};
@@ -339,6 +379,295 @@ final class FakeApi implements Api {
   }
 
   @override
+  Future<List<MemoryEntry>> memory(String botId) async {
+    final read = memoryEntries[botId] ?? const [];
+    await memoryGate?.future;
+    return read;
+  }
+
+  MemoryEntry _replaceEntry(String id, MemoryEntry Function(MemoryEntry) f) {
+    for (final MapEntry(key: bot, value: entries) in memoryEntries.entries) {
+      for (final (i, e) in entries.indexed) {
+        if (e.id == id) {
+          final next = f(e);
+          memoryEntries[bot] = [...entries]..[i] = next;
+          return next;
+        }
+      }
+    }
+    throw notServed;
+  }
+
+  @override
+  Future<MemoryEntry> updateMemory(String id, MemoryInput input) async {
+    memoryCalls.add('update $id ${input.kind.wire} ${input.text}');
+    return _replaceEntry(
+      id,
+      (e) => MemoryEntry(
+        id: e.id,
+        botId: e.botId,
+        kind: input.kind,
+        text: input.text,
+        source: e.source,
+        proposedBy: e.proposedBy,
+        state: e.state,
+      ),
+    );
+  }
+
+  @override
+  Future<MemoryEntry> decideMemory(String id, MemoryVerdict verdict) async {
+    memoryCalls.add('decide $id ${verdict.name}');
+    return _replaceEntry(id, (e) {
+      if (e.state != MemoryState.pending) {
+        throw const ApiException(ErrorCode.conflict, 'decided already');
+      }
+      return MemoryEntry(
+        id: e.id,
+        botId: e.botId,
+        kind: e.kind,
+        text: e.text,
+        source: e.source,
+        proposedBy: e.proposedBy,
+        state: verdict == MemoryVerdict.approve
+            ? MemoryState.active
+            : MemoryState.rejected,
+        untrusted: e.untrusted,
+      );
+    });
+  }
+
+  @override
+  Future<void> deleteMemory(String id) async {
+    memoryCalls.add('delete $id');
+    memoryEntries = {
+      for (final MapEntry(:key, :value) in memoryEntries.entries)
+        key: [
+          for (final e in value)
+            if (e.id != id) e,
+        ],
+    };
+  }
+
+  @override
+  Future<List<Routine>> routines(String botId) async =>
+      routineList[botId] ?? const [];
+
+  /// _saveRoutine answers input as routine id of botId, with nextKeys, and
+  /// gives each new trigger an id.
+  RoutineSaved _saveRoutine(String botId, String id, RoutineInput input) {
+    routineInputs.add(input);
+    if (routineFailure case final failure?) {
+      throw failure;
+    }
+    var n = 0;
+    final routine = Routine(
+      id: id,
+      botId: botId,
+      name: input.name,
+      instructions: input.instructions,
+      pausedBy: input.paused ? PauseCause.owner : null,
+      triggers: [
+        for (final t in input.triggers)
+          Trigger(
+            id: t.id ?? 'trigger-new-${n++}',
+            spec: t.spec,
+            endpoint: t.spec is WebhookSpec
+                ? '/v1/hooks/${t.id ?? 'trigger-new-${n - 1}'}'
+                : null,
+          ),
+      ],
+    );
+    routineList[botId] = [
+      for (final r in routineList[botId] ?? const <Routine>[])
+        if (r.id != id) r,
+      routine,
+    ];
+    final keys = nextKeys;
+    nextKeys = [];
+    return RoutineSaved(routine, keys);
+  }
+
+  @override
+  Future<RoutineSaved> createRoutine(String botId, RoutineInput input) async {
+    routineCalls.add('create ${input.name}');
+    return _saveRoutine(botId, 'routine-new', input);
+  }
+
+  @override
+  Future<RoutineSaved> updateRoutine(String id, RoutineInput input) async {
+    routineCalls.add('update $id');
+    final botId = routineList.entries
+        .firstWhere((e) => e.value.any((r) => r.id == id))
+        .key;
+    return _saveRoutine(botId, id, input);
+  }
+
+  @override
+  Future<void> deleteRoutine(String id) async {
+    routineCalls.add('delete $id');
+    routineList = {
+      for (final MapEntry(:key, :value) in routineList.entries)
+        key: [
+          for (final r in value)
+            if (r.id != id) r,
+        ],
+    };
+  }
+
+  @override
+  Future<RoutineRun> testRoutine(String id) async {
+    routineCalls.add('test $id');
+    if (routineFailure case final failure?) {
+      throw failure;
+    }
+    return RoutineRun(
+      id: 'run-test',
+      routineId: id,
+      startedAt: clock.now().toUtc(),
+      outcome: const RunRunning(),
+    );
+  }
+
+  @override
+  Future<List<RoutineRun>> runs(String routineId, {int limit = 20}) async =>
+      runList[routineId] ?? const [];
+
+  @override
+  Future<List<Skill>> skills() async => skillList;
+
+  @override
+  Future<Skill> skill(String id) async =>
+      skillList.firstWhere((s) => s.id == id, orElse: () => throw notServed);
+
+  Skill _saveSkill(String id, SkillInput input) {
+    skillInputs.add(input);
+    final skill = Skill(
+      id: id,
+      name: input.name,
+      description: input.description,
+      instructions: input.instructions,
+      files: [
+        for (final (path, content) in input.files)
+          SkillFile(path, bytes: content.length, content: content),
+      ],
+    );
+    skillList = [
+      for (final s in skillList)
+        if (s.id != id) s,
+      skill,
+    ];
+    return skill;
+  }
+
+  @override
+  Future<Skill> createSkill(SkillInput input) async {
+    skillCalls.add('create ${input.name}');
+    return _saveSkill('skill-new', input);
+  }
+
+  @override
+  Future<Skill> updateSkill(String id, SkillInput input) async {
+    skillCalls.add('update $id');
+    return _saveSkill(id, input);
+  }
+
+  @override
+  Future<void> deleteSkill(String id) async {
+    skillCalls.add('delete $id');
+    skillList = [
+      for (final s in skillList)
+        if (s.id != id) s,
+    ];
+  }
+
+  @override
+  Future<List<McpServer>> mcpServers() async {
+    if (mcpFailure case final failure?) {
+      throw failure;
+    }
+    return mcpList;
+  }
+
+  McpConnection _saveMcp(String id, McpServerInput input) {
+    mcpInputs.add(input);
+    final server = McpServer(
+      id: id,
+      name: input.name,
+      transport: input.transport,
+      auth: input.auth,
+      enabled: input.enabled,
+      state: signInUrl == null ? McpState.ready : McpState.needsSignIn,
+    );
+    mcpList = [
+      for (final s in mcpList)
+        if (s.id != id) s,
+      server,
+    ];
+    return McpConnection(server, signInUrl: signInUrl);
+  }
+
+  @override
+  Future<McpConnection> createMcpServer(McpServerInput input) async {
+    mcpCalls.add('create ${input.name}');
+    return _saveMcp('mcp-new', input);
+  }
+
+  @override
+  Future<McpConnection> updateMcpServer(String id, McpServerInput input) async {
+    mcpCalls.add('update $id');
+    return _saveMcp(id, input);
+  }
+
+  @override
+  Future<void> deleteMcpServer(String id) async {
+    mcpCalls.add('delete $id');
+    mcpList = [
+      for (final s in mcpList)
+        if (s.id != id) s,
+    ];
+  }
+
+  @override
+  Future<McpConnection> connectMcpServer(String id) async {
+    mcpCalls.add('connect $id');
+    return McpConnection(
+      mcpList.firstWhere((s) => s.id == id, orElse: () => throw notServed),
+      signInUrl: signInUrl,
+    );
+  }
+
+  @override
+  Future<void> answerMcpElicitation(
+    String id,
+    McpAnswerAction action, {
+    Map<String, Object?>? content,
+  }) async {
+    mcpAnswers.add(
+      '$id ${action.name}${content == null ? '' : ' ${jsonEncode(content)}'}',
+    );
+  }
+
+  @override
+  Future<List<PublishedPage>> pages() async => pageList;
+
+  @override
+  Future<void> deletePage(String id) async {
+    pageCalls.add('delete $id');
+    pageList = [
+      for (final p in pageList)
+        if (p.id != id) p,
+    ];
+  }
+
+  @override
+  Future<String> pageDocument(String id) async =>
+      pageDocs[id] ?? (throw notServed);
+
+  @override
+  Uri pageAddress(String id) => Uri.parse('https://dalbang.test/p/$id');
+
+  @override
   ScreenLink openScreen() {
     final link = FakeLink();
     links.add(link);
@@ -407,4 +736,30 @@ final class FakeLocalFiles implements LocalFiles {
     saved[name] = bytes;
     return true;
   }
+}
+
+/// FakeBrowser records the windows the app opens and what each shows.
+final class FakeBrowser implements Browser {
+  final windows = <FakeWindow>[];
+
+  /// The addresses every window showed, in order.
+  List<Uri> get shown => [for (final w in windows) ?w.url];
+
+  @override
+  BrowserWindow open() {
+    final window = FakeWindow();
+    windows.add(window);
+    return window;
+  }
+}
+
+final class FakeWindow implements BrowserWindow {
+  Uri? url;
+  var closed = false;
+
+  @override
+  Future<void> show(Uri url) async => this.url = url;
+
+  @override
+  void close() => closed = true;
 }

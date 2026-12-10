@@ -1,20 +1,21 @@
 # dalbang HTTP API
 
 This is the wire contract of the dalbang server for clients: every route of
-`/v1`, the two WebSockets, the probes, and the error contract. The
+`/v1`, the page route `/p/{id}`, the two WebSockets, the probes, and the error contract. The
 `internal/in/http` package implements it. The screen socket's frame-level
 format is documented once, in the comment on `viewScreen` in
 [internal/in/http/screen.go](../internal/in/http/screen.go); this document
 covers the rest of that socket.
 
 A server started without its vault identity answers every
-[Vault](#vault) and [Secure Forms](#secure-forms) route with 503
-`unavailable`.
+[Vault](#vault), [Secure Forms](#secure-forms) and
+[MCP servers](#mcp-servers) route with 503 `unavailable`.
 
 ## Conventions
 
 - **Bodies.** Every request and response body is one JSON object in UTF-8,
-  except the bytes of [images](#images) and [files](#files),
+  except the bytes of [images](#images) and [files](#files), a webhook's
+  request body, and the HTML of pages and of the MCP sign-in callback,
   with `Content-Type: application/json`. A request body must be one object
   with only the documented fields, at most 1 MiB. Field names are snake_case.
 - **Times.** Times are RFC 3339 strings in UTC with up to nanosecond
@@ -381,6 +382,7 @@ page, a file, a screenshot or a command's output.
 | any | any | any | no verdict | Card |
 | any | any | any | `deny` | Denied, without a card |
 | any | `external` | yes | `allow` or `ask` | Card |
+| any | `write` of the bot's [memory](#memory) | yes | `allow` or `ask` | Card |
 | Allow | any | any | `allow` or `ask` | Runs |
 | none | any | any | `allow` | Runs |
 | none | any | any | `ask` | Card that offers `always_allow` |
@@ -390,8 +392,8 @@ So an Allow rule answers Auto Review's `ask` ahead of time, but never its
 the home and workspace files mean Auto Review can only deny those calls,
 unless an Ask-first rule or pattern asks first, or the call is `external`
 and tainted. A gated call runs only on a
-person's allow, and a tainted turn never runs an external or gated call
-without one. A call the table denies ends with `tool.finished` status
+person's allow, and a tainted turn never runs an external or gated call,
+or a change to the bot's memory, without one. A call the table denies ends with `tool.finished` status
 `denied`. The bot's stream carries `review.denied` with Auto Review's
 reason for the person, and the model learns only that Auto Review stopped
 the call, never the reason, which a tainted turn may have written.
@@ -440,7 +442,8 @@ A **rule scope** names the calls a rule covers:
 {"tool": "browser", "effect": "external", "target": {"kind": "domain", "value": "example.com"}}
 ```
 
-- `tool` is a tool name, such as `browser`. Absent means any tool.
+- `tool` is a tool name, such as `browser`, of at most 64 letters,
+  digits, `_` and `-`. Absent means any tool.
 - `effect` is `read`, `write`, `external` or `gated`. Absent means any
   effect.
 - `target` is absent for any target, or one of these:
@@ -782,6 +785,624 @@ uploads an image yet, so a client sends `""` as `avatar`.
   year under its ref. `Range` requests are served too.
 - Errors: `not_found`, as a JSON error body.
 
+## Memory
+
+Each bot has a memory: entries its owner's turns wrote through the bot's
+memory tools, `remember`, `update_memory` and `forget`, which go into
+the context of every later turn of the bot, routine runs included. The chat
+shows each change as the tool's `tool.called` and `tool.finished`. A
+tainted turn's change waits for a card, and an entry it writes is
+`untrusted`. Only an `active` entry goes into a turn: every preference and
+rule and the newest `work_log`, then the newest other entries while their
+text stays within 16000 characters. The owner reads, edits, decides and
+deletes entries here; nothing else writes them.
+
+An entry that a person other than the bot's owner proposes, as a member of a
+team that shares the bot, waits `pending` until the owner approves it
+(`active`) or rejects it (`rejected`). Teams arrive in a later release, so
+today every entry starts `active`.
+
+A **memory entry** answer:
+
+```json
+{
+  "id": "...",
+  "bot_id": "...",
+  "kind": "preference",
+  "text": "Write reports in Korean.",
+  "source": {"kind": "tool_call", "task_id": "...", "call_id": "..."},
+  "proposed_by": "<account id>",
+  "state": "active",
+  "untrusted": true,
+  "created_at": "2026-12-09T09:30:00Z",
+  "updated_at": "2026-12-09T09:30:00Z"
+}
+```
+
+- `kind` is `preference`, `rule`, `fact` or `work_log`.
+- `source` is the turn the text came from: `kind` `chat` for a person's
+  message in task `task_id`, or `tool_call` for the result of call
+  `call_id` of that task.
+- `state` is `pending`, `active` or `rejected`.
+- `untrusted` is present, as `true`, on an entry that a turn which read
+  outside content wrote. Its text may come from a page or a mail, so a turn
+  that reads it is tainted, as a turn that reads the page is. Editing the
+  entry clears the mark.
+
+**Memory input** is the request body of an edit:
+`{"kind":"fact","text":"..."}`. `text` is 1 to 1000 characters, with
+newline and tab as its only control characters. A bot keeps at most 200
+pending and active entries.
+
+### `GET /v1/bots/{id}/memory` (auth)
+
+- 200: `{"entries":[<memory entry>, ...]}`, every state, oldest first.
+- Errors: `not_found`.
+
+### `PUT /v1/memory/{id}` (auth)
+
+This replaces the kind and text of an entry and clears `untrusted`.
+
+- Request: memory input.
+- 200: the entry.
+- Errors: `not_found`, `conflict` (the bot is archived), `invalid` (field
+  `kind` or `text`).
+
+### `POST /v1/memory/{id}/decision` (auth)
+
+- Request: `{"verdict":"approve"}` or `{"verdict":"reject"}`.
+- 200: the entry, `active` or `rejected`. The bot's stream carries
+  `memory.decided`.
+- Errors: `not_found`, `conflict` (the entry is not `pending`: the first
+  decision stands), `invalid` (field `verdict`).
+
+### `DELETE /v1/memory/{id}` (auth)
+
+- 204, with no body.
+- Errors: `not_found`.
+
+## Routines
+
+A routine is work a bot does by itself when one of its triggers fires. Each
+run is a background task, which starts with the routine's instructions as
+its message. Its approval cards and Secure Forms lapse after 30 minutes, as
+every background task's do. A run starts no task while the bot has a task
+that has not ended; the run is then `skipped`.
+
+Limits:
+
+- A bot keeps at most 50 routines, and a routine 1 to 8 triggers.
+- A routine starts at most one run every 5 minutes.
+- An account's routines start at most 300 runs in any hour. A deleted
+  routine's runs still count.
+- A Test counts against both limits, as any run does.
+
+A run that a limit refuses is `skipped`. Once the account's routines reach
+300 runs in the hour, or the owner's monthly token budget is used up, the
+server pauses each routine that fires, with `paused_by` `run_limit` or
+`budget`. Such a routine resumes by itself when the hour's runs fall below
+300, or the month turns in UTC, or the operator raises the budget.
+
+A **routine** answer:
+
+```json
+{
+  "id": "...",
+  "bot_id": "...",
+  "name": "Morning brief",
+  "instructions": "Summarize what changed overnight.",
+  "triggers": [<trigger>, ...],
+  "paused_by": "budget",
+  "created_at": "2026-12-09T09:30:00Z",
+  "updated_at": "2026-12-09T09:30:00Z"
+}
+```
+
+- `paused_by` is `owner`, `run_limit` or `budget`, and absent while the
+  routine runs.
+
+A **trigger** is one object with `id`, `kind` and the fields of its kind.
+`checked_at` is present on a page watch or email trigger that has checked
+its source at least once.
+
+| kind | fields |
+|---|---|
+| `schedule` | `syntax`: `cron` or `rrule`. `rule`: five crontab fields, such as `0 9 * * 1-5`, or an RFC 5545 RRULE value without the `RRULE:` name, such as `FREQ=WEEKLY;BYDAY=MO;BYHOUR=9;BYMINUTE=0`; at most 512 bytes. `time_zone`: an IANA name, such as `Asia/Seoul` or `UTC`, in which the rule is read. |
+| `webhook` | `endpoint`: the path to fire it at, `/v1/hooks/<trigger id>`. Its key is in no answer but the one that made the trigger. |
+| `page_watch` | `url`: an `https` URL without user name, password or fragment. `every_minutes`: 15 or more. `change`: `text` (the page's readable text differs from the last check), `appears` or `disappears` (`text` is in the page now and was not, or the other way round). `text`: the phrase, only for `appears` and `disappears`. |
+| `email` | `mailbox_item`: the ID of a `login` vault item whose `origins` list `https://<host>`. `host`: the IMAP server's lowercase domain name. `port`: its TLS port, usually 993. `folder`: such as `INBOX`. `from` (optional): an address or `@domain` the sender must match. `subject_contains` (optional): text the subject must hold, ignoring letter case. |
+
+The server signs in to the mailbox with the item's username and password,
+over TLS, and to no host the item does not list. Choosing the item is the
+owner's allow of that use; the password reaches no model and no answer. A
+server started without its vault identity refuses a routine with an email
+trigger with `unavailable`.
+
+When triggers fire:
+
+- A schedule fires at the times its rule names while the server runs. A
+  time the server was down for does not fire later, and a restart never
+  fires one time twice. An RRULE counts from the minute the routine was
+  made, so it has no `DTSTART`, and it ends with `UNTIL`, not `COUNT`. A
+  rule may name at most one time a minute. `BYSETPOS` needs `FREQ`
+  `WEEKLY`, `MONTHLY` or `YEARLY`; the `INTERVAL` of an `HOURLY` or
+  `MINUTELY` rule divides a day and reaches a time its `BYHOUR` and
+  `BYMINUTE` name; a `DAILY` rule with an `INTERVAL` above 1 names no
+  days with `BYMONTH`, `BYWEEKNO`, `BYYEARDAY`, `BYMONTHDAY` or `BYDAY`;
+  `BYEASTER` is refused.
+- A page watch checks its page `every_minutes` after its last check, a
+  restart included. Its first check only marks how the page reads. A change
+  of link or image addresses, or of spacing, is not a change of its text.
+- An email trigger reads its folder every 5 minutes, at most 20 new
+  messages a time, and fires one run with those that pass its filter. Its
+  first read only marks where the folder stands, so mail already there
+  starts nothing; so does a folder whose UIDVALIDITY changed. Messages of
+  a run that a limit, a pause or a busy bot skipped are not given again.
+- A page watch or email trigger whose source cannot be read fails one run,
+  with `source` or `credentials`, and stays quiet until a check succeeds.
+- A last firing or check stamped more than a minute after the server's
+  clock, as by a clock that ran ahead and was set right since, counts as
+  long ago, so the trigger is due at once.
+- Nothing fires for an archived bot.
+
+Page text, mail and a webhook's body are outside content: the run gets them
+as the result of a `routine_input` call that the server writes into the
+bot's transcript, never as a message. A run that reads them is tainted, so
+it asks before every call that can reach the network.
+
+**Routine input** is the request body of create and update:
+
+```json
+{"name": "Morning brief", "instructions": "...", "paused": false,
+ "triggers": [{"kind": "schedule", "syntax": "cron", "rule": "0 9 * * 1-5", "time_zone": "Asia/Seoul"},
+              {"id": "<trigger id>", "kind": "webhook"}]}
+```
+
+- `name` follows the name rule. `instructions` has 1 to 32768 characters.
+- A trigger with an `id` is one the routine has, and keeps its webhook key
+  and what it last saw; its other fields replace the old ones. A trigger
+  without one is new, and a new webhook gets a new key.
+- `paused` `true` pauses the routine as `owner`; `false` resumes it from
+  any pause.
+
+Every input error is `invalid`, and its `field` is `name`,
+`instructions`, `triggers`, `trigger` for a trigger with a field its kind
+does not have, or `trigger.<field>`, such as `trigger.rule` for a rule the
+scheduler cannot read, `trigger.mailbox_item` for an item that is not a
+login listing the host, or `trigger.kind` for an update that changes the
+kind of a trigger it names by `id`.
+
+A **routine answer with keys** is the answer of create and update:
+
+```json
+{"routine": <routine>, "webhook_keys": [{"trigger_id": "...", "key": "..."}]}
+```
+
+`webhook_keys` holds the key of each webhook trigger the request made,
+and is absent when it made none. **This is the only time a key is shown.**
+The server keeps only its hash; a lost key is replaced by removing the
+trigger and adding a new one.
+
+A **run** answer:
+
+```json
+{
+  "id": "...",
+  "routine_id": "...",
+  "trigger_id": "...",
+  "test": true,
+  "task_id": "...",
+  "started_at": "2026-12-09T09:30:00Z",
+  "ended_at": "2026-12-09T09:31:10Z",
+  "outcome": "failed",
+  "failure": {"cause": "credentials", "fix": "..."},
+  "skip": "min_gap"
+}
+```
+
+- `trigger_id` is absent on a Test, and `test` is present, as `true`,
+  only on one.
+- `task_id` is absent when the run started no task.
+- `ended_at` is absent while the run is `running`.
+- `outcome` is `running`, `succeeded`, `stopped`, `failed` or
+  `skipped`.
+- `failure` is present exactly for `failed`. `cause` is a task problem,
+  `model`, `computer`, `step_limit`, `budget` or `internal`, or one that
+  failed the run before its task: `source` (the page or mailbox could not
+  be read) or `credentials` (the mailbox item is gone, does not list the
+  host, or the server refused its sign-in). `fix` says what to do, for a
+  person.
+- `skip` is present exactly for `skipped`: `min_gap`, `run_limit`,
+  `budget`, `bot_busy` or `paused`.
+
+### `GET /v1/bots/{id}/routines` (auth)
+
+- 200: `{"routines":[<routine>, ...]}`, oldest first.
+- Errors: `not_found`.
+
+### `POST /v1/bots/{id}/routines` (auth)
+
+- Request: routine input.
+- 201: the routine answer with keys.
+- Errors: `not_found`, `conflict` (the bot is archived, or keeps 50
+  routines), `invalid`, `unavailable` (an email trigger on a server without
+  its vault identity).
+
+### `PUT /v1/routines/{id}` (auth)
+
+- Request: routine input.
+- 200: the routine answer with keys.
+- Errors: as for create, and `invalid` (field `trigger.id`) for an `id`
+  the routine does not have.
+
+### `DELETE /v1/routines/{id}` (auth)
+
+This deletes the routine and its triggers; its history goes with it. A run
+under way goes on to its end.
+
+- 204, with no body.
+- Errors: `not_found`, `conflict` (the bot is archived).
+
+### `POST /v1/routines/{id}/test` (auth)
+
+This runs the routine now, paused or not, as a run marked `test`.
+
+- 201: the run, `running`.
+- Errors: `not_found`, `rate_limited` (the routine ran less than 5 minutes
+  ago, or the account's routines ran 300 times this hour), `conflict` (the
+  bot is archived, has a task that has not ended, or its owner's budget is
+  used up). A refused Test leaves no run.
+
+### `GET /v1/routines/{id}/runs?limit=<n>` (auth)
+
+- 200: `{"runs":[<run>, ...]}`, newest first, at most `limit`: 1 to 100,
+  20 when absent.
+- Errors: `not_found`, `invalid` (field `limit`).
+
+### `POST /v1/hooks/{trigger_id}`
+
+This fires a webhook trigger. It needs no session: the trigger's key goes in
+`Authorization: Bearer <key>`. The body may be any bytes of at most 64 KiB,
+of any content type; the run gets it as outside content.
+
+- 202: `{"run_id":"...","outcome":"running"}`, or `"outcome":"skipped"`
+  with `"skip"` when a limit, a pause or a busy bot kept it from starting
+  a task. A request less than 5 minutes after a run of the same trigger
+  that was skipped for the same reason stores no run and logs no event: it
+  answers that run.
+- Errors: `unauthenticated` (no key, an unknown trigger or a wrong key
+  answer the same), `invalid` (field `body`, over 64 KiB), `conflict`
+  (the routine's bot is archived).
+
+## Skills
+
+Each account keeps a private library of skills: named instructions, with
+files, that the account's bots load through a tool when a task needs them.
+A bot sees each skill's `name` and `description` and loads the rest on
+demand.
+
+A **skill** answer:
+
+```json
+{
+  "id": "...",
+  "name": "weekly-report",
+  "description": "Use when asked for the weekly report.",
+  "instructions": "# Weekly report\n...",
+  "files": [{"path": "templates/report.md", "bytes": 120}],
+  "team_id": "...",
+  "created_at": "2026-12-09T09:30:00Z",
+  "updated_at": "2026-12-09T09:30:00Z"
+}
+```
+
+- `team_id` is present only on a skill published to a team. Teams arrive
+  in a later release, so today it is always absent.
+- `GET /v1/skills/{id}` adds `content` to each file.
+
+**Skill input** is the request body of create and update:
+
+```json
+{"name": "weekly-report", "description": "...", "instructions": "...",
+ "files": [{"path": "templates/report.md", "content": "..."}]}
+```
+
+- `name` is lowercase letters and digits in words joined by single
+  hyphens, at most 64 bytes, unique in the caller's library.
+- `description` has 1 to 1024 characters, `instructions` 1 to 65536.
+- The skill routes take a request body of up to 8 MiB, which holds the
+  largest skill input; every other route keeps the 1 MiB cap.
+- `files` holds at most 16 text files. `path` is a clean relative path of
+  letters, digits, `.`, `_`, `-` and `/`, at most 255 bytes, with no
+  `.` or `..` part; each path once. `content` is at most 256 KiB, with
+  newline and tab as its only control characters. An update replaces every
+  file.
+
+Every input error is `invalid`, and its `field` is `name`,
+`description`, `instructions`, `files`, `files.path` or
+`files.content`.
+
+### `GET /v1/skills` (auth)
+
+- 200: `{"skills":[<skill>, ...]}`, by name.
+
+### `GET /v1/skills/{id}` (auth)
+
+- 200: the skill, each file with its `content`.
+- Errors: `not_found`.
+
+### `POST /v1/skills` (auth)
+
+- Request: skill input.
+- 201: the skill.
+- Errors: `conflict` (the name is taken), `invalid`.
+
+### `PUT /v1/skills/{id}` (auth)
+
+- Request: skill input.
+- 200: the skill.
+- Errors: `not_found`, `conflict` (the name is taken), `invalid`.
+
+### `DELETE /v1/skills/{id}` (auth)
+
+- 204, with no body.
+- Errors: `not_found`.
+
+### `POST /v1/skills/{id}/publish` (auth)
+
+- Request: `{"team_id":"..."}`.
+- Errors: `not_found`, and `forbidden` for every other skill: this server
+  has no teams yet, so a skill stays private.
+
+## MCP servers
+
+An account connects MCP servers, and its bots call their tools. Every call
+goes through approvals, as any tool call does, and every call is
+`external` whatever the tool says of itself: a call to a server reached
+over HTTP sends its arguments off the server, and a stdio server's command
+is code on the account's computer, which reaches the network as a shell
+command does and runs afresh, from files the bot can write, on each call.
+What a server
+answers is outside content: a turn that reads it is tainted. So is what a
+server says of its tools, which the bot reads with them: every turn of a
+task offered an MCP server's tools is tainted, so each of its calls that
+can reach the network asks a person first.
+
+Each call is a connection of its own, so a server keeps nothing between
+calls. A stdio server's command starts in the account's computer for each
+one, as the desktop user in its home, and is stopped five seconds after
+its input ends. The server reaches MCP servers and their authorization
+servers only at public addresses; a server on a private network can run
+through stdio on the computer instead. A result's text reaches the bot as
+it came, structured content as JSON, and an image, audio or binary
+resource as a line that names its kind and size.
+
+A **server** answer:
+
+```json
+{
+  "id": "...",
+  "name": "github",
+  "transport": {"kind": "streamable_http", "url": "https://mcp.example.com/mcp"},
+  "auth": {"kind": "oauth", "scopes": ["repo"]},
+  "enabled": true,
+  "state": "needs_sign_in",
+  "problem": "...",
+  "tools": [{"name": "search_issues", "description": "...", "effect": "external"}],
+  "created_at": "2026-12-09T09:30:00Z",
+  "updated_at": "2026-12-09T09:30:00Z"
+}
+```
+
+- `transport.kind` is `streamable_http` or `sse`, with `url`, or
+  `stdio`, with `command`: the program and its arguments, run on the
+  account's computer without a shell.
+- `auth.kind` is `none`, `bearer`, with `token_item`, or `oauth`, with
+  optional `scopes`. A stdio server takes `none`.
+- `state` is `ready`, `needs_sign_in` (an OAuth server has no working
+  tokens: sign in again) or `failed`, with `problem` saying how the last
+  connection failed. Only an enabled, `ready` server's tools are offered to
+  bots.
+- `tools` are what the last connection listed, with the account's vault
+  values and sign-in secrets masked in each description and input schema;
+  a tool whose name holds one is left out. A bot calls one as
+  `mcp_<server name>_<tool name>`; a tool whose name does not fit 64 bytes
+  of letters, digits, `_` and `-` that way is not offered, nor is one
+  whose input schema is not a JSON object schema.
+
+**Server input** is the request body of create and update:
+`{"name":"github","transport":{...},"auth":{...},"enabled":true}`.
+
+- `name` is 1 to 16 lowercase letters and digits, unique per account.
+- `url` is an `https` URL without user name, password or fragment.
+- `command` has 1 to 64 entries, each one line of text.
+- `token_item` is the ID of a `secure_value` vault item of the caller's
+  whose `origins` list the server URL's origin. The server sends its value
+  as `Authorization: Bearer` to that origin alone; choosing the item is the
+  owner's allow of that use, and the value reaches no model.
+- `scopes` holds up to 32 OAuth scope tokens.
+
+Every input error is `invalid`, and its `field` is `name`,
+`transport.kind`, `transport.url`, `transport.command`, `auth.kind`,
+`auth.token_item` or `auth.scopes`.
+
+A **connection** answer is `{"server": <server>, "sign_in_url": "..."}`.
+`sign_in_url` is present when the server needs a person to sign in: open
+it in a browser. OAuth uses PKCE with S256 and resource indicators, and the server
+registers itself as a client by dynamic client registration when it has no
+client yet at the server's authorization server. Tokens and the client
+secret are sealed to the account's vault key and never leave the server,
+but for the token endpoint and the MCP server they sign in to. An access
+token the server refuses is refreshed once; a refresh token the
+authorization server refuses drops the sign-in, and the server comes back
+`needs_sign_in`.
+
+A server started without its vault identity answers every MCP server route
+with `unavailable`.
+
+### `GET /v1/mcp-servers` (auth)
+
+- 200: `{"servers":[<server>, ...]}`, by name.
+
+### `POST /v1/mcp-servers` (auth)
+
+This adds a server and connects it.
+
+- Request: server input.
+- 201: the connection answer. A connection that fails is no error: the
+  server comes back `failed`, and so does a stdio server whose computer
+  is not `ready`.
+- Errors: `conflict` (the name is taken), `invalid`.
+
+### `PUT /v1/mcp-servers/{id}` (auth)
+
+This replaces the settings and connects the server again. A change of
+transport or auth drops its OAuth tokens.
+
+- Request: server input.
+- 200: the connection answer, as for create.
+- Errors: `not_found`, `conflict` (the name is taken), `invalid`.
+
+### `DELETE /v1/mcp-servers/{id}` (auth)
+
+- 204, with no body.
+- Errors: `not_found`.
+
+### `POST /v1/mcp-servers/{id}/connect` (auth)
+
+This connects the server again and lists its tools, and starts a sign-in
+when an OAuth server has no working tokens.
+
+- 200: the connection answer.
+- Errors: `not_found`, `conflict` (a stdio server on a computer that is not
+  `ready`).
+
+### `GET /v1/mcp/oauth/callback?state=<state>&code=<code>`
+
+The authorization server sends the person's browser here after the sign-in;
+its redirect URI is the server's public address with this path. It needs no
+session: `state` names the sign-in, at most once, for 10 minutes.
+
+- 200: a short HTML page that says the server is signed in, and the person
+  may close the window. The server is connected again and its tools listed.
+- An unknown or used `state`, an expired sign-in, a refused code, or an
+  `error` parameter from the authorization server answers 4xx with an HTML
+  page that says the sign-in failed and to start it again from the app.
+- Every answer carries `Content-Security-Policy: default-src 'none'`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
+  `Cache-Control: no-store`.
+
+### MCP questions
+
+During a tool call, an MCP server may ask the bot's owner a question, and
+the call waits for the answer, with the task `waiting`. The model sees
+neither the question nor the answer; the answer goes to the server alone.
+
+1. The bot's stream carries `mcp.elicitation_requested`:
+   `{"elicitation_id","task_id","server","mode","message","fields"?,"url"?,"expires_at"}`.
+   `message` is the server's, outside content to show as such, with the
+   account's vault values and sign-in secrets masked. A question whose
+   `fields` or `url` holds one of them is declined without being asked.
+   - `mode` `form`: `fields` is the JSON schema of the answer, an object
+     of fields of the types `string` (plain, or of format `email`, `uri`,
+     `date` or `date-time`, or one of an `enum`), `number`, `integer`,
+     `boolean` and `array`. A form is for what is not secret; the client
+     shows it, and the person submits or declines it.
+   - `mode` `url`: `url` is an `https` page of the server's, for what
+     is secret. The client opens it in the person's browser, never inside
+     the app, and the person says when they are done or declines. A
+     question whose page is not `https` is declined without being asked.
+2. The client answers with `POST /v1/mcp-elicitations/{id}/answer`.
+3. The stream carries `mcp.elicitation_closed`:
+   `{"elicitation_id","task_id","outcome"}`, `outcome` `accepted`,
+   `declined`, `cancelled`, `expired` (unanswered when its call's five
+   minutes ran out, at `expires_at`) or `stopped` (the task stopped). It
+   never carries the answer. A question whose server stopped first, as at a
+   restart, closes with the next `tool.finished` of its task instead.
+
+### `POST /v1/mcp-elicitations/{id}/answer` (auth)
+
+- Request: `{"action":"accept","content":{...}}`. `action` is
+  `accept`, `decline` or `cancel`; `content`, an object of the form's
+  fields with every required one, comes only with a form's `accept`.
+- 204, with no body. The first answer counts.
+- Errors: `not_found` (unknown, not the caller's, answered or closed),
+  `invalid` with field `action` or `content`.
+
+## Pages
+
+A bot publishes pages: a title and a Markdown or HTML body, served at
+`/p/<id>`. A page's text is the bot's, and may come from outside content,
+so a bot that reads a page back reads it as outside content.
+
+A page's `access` says who reads it:
+
+- `private`: its bot's owner, signed in.
+- `account`: any account of this server, signed in.
+- `link`: anyone who has the address. The ID is 26 random base32 letters,
+  130 bits, so the address cannot be guessed.
+
+Publishing or changing a page is an `external` effect at every access: a
+page loads images from the web when it is opened, and their addresses
+can carry what the bot wrote. So a bot asks before it publishes
+any page when its turn read outside content.
+
+A **page** answer:
+
+```json
+{
+  "id": "...",
+  "bot_id": "...",
+  "title": "Weekly report",
+  "format": "markdown",
+  "access": "link",
+  "url": "/p/<id>",
+  "created_at": "2026-12-09T09:30:00Z",
+  "updated_at": "2026-12-09T09:30:00Z"
+}
+```
+
+- `format` is `markdown` or `html`.
+
+### `GET /v1/pages` (auth)
+
+- 200: `{"pages":[<page>, ...]}`, the pages of the caller's bots, oldest
+  first. Bodies are read at `/p/<id>`.
+
+### `DELETE /v1/pages/{id}` (auth)
+
+- 204, with no body.
+- Errors: `not_found`.
+
+### `GET /p/{id}`
+
+This serves a page as an HTML document. It is outside `/v1`, so the
+`Dalbang-Api` header does not apply. A request may carry
+`Authorization: Bearer <access token>`; a browser navigation carries none,
+so a client shows a `private` or `account` page by fetching it with the
+header and showing the document in a sandboxed frame.
+
+- 200: the page. A `markdown` page is rendered to HTML with any raw HTML in
+  it escaped; an `html` page is served as written. Headers:
+  - `Content-Type: text/html; charset=utf-8`
+  - `Content-Security-Policy: sandbox; default-src 'none'; img-src data:
+    https:; style-src 'unsafe-inline'` (one line). `sandbox` with no
+    flags runs no script, and without `allow-same-origin` gives the
+    document an opaque origin, so a page never acts in the app's origin: it
+    cannot read the app's storage, cookies or tokens, or call the API as
+    the viewer. `default-src 'none'` keeps it from loading anything but
+    images and inline styles.
+  - `X-Content-Type-Options: nosniff`
+  - `Referrer-Policy: no-referrer`
+  - `Cache-Control: no-store`
+  - `Cross-Origin-Resource-Policy: same-origin`
+- 404 `not_found`, with the JSON error body, for an unknown ID, an ID of
+  another shape, and a page the request may not read: without a session,
+  any but a `link` page; another account's `private` page. The answers are
+  the same, so they tell nothing of a page the requester may not read.
+- 410 `expired` for an expired access token, whatever the page: refresh
+  and retry. An unknown or revoked token counts as none.
+
 ## `GET /v1/bots/{id}/events` (WebSocket)
 
 This socket streams the events of one of the caller's bots. Its origin rule,
@@ -846,6 +1467,13 @@ client must not rely on any one kind arriving.
 | `secure_form.requested` | See [Secure Forms](#secure-forms). |
 | `secure_form.closed` | See [Secure Forms](#secure-forms). |
 | `usage.recorded` | `{"bot_id","account_id","task_id","model":{"provider","id"},"tokens":{"input","cached_input","output"}}`. `input` includes `cached_input`. |
+| `routine.run_started` | `{"routine_id","run_id","trigger_id"?,"test"?,"task_id"}`: a run started its task. `trigger_id` is absent and `test` true for a Test. |
+| `routine.run_finished` | `{"routine_id","run_id","outcome","failure"?,"skip"?}`, once for each run, as the run answer of [Routines](#routines) has them. A skipped run, or one that failed before its task, has no `routine.run_started`. |
+| `routine.pause_changed` | `{"routine_id","paused_by"?}`: `paused_by` is `owner`, `run_limit` or `budget`, and absent when the routine runs again. |
+| `memory.proposed` | `{"entry_id","kind","proposed_by"}`: an entry waits for the owner's decision. It carries no text; read the entry from [Memory](#memory). |
+| `memory.decided` | `{"entry_id","state"}`: `state` is `active` (approved) or `rejected`. |
+| `mcp.elicitation_requested` | See [MCP questions](#mcp-questions). |
+| `mcp.elicitation_closed` | See [MCP questions](#mcp-questions). |
 
 #### `task.state_changed`
 
@@ -873,7 +1501,7 @@ A task in `done` or `failed` has ended.
 | Field | Values |
 |---|---|
 | `action` | What the call does, written for a person. |
-| `target` | Where the call acts, written for a person: a domain, a recipient, or a file with its diff. A file write's target is the path, then a line, then one unified diff hunk of the file's text against the text the call writes; for a new file, or one too long to compare, the whole text the call writes. Vault values in it are masked. |
+| `target` | Where the call acts, written for a person: a domain, a recipient, or a file with its diff. A file write's target is the path, then a line, then one unified diff hunk of the file's text against the text the call writes; for a new file, or one too long to compare, the whole text the call writes. An MCP call's target is its server's URL or command, then a line, then `Arguments: ` and the JSON arguments the call sends, the first 4 KiB of them with a line saying the rest was cut. Vault values in it are masked. |
 | `vault_item` | The name of the vault item the call would use. Absent when it uses none. |
 | `review` | Auto Review's verdict: `{"verdict","reason"}`. `verdict` is `allow`, `ask` or `deny`, and `reason` is the review model's words. Absent when Auto Review did not run. |
 | `taint` | Why the turn that planned the call is tainted: the outside content it read, such as a page. Absent when it read none. |
@@ -890,7 +1518,7 @@ Auto Review denied a call: it did not run, raised no card, and ends with
 
 | Field | Values |
 |---|---|
-| `action`, `target` | What the call does and where, as a card would say it. A file write's target is its path, without a diff. |
+| `action`, `target` | What the call does and where, as a card would say it. A file write's target is its path, without a diff, and an MCP call's its server's URL or command, without its arguments. |
 | `reason` | Auto Review's reason, the review model's words. |
 
 #### `approval.decided`

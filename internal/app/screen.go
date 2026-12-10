@@ -34,10 +34,10 @@ type running struct {
 	life  context.Context
 	leave context.CancelFunc
 
-	// files counts the guest commands of Files under way, which end with
-	// life; leaving Ready waits for them, as a checkpoint fails while a
-	// command runs. It rises only while m.run is r, under m.mu.
-	files sync.WaitGroup
+	// uses counts the guest commands of Files and MCP servers under way,
+	// which end with life; leaving Ready waits for them, as a checkpoint
+	// fails while a command runs. It rises only while m.run is r, under m.mu.
+	uses sync.WaitGroup
 
 	// input is held by the one goroutine that writes to the screen or ends
 	// the lease; see takeInput.

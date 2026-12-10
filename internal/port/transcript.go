@@ -35,6 +35,12 @@ const (
 type Message struct {
 	Role  MessageRole
 	Parts []Part
+	// Searched marks an assistant message its model wrote with a
+	// provider's own search (ModelRequest.Search), which reads outside
+	// content that comes back only inside the message, so every later turn
+	// that carries the message is tainted (Invariant 5), whatever model it
+	// asks.
+	Searched bool
 }
 
 // Part is one item of a Message: a TextPart, an ImagePart, a ToolCallPart, a
@@ -118,8 +124,9 @@ var errMalformed = errors.New("malformed message")
 // The stored form of a Message: each part under the key of its kind.
 type (
 	wireMessage struct {
-		Role  MessageRole `json:"role"`
-		Parts []wirePart  `json:"parts"`
+		Role     MessageRole `json:"role"`
+		Parts    []wirePart  `json:"parts"`
+		Searched bool        `json:"searched,omitempty"`
 	}
 
 	wirePart struct {
@@ -171,7 +178,7 @@ type (
 // the bytes of continuations and tool arguments included. It refuses a
 // message that breaks the rules of Message.
 func (m Message) MarshalJSON() ([]byte, error) {
-	if err := m.Role.check(); err != nil {
+	if err := m.Role.check(m.Searched); err != nil {
 		return nil, err
 	}
 
@@ -180,7 +187,7 @@ func (m Message) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 
-	return json.Marshal(wireMessage{Role: m.Role, Parts: parts})
+	return json.Marshal(wireMessage{Role: m.Role, Parts: parts, Searched: m.Searched})
 }
 
 // UnmarshalJSON restores a message stored by MarshalJSON, refusing one that
@@ -191,7 +198,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("%w: %w", errMalformed, err)
 	}
 
-	if err := w.Role.check(); err != nil {
+	if err := w.Role.check(w.Searched); err != nil {
 		return err
 	}
 
@@ -200,17 +207,21 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	*m = Message{Role: w.Role, Parts: parts}
+	*m = Message{Role: w.Role, Parts: parts, Searched: w.Searched}
 
 	return nil
 }
 
-func (r MessageRole) check() error {
-	switch r {
-	case MessageUser, MessageAssistant, MessageTool:
-		return nil
-	default:
+// check refuses a role that is not one, and a message of it marked
+// searched that is not the model's.
+func (r MessageRole) check(searched bool) error {
+	switch {
+	case r != MessageUser && r != MessageAssistant && r != MessageTool:
 		return fmt.Errorf("%w: role %q", errMalformed, r)
+	case searched && r != MessageAssistant:
+		return fmt.Errorf("%w: a %s message marked searched", errMalformed, r)
+	default:
+		return nil
 	}
 }
 

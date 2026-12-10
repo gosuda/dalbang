@@ -64,6 +64,22 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 			Model:  port.ModelRef{Provider: port.ProviderAnthropic, ID: "claude-opus-5-5"},
 			Tokens: port.TokenUsage{Input: 12045, CachedInput: 11000, Output: 812},
 		}, "usage.recorded"},
+		{port.RoutineRunStarted{Routine: "rtn-1", Run: "run-1", Trigger: "trg-1", Task: "task-2"}, "routine.run_started"},
+		{port.RoutineRunStarted{Routine: "rtn-1", Run: "run-2", Test: true, Task: "task-3"}, "routine.run_started"},
+		{port.RoutineRunFinished{
+			Routine: "rtn-1", Run: "run-1", Outcome: port.RunFailed,
+			Failure: &port.RunFailure{Cause: port.RunFailedCredentials, Fix: "choose a mailbox login that lists the IMAP host"},
+		}, "routine.run_finished"},
+		{port.RoutineRunFinished{Routine: "rtn-1", Run: "run-3", Outcome: port.RunSkipped, Skip: port.SkippedForGap}, "routine.run_finished"},
+		{port.RoutinePauseChanged{Routine: "rtn-1", Paused: port.PausedByBudget}, "routine.pause_changed"},
+		{port.RoutinePauseChanged{Routine: "rtn-1"}, "routine.pause_changed"},
+		{port.MemoryProposed{Entry: "mem-1", Kind: port.MemoryRule, ProposedBy: "acc-2"}, "memory.proposed"},
+		{port.MemoryDecided{Entry: "mem-1", State: port.MemoryRejected}, "memory.decided"},
+		{port.MCPElicitationRequested{
+			ID: "eli-1", Task: "task-1", Server: "github", Mode: port.ElicitForm, Message: "Which repository?",
+			Fields: json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string"}}}`), ExpiresAt: time.Date(2026, 12, 9, 9, 35, 0, 0, time.UTC),
+		}, "mcp.elicitation_requested"},
+		{port.MCPElicitationClosed{ID: "eli-1", Task: "task-1", Outcome: port.ElicitationAccepted}, "mcp.elicitation_closed"},
 	}
 
 	for _, tc := range cases {

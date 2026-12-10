@@ -122,10 +122,10 @@ type machine struct {
 	unheld []*lease // ended, with what their holders held still to let go of
 	// +checklocks:mu
 	watchers int
-	// transfers counts the uses of Files under way, which keep the
+	// guestUses counts the uses of useGuest under way, which keep the
 	// computer from idling out.
 	// +checklocks:mu
-	transfers int
+	guestUses int
 	// +checklocks:mu
 	idle *time.Timer // set while Ready
 	// +checklocks:mu
@@ -581,7 +581,7 @@ func (m *machine) leaveReady(ctx context.Context, when leaving) (port.Computer, 
 	// that hangs nor a redial to let go of what the lease holds can keep
 	// the computer Ready: letting go uses a live connection or none.
 	r.leave()
-	r.files.Wait()
+	r.uses.Wait()
 
 	// A writer that holds the input frees it once its write ends, within
 	// the screen's write timeout; without a cancel, the wait cannot fail.
@@ -647,7 +647,7 @@ func (m *machine) touch() {
 //
 // +checklocks:m.mu
 func (m *machine) idleNow() bool {
-	return m.watchers == 0 && m.lease == nil && m.transfers == 0 && time.Since(m.lastUse) >= m.c.opts.IdleTimeout
+	return m.watchers == 0 && m.lease == nil && m.guestUses == 0 && time.Since(m.lastUse) >= m.c.opts.IdleTimeout
 }
 
 // idleOut hibernates r's computer when it is still Ready and idle (see

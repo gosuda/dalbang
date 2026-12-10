@@ -59,7 +59,7 @@ func TestMessage_jsonKeepsEveryPart(t *testing.T) {
 				{URL: "https://x.com/xai/status/1"},
 			}},
 			port.ToolCallPart{Call: port.ToolCall{ID: "call-1", Name: "browser", Args: args}, Native: native},
-		}},
+		}, Searched: true},
 		{Role: port.MessageTool, Parts: []port.Part{
 			port.ToolResultPart{
 				CallID:    "call-1",
@@ -110,6 +110,7 @@ func TestMessage_jsonRefusesMalformed(t *testing.T) {
 			CallID: "c", Parts: []port.Part{port.TextPart{Text: "hi", Citations: []port.Citation{{URL: "https://x.ai"}}}},
 		}}}},
 		{"citation without a URL", port.Message{Role: port.MessageAssistant, Parts: []port.Part{port.TextPart{Text: "hi", Citations: []port.Citation{{Title: "News"}}}}}},
+		{"a searched user message", port.Message{Role: port.MessageUser, Parts: []port.Part{port.TextPart{Text: "hi"}}, Searched: true}},
 	}
 
 	for _, tc := range inMemory {

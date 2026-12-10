@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../api/api.dart';
 import '../screen/session.dart';
 import 'bot_feed.dart';
+import 'browser.dart';
 import 'notifier.dart';
 import 'device_marks.dart';
 import 'surfaces.dart';
@@ -28,11 +29,16 @@ const _noticeAge = Duration(minutes: 15);
 /// Workspace is the signed-in account as the screens see it: every bot's
 /// feed, the computer, the server's status, and which chat is in front.
 final class Workspace extends ChangeNotifier {
-  Workspace({required this.api, required this.marks, this.notifier})
-    : screen = ScreenSession(api);
+  Workspace({
+    required this.api,
+    required this.marks,
+    required this.browser,
+    this.notifier,
+  }) : screen = ScreenSession(api);
 
   final Api api;
   final DeviceMarks marks;
+  final Browser browser;
   final Notifier? notifier;
   final ScreenSession screen;
 
@@ -50,6 +56,10 @@ final class Workspace extends ChangeNotifier {
   String? computerProblem;
   ServerStatus? server;
 
+  /// The account's MCP servers, as last read; null until the first read
+  /// answers, and on a server without its vault identity, which has none.
+  List<McpServer>? mcpServers;
+
   /// The since of the cold-boot fallback the person dismissed.
   DateTime? coldBootSeen;
 
@@ -62,8 +72,16 @@ final class Workspace extends ChangeNotifier {
 
   /// start loads the bots and begins following the computer and server.
   Future<void> start() async {
-    _serverTimer = Timer.periodic(_serverPoll, (_) => _readServer());
-    await Future.wait([loadBots(), readComputer(), _readServer()]);
+    _serverTimer = Timer.periodic(_serverPoll, (_) {
+      unawaited(_readServer());
+      unawaited(readMcpServers());
+    });
+    await Future.wait([
+      loadBots(),
+      readComputer(),
+      _readServer(),
+      readMcpServers(),
+    ]);
   }
 
   Future<void> loadBots() async {
@@ -92,6 +110,9 @@ final class Workspace extends ChangeNotifier {
       bot: bot,
       chat: api,
       vault: api,
+      routinesApi: api,
+      memoryApi: api,
+      mcpApi: api,
       marks: marks,
       notice: _notice,
     )..addListener(notifyListeners);
@@ -121,6 +142,11 @@ final class Workspace extends ChangeNotifier {
   set foreground(bool value) {
     _foreground = value;
     _updateFront();
+    // A sign-in finishes in the browser, so the servers are read again
+    // when the person comes back.
+    if (value) {
+      unawaited(readMcpServers());
+    }
   }
 
   /// Whether a screen pushed over the shell, such as Settings or the full
@@ -160,7 +186,7 @@ final class Workspace extends ChangeNotifier {
   /// shown.
   void _notice(BotFeed feed, BotEvent event, {required bool unseen}) {
     final recent = clock.now().difference(event.time) <= _noticeAge;
-    switch (noticeFor(feed.bot, event.payload)) {
+    switch (noticeFor(feed, event.payload)) {
       case ShowNotice(:final notice) when unseen && recent:
         notifier?.show(notice);
       case DismissNotice(:final id):
@@ -236,6 +262,51 @@ final class Workspace extends ChangeNotifier {
     } on Exception {
       // A failed read keeps the last status shown; the next poll reads it
       // again.
+    }
+  }
+
+  /// readMcpServers reads the account's MCP servers. A failed read keeps
+  /// the last list shown; the next poll reads it again.
+  Future<void> readMcpServers() async {
+    try {
+      final servers = await api.mcpServers();
+      if (!_disposed) {
+        mcpServers = servers;
+        notifyListeners();
+      }
+    } on Exception {
+      // As _readServer: the next poll reads it again.
+    }
+  }
+
+  /// signInMcp connects server id again and opens its sign-in, if it
+  /// needs one, in the browser.
+  Future<void> signInMcp(String id) =>
+      connectMcp(() => api.connectMcpServer(id), signIn: true);
+
+  /// connectMcp runs call, a change or connection of an MCP server, and
+  /// opens the sign-in it answers in the browser. When signIn says one is
+  /// likely, the window opens before the server answers, inside the
+  /// person's tap, since a web browser blocks a popup opened later; it
+  /// closes when there is nothing to sign in to. Then the servers are read
+  /// again.
+  Future<void> connectMcp(
+    Future<McpConnection> Function() call, {
+    required bool signIn,
+  }) async {
+    final window = signIn ? browser.open() : null;
+    try {
+      final url = (await call()).signInUrl;
+      if (url == null) {
+        window?.close();
+      } else {
+        await (window ?? browser.open()).show(url);
+      }
+    } on Object {
+      window?.close();
+      rethrow;
+    } finally {
+      await readMcpServers();
     }
   }
 

@@ -3,7 +3,14 @@
 // passes run on devices; these checks hold the floor they start from.
 import 'package:clock/clock.dart';
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/state/workspace.dart';
 import 'package:dalbang/ui/files.dart';
+import 'package:dalbang/ui/mcp.dart';
+import 'package:dalbang/ui/memory.dart';
+import 'package:dalbang/ui/pages.dart';
+import 'package:dalbang/ui/routine_editor.dart';
+import 'package:dalbang/ui/routines.dart';
+import 'package:dalbang/ui/skills.dart';
 import 'package:dalbang/ui/settings.dart';
 import 'package:dalbang/ui/sign_in.dart';
 import 'package:dalbang/ui/vault.dart';
@@ -55,6 +62,89 @@ void main() {
       ]
       ..items = const [
         VaultItem(id: 'i1', name: 'Token', kind: VaultKind.secureValue),
+      ]
+      ..memoryEntries = {
+        scout.id: const [
+          MemoryEntry(
+            id: 'e1',
+            botId: 'bot-1',
+            kind: MemoryKind.fact,
+            text: 'The office closes at 6.',
+            source: ChatSource('task-1'),
+            proposedBy: 'acc-2',
+            state: MemoryState.pending,
+            untrusted: true,
+          ),
+        ],
+      }
+      ..routineList = {
+        scout.id: const [
+          Routine(
+            id: 'r1',
+            botId: 'bot-1',
+            name: 'Status',
+            instructions: 'Watch it.',
+            triggers: [
+              Trigger(id: 't1', spec: WebhookSpec(), endpoint: '/v1/hooks/t1'),
+              Trigger(
+                id: 't2',
+                spec: PageWatchSpec(
+                  url: 'https://status.example.com',
+                  everyMinutes: 15,
+                  change: WatchChange.appears,
+                  text: 'outage',
+                ),
+              ),
+              Trigger(
+                id: 't3',
+                spec: EmailSpec(
+                  mailboxItem: 'i1',
+                  host: 'imap.example.com',
+                  port: 993,
+                  folder: 'INBOX',
+                ),
+              ),
+              Trigger(
+                id: 't4',
+                spec: ScheduleSpec(
+                  syntax: ScheduleSyntax.cron,
+                  rule: '0 9 * * *',
+                  timeZone: 'UTC',
+                ),
+              ),
+            ],
+            pausedBy: PauseCause.budget,
+          ),
+        ],
+      }
+      ..skillList = const [
+        Skill(
+          id: 's1',
+          name: 'weekly-report',
+          description: 'Use for the weekly report.',
+          instructions: 'Write it.',
+          files: [],
+        ),
+      ]
+      ..mcpList = const [
+        McpServer(
+          id: 'm1',
+          name: 'github',
+          transport: RemoteTransport(RemoteKind.sse, 'https://mcp.example.com'),
+          auth: OAuthAuth([]),
+          enabled: true,
+          state: McpState.needsSignIn,
+          tools: [McpTool('search', 'Finds.', Effect.external)],
+        ),
+      ]
+      ..pageList = const [
+        PublishedPage(
+          id: 'P1',
+          botId: 'bot-1',
+          title: 'Report',
+          format: PageFormat.html,
+          access: PageAccess.link,
+        ),
       ]
       ..dirs = {
         '/home/ubuntu': [
@@ -152,6 +242,37 @@ void main() {
       ),
     ),
     ('vault', (api) => VaultScreen(vault: api)),
+    ('memory', (api) => MemoryScreen(memory: api, bot: scout)),
+    (
+      'routines',
+      (api) => RoutinesScreen(routines: api, vault: api, bot: scout),
+    ),
+    (
+      'routine editor',
+      (api) => RoutineEditor(
+        routines: api,
+        vault: api,
+        botId: scout.id,
+        routine: api.routineList[scout.id]!.single,
+      ),
+    ),
+    ('skills', (api) => SkillsScreen(skills: api)),
+    ('skill editor', (api) => SkillEditor(skills: api, skillId: 's1')),
+    (
+      'MCP servers',
+      (api) => McpScreen(
+        workspace: Workspace(
+          api: api,
+          marks: memoryMarks(),
+          browser: FakeBrowser(),
+        ),
+      ),
+    ),
+    (
+      'pages',
+      (api) =>
+          PagesScreen(pages: api, bots: const [scout], browser: FakeBrowser()),
+    ),
     ('files', (api) => FilesScreen(files: api, local: FakeLocalFiles())),
     (
       'sign-in',
@@ -251,5 +372,70 @@ void main() {
     await tester.pump();
     expect(api.decisions, ['ap-1 allow_once']);
     await h.close();
+  });
+
+  /// tabTo moves the keyboard focus onto target, as a person pressing Tab.
+  Future<void> tabTo(WidgetTester tester, Finder target) async {
+    for (var i = 0; i < 60 && !Focus.of(tester.element(target)).hasFocus; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    expect(Focus.of(tester.element(target)).hasFocus, isTrue);
+  }
+
+  testWidgets('the keyboard alone approves a memory entry', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MemoryScreen(memory: api, bot: scout),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tabTo(
+      tester,
+      find.descendant(
+        of: find.widgetWithText(TextButton, 'Approve'),
+        matching: find.text('Approve'),
+      ),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(api.memoryCalls, ['decide e1 approve']);
+  });
+
+  testWidgets('the keyboard alone makes a routine and closes its webhook key '
+      'dialog', (tester) async {
+    api.nextKeys = const [WebhookKey('trigger-new-0', 'shown-once')];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RoutineEditor(routines: api, vault: api, botId: scout.id),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tabTo(tester, find.text('Add webhook'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tabTo(tester, find.text('Save'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('shown-once'), findsOneWidget);
+    await tabTo(tester, find.text('Done'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('shown-once'), findsNothing);
+  });
+
+  testWidgets('the keyboard alone turns an MCP server off', (tester) async {
+    final workspace = Workspace(
+      api: api,
+      marks: memoryMarks(),
+      browser: FakeBrowser(),
+    );
+    addTearDown(workspace.dispose);
+    await tester.pumpWidget(MaterialApp(home: McpScreen(workspace: workspace)));
+    await tester.pumpAndSettle();
+    await tabTo(tester, find.text('github'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(api.mcpInputs.single.enabled, isFalse);
   });
 }
