@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/go-co-op/gocron/v2"
@@ -89,15 +90,34 @@ func openServer(cfg config, computers app.Computers, agent agentFor, logger *slo
 	}, nil
 }
 
-// run starts the server and serves on listeners until ctx ends. The
-// listeners are bound already, so a setup token start logs belongs to a
-// server that accepts connections.
+// run starts the server and serves on listeners until ctx ends, while the
+// telemetry export runs beside it; it returns once the export has stopped,
+// so close never closes storage under it. The listeners are bound already,
+// so a setup token start logs belongs to a server that accepts
+// connections.
 func (s *server) run(ctx context.Context, listeners *httpin.Listeners) error {
 	if err := s.start(ctx); err != nil {
 		return errors.Join(err, listeners.Close())
 	}
 
-	return httpin.Serve(ctx, listeners, s.handler, s.logger)
+	exportCtx, stopExport := context.WithCancel(ctx)
+
+	var (
+		export    sync.WaitGroup
+		exportErr error
+	)
+
+	export.Go(func() {
+		exportErr = s.app.ExportTelemetry(exportCtx, func(err error) {
+			s.logger.WarnContext(exportCtx, "the telemetry export failed and will retry", slog.Any("error", err))
+		})
+	})
+
+	err := httpin.Serve(ctx, listeners, s.handler, s.logger)
+	stopExport()
+	export.Wait()
+
+	return errors.Join(err, exportErr)
 }
 
 // start migrates storage, settles the computers that ran when the server
