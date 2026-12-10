@@ -73,6 +73,7 @@ What works now:
 | Each account's computer: wake, hibernate, reset and recover, settled at start and hibernated at stop | `internal/app` |
 | The computer backend: each desktop in a locked gvx worker of its own, which boots the desktop itself, with the account's volumes and checkpoints on disk. Each checkpoint is sealed with its owner's vault key as it is written. A restore unpacks it to disk in plaintext, since gvx restores only from files, and removes it once the worker has read it | `internal/out/gvx` |
 | The live screen: tiles over a WebSocket, with a screen lease the server holds | `internal/app`, `internal/in/http`, `internal/out/rfb` |
+| Teams: organisations with owner, manager and member roles bounding every route, Team Bots members chat with (a chat's memory proposals wait for the Team Bot's owner), skills published to the team, single sign-on with a team's OpenID Connect provider, the team's audit log and Action Recording exported over OTLP, and daily retention of messages | `internal/app`, `internal/in/http`, `internal/out/oidc`, `internal/out/otel` ([API](docs/api.md#teams)) |
 | A team's policy over its members' computers, set when each computer starts: guest TCP in one of four network modes, checked by TLS server name, HTTP Host and address, and no guest UDP past the sandbox's resolver; shell commands as root, each on a card; and a daily pass that destroys a computer unused for the team's period | `internal/app`, `internal/out/gvx` ([API](docs/api.md#teams)) |
 | Files: list, download and upload the computer's files under `/home/ubuntu` and `/workspace` with the desktop user's rights, never through a symbolic link; an upload replaces its file at once or not at all | `internal/app`, `internal/in/http` ([API](docs/api.md#files)) |
 | Browser driving over the Chrome DevTools Protocol, offered to bots whose computer runs | `internal/out/cdp` |
@@ -89,7 +90,7 @@ What works now:
 | Skills: an account's library of instructions with files, which bots list and load through tools | `internal/app` ([API](docs/api.md#skills)) |
 | MCP servers over Streamable HTTP, SSE or stdio on the account's computer, with a vault bearer token or OAuth; their tools go through approvals, and their questions go to the person | `internal/app`, `internal/out/mcp` ([API](docs/api.md#mcp-servers)) |
 | Pages: Markdown or HTML a bot publishes, private, to the server's accounts or by link, served at `/p/<id>` in a sandbox that runs no script | `internal/app`, `internal/in/http` ([API](docs/api.md#pages)) |
-| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers and pages; only the web build is checked | [`app/`](app) |
+| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers, pages, teams, Team Bots, team policy and single sign-on; only the web build is checked | [`app/`](app) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
@@ -98,7 +99,6 @@ What does not exist yet:
 - Answering an MCP server's questions in the client; the API takes the answers.
 - Voice.
 - Channels: Slack, Teams, X and mail.
-- Teams and enterprise features.
 - Release binaries and a published desktop image. The image has been built for linux/amd64 only.
 
 ## Usage
