@@ -354,6 +354,7 @@ void main() {
           local: FakeLocalFiles(),
           browser: FakeBrowser(),
           voice: FakeVoice().devices,
+          returns: null,
           ssoReturns: FakeSsoReturns(),
           opened: SsoRefused(error),
         ),

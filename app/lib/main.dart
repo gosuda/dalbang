@@ -10,6 +10,7 @@ import 'native/native_sign_in.dart';
 import 'state/browser.dart';
 import 'state/device_marks.dart';
 import 'state/last_server.dart';
+import 'state/mcp_returns.dart';
 import 'state/notifier.dart';
 import 'state/sso.dart';
 import 'ui/app_sign_in.dart';
@@ -62,6 +63,7 @@ Future<void> main() async {
       appSignIn: device.appSignIn,
       page: device.page,
       lastServer: lastServer,
+      returns: platformMcpReturns(),
     ),
   );
 }
@@ -79,6 +81,7 @@ class DalbangApp extends StatefulWidget {
     required this.local,
     required this.browser,
     required this.voice,
+    this.returns,
     required this.ssoReturns,
     this.opened,
     this.links = const Stream.empty(),
@@ -100,6 +103,10 @@ class DalbangApp extends StatefulWidget {
 
   /// The microphone and speakers voice uses.
   final VoiceDevices voice;
+
+  /// The returns of MCP sign-ins that reach this device, or null where the
+  /// platform hears none.
+  final Stream<McpReturn>? returns;
 
   /// How an organisation's sign-in comes back, and the return the client
   /// opened on, if any.
@@ -282,6 +289,7 @@ class _DalbangAppState extends State<DalbangApp> {
     browser: widget.browser,
     voice: widget.voice,
     ssoReturns: widget.ssoReturns,
+    returns: widget.returns,
     signOut: () async {
       await api.signOut();
       _session = null;

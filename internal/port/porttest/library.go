@@ -3,6 +3,7 @@ package porttest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ var libraryChecks = []check{
 	{"MCPServerRoundTrip", checkMCPServerRoundTrip},
 	{"MCPServerRefusesInvalid", checkMCPServerRefusesInvalid},
 	{"MCPSignInTakenOnce", checkMCPSignInTakenOnce},
+	{"MCPLandingParkedAndTakenOnce", checkMCPLandingParkedAndTakenOnce},
 	{"PageRoundTrip", checkPageRoundTrip},
 	{"PagesOfOwnersBots", checkPagesOfOwnersBots},
 }
@@ -214,7 +216,7 @@ func checkMCPServerRefusesInvalid(t *testing.T, repo port.Repo) {
 
 func newSignIn(server port.MCPServerID) port.MCPSignIn {
 	return port.MCPSignIn{
-		StateHash: newHash(), Server: server, Verifier: sealed(),
+		StateHash: newHash(), Server: server, Verifier: sealed(), Return: port.MCPReturnWeb,
 		RedirectURI: "https://dalbang.example.com/v1/mcp/oauth/callback", ExpiresAt: created.Add(10 * time.Minute),
 	}
 }
@@ -223,9 +225,10 @@ func takeSignIn(h port.TokenHash) func(ctx context.Context, tx port.RepoTx) (por
 	return func(ctx context.Context, tx port.RepoTx) (port.MCPSignIn, error) { return tx.TakeMCPSignIn(ctx, h) }
 }
 
-// checkMCPSignInTakenOnce: a sign-in is taken once; a taken state hash
-// conflicts; a plaintext verifier or a missing server is refused; deleting
-// the server deletes its sign-ins.
+// checkMCPSignInTakenOnce: a sign-in is taken once, with the return it
+// started with; a taken state hash conflicts; a plaintext verifier, a return
+// that is none of web and app, or a missing server is refused; deleting the
+// server deletes its sign-ins.
 func checkMCPSignInTakenOnce(t *testing.T, repo port.Repo) {
 	ada := addAccount(t, repo, "acc-ada", "ada@example.com").ID
 	rec := newMCPServer("mcp-1", ada, "github")
@@ -244,6 +247,17 @@ func checkMCPSignInTakenOnce(t *testing.T, repo port.Repo) {
 	refused(t, repo, "CreateMCPSignIn with a plaintext verifier", createSignIn(plain))
 	refused(t, repo, "CreateMCPSignIn for a missing server", createSignIn(newSignIn("mcp-missing")))
 
+	for _, ret := range []port.MCPReturn{"", "email"} {
+		unreturned := newSignIn(rec.Server.ID)
+		unreturned.Return = ret
+		refused(t, repo, fmt.Sprintf("CreateMCPSignIn with the return %q", ret), createSignIn(unreturned))
+	}
+
+	app := newSignIn(rec.Server.ID)
+	app.Return = port.MCPReturnApp
+	commit(t, repo, createSignIn(app))
+	deepEqual(t, "taken sign-in of the app", read(t, repo, takeSignIn(app.StateHash)), app)
+
 	deepEqual(t, "taken sign-in", read(t, repo, takeSignIn(s.StateHash)), s)
 	failsWith(t, repo, port.ErrNotFound, onlyErr(takeSignIn(s.StateHash)))
 
@@ -251,6 +265,65 @@ func checkMCPSignInTakenOnce(t *testing.T, repo port.Repo) {
 	commit(t, repo, createSignIn(orphan))
 	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.DeleteMCPServer(ctx, rec.Server.ID) })
 	failsWith(t, repo, port.ErrNotFound, onlyErr(takeSignIn(orphan.StateHash)))
+}
+
+func newLanding(s port.MCPSignIn) port.MCPLanding {
+	return port.MCPLanding{
+		StateHash: s.StateHash, Server: s.Server, Verifier: s.Verifier, RedirectURI: s.RedirectURI,
+		Code: sealed(), Handoff: newHash(), ExpiresAt: s.ExpiresAt,
+	}
+}
+
+func parkLanding(l port.MCPLanding) txFunc {
+	return func(ctx context.Context, tx port.RepoTx) error { return tx.ParkMCPLanding(ctx, l) }
+}
+
+func takeLanding(h port.TokenHash) func(ctx context.Context, tx port.RepoTx) (port.MCPLanding, error) {
+	return func(ctx context.Context, tx port.RepoTx) (port.MCPLanding, error) { return tx.TakeMCPLanding(ctx, h) }
+}
+
+// checkMCPLandingParkedAndTakenOnce: a parked landing comes back whole and
+// once; a sign-in that has not landed is not a landing, and taking a landing
+// leaves its sign-in no landing; a server parks one landing, the newest; a
+// plaintext code or verifier, or a missing server, is refused; deleting the
+// server deletes its landing.
+func checkMCPLandingParkedAndTakenOnce(t *testing.T, repo port.Repo) {
+	ada := addAccount(t, repo, "acc-ada", "ada@example.com").ID
+	github, linear := newMCPServer("mcp-1", ada, "github"), newMCPServer("mcp-2", ada, "linear")
+	commit(t, repo, createMCP(github))
+	commit(t, repo, createMCP(linear))
+
+	pending := newSignIn(github.Server.ID)
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.CreateMCPSignIn(ctx, pending) })
+	failsWith(t, repo, port.ErrNotFound, onlyErr(takeLanding(pending.StateHash)))
+	deepEqual(t, "the sign-in a refused take left", read(t, repo, takeSignIn(pending.StateHash)), pending)
+
+	landing := newLanding(pending)
+	commit(t, repo, parkLanding(landing))
+	failsWith(t, repo, port.ErrNotFound, onlyErr(takeSignIn(pending.StateHash)))
+	deepEqual(t, "taken landing", read(t, repo, takeLanding(landing.StateHash)), landing)
+	failsWith(t, repo, port.ErrNotFound, onlyErr(takeLanding(landing.StateHash)))
+
+	first, second := newLanding(newSignIn(github.Server.ID)), newLanding(newSignIn(github.Server.ID))
+	other := newLanding(newSignIn(linear.Server.ID))
+	commit(t, repo, parkLanding(first))
+	commit(t, repo, parkLanding(other))
+	commit(t, repo, parkLanding(second))
+	failsWith(t, repo, port.ErrNotFound, onlyErr(takeLanding(first.StateHash)))
+	deepEqual(t, "the newest landing of a server", read(t, repo, takeLanding(second.StateHash)), second)
+	deepEqual(t, "the landing of another server", read(t, repo, takeLanding(other.StateHash)), other)
+
+	plainCode, plainVerifier := newLanding(newSignIn(github.Server.ID)), newLanding(newSignIn(github.Server.ID))
+	plainCode.Code = port.Sealed("code-in-the-clear")
+	plainVerifier.Verifier = port.Sealed("verifier-in-the-clear")
+	refused(t, repo, "ParkMCPLanding with a plaintext code", parkLanding(plainCode))
+	refused(t, repo, "ParkMCPLanding with a plaintext verifier", parkLanding(plainVerifier))
+	refused(t, repo, "ParkMCPLanding for a missing server", parkLanding(newLanding(newSignIn("mcp-missing"))))
+
+	orphan := newLanding(newSignIn(github.Server.ID))
+	commit(t, repo, parkLanding(orphan))
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.DeleteMCPServer(ctx, github.Server.ID) })
+	failsWith(t, repo, port.ErrNotFound, onlyErr(takeLanding(orphan.StateHash)))
 }
 
 func newPage(bot port.BotID, at time.Time) port.Page {

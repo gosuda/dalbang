@@ -1,6 +1,9 @@
 package http_test
 
 import (
+	"io"
+	nethttp "net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -133,7 +136,7 @@ func TestNew_xLinkCallback(t *testing.T) {
 	f := newFakeApp()
 
 	res, page := serveRaw(t, newAgentHandler(t, f, discardLogs()), newRequest(t, "GET", "/v1/x/oauth/callback?state=s1&code=c1", ""))
-	if res.StatusCode != 200 || !strings.Contains(page, "@ada_lovelace") || res.Header.Get("Content-Security-Policy") != "default-src 'none'" {
+	if policy := res.Header.Get("Content-Security-Policy"); res.StatusCode != 200 || !strings.Contains(page, "@ada_lovelace") || !strings.HasPrefix(policy, "default-src 'none'") || strings.Contains(policy, "script-src") {
 		t.Errorf("the callback answered %d %q with CSP %q, want 200 naming the account, running nothing", res.StatusCode, page, res.Header.Get("Content-Security-Policy"))
 	}
 
@@ -163,4 +166,24 @@ func TestNew_xLinkCallbackFails(t *testing.T) {
 	if calls := f.fakeChannels.recorded(); len(calls) != 1 {
 		t.Errorf("the use case got %+v, want only the second callback", calls)
 	}
+}
+
+// serveRaw serves r with h and returns the answer and its body as text.
+func serveRaw(t *testing.T, h nethttp.Handler, r *nethttp.Request) (*nethttp.Response, string) {
+	t.Helper()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	res := rec.Result()
+
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.HasPrefix(string(body), "<!doctype html>") {
+		t.Errorf("the body is no HTML page: %q", body)
+	}
+
+	return res, string(body)
 }
