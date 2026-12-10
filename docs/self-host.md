@@ -15,7 +15,7 @@ Every command here was run on 2026-12-09 on the reference host: linux/amd64, ker
 | | `systrap`, for a host without KVM: `kernel.yama.ptrace_scope` must be 0 or 1 | Verified with `ptrace_scope` 1, outside a container. In a container, see [Troubleshooting](#troubleshooting) |
 | Memory | Each computer is capped at 6 GiB. A running computer with Chromium open on a blank page takes about 450 MiB of host memory on kvm and 425 MiB on systrap; see [Capacity](#capacity). With Chromium open and idle after the spike's pages, a desktop took at most 1.02 GB RSS on kvm and 1.89 GB on systrap. A hibernated computer takes no memory | Measured here; [spikes](spikes.md), boot row; the cap is `computerMemory` in `cmd/dalbang/computers_linux.go` |
 | Disk | The image archive takes 514 MB, and the layer cache that the first wake builds from it takes 1.5 GB in the data directory. Each computer has a home and a workspace volume (32 MB together when fresh), and a hibernated computer with Chromium open keeps a checkpoint of about 335 MB | Measured here; checkpoint size from the [spikes](spikes.md), hibernate row |
-| Tools | Go 1.27.4 or newer to build, and Flutter 3.50.2 for the web client. Docker with buildx to build the desktop image. jq and curl for this guide | |
+| Tools | Go 1.27.5 or newer to build, and Flutter 3.50.2 for the web client. Docker with buildx to build the desktop image. jq and curl for this guide | |
 | Network | Outbound HTTPS to the model provider. In ACME mode, inbound ports 80 and 443 | |
 
 ## Capacity

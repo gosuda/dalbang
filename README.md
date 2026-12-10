@@ -34,7 +34,7 @@ summary: strictness=standard ... findings=0 blocker=0 critical=0 major=0 minor=0
 
 dalbang has no release yet, so it runs from a source checkout. To run your own instance, follow [docs/self-host.md](docs/self-host.md): host requirements, the desktop image, TLS, the first admin, invites, upgrades, backups and troubleshooting. To work on dalbang, you need:
 
-- Go 1.27.4 or newer, as `go.mod` says.
+- Go 1.27.5 or newer, as `go.mod` says.
 - On Linux, a C compiler, gcc or clang: `go test -race` needs cgo there. macOS needs none.
 - `/usr/bin/python3`, 3.9 or newer: the Files tests run the guest program on the host.
 - git, curl, tar, and `sha256sum` or `shasum`. The gate script uses them to fetch and check sloplint.

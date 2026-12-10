@@ -1,6 +1,6 @@
 module gosuda.org/dalbang
 
-go 1.27.4
+go 1.27.5
 
 tool (
 	github.com/gosuda/gglint/cmd/gglint
@@ -32,7 +32,7 @@ require (
 	golang.org/x/sys v0.50.0
 	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.64.0
-	z.gfire.dev/gvx v0.37.10002026120701-0.20261209102650-04efe8fdb79d
+	z.gfire.dev/gvx v0.38.10002026120702-0.20261210164530-cce45e742e3e
 )
 
 require (

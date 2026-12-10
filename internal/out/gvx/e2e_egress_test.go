@@ -597,8 +597,7 @@ func TestEgress_restoreKeepsTheCheck(t *testing.T) {
 // TestEgress_checkpointAfterARefusal: a refused guest connection still had
 // its TCP handshake with the host and its relay endpoint in gvx's NAT; the
 // checkpoint right after it must still save, or a computer under an
-// allowlist cannot hibernate for a while after a refusal. At gvx main
-// 04efe8f it fails on kvm and systrap (gfire-sigs/gvx#487).
+// allowlist cannot hibernate for a while after a refusal.
 func TestEgress_checkpointAfterARefusal(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
