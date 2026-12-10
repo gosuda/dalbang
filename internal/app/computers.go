@@ -141,11 +141,9 @@ type machine struct {
 	// tell that the screen changed under a person since it last looked.
 	humanChanges atomic.Uint64
 
-	// shortFills are the sites, as urlDomain gives them, whose pages may show a
-	// value a fill wrote that is too short to mask, once for each such fill;
-	// the browser shows no page text or address while it holds any.
-	// +checklocks:mu
-	shortFills []string
+	// holds are the tabs a fill wrote a value too short to mask into; the
+	// browser shows nothing of a held tab.
+	holds tabHolds
 	// filledDocuments are the documents, as port.BrowserTab.Document names
 	// them, that a fill wrote a value into, once for each such fill. A page
 	// can draw a value outside the field the fill masked, so the agent gets

@@ -303,15 +303,20 @@ func TestMeeting_captionsAreGapFree(t *testing.T) {
 				t.Fatalf("JoinMeeting: %v", err)
 			}
 
-			lines, err := dialMeeting(t, fc).Captions(t.Context(), tc.after)
+			read, err := dialMeeting(t, fc).Captions(t.Context(), tc.after)
 
 			var seqs []int
-			for _, l := range lines {
+			for _, l := range read.Lines {
 				seqs = append(seqs, l.Seq)
 			}
 
 			if !errors.Is(err, tc.err) || (tc.err == nil && !slices.Equal(append([]int{}, seqs...), tc.want)) {
 				t.Errorf("Captions(%d) = %v, %v; want %v, %v", tc.after, seqs, err, tc.want, tc.err)
+			}
+
+			// A read names the tab it read, and a read that failed names none.
+			if wantTab := map[bool]port.TabID{false: meetingID, true: ""}[err != nil]; read.Tab != wantTab {
+				t.Errorf("Captions(%d) named tab %q, want %q", tc.after, read.Tab, wantTab)
 			}
 		})
 	}

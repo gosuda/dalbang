@@ -592,6 +592,10 @@ func (m *Folder) ReadMail(_ context.Context, q port.MailQuery) (port.MailBatch, 
 // Meetings is a port.MeetingDialer of one browser, which every meeting
 // lets in.
 type Meetings struct {
+	// Tab is the tab of the browser the meeting is in, which Captions
+	// reports. Set it before the first use.
+	Tab port.TabID
+
 	mu sync.Mutex
 	// +checklocks:mu
 	joined []Join
@@ -704,16 +708,16 @@ func (c *meeting) JoinMeeting(ctx context.Context, rawURL, name string) error {
 	return nil
 }
 
-func (c *meeting) Captions(_ context.Context, after int) ([]port.Caption, error) {
+func (c *meeting) Captions(_ context.Context, after int) (port.CaptionRead, error) {
 	c.m.mu.Lock()
 	in, lines := c.m.in, slices.Clone(c.m.captions[min(after, len(c.m.captions)):])
 	c.m.mu.Unlock()
 
 	if !in {
-		return nil, ErrNotJoined
+		return port.CaptionRead{}, ErrNotJoined
 	}
 
-	return lines, nil
+	return port.CaptionRead{Tab: c.m.Tab, Lines: lines}, nil
 }
 
 func (c *meeting) LeaveMeeting(context.Context) error {

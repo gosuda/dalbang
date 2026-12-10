@@ -48,7 +48,7 @@ func TestBrowser_navigateWaitsForTheLoadOfItsDocument(t *testing.T) {
 					t.Fatalf("Navigate: %v", err)
 				}
 
-				want := port.BrowserTab{URL: nextURL, Title: "Loaded " + nextURL, Document: "front/loader-1"}
+				want := port.BrowserTab{ID: "front", URL: nextURL, Title: "Loaded " + nextURL, Document: "front/loader-1"}
 				if tab != want || took != tc.took {
 					t.Errorf("Navigate = %+v after %v, want %+v after %v", tab, took, want, tc.took)
 				}

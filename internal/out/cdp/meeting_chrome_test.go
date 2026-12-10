@@ -196,28 +196,30 @@ func expectedCaptions(t *testing.T, speakers bool) []port.Caption {
 }
 
 // readCaptions reads lines after after on a connection of its own until it
-// has want of them, at least once.
-func readCaptions(t *testing.T, c chrome, after, want int) []port.Caption {
+// has want of them, at least once, and returns them with the tab they came
+// from.
+func readCaptions(t *testing.T, c chrome, after, want int) port.CaptionRead {
 	t.Helper()
 
 	m := dialChromeMeeting(t, c)
 	defer func() { _ = m.Close() }()
 
-	var lines []port.Caption
+	var read port.CaptionRead
 
 	deadline := time.Now().Add(30 * time.Second)
-	for first := true; first || (len(lines) < want && time.Now().Before(deadline)); first = false {
-		got, err := m.Captions(bounded(t), after+len(lines))
+	for first := true; first || (len(read.Lines) < want && time.Now().Before(deadline)); first = false {
+		got, err := m.Captions(bounded(t), after+len(read.Lines))
 		if err != nil {
-			t.Fatalf("Captions(%d): %v", after+len(lines), err)
+			t.Fatalf("Captions(%d): %v", after+len(read.Lines), err)
 		}
 
-		lines = append(lines, got...)
+		read.Tab = got.Tab
+		read.Lines = append(read.Lines, got.Lines...)
 
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	return lines
+	return read
 }
 
 // TestMeeting_chromeJoinsAndReadsCaptions joins each platform's reproduced
@@ -252,17 +254,47 @@ func TestMeeting_chromeJoinsAndReadsCaptions(t *testing.T) {
 			_ = b.Close()
 
 			want := expectedCaptions(t, p.speakers)
-			checkCaptions(t, readCaptions(t, c, 0, len(want)), want)
-			checkCaptions(t, readCaptions(t, c, 2, len(want)-2), want[2:])
+			read := readCaptions(t, c, 0, len(want))
+			checkCaptions(t, read.Lines, want)
+			checkCaptions(t, readCaptions(t, c, 2, len(want)-2).Lines, want[2:])
 
-			if more := readCaptions(t, c, len(want), 0); len(more) != 0 {
-				t.Errorf("Captions(%d) on a new connection = %+v, want none", len(want), more)
+			if tab := meetingTabOf(t, c, p.host); read.Tab != tab {
+				t.Errorf("the captions came from tab %q, want the meeting tab %q that /json/list gives", read.Tab, tab)
+			}
+
+			if more := readCaptions(t, c, len(want), 0); len(more.Lines) != 0 {
+				t.Errorf("Captions(%d) on a new connection = %+v, want none", len(want), more.Lines)
 			}
 
 			checkPageSaw(t, site.recorded(p.host), p.devicesOn)
 			leaves(t, c, p.host)
 		})
 	}
+}
+
+// meetingTabOf returns the ID Chrome gives the page of the meeting at host.
+func meetingTabOf(t *testing.T, c chrome, host string) port.TabID {
+	t.Helper()
+
+	var listed []struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+		URL  string `json:"url"`
+	}
+
+	if err := json.Unmarshal(c.request(bounded(t), t, http.MethodGet, "/json/list"), &listed); err != nil {
+		t.Fatalf("/json/list: %v", err)
+	}
+
+	for _, p := range listed {
+		if p.Type == "page" && strings.Contains(p.URL, host) {
+			return port.TabID(p.ID)
+		}
+	}
+
+	t.Fatalf("no page of %s in /json/list", host)
+
+	return ""
 }
 
 func checkCaptions(t *testing.T, lines, want []port.Caption) {

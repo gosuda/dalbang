@@ -43,7 +43,7 @@ const scrubMargin = maxReferenceBytes * 4096
 //
 // shortcut: a value shorter than port.MinMaskedBytes, which only a page fill
 // uses, is not masked, since its mask would reveal it. A fill of one holds
-// back what the browser shows of its pages instead (machine.holdPages).
+// back what the browser shows of the tab it was filled into instead (tabHolds).
 type scrubber struct {
 	literal, encoded [][]byte
 }
