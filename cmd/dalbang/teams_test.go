@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -96,6 +97,15 @@ func TestTeam_twoMembersShareATeamBotUnderAPolicy(t *testing.T) {
 	wantTeamRecords(t, r.collector.bodies(), r.team,
 		port.KindTeamCreated, port.KindTeamSSOChanged, port.KindTeamMemberAdded, port.KindTeamPolicyChanged,
 		port.KindBotSharingChanged, port.KindToolCalled, port.KindApprovalDecided)
+
+	sinks := map[string][]byte{"log": []byte(r.s.logs.String()), "events": storedEventBytes(t, r.s), "telemetry": r.collector.bodies()}
+	for name, sink := range sinks {
+		for _, secret := range r.signOnSecrets {
+			if bytes.Contains(sink, []byte(secret)) {
+				t.Errorf("the %s holds a secret of the sign-on: %q", name, secret)
+			}
+		}
+	}
 }
 
 // teamRun is the server of TestTeam_twoMembersShareATeamBotUnderAPolicy,
@@ -107,6 +117,9 @@ type teamRun struct {
 	provider  *idp.Provider
 	collector *otlpCollector
 
+	// signOnSecrets are the provider's client secret, and the verifier,
+	// provider code and grant code of Bo's sign-in.
+	signOnSecrets []string
 	ada, bo       sessionBody
 	boID          port.AccountID
 	team          port.TeamID
@@ -143,7 +156,8 @@ func (r *teamRun) formTeam(t *testing.T) {
 		"issuer": r.provider.Issuer(), "client_id": "dalbang", "client_secret": secret, "email_domain": "example.com",
 	}}, nethttp.StatusOK)
 
-	r.bo = r.s.signInThroughProvider(t, r.provider, secret, "bo@example.com")
+	r.bo, r.signOnSecrets = r.s.signInThroughProvider(t, r.provider, secret, "bo@example.com")
+	r.signOnSecrets = append(r.signOnSecrets, secret)
 	r.boID = r.s.me(t, r.bo).ID
 	members := decodeAnswer[membersBody](t, r.s.expect(t, get("/v1/teams/"+string(r.team)+"/members").as(r.ada.AccessToken), nethttp.StatusOK))
 
@@ -294,8 +308,9 @@ func (s *inProcess) decide(t *testing.T, session sessionBody, card port.Approval
 
 // signInThroughProvider signs email in as a browser does: a start with a
 // fresh verifier's challenge, the person's sign-in at the provider, the
-// provider's return to the callback, and the exchange of the grant.
-func (s *inProcess) signInThroughProvider(t *testing.T, provider *idp.Provider, secret, email string) sessionBody {
+// provider's return to the callback, and the exchange of the grant. It
+// returns the session, and the verifier, provider code and grant code.
+func (s *inProcess) signInThroughProvider(t *testing.T, provider *idp.Provider, secret, email string) (sessionBody, []string) {
 	t.Helper()
 
 	verifier := rand.Text() + rand.Text()
@@ -335,7 +350,9 @@ func (s *inProcess) signInThroughProvider(t *testing.T, provider *idp.Provider, 
 		t.Fatalf("the callback answered %d to %q, want 303 to the web client with a grant", resp.StatusCode, resp.Header.Get("Location"))
 	}
 
-	return decodeAnswer[sessionBody](t, s.expect(t, post("/v1/sso/exchange", map[string]string{"code": grant, "verifier": verifier}), nethttp.StatusCreated))
+	session := decodeAnswer[sessionBody](t, s.expect(t, post("/v1/sso/exchange", map[string]string{"code": grant, "verifier": verifier}), nethttp.StatusCreated))
+
+	return session, []string{verifier, code, grant}
 }
 
 // wantTeamRecords decodes the OTLP bodies the collector got, which as
