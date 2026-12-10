@@ -515,7 +515,9 @@ func (k keyring) ownerScrubber(ctx context.Context, tx port.RepoTx, owner port.A
 // secretsOf returns owner's secrets: the values of every vault item of
 // owner's and of every value that left owner's vault, since a guest file or
 // process may still hold a copy, and the tokens and client secret of each
-// OAuth sign-in to an MCP server of owner's.
+// OAuth sign-in to an MCP server of owner's, those a sign-in replaced or
+// dropped among the values that left the vault, since a call in flight or
+// the server may still send them back.
 func (k keyring) secretsOf(ctx context.Context, tx port.RepoTx, owner port.AccountID) ([]port.Secret, error) {
 	sealed, servers, err := ownerSealed(ctx, tx, owner)
 	if err != nil || len(sealed)+len(servers) == 0 {

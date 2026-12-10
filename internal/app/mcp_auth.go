@@ -1,11 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -254,6 +256,10 @@ func (a *agent) storeSignIn(ctx context.Context, rec port.MCPServerRecord, grant
 			return err
 		}
 
+		if err := a.retireGrant(ctx, tx, stored, grant); err != nil {
+			return err
+		}
+
 		stored.OAuth = grant
 		if err := tx.UpdateMCPServer(ctx, stored); err != nil {
 			return err
@@ -471,9 +477,16 @@ func (a *agent) storeTokens(ctx context.Context, rec port.MCPServerRecord, token
 			return err
 		}
 
-		if stored.OAuth.Tokens, err = sealTokens(tokens, key); err != nil {
+		next := *stored.OAuth
+		if next.Tokens, err = sealTokens(tokens, key); err != nil {
 			return err
 		}
+
+		if err := a.retireGrant(ctx, tx, stored, &next); err != nil {
+			return err
+		}
+
+		stored.OAuth = &next
 
 		return tx.UpdateMCPServer(ctx, stored)
 	})
@@ -488,11 +501,69 @@ func (a *agent) dropGrant(ctx context.Context, rec port.MCPServerRecord) error {
 			return err
 		}
 
+		if err := a.retireGrant(ctx, tx, stored, nil); err != nil {
+			return err
+		}
+
 		stored.OAuth = nil
 		stored.Server.State, stored.Server.Problem, stored.Server.UpdatedAt = port.MCPNeedsSignIn, "", time.Now()
 
 		return tx.UpdateMCPServer(ctx, stored)
 	})
+}
+
+// retireGrant keeps the secrets that the grant of rec's server holds and
+// next, the grant that replaces it or nil when it is dropped, does not,
+// among the owner's retired vault values, for the scrubber alone: a call in
+// flight, or the server that issued them, may still send them back
+// (Invariant 1).
+func (a *agent) retireGrant(ctx context.Context, tx port.RepoTx, rec port.MCPServerRecord, next *port.MCPOAuthGrant) error {
+	g := leftBehind(rec.OAuth, next)
+	if g == nil {
+		return nil
+	}
+
+	key, err := a.keys.account(ctx, tx, rec.Owner)
+	if err != nil {
+		return err
+	}
+
+	secrets, err := grantSecrets(g, key)
+	if err != nil {
+		return err
+	}
+
+	values := port.VaultValues{}
+
+	for i, s := range secrets {
+		if !s.IsZero() {
+			values[port.VaultField(strconv.Itoa(i))] = s
+		}
+	}
+
+	if len(values) == 0 {
+		return nil
+	}
+
+	sealed, err := sealValues(values, key)
+	if err != nil {
+		return err
+	}
+
+	return tx.RetireVaultValues(ctx, rec.Owner, sealed)
+}
+
+// leftBehind returns what of old next does not keep: nothing, its tokens
+// alone when next keeps its client, or all of it.
+func leftBehind(old, next *port.MCPOAuthGrant) *port.MCPOAuthGrant {
+	switch {
+	case old == nil || next == nil || next.ClientID != old.ClientID:
+		return old
+	case bytes.Equal(next.Tokens, old.Tokens):
+		return nil
+	default:
+		return &port.MCPOAuthGrant{Tokens: old.Tokens}
+	}
 }
 
 // sealedTokens is the encoding of MCPTokens sealed in a grant.
