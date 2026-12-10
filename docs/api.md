@@ -1350,8 +1350,8 @@ sign-in without exchanging its code.
 - Request: `{"state":"...","handoff":"..."}`.
 - 200: `{"server": <server>}`, connected again with its tools listed.
 - Errors: `not_found` (a state that has not landed or was taken, a sign-in
-  of another account's, or a missing or wrong `handoff`), `expired` (more
-  than 10 minutes after the sign-in started, landed or not),
+  of another account's, or a missing or wrong `handoff`), `expired` (a
+  landed sign-in finished more than 10 minutes after it started),
   `forbidden` (the authorization server refused the code).
 
 ### MCP questions
