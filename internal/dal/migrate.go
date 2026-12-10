@@ -427,6 +427,10 @@ var coreSteps = []step{
 			updated_at TEXT NOT NULL
 		) STRICT;
 		CREATE INDEX pages_by_bot ON pages (bot)`},
+	// held_sites is the JSON array of port.ComputerRecord.HeldSites. A
+	// checkpoint saved before it was kept restores holding nothing.
+	{name: "add-computer-held-sites", sql: `
+		ALTER TABLE computers ADD COLUMN held_sites TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_sites) = 'array')`},
 	// usage is rebuilt because SQLite cannot drop a NOT NULL in place: a
 	// realtime voice conversation spends tokens before it hands any task
 	// over, so a record names its task or its conversation, exactly one.
