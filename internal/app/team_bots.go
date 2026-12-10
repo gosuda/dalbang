@@ -13,16 +13,16 @@ import (
 
 var errChat = fmt.Errorf("a chat with a Team Bot takes the Team Bot's settings and is never shared: %w", port.ErrConflict)
 
-// openTask is a task a transaction leaves running, which its caller stops
-// once the transaction commits.
-type openTask struct {
+// archived is a bot a transaction archived, and the task it left running,
+// if any, which its caller stops once the transaction commits.
+type archived struct {
 	bot  port.BotID
 	task port.TaskID
 }
 
 // archive archives b, so no message starts a task on it after the
-// transaction commits, and returns the task it still has to stop.
-func archive(ctx context.Context, tx port.RepoTx, b *port.Bot) ([]openTask, error) {
+// transaction commits, and returns what its caller has to stop.
+func archive(ctx context.Context, tx port.RepoTx, b *port.Bot) ([]archived, error) {
 	b.Status = port.BotArchived
 	if err := tx.UpdateBot(ctx, *b); err != nil {
 		return nil, err
@@ -32,19 +32,25 @@ func archive(ctx context.Context, tx port.RepoTx, b *port.Bot) ([]openTask, erro
 
 	switch {
 	case errors.Is(err, port.ErrNotFound):
-		return nil, nil
+		return []archived{{bot: b.ID}}, nil
 	case err != nil:
 		return nil, err
 	default:
-		return []openTask{{bot: b.ID, task: task.ID}}, nil
+		return []archived{{bot: b.ID, task: task.ID}}, nil
 	}
 }
 
-// stopAll stops the open tasks as actor.
-func (a *agent) stopAll(ctx context.Context, open []openTask, actor string) error {
+// stopAll ends what the archived bots still run, as actor: the listeners
+// of their channels, and each task left open.
+func (a *agent) stopAll(ctx context.Context, gone []archived, actor string) error {
 	var errs []error
-	for _, o := range open {
-		errs = append(errs, a.stop(ctx, o.bot, o.task, actor))
+
+	for _, g := range gone {
+		a.listen.stopBot(g.bot)
+
+		if g.task != "" {
+			errs = append(errs, a.stop(ctx, g.bot, g.task, actor))
+		}
 	}
 
 	return errors.Join(errs...)
@@ -52,7 +58,7 @@ func (a *agent) stopAll(ctx context.Context, open []openTask, actor string) erro
 
 // unshare makes the Team Bot b private and archives every active chat with
 // it, logging the change on its team's audit log.
-func unshare(ctx context.Context, tx port.RepoTx, p port.Principal, b *port.Bot) ([]openTask, error) {
+func unshare(ctx context.Context, tx port.RepoTx, p port.Principal, b *port.Bot) ([]archived, error) {
 	team := b.Team
 	if err := tx.SetBotTeam(ctx, b.ID, ""); err != nil {
 		return nil, err
@@ -65,7 +71,7 @@ func unshare(ctx context.Context, tx port.RepoTx, p port.Principal, b *port.Bot)
 		return nil, err
 	}
 
-	var open []openTask
+	var gone []archived
 
 	for _, c := range chats {
 		if c.Status == port.BotArchived {
@@ -77,17 +83,17 @@ func unshare(ctx context.Context, tx port.RepoTx, p port.Principal, b *port.Bot)
 			return nil, err
 		}
 
-		open = append(open, stop...)
+		gone = append(gone, stop...)
 	}
 
-	return open, logTeam(ctx, tx, p, teamLog(team, port.BotSharingChanged{Bot: b.ID, Shared: false}))
+	return gone, logTeam(ctx, tx, p, teamLog(team, port.BotSharingChanged{Bot: b.ID, Shared: false}))
 }
 
 // withdraw makes private what m's account shares with its team and archives
 // its chats with the team's Team Bots, as its leaving needs: storage keeps
 // no shared bot or skill whose owner is outside its team.
-func withdraw(ctx context.Context, tx port.RepoTx, p port.Principal, m port.Membership) ([]openTask, error) {
-	open, err := withdrawBots(ctx, tx, p, m)
+func withdraw(ctx context.Context, tx port.RepoTx, p port.Principal, m port.Membership) ([]archived, error) {
+	gone, err := withdrawBots(ctx, tx, p, m)
 	if err != nil {
 		return nil, err
 	}
@@ -108,20 +114,20 @@ func withdraw(ctx context.Context, tx port.RepoTx, p port.Principal, m port.Memb
 		}
 	}
 
-	return open, nil
+	return gone, nil
 }
 
 // withdrawBots unshares m's account's Team Bots and archives its chats.
-func withdrawBots(ctx context.Context, tx port.RepoTx, p port.Principal, m port.Membership) ([]openTask, error) {
+func withdrawBots(ctx context.Context, tx port.RepoTx, p port.Principal, m port.Membership) ([]archived, error) {
 	bots, err := tx.Bots(ctx, m.Account)
 	if err != nil {
 		return nil, err
 	}
 
-	var open []openTask
+	var gone []archived
 
 	for _, b := range bots {
-		var stop []openTask
+		var stop []archived
 
 		switch {
 		case b.Team == m.Team:
@@ -134,10 +140,10 @@ func withdrawBots(ctx context.Context, tx port.RepoTx, p port.Principal, m port.
 			return nil, err
 		}
 
-		open = append(open, stop...)
+		gone = append(gone, stop...)
 	}
 
-	return open, nil
+	return gone, nil
 }
 
 // shareWith shares b with the team b.Team names.
@@ -166,7 +172,7 @@ func shareable(b port.Bot) error {
 func (a *agent) ShareBot(ctx context.Context, p port.Principal, id port.BotID, share bool) (port.Bot, error) {
 	var (
 		b    port.Bot
-		open []openTask
+		gone []archived
 	)
 
 	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
@@ -189,7 +195,7 @@ func (a *agent) ShareBot(ctx context.Context, p port.Principal, id port.BotID, s
 
 			return shareWith(ctx, tx, p, b)
 		case !share && b.Team != "":
-			open, err = unshare(ctx, tx, p, &b)
+			gone, err = unshare(ctx, tx, p, &b)
 
 			return err
 		default:
@@ -200,7 +206,7 @@ func (a *agent) ShareBot(ctx context.Context, p port.Principal, id port.BotID, s
 		return port.Bot{}, fmt.Errorf("share bot: %w", err)
 	}
 
-	if err := a.stopAll(ctx, open, accountStream(p.Account.ID)); err != nil {
+	if err := a.stopAll(ctx, gone, accountStream(p.Account.ID)); err != nil {
 		return port.Bot{}, fmt.Errorf("share bot: %w", err)
 	}
 
