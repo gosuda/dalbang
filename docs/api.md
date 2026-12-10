@@ -15,8 +15,7 @@ A server started without its vault identity answers every
 
 - **Bodies.** Every request and response body is one JSON object in UTF-8,
   except the bytes of [images](#images) and [files](#files), a webhook's
-  request body, and the HTML of pages and of the MCP sign-in callback,
-  with `Content-Type: application/json`. A request body must be one object
+  request body, and the HTML of pages, with `Content-Type: application/json`. A request body must be one object
   with only the documented fields, at most 1 MiB. Field names are snake_case.
 - **Times.** Times are RFC 3339 strings in UTC with up to nanosecond
   precision, such as `"2026-12-08T09:30:15.123456789Z"`.
@@ -1228,7 +1227,13 @@ Every input error is `invalid`, and its `field` is `name`,
 
 A **connection** answer is `{"server": <server>, "sign_in_url": "..."}`.
 `sign_in_url` is present when the server needs a person to sign in: open
-it in a browser. OAuth uses PKCE with S256 and resource indicators, and the server
+it in a browser. The authorization server sends that browser back to the
+web client's page `/mcp-sign-in` on this server's public origin, which is
+the redirect URI. The page has the person sign in to dalbang and posts the
+state and code it was opened with to
+[`POST /v1/mcp/oauth/finish`](#post-v1mcpoauthfinish-auth), so a sign-in
+completes only in a browser signed in as the account that started it. A
+server built without the web client cannot complete a sign-in. OAuth uses PKCE with S256 and resource indicators, and the server
 registers itself as a client by dynamic client registration when it has no
 client yet at the server's authorization server. Tokens and the client
 secret are sealed to the account's vault key and never leave the server,
@@ -1277,20 +1282,21 @@ when an OAuth server has no working tokens.
 - Errors: `not_found`, `conflict` (a stdio server on a computer that is not
   `ready`).
 
-### `GET /v1/mcp/oauth/callback?state=<state>&code=<code>`
+### `POST /v1/mcp/oauth/finish` (auth)
 
-The authorization server sends the person's browser here after the sign-in;
-its redirect URI is the server's public address with this path. It needs no
-session: `state` names the sign-in, at most once, for 10 minutes.
+This completes a sign-in with what its redirect brought back to
+`/mcp-sign-in`. Only a session of the account that started the sign-in
+completes it: whoever opens a sign-in URL brings its code back, and the
+check keeps the code of someone led to another account's sign-in URL off
+that account's server.
 
-- 200: a short HTML page that says the server is signed in, and the person
-  may close the window. The server is connected again and its tools listed.
-- An unknown or used `state`, an expired sign-in, a refused code, or an
-  `error` parameter from the authorization server answers 4xx with an HTML
-  page that says the sign-in failed and to start it again from the app.
-- Every answer carries `Content-Security-Policy: default-src 'none'`,
-  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
-  `Cache-Control: no-store`.
+- Request: `{"state":"...","code":"..."}`.
+- 200: `{"server": <server>}`, connected again with its tools listed.
+- Errors: `not_found` (an unknown or used `state`, or a sign-in of
+  another account's, which stays its own account's to complete),
+  `expired` (more than 10 minutes after it started; a sign-in completes
+  at most once either way), `forbidden` (the authorization server
+  refused the code).
 
 ### MCP questions
 

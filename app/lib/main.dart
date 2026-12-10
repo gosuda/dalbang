@@ -7,6 +7,7 @@ import 'state/browser.dart';
 import 'state/notifier.dart';
 import 'state/device_marks.dart';
 import 'ui/local_files.dart';
+import 'ui/mcp_sign_in.dart';
 import 'ui/shell.dart';
 import 'ui/sign_in.dart';
 
@@ -17,6 +18,7 @@ void main() => runApp(
     marks: DeviceMarks.new,
     local: const DeviceFiles(),
     browser: platformBrowser(),
+    signInReturn: kIsWeb ? mcpSignInReturnOf(Uri.base) : null,
   ),
 );
 
@@ -29,6 +31,7 @@ class DalbangApp extends StatelessWidget {
     required this.marks,
     required this.local,
     required this.browser,
+    this.signInReturn,
   });
 
   final Gateway gateway;
@@ -41,25 +44,44 @@ class DalbangApp extends StatelessWidget {
   /// Where sign-ins and link pages open.
   final Browser browser;
 
+  /// The MCP sign-in whose redirect opened this page, which the person
+  /// finishes once signed in.
+  final McpSignInReturn? signInReturn;
+
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'dalbang',
     theme: ThemeData(colorSchemeSeed: Colors.indigo),
-    home: _signIn(),
+    home: _signIn(returned: signInReturn),
   );
 
   // The server accepts WebSockets only from its own public origin, so a web
   // build works when that origin serves it, and the page's origin is the
   // address.
-  Widget _signIn() => Builder(
+  Widget _signIn({McpSignInReturn? returned}) => Builder(
     builder: (context) => SignInScreen(
       gateway: gateway,
       initialServer: kIsWeb ? Uri.base.origin : '',
       onSignedIn: (api, server) => Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(builder: (_) => _shell(api, server)),
+        MaterialPageRoute<void>(
+          builder: (_) => returned == null
+              ? _shell(api, server)
+              : _finishSignIn(api, server, returned),
+        ),
       ),
     ),
   );
+
+  Widget _finishSignIn(Api api, Uri server, McpSignInReturn returned) =>
+      Builder(
+        builder: (context) => McpSignInScreen(
+          api: api,
+          returned: returned,
+          onDone: () => Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(builder: (_) => _shell(api, server)),
+          ),
+        ),
+      );
 
   Widget _shell(Api api, Uri server) => Builder(
     builder: (context) => Shell(

@@ -388,6 +388,17 @@ final class HttpApi implements Api {
       );
 
   @override
+  Future<McpServer> finishMcpSignIn(String state, String code) async =>
+      McpServer.decode(
+        _object(
+          await _call('POST', 'v1/mcp/oauth/finish', {
+            'state': state,
+            'code': code,
+          }),
+        ).object('server'),
+      );
+
+  @override
   Future<void> answerMcpElicitation(
     String id,
     McpAnswerAction action, {

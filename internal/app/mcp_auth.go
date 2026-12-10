@@ -49,15 +49,15 @@ func (l *mcpLink) refreshSlot(id port.MCPServerID) *semaphore.Weighted {
 	return slot
 }
 
-// FinishMCPSignIn completes the sign-in whose state parameter is state: it
+// FinishMCPSignIn completes p's sign-in whose state parameter is state: it
 // exchanges code for tokens at the authorization server the sign-in's
 // client was registered with, seals them and connects the server.
-func (a *agent) FinishMCPSignIn(ctx context.Context, state, code string) (port.MCPServer, error) {
+func (a *agent) FinishMCPSignIn(ctx context.Context, p port.Principal, state, code string) (port.MCPServer, error) {
 	if err := a.serving(); err != nil {
 		return port.MCPServer{}, fmt.Errorf("finish MCP sign-in: %w", err)
 	}
 
-	in, err := a.takeSignIn(ctx, state)
+	in, err := a.takeSignIn(ctx, p, state)
 	if err != nil {
 		return port.MCPServer{}, fmt.Errorf("finish MCP sign-in: %w", err)
 	}
@@ -82,10 +82,10 @@ type signIn struct {
 	req port.MCPAuthorization
 }
 
-// takeSignIn takes the sign-in of state from storage, so a redirect
+// takeSignIn takes p's sign-in of state from storage, so a redirect
 // completes it at most once, and opens it. One past its expiry is taken
 // too, and fails with ErrExpired.
-func (a *agent) takeSignIn(ctx context.Context, state string) (signIn, error) {
+func (a *agent) takeSignIn(ctx context.Context, p port.Principal, state string) (signIn, error) {
 	var (
 		in      signIn
 		expired bool
@@ -93,14 +93,26 @@ func (a *agent) takeSignIn(ctx context.Context, state string) (signIn, error) {
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		s, err := tx.TakeMCPSignIn(ctx, hashToken(state))
-		if err != nil || !time.Now().Before(s.ExpiresAt) {
-			expired = err == nil
-
+		if err != nil {
 			return err
 		}
 
 		if in.rec, err = tx.MCPServer(ctx, s.Server); err != nil {
 			return err
+		}
+
+		// Whoever opens a sign-in URL brings its code back, so only the
+		// owner's session completes it: another account's would bind its
+		// authorization to the owner's server. Failing undoes the take, and
+		// the sign-in stays the owner's to finish.
+		if in.rec.Owner != p.Account.ID {
+			return fmt.Errorf("the sign-in is another account's: %w", port.ErrNotFound)
+		}
+
+		if !time.Now().Before(s.ExpiresAt) {
+			expired = true
+
+			return nil
 		}
 
 		if in.rec.OAuth == nil {

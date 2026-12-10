@@ -71,6 +71,60 @@ func TestMCP_anotherAccountsServerIsNotFound(t *testing.T) {
 	})
 }
 
+// TestMCP_signInFinishesForItsOwnerAlone: the code of ada's sign-in,
+// brought back by bob's session, as when ada led bob to her sign-in URL so
+// that his authorization reaches her server, is not found: it is not
+// exchanged and leaves ada's server waiting for its sign-in, and the
+// sign-in stays ada's to finish.
+func TestMCP_signInFinishesForItsOwnerAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeMCP(searchTool)
+		r, ada := mcpOwner(t, f)
+		bob := r.person("bob")
+
+		conn, err := r.app.CreateMCPServer(t.Context(), ada, oauthInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		state, code := f.approve(t, conn.SignInURL)
+
+		_, err = r.app.FinishMCPSignIn(t.Context(), bob, state, code)
+		wantCode(t, "bob finishing ada's sign-in", err, port.CodeNotFound)
+
+		if servers, err := r.app.ListMCPServers(t.Context(), ada); err != nil || len(servers) != 1 || servers[0].State != port.MCPNeedsSignIn || len(f.secrets()) != 0 {
+			t.Fatalf("ada's servers %+v, %v, %d tokens issued; want her server waiting for its sign-in and no exchange", servers, err, len(f.secrets()))
+		}
+
+		if server, err := r.app.FinishMCPSignIn(t.Context(), ada, state, code); err != nil || server.State != port.MCPReady {
+			t.Fatalf("ada finishing her sign-in after bob = %+v, %v; want a Ready server", server, err)
+		}
+	})
+}
+
+// TestMCP_othersLapsedSignInIsNotFound: on a lapsed sign-in of ada's, bob
+// gets not found, as on any sign-in of hers, not expired, so his session
+// learns nothing of it.
+func TestMCP_othersLapsedSignInIsNotFound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeMCP(searchTool)
+		r, ada := mcpOwner(t, f)
+		bob := r.person("bob")
+
+		conn, err := r.app.CreateMCPServer(t.Context(), ada, oauthInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		state, code := f.approve(t, conn.SignInURL)
+
+		time.Sleep(10*time.Minute + time.Second)
+
+		_, err = r.app.FinishMCPSignIn(t.Context(), bob, state, code)
+		wantCode(t, "bob finishing ada's lapsed sign-in", err, port.CodeNotFound)
+	})
+}
+
 // TestMCP_refreshesBeforeExpiry: an access token within a minute of its
 // expiry is refreshed before a connection uses it.
 func TestMCP_refreshesBeforeExpiry(t *testing.T) {

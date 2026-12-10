@@ -1,14 +1,11 @@
 package http_test
 
 import (
-	"fmt"
-	"io"
 	"log/slog"
 	nethttp "net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -108,84 +105,41 @@ func connectionJSON(f *fakeMCP) map[string]any {
 	return map[string]any{"server": mcpServerJSON(f.conn.Server), "sign_in_url": f.conn.SignInURL}
 }
 
-// TestNew_mcpSignInCallback: the OAuth callback needs no session, hands the
-// use case the state and code the redirect carried, and answers with a page
-// that runs and loads nothing, in every outcome: 200 for a sign-in that
-// completed, and 4xx for an error from the authorization server, a missing
-// parameter, an unknown or used state, a lapsed sign-in and a refused code.
-func TestNew_mcpSignInCallback(t *testing.T) {
+// TestNew_mcpSignInNeedsTheOwnersSession: the redirect back from an
+// authorization server carries no session, so it reaches no use case; the
+// code it carries finishes a sign-in only when a signed-in client posts it,
+// and the use case gets that client's principal with the state and code.
+// A post without a session is refused before the use case too.
+func TestNew_mcpSignInNeedsTheOwnersSession(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name       string
-		query      url.Values
-		err        error
-		wantStatus int
-		wantCall   bool
-	}{
-		{"signed in", url.Values{"state": {"s1"}, "code": {"c1"}}, nil, 200, true},
-		{"unknown state", url.Values{"state": {"s1"}, "code": {"c1"}}, fmt.Errorf("take: %w", port.ErrNotFound), 404, true},
-		{"lapsed", url.Values{"state": {"s1"}, "code": {"c1"}}, fmt.Errorf("take: %w", port.ErrExpired), 410, true},
-		{"refused code", url.Values{"state": {"s1"}, "code": {"c1"}}, fmt.Errorf("exchange: %w", port.ErrForbidden), 403, true},
-		{"refused by the person", url.Values{"state": {"s1"}, "error": {"access_denied"}}, nil, 400, false},
-		{"no code", url.Values{"state": {"s1"}}, nil, 400, false},
-		{"no state", url.Values{"code": {"c1"}}, nil, 400, false},
+	sessionless := []*nethttp.Request{
+		newRequest(t, "GET", "/v1/mcp/oauth/callback?"+url.Values{"state": {"s1"}, "code": {"c1"}}.Encode(), ""),
+		newRequest(t, "POST", "/v1/mcp/oauth/finish", `{"state":"s1","code":"c1"}`),
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	for _, r := range sessionless {
+		f := newFakeApp()
+		h := newAgentHandler(t, f, slog.New(slog.DiscardHandler))
 
-			f := newFakeApp()
-			f.fakeMCP.err = tc.err
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
 
-			rec, _ := serveRaw(t, newAgentHandler(t, f, slog.New(slog.DiscardHandler)),
-				newRequest(t, "GET", "/v1/mcp/oauth/callback?"+tc.query.Encode(), ""))
-
-			if rec.StatusCode != tc.wantStatus {
-				t.Errorf("status %d, want %d", rec.StatusCode, tc.wantStatus)
-			}
-
-			for header, want := range map[string]string{
-				"Content-Type":            "text/html; charset=utf-8",
-				"Content-Security-Policy": "default-src 'none'",
-				"X-Content-Type-Options":  "nosniff",
-				"Referrer-Policy":         "no-referrer",
-				"Cache-Control":           "no-store",
-			} {
-				if got := rec.Header.Get(header); got != want {
-					t.Errorf("%s: %q, want %q", header, got, want)
-				}
-			}
-
-			calls := f.fakeMCP.recorded()
-			if wantCalls := map[bool]int{true: 1, false: 0}[tc.wantCall]; len(calls) != wantCalls {
-				t.Fatalf("the use case was called %d times, want %d", len(calls), wantCalls)
-			}
-
-			if tc.wantCall && calls[0] != (finishMCPSignInCall{"s1", "c1"}) {
-				t.Errorf("the use case got %+v", calls[0])
-			}
-		})
-	}
-}
-
-// serveRaw serves r with h and returns the answer and its body as text.
-func serveRaw(t *testing.T, h nethttp.Handler, r *nethttp.Request) (*nethttp.Response, string) {
-	t.Helper()
-
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, r)
-	res := rec.Result()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
+		if rec.Code < 400 || len(f.fakeMCP.recorded()) != 0 {
+			t.Errorf("%s %s without a session: %d, calls %+v; want an error and no use case", r.Method, r.URL.Path, rec.Code, f.fakeMCP.recorded())
+		}
 	}
 
-	if !strings.HasPrefix(string(body), "<!doctype html>") {
-		t.Errorf("the body is no HTML page: %q", body)
+	f := newFakeApp()
+	r := newRequest(t, "POST", "/v1/mcp/oauth/finish", `{"state":"s1","code":"c1"}`)
+	r.Header.Set("Authorization", "Bearer "+f.accessToken)
+
+	rec, got := serve(t, newAgentHandler(t, f, slog.New(slog.DiscardHandler)), r)
+	if want := map[string]any{"server": mcpServerJSON(f.conn.Server)}; rec.Code != 200 || !reflect.DeepEqual(got, want) {
+		t.Errorf("answer %d %v, want 200 %v", rec.Code, got, want)
 	}
 
-	return res, string(body)
+	if calls := f.fakeMCP.recorded(); len(calls) != 1 || calls[0] != (finishMCPSignInCall{f.principal, "s1", "c1"}) {
+		t.Errorf("the use case got %+v, want one call with the session's principal, s1 and c1", calls)
+	}
 }

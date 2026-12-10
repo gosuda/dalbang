@@ -17,7 +17,7 @@ import (
 const (
 	fakeIssuer      = "https://auth.example.com"
 	fakeMCPURL      = "https://mcp.example.com/mcp"
-	testRedirectURI = "https://dalbang.example.com/v1/mcp/oauth/callback"
+	testRedirectURI = "https://dalbang.example.com/mcp-sign-in"
 )
 
 // fakeMCP is one remote MCP server behind its authorization server, as a
@@ -310,7 +310,7 @@ func signedIn(t *testing.T, a *app.App, f *fakeMCP, p port.Principal) port.MCPSe
 
 	state, code := f.approve(t, conn.SignInURL)
 
-	server, err := a.FinishMCPSignIn(t.Context(), state, code)
+	server, err := a.FinishMCPSignIn(t.Context(), p, state, code)
 	if err != nil || server.State != port.MCPReady {
 		t.Fatalf("FinishMCPSignIn = %+v, %v; want a Ready server", server, err)
 	}

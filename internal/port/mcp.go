@@ -364,10 +364,11 @@ type MCPConnections interface {
 	// not Ready fails with ErrConflict.
 	ConnectMCPServer(ctx context.Context, p Principal, id MCPServerID) (MCPConnection, error)
 
-	// FinishMCPSignIn completes the sign-in whose state parameter is state
+	// FinishMCPSignIn completes p's sign-in whose state parameter is state
 	// with the authorization code the redirect carried, seals the tokens and
-	// connects the server. An unknown or used state fails with ErrNotFound,
-	// an expired sign-in with ErrExpired, and a code the authorization server
-	// refuses with ErrForbidden.
-	FinishMCPSignIn(ctx context.Context, state, code string) (MCPServer, error)
+	// connects the server. An unknown or used state, and a sign-in to a
+	// server that is not p's, fail with ErrNotFound, an expired sign-in with
+	// ErrExpired, and a code the authorization server refuses with
+	// ErrForbidden.
+	FinishMCPSignIn(ctx context.Context, p Principal, state, code string) (MCPServer, error)
 }

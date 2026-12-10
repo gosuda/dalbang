@@ -120,4 +120,29 @@ void main() {
     expect(connection.server.state, McpState.needsSignIn);
     expect(connection.signInUrl?.host, 'auth.example.com');
   });
+
+  test('an MCP sign-in is finished with the state and code, under the '
+      'session', () async {
+    final api = await signedIn(server);
+    Object? sent;
+    server.routes['POST /v1/mcp/oauth/finish'] = (r, body) {
+      sent = body;
+      return onToken(1, {
+        'server': {
+          'id': 'm',
+          'name': 'github',
+          'transport': {'kind': 'sse', 'url': 'https://mcp.example.com'},
+          'auth': {'kind': 'oauth'},
+          'enabled': true,
+          'state': 'ready',
+          'tools': <Object?>[],
+        },
+      })(r, body);
+    };
+
+    final finished = await api.finishMcpSignIn('s1', 'c1');
+    expect(finished.state, McpState.ready);
+    expect(sent, {'state': 's1', 'code': 'c1'});
+    expect(server.seen.last, 'POST /v1/mcp/oauth/finish Bearer access-1');
+  });
 }

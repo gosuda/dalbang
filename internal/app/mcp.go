@@ -35,9 +35,10 @@ const (
 type MCP struct {
 	Client port.MCPClient
 	OAuth  port.MCPOAuth
-	// RedirectURI is the address of the OAuth callback, GET
-	// /v1/mcp/oauth/callback, as browsers reach it. Empty, an OAuth server
-	// cannot sign in, and connecting it records why.
+	// RedirectURI is the address of the web client's sign-in page,
+	// /mcp-sign-in, as browsers reach it: the client posts the code to
+	// FinishMCPSignIn with its session. Empty, an OAuth server cannot sign
+	// in, and connecting it records why.
 	RedirectURI string
 }
 

@@ -120,7 +120,7 @@ func newMCPServer(id port.MCPServerID, owner port.AccountID, name port.MCPServer
 			CreatedAt: created, UpdatedAt: created,
 		},
 		OAuth: &port.MCPOAuthGrant{
-			Issuer: "https://auth.example.com", ClientID: "client-1", RedirectURI: "https://dalbang.example.com/v1/mcp/oauth/callback",
+			Issuer: "https://auth.example.com", ClientID: "client-1", RedirectURI: "https://dalbang.example.com/mcp-sign-in",
 			ClientSecret: sealed(), Tokens: sealed(),
 		},
 	}
@@ -213,7 +213,7 @@ func checkMCPServerRefusesInvalid(t *testing.T, repo port.Repo) {
 func newSignIn(server port.MCPServerID) port.MCPSignIn {
 	return port.MCPSignIn{
 		StateHash: newHash(), Server: server, Verifier: sealed(),
-		RedirectURI: "https://dalbang.example.com/v1/mcp/oauth/callback", ExpiresAt: created.Add(10 * time.Minute),
+		RedirectURI: "https://dalbang.example.com/mcp-sign-in", ExpiresAt: created.Add(10 * time.Minute),
 	}
 }
 

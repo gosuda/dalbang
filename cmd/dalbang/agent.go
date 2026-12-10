@@ -51,15 +51,16 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 }
 
 // mcp builds the client of the MCP servers accounts connect, which reaches
-// public addresses only, with the OAuth callback at the API's public
-// origin; without one, no OAuth sign-in can return.
+// public addresses only, with the OAuth redirect at the web client's
+// sign-in page on the public origin; without one, no OAuth sign-in can
+// return.
 func (c config) mcp() app.MCP {
 	client := mcpout.New(mcpout.Transport(egress.System()), buildVersion())
 	ag := app.MCP{Client: client, OAuth: client}
 
 	// listen.resolve has checked the origin.
 	if origin, err := c.Listen.http().Origin(); err == nil && origin != "" {
-		ag.RedirectURI = origin + "/v1/mcp/oauth/callback"
+		ag.RedirectURI = origin + "/mcp-sign-in"
 	}
 
 	return ag

@@ -2,7 +2,6 @@ package http
 
 import (
 	"encoding/json"
-	"html/template"
 	nethttp "net/http"
 	"time"
 
@@ -58,6 +57,11 @@ type (
 		SignInURL string        `json:"sign_in_url,omitempty"`
 	}
 
+	mcpSignInBody struct {
+		State string `json:"state"`
+		Code  string `json:"code"`
+	}
+
 	mcpElicitAnswerBody struct {
 		Action  port.MCPElicitAction `json:"action"`
 		Content json.RawMessage      `json:"content"`
@@ -93,7 +97,7 @@ func (h *handler) mcpRoutes() []route {
 		{nethttp.MethodPut, "/v1/mcp-servers/{id}", h.authenticated(h.updateMCPServer)},
 		{nethttp.MethodDelete, "/v1/mcp-servers/{id}", h.authenticated(h.deleteMCPServer)},
 		{nethttp.MethodPost, "/v1/mcp-servers/{id}/connect", h.authenticated(h.connectMCPServer)},
-		{nethttp.MethodGet, "/v1/mcp/oauth/callback", h.finishMCPSignIn},
+		{nethttp.MethodPost, "/v1/mcp/oauth/finish", h.authenticated(h.finishMCPSignIn)},
 		{nethttp.MethodPost, "/v1/mcp-elicitations/{id}/answer", h.authenticated(h.answerMCPElicitation)},
 	}
 }
@@ -192,58 +196,22 @@ func connectionOf(conn port.MCPConnection) mcpConnectionBody {
 	return mcpConnectionBody{Server: mcpServerOf(conn.Server), SignInURL: conn.SignInURL}
 }
 
-// signInPage is the page the OAuth callback answers with: a person reads
-// it in the browser the authorization server sent back.
-var signInPage = template.Must(template.New("sign-in").Parse(`<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<title>{{.Title}}</title>
-<h1>{{.Title}}</h1>
-<p>{{.Text}}</p>
-</html>
-`))
-
-type signInPageData struct {
-	Title, Text string
-}
-
-// finishMCPSignIn completes an MCP server's OAuth sign-in from the
-// authorization server's redirect, which carries no session: state names
-// the sign-in.
-func (h *handler) finishMCPSignIn(w nethttp.ResponseWriter, r *nethttp.Request) {
-	q := r.URL.Query()
-	failed := signInPageData{Title: "Sign-in failed", Text: "The sign-in did not complete. Start it again from the app."}
-
-	if q.Has("error") || q.Get("state") == "" || q.Get("code") == "" {
-		writeSignInPage(w, nethttp.StatusBadRequest, failed)
+// finishMCPSignIn completes a sign-in with the state and code that the
+// authorization server's redirect brought to the signed-in client.
+func (h *handler) finishMCPSignIn(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
+	var in mcpSignInBody
+	if err := readJSON(w, r, &in); err != nil {
+		h.writeError(w, r, err)
 
 		return
 	}
 
-	server, err := h.app.FinishMCPSignIn(r.Context(), q.Get("state"), q.Get("code"))
+	server, err := h.app.FinishMCPSignIn(r.Context(), p, in.State, in.Code)
 	if err != nil {
-		body := h.errorBody(r.Context(), err, w.Header().Get(requestIDHeader))
-		writeSignInPage(w, statusOf(body.Code), failed)
+		h.writeError(w, r, err)
 
 		return
 	}
 
-	writeSignInPage(w, nethttp.StatusOK, signInPageData{
-		Title: "Signed in",
-		Text:  "The MCP server " + string(server.Name) + " is signed in, and your bots can use its tools. You may close this window.",
-	})
-}
-
-// writeSignInPage answers with page, which runs nothing, loads nothing,
-// tells no other site where it came from and stays in no cache.
-func writeSignInPage(w nethttp.ResponseWriter, status int, page signInPageData) {
-	header := w.Header()
-	header.Set("Content-Type", "text/html; charset=utf-8")
-	header.Set("Content-Security-Policy", "default-src 'none'")
-	header.Set("X-Content-Type-Options", "nosniff")
-	header.Set("Referrer-Policy", "no-referrer")
-	header.Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-
-	_ = signInPage.Execute(w, page)
+	writeJSON(w, nethttp.StatusOK, mcpConnectionBody{Server: mcpServerOf(server)})
 }

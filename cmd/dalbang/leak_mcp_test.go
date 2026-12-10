@@ -47,7 +47,7 @@ func mcpLeakRun(t *testing.T) {
 	s := startInProcess(t, dir, app.Computers{}, func(blobs port.BlobStore, logger *slog.Logger) (app.Agent, error) {
 		ag, err := config{}.agent(blobs, logger)
 		client := mcpout.New(hostile.Client().Transport, "test")
-		ag.Model, ag.MCP = m, app.MCP{Client: client, OAuth: client, RedirectURI: "http://127.0.0.1/v1/mcp/oauth/callback"}
+		ag.Model, ag.MCP = m, app.MCP{Client: client, OAuth: client, RedirectURI: "http://127.0.0.1/mcp-sign-in"}
 
 		return ag, err
 	})
@@ -105,8 +105,9 @@ func mcpLeakRun(t *testing.T) {
 }
 
 // signIn adds the hostile server's OAuth endpoint and signs in to it as a
-// person's browser does: it opens the sign-in URL, which the authorization
-// server answers with a redirect, and follows it to the callback.
+// person does: their browser opens the sign-in URL, which the authorization
+// server answers with a redirect to the web client's sign-in page, and the
+// client, signed in, posts the state and code the redirect carried.
 func (c *leakClient) signIn(hostile *hostileMCP) {
 	c.t.Helper()
 
@@ -140,7 +141,8 @@ func (c *leakClient) signIn(hostile *hostileMCP) {
 		c.t.Fatalf("the authorization server sent the browser nowhere: %v", err)
 	}
 
-	c.do(nethttp.MethodGet, "/v1/mcp/oauth/callback?"+back.RawQuery, nil, nethttp.StatusOK)
+	query := back.Query()
+	c.do(nethttp.MethodPost, "/v1/mcp/oauth/finish", map[string]string{"state": query.Get("state"), "code": query.Get("code")}, nethttp.StatusOK)
 }
 
 // hostileOrigin is where the hostile server is reached: httptest's client
@@ -263,7 +265,7 @@ func (h *hostileMCP) register(w nethttp.ResponseWriter, _ *nethttp.Request) {
 
 	writeHostileJSON(w, nethttp.StatusCreated, map[string]any{
 		"client_id": id, "client_secret": secret, "client_secret_expires_at": 0,
-		"redirect_uris": []string{"http://127.0.0.1/v1/mcp/oauth/callback"}, "token_endpoint_auth_method": "client_secret_basic",
+		"redirect_uris": []string{"http://127.0.0.1/mcp-sign-in"}, "token_endpoint_auth_method": "client_secret_basic",
 	})
 }
 

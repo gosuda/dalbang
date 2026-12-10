@@ -35,6 +35,7 @@ type (
 		id port.MCPServerID
 	}
 	finishMCPSignInCall struct {
+		p           port.Principal
 		state, code string
 	}
 	answerMCPElicitationCall struct {
@@ -106,8 +107,8 @@ func (f *fakeMCP) ConnectMCPServer(_ context.Context, p port.Principal, id port.
 	return f.conn, f.err
 }
 
-func (f *fakeMCP) FinishMCPSignIn(_ context.Context, state, code string) (port.MCPServer, error) {
-	f.record(finishMCPSignInCall{state, code})
+func (f *fakeMCP) FinishMCPSignIn(_ context.Context, p port.Principal, state, code string) (port.MCPServer, error) {
+	f.record(finishMCPSignInCall{p, state, code})
 
 	return f.conn.Server, f.err
 }
