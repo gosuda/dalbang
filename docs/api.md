@@ -2333,7 +2333,10 @@ it or what it was about ends.
 | `message` | 20 | the task the message answers | notified, pushed |
 
 A failed computer (row 17) belongs to the account, not to a bot, so only
-the clients that are connected notify of it.
+the clients that are connected notify of it. So do a channel that stopped
+(row 34), a task that a channel's message started (row 36) and a removal from
+the team (row 37): the server raises no attention for them, and their words go
+on by neither Web Push nor email.
 
 **The rungs.**
 

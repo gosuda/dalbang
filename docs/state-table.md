@@ -20,7 +20,8 @@ The surfaces:
   desktop apps and from the web app while it is open. Its words go on by
   Web Push and then email as the server escalates the
   [attention](api.md#attention) the row raised, until a device
-  acknowledges it. The email goes only to a confirmed address, one that the
+  acknowledges it. Rows 17, 34, 36 and 37 raise none: only the clients that are
+  connected notify of them. The email goes only to a confirmed address, one that the
   operator or an invite named, or that its holder confirmed with a link
   ([Email confirmation](api.md#email-confirmation), rows 45 and 46); an
   account whose holder chose its address and has not confirmed it gets none,
