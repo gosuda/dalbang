@@ -230,8 +230,9 @@ func (a *agent) shutdown(ctx context.Context) error {
 
 // ResumeTasks starts a runner for every task that had not ended when the
 // server last stopped, so each goes on from where storage left it without
-// waiting for its bot's next message. A server calls it once storage is
-// migrated, before it serves.
+// waiting for its bot's next message, and returns once each has settled
+// what the stop cut short. A server calls it once storage is migrated,
+// before it serves and before StartEscalation.
 func (a *App) ResumeTasks(ctx context.Context) error {
 	var open []port.TaskRecord
 
@@ -252,7 +253,33 @@ func (a *App) ResumeTasks(ctx context.Context) error {
 		}
 	}
 
+	for _, rec := range open {
+		if err := a.settled(ctx, rec.Bot); err != nil {
+			return fmt.Errorf("resume task %s: %w", rec.ID, err)
+		}
+	}
+
 	return nil
+}
+
+// settled waits until bot's runner has settled what the restart cut short,
+// its cards, forms and questions with their attentions, so the escalator a
+// server starts next finds them ended rather than due.
+func (a *agent) settled(ctx context.Context, bot port.BotID) error {
+	a.mu.Lock()
+	r, ok := a.runners[bot]
+	a.mu.Unlock()
+
+	if !ok {
+		return nil
+	}
+
+	select {
+	case <-r.resumed:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
 }
 
 // Shutdown stops the routines' scheduler, so no trigger fires after it,

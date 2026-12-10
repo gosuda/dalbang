@@ -17,6 +17,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,6 +73,8 @@ type received struct {
 // it receives and answers with status.
 type pushService struct {
 	srv *httptest.Server
+	// open counts the connections the client holds open to it.
+	open atomic.Int64
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -83,7 +87,7 @@ func newPushService(t *testing.T) *pushService {
 	t.Helper()
 
 	p := &pushService{status: http.StatusCreated}
-	p.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	p.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 
 		p.mu.Lock()
@@ -93,6 +97,16 @@ func newPushService(t *testing.T) *pushService {
 
 		w.WriteHeader(status)
 	}))
+	p.srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		switch s {
+		case http.StateNew:
+			p.open.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			p.open.Add(-1)
+		default:
+		}
+	}
+	p.srv.StartTLS()
 	t.Cleanup(p.srv.Close)
 
 	return p
@@ -199,6 +213,34 @@ func TestPush_deliversWhatTheBrowserDecrypts(t *testing.T) {
 
 	if string(plain) != payload {
 		t.Errorf("the browser read %q, want %q", plain, payload)
+	}
+}
+
+// TestPush_keepsBoundedIdleConnections: pushes to more push service hosts
+// than a Client keeps idle connections for leave no more than that many
+// open, however long the hosts would keep them.
+func TestPush_keepsBoundedIdleConnections(t *testing.T) {
+	p := newPushService(t)
+	b := newBrowser(t)
+	c := p.client(t, publicAddr)
+	key := newKey(t)
+
+	for port := range webpush.MaxIdleConns + 8 {
+		sub := subscription(b)
+		sub.Endpoint = fmt.Sprintf("https://example.com:%d/push/%s", 1024+port, rand.Text())
+
+		if err := c.Push(t.Context(), key, sub, message("{}")); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for p.open.Load() > webpush.MaxIdleConns && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if open := p.open.Load(); open > webpush.MaxIdleConns {
+		t.Errorf("%d connections stay open after the pushes, want at most %d", open, webpush.MaxIdleConns)
 	}
 }
 

@@ -283,6 +283,47 @@ func wantCardWaiting(t *testing.T, n *noticed, card port.ApprovalCard) {
 	}
 }
 
+// TestEscalation_slowEndpointsDelayNoOtherAccount: an account whose every
+// push endpoint takes the connection and never answers holds up none of
+// another account's rungs, which go out when they come due.
+func TestEscalation_slowEndpointsDelayNoOtherAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNoticed(t, app.Agent{})
+
+		for range port.MaxPushSubscriptions {
+			n.pusher.stall(subscribe(t, n.app, n.p).ID)
+		}
+
+		n.model.Script(model.Text("Ada's answer."))
+		n.post("Answer Ada")
+		synctest.Wait()
+		time.Sleep(time.Second)
+
+		bob := n.person("bob")
+		bobs, err := n.app.CreateBot(t.Context(), bob, port.BotSettings{Name: "Bo", Model: testModel, Instructions: "Help Bob."})
+		if err != nil {
+			t.Fatalf("CreateBot: %v", err)
+		}
+
+		sub := subscribe(t, n.app, bob)
+		n.model.Script(model.Text("Bob's answer."))
+
+		if _, err := n.app.PostMessage(t.Context(), bob, bobs.ID, port.ChatMessage{Text: "Answer Bob"}); err != nil {
+			t.Fatalf("PostMessage: %v", err)
+		}
+
+		synctest.Wait()
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		pushed := n.pusher.pushes()
+		if len(pushed) != 1 || pushed[0].sub != sub.ID || pushed[0].payload.Bot != bobs.ID {
+			t.Errorf("a minute after the answers: pushes %+v, want Bob's one", pushed)
+		}
+	})
+}
+
 // TestEscalation_pushesLiveSessionsOnly: a push skips and deletes the
 // subscriptions of a session that was revoked or is past its refresh
 // expiry, and deletes one its push service forgot.
@@ -397,6 +438,58 @@ func TestEscalation_resumesAfterARestart(t *testing.T) {
 			if p, e := n.pusher.pushes(), n.mailer.emails(); len(p) != 1 || len(e) != 1 {
 				t.Errorf("after a start: %d pushes and %d emails, want one of each", len(p), len(e))
 			}
+		}
+	})
+}
+
+// TestEscalation_startsAfterTheResumedTasksSettle: a card a restart cut
+// short is denied before the escalator starts, so no rung that came due
+// while the server was down goes out for it, even when the resumed runner is
+// slow to settle.
+func TestEscalation_startsAfterTheResumedTasksSettle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		identity := newVaultIdentity(t)
+		n := newNoticed(t, app.Agent{VaultIdentity: identity})
+		subscribe(t, n.app, n.p)
+		card, at := raiseCard(t, n)
+
+		if err := n.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		time.Sleep(time.Hour)
+
+		next := appWith(t, n.store, app.Computers{}, app.Agent{Model: n.reviewer, Notices: n.notices(), VaultIdentity: identity})
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+		app.AddGatedTool(next)
+		n.model.Script(model.Text("The server restarted; I did not send it."))
+
+		// The resumed runner's first transaction starts a second late, as
+		// on a loaded server; the start's own go first.
+		ctx := context.WithValue(t.Context(), stallMark{}, true)
+		n.store.stallNextUnmarked(time.Second)
+
+		if err := next.ResumeTasks(ctx); err != nil {
+			t.Fatalf("ResumeTasks: %v", err)
+		}
+
+		if err := next.StartEscalation(ctx); err != nil {
+			t.Fatalf("StartEscalation: %v", err)
+		}
+
+		time.Sleep(time.Hour)
+		synctest.Wait()
+
+		wantAbandoned(t, n.bots, card.ID)
+
+		for _, p := range n.pusher.pushes() {
+			if p.payload.Attention == at.ID {
+				t.Errorf("the abandoned card was pushed: %+v", p)
+			}
+		}
+
+		if e := n.mailer.emails(); len(e) != 0 {
+			t.Errorf("emails %+v, want none for the abandoned card", e)
 		}
 	})
 }

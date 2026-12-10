@@ -207,6 +207,37 @@ func (env *taskEnv) elicit(ctx context.Context, server port.MCPServerName, deadl
 	return answer
 }
 
+// closeQuestions closes, as stopped, the questions an MCP server asked the
+// task before a restart, with their attentions. A question waits only in the
+// memory of the process that asked it, so none outlives that process; its
+// attention would otherwise climb to a push and an email nobody can answer.
+// A bot runs one task at a time, so each open question of the bot's is the
+// task's.
+func (r *runner) closeQuestions(ctx context.Context, tx port.RepoTx) error {
+	open, err := tx.OpenAttentions(ctx, r.bot)
+	if err != nil {
+		return err
+	}
+
+	var facts []fact
+
+	for _, at := range open {
+		if at.Kind != port.AttentionMCPQuestion {
+			continue
+		}
+
+		ended, err := resolve(ctx, tx, about{bot: r.bot, kind: at.Kind, subject: at.Subject})
+		if err != nil {
+			return err
+		}
+
+		closed := port.MCPElicitationClosed{ID: port.MCPElicitationID(at.Subject), Task: r.task, Outcome: port.ElicitationStopped}
+		facts = append(append(facts, fact{botStream(r.bot), closed}), ended...)
+	}
+
+	return appendEvents(ctx, tx, botStream(r.bot), facts...)
+}
+
 // awaitAnswer logs requested and waits in Waiting for the answer w carries,
 // the question's lapse or the end of ctx, and returns the answer and how
 // the question closed.

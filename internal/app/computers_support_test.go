@@ -268,8 +268,26 @@ type flakyRepo struct {
 	cursorFailures int
 	// +checklocks:mu
 	failCursor error
+	// unmarkedStall stalls the next transaction whose context lacks
+	// stallMark, before it begins.
+	// +checklocks:mu
+	unmarkedStall time.Duration
 	// txs counts the transactions the app began.
 	txs atomic.Int64
+}
+
+// stallMark marks the context of a caller whose transactions
+// stallNextUnmarked lets through.
+type stallMark struct{}
+
+// stallNextUnmarked stalls, by d, the next transaction begun on a context
+// without stallMark, such as a runner's, which a test's call does not
+// start.
+func (f *flakyRepo) stallNextUnmarked(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.unmarkedStall = d
 }
 
 func (f *flakyRepo) stallNext(d time.Duration) {
@@ -336,6 +354,10 @@ func (f *flakyRepo) Tx(ctx context.Context, fn func(context.Context, port.RepoTx
 	f.mu.Lock()
 	d := f.stall
 	f.stall = 0
+
+	if ctx.Value(stallMark{}) == nil && f.unmarkedStall > 0 {
+		d, f.unmarkedStall = f.unmarkedStall, 0
+	}
 	f.mu.Unlock()
 
 	time.Sleep(d)

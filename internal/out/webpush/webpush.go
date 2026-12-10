@@ -24,6 +24,15 @@ import (
 // answers at once, since it only queues the message.
 const requestTimeout = 30 * time.Second
 
+// The idle connections a Client keeps for its next pushes. Push services
+// are hosts that subscribers name, so without a bound each new host would
+// keep its connections, and their file descriptors, for as long as it
+// leaves them open.
+const (
+	maxIdleConns    = 32
+	idleConnTimeout = 90 * time.Second
+)
+
 // Client sends pushes signed as one server.
 type Client struct {
 	// transport makes each request as it is, following no redirect.
@@ -45,6 +54,8 @@ func Transport(d egress.Dialer) *http.Transport {
 		ForceAttemptHTTP2:      true,
 		TLSHandshakeTimeout:    requestTimeout,
 		MaxResponseHeaderBytes: 64 << 10,
+		MaxIdleConns:           maxIdleConns,
+		IdleConnTimeout:        idleConnTimeout,
 	}
 }
 

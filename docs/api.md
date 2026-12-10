@@ -1525,7 +1525,11 @@ the clients that are connected notify of it.
 Each rung is taken once, logged as `attention.escalated` before the push or
 email goes out: a server that stops between the two loses that one send
 rather than repeating it. A rung due while the server was down is sent when
-it starts. A server without Web Push or email skips that rung and goes on to
+it starts, after the tasks the stop cut short have settled their cards,
+forms and questions. Each account's rungs go out in order, apart from every
+other account's, so a push service or mailbox that is slow to answer delays
+only the rungs of the account that named it. A server that stops drops the
+rungs it took and has not sent. A server without Web Push or email skips that rung and goes on to
 the next. The title and body of every rung are the state table's
 Notification words, scrubbed of the owner's vault values. When the server's
 vault identity cannot open the owner's vault, so nothing can be scrubbed,
@@ -1538,8 +1542,9 @@ nothing:
 - **acknowledged**: a device called
   [`POST /v1/attentions/{id}/acknowledge`](#post-v1attentionsidacknowledge-auth).
 - **resolved**: what it was about ended: a card was decided or lapsed, a
-  form or question closed, a memory entry was decided, or a newer message of
-  the bot replaced an unread one.
+  form or question closed, as one a restart cut short does when its task
+  resumes, a memory entry was decided, or a newer message of the bot
+  replaced an unread one.
 
 Either way the server logs `attention.ended`, and every device dismisses
 the notification it showed. An acknowledgement decides nothing: a card still

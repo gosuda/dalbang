@@ -38,6 +38,9 @@ type relay struct {
 	offerTLS bool
 	// answers replaces the answer to a command, by its verb.
 	answers map[string]string
+	// stall is the verb the relay never answers, as a tarpit does: it
+	// holds the connection until the client closes it.
+	stall string
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -134,6 +137,12 @@ func (r *relay) serve(conn net.Conn) {
 		line = strings.TrimSuffix(line, "\r\n")
 		verb := strings.ToUpper(strings.SplitN(line, " ", 2)[0])
 		r.record(verb + map[bool]string{true: " (tls)", false: ""}[s.secure])
+
+		if verb == r.stall {
+			_, _ = io.Copy(io.Discard, s.rw)
+
+			return
+		}
 
 		if answer, ok := r.answers[verb]; ok {
 			s.say(answer)
@@ -429,6 +438,27 @@ func TestSendNotice_readsTheRelaysAnswer(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), tc.answer[4:]) {
 			t.Errorf("%s answered %q: the error %q quotes the relay", tc.verb, tc.answer, err)
 		}
+	}
+}
+
+// TestSendNotice_endsWithItsContext: a relay that stops answering holds a
+// send only until its context ends, not for the whole send timeout.
+func TestSendNotice_endsWithItsContext(t *testing.T) {
+	s := newSetup(t, noticemail.StartTLS, true, true)
+	s.relay.stall = "MAIL"
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// A cancel, as a shutdown's, rather than a deadline, which the
+	// connection's own deadline would carry.
+	time.AfterFunc(200*time.Millisecond, cancel)
+
+	start := time.Now()
+	err := s.mailer.SendNotice(ctx, notice())
+
+	if took := time.Since(start); took > 10*time.Second || !errors.Is(err, context.Canceled) || !errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("SendNotice to a stalled relay returned %v after %v, want the context's end at once, as an outage", err, took)
 	}
 }
 

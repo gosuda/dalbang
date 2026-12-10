@@ -58,6 +58,21 @@ type notices struct {
 	// loop runs the escalator.
 	// +checklocks:mu
 	loop sync.WaitGroup
+	// queued holds, by account, the rungs taken and not sent yet. An
+	// account is a key for as long as its sender runs.
+	// +checklocks:mu
+	queued map[port.AccountID][]queuedRung
+	// senders runs one sender for each account with queued rungs, so a
+	// slow push service or relay delays only the rungs of the account
+	// whose endpoint or address it serves.
+	senders sync.WaitGroup
+}
+
+// queuedRung is the delivery of a rung of attention id, taken and waiting
+// for its account's sender.
+type queuedRung struct {
+	id   port.AttentionID
+	send delivery
 }
 
 func newNotices(n Notices) (*notices, error) {
@@ -104,12 +119,16 @@ func (a *App) StartEscalation(ctx context.Context) error {
 	a.notices.loop.Go(func() {
 		defer close(done)
 		a.agent.escalate(run)
+		// The escalator queues no rung once it returns, so the senders
+		// are only draining.
+		a.notices.senders.Wait()
 	})
 
 	return nil
 }
 
-// stopEscalation stops the escalator and waits for it, or for ctx.
+// stopEscalation stops the escalator and the sends in flight, and waits for
+// both, or for ctx.
 func (n *notices) stopEscalation(ctx context.Context) error {
 	n.mu.Lock()
 	stop, done := n.stop, n.done
@@ -269,7 +288,7 @@ func (a *agent) climb(ctx context.Context, at port.Attention) error {
 		return fmt.Errorf("escalate attention %s: %w", at.ID, err)
 	}
 
-	a.sendRung(ctx, at.ID, send)
+	a.queueRung(ctx, at.ID, send)
 
 	return nil
 }
@@ -277,6 +296,7 @@ func (a *agent) climb(ctx context.Context, at port.Attention) error {
 // delivery is what one rung sends: a push to each subscription, or an
 // email.
 type delivery struct {
+	owner port.AccountID
 	key   port.PushKey
 	subs  []port.PushSubscription
 	push  port.PushMessage
@@ -328,7 +348,7 @@ func (a *agent) emailDelivery(ctx context.Context, tx port.RepoTx, at port.Atten
 		text = strings.TrimSpace(text + "\n\nOpen the chat: " + a.notices.origin + "/?bot=" + url.QueryEscape(string(at.Bot)))
 	}
 
-	return delivery{email: &port.NoticeEmail{To: account.Email, Subject: at.Title, Text: text}}, nil
+	return delivery{owner: owner, email: &port.NoticeEmail{To: account.Email, Subject: at.Title, Text: text}}, nil
 }
 
 // pushDelivery is the push rung of at to the live subscriptions of owner.
@@ -354,7 +374,7 @@ func (a *agent) pushDelivery(ctx context.Context, tx port.RepoTx, at port.Attent
 		urgency = port.PushUrgencyHigh
 	}
 
-	return delivery{key: key, subs: subs, push: port.PushMessage{Payload: payload, TTL: pushTTL, Urgency: urgency}}, nil
+	return delivery{owner: owner, key: key, subs: subs, push: port.PushMessage{Payload: payload, TTL: pushTTL, Urgency: urgency}}, nil
 }
 
 // liveSubscriptions returns owner's subscriptions whose session is live at
@@ -388,29 +408,97 @@ func liveSubscriptions(ctx context.Context, tx port.RepoTx, owner port.AccountID
 	return live, nil
 }
 
-// sendRung sends d for attention id. A failure stays in the log: the rung is
+// queueRung queues d, the rung of attention id, behind the earlier rungs of its
+// account, and starts the account's sender when none runs.
+func (a *agent) queueRung(ctx context.Context, id port.AttentionID, d delivery) {
+	if len(d.subs) == 0 && d.email == nil {
+		return
+	}
+
+	n := a.notices
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.queued == nil {
+		n.queued = map[port.AccountID][]queuedRung{}
+	}
+
+	q, running := n.queued[d.owner]
+	n.queued[d.owner] = append(q, queuedRung{id: id, send: d})
+
+	if !running {
+		n.senders.Go(func() { a.sendQueued(ctx, d.owner) })
+	}
+}
+
+// sendQueued sends owner's queued rungs in order until none is left. Once
+// ctx ends, a rung still queued is dropped: it was taken, and a rung goes
+// out at most once.
+func (a *agent) sendQueued(ctx context.Context, owner port.AccountID) {
+	for {
+		rung, ok := a.notices.next(owner)
+		if !ok {
+			return
+		}
+
+		if ctx.Err() != nil {
+			slog.WarnContext(ctx, "the escalation stopped before a rung went out", "attention", rung.id)
+
+			continue
+		}
+
+		a.sendRung(ctx, rung.id, rung.send)
+	}
+}
+
+// next takes owner's oldest queued rung, and ends owner's sender when it
+// has none.
+func (n *notices) next(owner port.AccountID) (queuedRung, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	q := n.queued[owner]
+	if len(q) == 0 {
+		delete(n.queued, owner)
+
+		return queuedRung{}, false
+	}
+
+	n.queued[owner] = q[1:]
+
+	return q[0], true
+}
+
+// sendRung sends d for attention id: its pushes, each bounded by the push
+// adapter, then its email. A failure stays in the log: the rung is
 // taken, and the next rung, or the person's next look at the app, follows.
 // A subscription its push service forgot is deleted.
 func (a *agent) sendRung(ctx context.Context, id port.AttentionID, d delivery) {
 	for _, sub := range d.subs {
-		err := a.notices.pusher.Push(ctx, d.key, sub, d.push)
-
-		switch {
-		case errors.Is(err, port.ErrPushGone):
-			err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-				return tx.DeletePushSubscription(ctx, sub.ID)
-			})
-			if err != nil && !errors.Is(err, port.ErrNotFound) {
-				slog.WarnContext(ctx, "a push subscription its push service forgot could not be deleted", "subscription", sub.ID, "err", err)
-			}
-		case err != nil:
-			slog.WarnContext(ctx, "a push failed", "attention", id, "subscription", sub.ID, "err", err)
-		}
+		a.push(ctx, id, d, sub)
 	}
 
 	if d.email != nil {
 		if err := a.notices.mailer.SendNotice(ctx, *d.email); err != nil {
 			slog.WarnContext(ctx, "a notification email failed", "attention", id, "err", err)
 		}
+	}
+}
+
+// push sends d's push of attention id to sub.
+func (a *agent) push(ctx context.Context, id port.AttentionID, d delivery, sub port.PushSubscription) {
+	err := a.notices.pusher.Push(ctx, d.key, sub, d.push)
+
+	switch {
+	case errors.Is(err, port.ErrPushGone):
+		err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+			return tx.DeletePushSubscription(ctx, sub.ID)
+		})
+		if err != nil && !errors.Is(err, port.ErrNotFound) {
+			slog.WarnContext(ctx, "a push subscription its push service forgot could not be deleted", "subscription", sub.ID, "err", err)
+		}
+	case err != nil:
+		slog.WarnContext(ctx, "a push failed", "attention", id, "subscription", sub.ID, "err", err)
 	}
 }

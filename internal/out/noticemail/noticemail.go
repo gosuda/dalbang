@@ -117,15 +117,24 @@ func (m *Mailer) SendNotice(ctx context.Context, n port.NoticeEmail) error {
 
 	c, err := m.connect(ctx)
 	if err != nil {
-		return err
+		return stopped(ctx, err)
 	}
 	defer c.Close()
 
 	if err := m.submit(c, n.To, msg); err != nil {
-		return answerError(err)
+		return stopped(ctx, answerError(err))
 	}
 
 	return nil
+}
+
+// stopped is err, or the end of ctx when that is what broke the dialogue.
+func stopped(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("mail: %w: %w", port.ErrUnavailable, context.Cause(ctx))
+	}
+
+	return err
 }
 
 // connect dials the relay and brings the dialogue to a verified TLS, as
@@ -143,6 +152,12 @@ func (m *Mailer) connect(ctx context.Context) (*smtp.Client, error) {
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
+
+	// net/smtp takes no context, so the end of ctx closes the connection,
+	// which breaks a dialogue a stalled relay holds: a shutdown waits for
+	// no send. SendNotice's ctx always ends when it returns.
+	raw := conn
+	context.AfterFunc(ctx, func() { _ = raw.Close() })
 
 	if m.cfg.TLS == ImplicitTLS {
 		tc := tls.Client(conn, tlsConfig)

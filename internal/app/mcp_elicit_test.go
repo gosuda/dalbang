@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -136,6 +137,34 @@ func TestMCP_elicitationFormTheClientCannotShow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMCP_elicitationCutByACrash: a question that a crash cut short closes as
+// stopped, its attention with it, when its task resumes, so nothing
+// escalates a question nobody can answer.
+func TestMCP_elicitationCutByACrash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeMCP(searchTool)
+		b, questions := asked(t, f, repoForm)
+
+		// The process that asked never closes the question, as one a crash
+		// ended: the next one starts on its storage beside it.
+		next := appWith(t, b.store, app.Computers{}, f.agent())
+		t.Cleanup(func() { _ = next.Shutdown(context.Background()) })
+
+		if err := next.ResumeTasks(t.Context()); err != nil {
+			t.Fatalf("ResumeTasks: %v", err)
+		}
+
+		closed := payloads[port.MCPElicitationClosed](b.rig, port.KindMCPElicitationClosed)
+		if len(closed) != 1 || closed[0] != (port.MCPElicitationClosed{ID: questions[0].ID, Task: questions[0].Task, Outcome: port.ElicitationStopped}) {
+			t.Errorf("the question closed %+v, want it stopped", closed)
+		}
+
+		if at := b.attentionOf(port.AttentionMCPQuestion); at.End == nil || at.End.Outcome != port.AttentionResolved {
+			t.Errorf("the question's attention %+v, want it resolved", at)
+		}
+	})
 }
 
 // TestMCP_elicitationStoppedTask: stopping the task closes its question as

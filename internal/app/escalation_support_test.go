@@ -24,18 +24,22 @@ type sentPush struct {
 }
 
 // fakePusher records every push and answers each subscription as fails
-// says, nil by default. onPush, when set, runs as each push arrives.
+// says, nil by default. onPush, when set, runs as each push arrives. A push
+// to a subscription in stalls never answers, as an endpoint that takes the
+// connection and stays silent, until its context ends.
 type fakePusher struct {
 	onPush func(port.AttentionPush)
 
 	mu sync.Mutex
+	// +checklocks:mu
+	stalls map[port.PushSubscriptionID]bool
 	// +checklocks:mu
 	sent []sentPush
 	// +checklocks:mu
 	fails map[port.PushSubscriptionID]error
 }
 
-func (p *fakePusher) Push(_ context.Context, key port.PushKey, sub port.PushSubscription, msg port.PushMessage) error {
+func (p *fakePusher) Push(ctx context.Context, key port.PushKey, sub port.PushSubscription, msg port.PushMessage) error {
 	if _, err := key.Private(); err != nil {
 		return err
 	}
@@ -47,6 +51,16 @@ func (p *fakePusher) Push(_ context.Context, key port.PushKey, sub port.PushSubs
 
 	if p.onPush != nil {
 		p.onPush(payload)
+	}
+
+	p.mu.Lock()
+	stalls := p.stalls[sub.ID]
+	p.mu.Unlock()
+
+	if stalls {
+		<-ctx.Done()
+
+		return context.Cause(ctx)
 	}
 
 	p.mu.Lock()
@@ -66,6 +80,17 @@ func (p *fakePusher) failWith(sub port.PushSubscriptionID, err error) {
 	}
 
 	p.fails[sub] = err
+}
+
+func (p *fakePusher) stall(sub port.PushSubscriptionID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.stalls == nil {
+		p.stalls = map[port.PushSubscriptionID]bool{}
+	}
+
+	p.stalls[sub] = true
 }
 
 func (p *fakePusher) pushes() []sentPush {
