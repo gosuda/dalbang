@@ -111,6 +111,14 @@ void main() {
       expect(detector.add(tone(100, 0.9)), isFalse);
     });
 
+    test('a voice held for 200 ms counts when the chunk goes on in silence, '
+        'and a shorter one does not', () {
+      Uint8List then(Uint8List voice) =>
+          Uint8List(Pcm.bytesPerSecond)..setRange(0, voice.length, voice);
+      expect(SpeechDetector().add(then(tone(300, 0.2))), isTrue);
+      expect(SpeechDetector().add(then(tone(180, 0.2))), isFalse);
+    });
+
     test('reset forgets the voice heard so far', () {
       final detector = SpeechDetector()..add(tone(180, 0.5));
       detector.reset();

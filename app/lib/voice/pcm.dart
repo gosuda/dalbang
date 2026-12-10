@@ -83,20 +83,25 @@ final class SpeechDetector {
   int _loud = 0;
 
   /// add takes the next audio, whole samples, and answers whether the
-  /// level has held for hold.
+  /// level has held for hold at any point of it, even when the audio goes
+  /// on in silence.
   bool add(Uint8List audio) {
+    var heard = _held;
     final data = ByteData.sublistView(audio);
     for (var at = 0; at + 1 < audio.length; at += Pcm.bytesPerSample) {
       final sample = data.getInt16(at, Endian.little) / 32768;
       _squares += sample * sample;
       if (++_samples == _windowSamples) {
         _loud = sqrt(_squares / _samples) >= threshold ? _loud + 1 : 0;
+        heard = heard || _held;
         _squares = 0;
         _samples = 0;
       }
     }
-    return _loud * _window.inMicroseconds >= hold.inMicroseconds;
+    return heard;
   }
+
+  bool get _held => _loud * _window.inMicroseconds >= hold.inMicroseconds;
 
   void reset() {
     _squares = 0;
