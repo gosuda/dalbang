@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	gvxsdk "z.gfire.dev/gvx/pkg/gvx"
+	"z.gfire.dev/gvx/pkg/netbackend"
 )
 
 // maxConfigBytes bounds the config the worker reads before it validates it.
@@ -159,27 +161,10 @@ func readConfig(r io.Reader) (Config, error) {
 // openSandbox boots or restores the sandbox; gvx applies the host lockdown
 // inside New and Restore, after it has opened the image, volumes and listener.
 func openSandbox(ctx context.Context, cfg Config, ln net.Listener, out io.Writer) (*gvxsdk.Sandbox, error) {
-	sbCfg := gvxsdk.Config{
-		Platform:    gvxsdk.PlatformType(cfg.Platform),
-		NetworkMode: gvxsdk.NetModeNAT,
-		IsolateLAN:  true,
-		OCIImage:    cfg.Image,
-		OCICacheDir: cfg.LayerCacheDir,
-		VolumeDir:   cfg.VolumeDir,
-		Mounts: []gvxsdk.Mount{
-			{Kind: gvxsdk.MountVolume, VolumeName: homeVolume, GuestPath: homeDir},
-			{Kind: gvxsdk.MountVolume, VolumeName: workspaceVolume, GuestPath: workspaceDir},
-		},
-		Resources: gvxsdk.Resources{MemoryBytes: cfg.MemoryBytes},
-		Envv:      desktopEnv(),
-		// PID 1 only reaps the processes Start launches, so the image's
-		// entrypoint never runs.
-		Argv:   []string{"/usr/bin/tini", "--", "sleep", "infinity"},
-		Stdout: out,
-		Stderr: out,
-		// No token: on a Unix socket gvx admits only peers of the same uid.
-		ControlListener: ln,
-	}
+	// A checkpoint records neither the UDP egress filter nor the NAT policy,
+	// and gvx refuses to restore a bundle saved under a policy without one,
+	// so Restore gets the same config as New.
+	sbCfg := sandboxConfig(cfg, ln, out)
 
 	if cfg.RestoreDir != "" {
 		sb, err := gvxsdk.Restore(ctx, sbCfg, gvxsdk.RestoreOptions{Dir: cfg.RestoreDir})
@@ -196,6 +181,66 @@ func openSandbox(ctx context.Context, cfg Config, ln net.Listener, out io.Writer
 	}
 
 	return sb, nil
+}
+
+// sandboxConfig is the gvx config of cfg's computer, serving control on ln.
+func sandboxConfig(cfg Config, ln net.Listener, out io.Writer) gvxsdk.Config {
+	return gvxsdk.Config{
+		Platform:        gvxsdk.PlatformType(cfg.Platform),
+		NetworkMode:     gvxsdk.NetModeNAT,
+		IsolateLAN:      true,
+		UDPEgressFilter: refuseUDPEgress,
+		NetworkPolicy:   guestNetworkPolicy(),
+		OCIImage:        cfg.Image,
+		OCICacheDir:     cfg.LayerCacheDir,
+		VolumeDir:       cfg.VolumeDir,
+		Mounts: []gvxsdk.Mount{
+			{Kind: gvxsdk.MountVolume, VolumeName: homeVolume, GuestPath: homeDir},
+			{Kind: gvxsdk.MountVolume, VolumeName: workspaceVolume, GuestPath: workspaceDir},
+		},
+		Resources: gvxsdk.Resources{MemoryBytes: cfg.MemoryBytes},
+		Envv:      desktopEnv(),
+		// PID 1 only reaps the processes Start launches, so the image's
+		// entrypoint never runs.
+		Argv:   []string{"/usr/bin/tini", "--", "sleep", "infinity"},
+		Stdout: out,
+		Stderr: out,
+		// No token: on a Unix socket gvx admits only peers of the same uid.
+		ControlListener: ln,
+	}
+}
+
+// refuseUDPEgress drops every guest UDP flow that would leave the sandbox,
+// whatever its address. The guest needs none: gvx answers DNS queries to its
+// resolver at 10.0.2.3:53 without asking the filter, Chromium runs with QUIC
+// off, and WebRTC does not work under gVisor. guestNetworkPolicy limits
+// guest TCP.
+func refuseUDPEgress(netip.AddrPort) bool { return false }
+
+// guestNetworkPolicy refuses guest traffic to the ranges that gvx's LAN
+// isolation lets through although they reach no public internet host: it
+// refuses only netip's private, link-local and multicast addresses. Every
+// other destination stays open, and connections into the guest (the RFB
+// tunnel from the control socket) are not limited.
+func guestNetworkPolicy() *netbackend.NATPolicyConfig {
+	return &netbackend.NATPolicyConfig{
+		Egress: netbackend.NATPolicyDirectionConfig{
+			Default: "allow",
+			Rules: []netbackend.NATPolicyRule{
+				// Shared address space: carrier-grade NAT, Tailscale tailnets,
+				// and cloud metadata such as Alibaba's at 100.100.100.200.
+				{Action: "deny", CIDR: "100.64.0.0/10"},
+				// Benchmarking, which fake-IP proxies hand out for names.
+				{Action: "deny", CIDR: "198.18.0.0/15"},
+				// NAT64 and 6to4 carry an IPv4 address, a private one included,
+				// inside an address that is not private itself.
+				{Action: "deny", CIDR: "64:ff9b::/96"},
+				{Action: "deny", CIDR: "64:ff9b:1::/48"},
+				{Action: "deny", CIDR: "2002::/16"},
+			},
+		},
+		Ingress: netbackend.NATPolicyDirectionConfig{Default: "allow"},
+	}
 }
 
 // serve runs the guest and the control server until the guest ends. A guest

@@ -57,13 +57,12 @@ func desktopEnv() []string {
 }
 
 // bootDesktop starts the desktop of a cold guest in place of the image's
-// entrypoint, whose TigerVNC wrapper kills Xtigervnc under gvx
-// v0.35.10002026113000 because a port probe passes there that should fail.
-// gfire-sigs/gvx#412 makes that probe fail; once a gvx release with it is
-// pinned, delete this boot and start the image's entrypoint instead.
-// Xtigervnc runs as root so that its password file and X cookie can stay
-// root's; the XFCE session runs as ubuntu, started by the image's xstartup,
-// and reaches the display with ubuntu's copy of the cookie.
+// entrypoint. That one runs Xtigervnc as ubuntu with a password file ubuntu
+// owns, takes the password from the sandbox environment, which gvx merges
+// into every exec, and serves noVNC on 0.0.0.0:6080. Here Xtigervnc runs as
+// root so that its password file and X cookie can stay root's; the XFCE
+// session runs as ubuntu, started by the image's xstartup, and reaches the
+// display with ubuntu's copy of the cookie.
 func (c *Computer) bootDesktop(ctx context.Context, vncPassword string) error {
 	if err := c.writeBootFiles(ctx, vncPassword); err != nil {
 		return fmt.Errorf("write boot files: %w", err)

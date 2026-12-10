@@ -5,19 +5,26 @@ package gvx_test
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"gosuda.org/dalbang/internal/out/gvx"
+	"gosuda.org/dalbang/internal/out/rfb"
 	"gosuda.org/dalbang/internal/port"
 )
 
 // TestHost_hibernateAndWake drives the host as the app does: a cold boot
 // that serves its screen with the start's password and refuses a second
-// computer for the owner, a checkpoint, and a restore with a new password
-// that uses the ref up. Each end the test asks for leaves Err nil.
+// computer for the owner, a checkpoint with that screen connection still
+// open, which ends it, and a restore with a new password that uses the ref
+// up. Each end the test asks for leaves Err nil. Guest UDP reaches gvx's
+// resolver and nothing past it, on the cold boot and after the restore.
 func TestHost_hibernateAndWake(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the host against a real guest")
@@ -44,10 +51,10 @@ func TestHost_hibernateAndWake(t *testing.T) {
 		t.Fatal("a second Boot for the owner succeeded beside the running computer")
 	}
 
-	ref, err := comp.Checkpoint(ctx)
-	if err != nil {
-		t.Fatalf("Checkpoint: %v", err)
-	}
+	udpStaysInside(ctx, t, comp, "on the cold boot")
+	tcpLeavesOnce(ctx, t, comp)
+
+	ref := checkpointWithScreenOpen(ctx, t, comp, first.ScreenPassword)
 
 	endsCleanly(ctx, t, comp)
 
@@ -63,11 +70,136 @@ func TestHost_hibernateAndWake(t *testing.T) {
 		t.Fatalf("no frame from the restored desktop with the new password: %v", err)
 	}
 
+	udpStaysInside(ctx, t, restored, "after the restore")
+
 	endsCleanly(ctx, t, restored)
 
 	if _, err := h.Restore(ctx, wake, ref); err == nil {
 		t.Error("a second Restore of the same ref succeeded")
 	}
+}
+
+// checkpointWithScreenOpen saves comp while an RFB client is connected to its
+// screen, and checks that the save ended that connection.
+func checkpointWithScreenOpen(ctx context.Context, t *testing.T, comp port.Computer, password string) port.CheckpointRef {
+	t.Helper()
+
+	screen, err := dialScreen(ctx, comp.(*gvx.Computer), rfb.Config{Password: password}, nil)
+	if err != nil {
+		t.Fatalf("open the screen: %v", err)
+	}
+	t.Cleanup(func() { _ = screen.Close() })
+
+	ref, err := comp.Checkpoint(ctx)
+	if err != nil {
+		t.Fatalf("Checkpoint with the screen open: %v", err)
+	}
+
+	select {
+	case <-screen.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("the screen connection still runs 5 s after the checkpoint")
+	}
+
+	return ref
+}
+
+// tcpLeavesOnce makes one outbound TCP connection from the guest and reads
+// it to the end, so the server closes it first, as many page loads in
+// Chromium do. The checkpoint after it must save the NAT state that such a
+// connection leaves behind.
+func tcpLeavesOnce(ctx context.Context, t *testing.T, comp port.Computer) {
+	t.Helper()
+
+	const fetch = `exec 3<>/dev/tcp/example.com/80 && printf 'HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n' >&3 && timeout 10 cat <&3 | head -c 8`
+
+	var out, errOut strings.Builder
+
+	status, err := comp.Exec(ctx, port.ExecSpec{Argv: []string{"bash", "-c", fetch}, Stdout: &out, Stderr: &errOut})
+	if err != nil || status != 0 || !strings.HasPrefix(out.String(), "HTTP/1.") {
+		t.Fatalf("outbound TCP from the guest = %d, %v, %q; stderr %q", status, err, out.String(), errOut.String())
+	}
+}
+
+// dnsQuery asks for the A record of example.com, recursion desired.
+var dnsQuery = []byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01")
+
+// udpProbe sends the printf format $2 as one datagram to port 53 of $1 from
+// the guest and prints, in hex, the header of a reply that arrives within
+// 3 s.
+const udpProbe = `exec 3<>"/dev/udp/$1/53" && printf "$2" >&3 && timeout 3 head -c 12 <&3 | od -An -tx1`
+
+// udpStaysInside checks that a guest process gets an answer with records
+// over UDP from gvx's resolver, so lookups work, and none from a public
+// resolver that answers the host, so the query did not leave the sandbox.
+func udpStaysInside(ctx context.Context, t *testing.T, comp port.Computer, when string) {
+	t.Helper()
+
+	if _, err := hostDNSHeader(ctx, "1.1.1.1:53"); err != nil {
+		t.Fatalf("the host gets no answer from 1.1.1.1 over UDP, so the guest's silence would prove nothing: %v", err)
+	}
+
+	var format strings.Builder
+	for _, b := range dnsQuery {
+		fmt.Fprintf(&format, "\\x%02x", b)
+	}
+
+	reply := func(resolver string) []byte {
+		var out, errOut strings.Builder
+
+		status, err := comp.Exec(ctx, port.ExecSpec{Argv: []string{"bash", "-c", udpProbe, "bash", resolver, format.String()}, Stdout: &out, Stderr: &errOut})
+		if err != nil || status != 0 {
+			t.Fatalf("UDP probe of %s %s = %d, %v; stderr %q", resolver, when, status, err, errOut.String())
+		}
+
+		header, err := hex.DecodeString(strings.Join(strings.Fields(out.String()), ""))
+		if err != nil {
+			t.Fatalf("UDP probe of %s %s printed %q: %v", resolver, when, out.String(), err)
+		}
+
+		return header
+	}
+
+	if header := reply("10.0.2.3"); len(header) != 12 || header[3]&0x0f != 0 || header[6]|header[7] == 0 {
+		t.Errorf("gvx's resolver answered with header % x %s, want 12 bytes, no error and at least one record", header, when)
+	}
+
+	if header := reply("1.1.1.1"); len(header) != 0 {
+		t.Errorf("a query to 1.1.1.1 over UDP got the reply header % x %s, want none", header, when)
+	}
+}
+
+// hostDNSHeader sends dnsQuery from the host to server over UDP and returns
+// the header of the reply.
+func hostDNSHeader(ctx context.Context, server string) ([]byte, error) {
+	var d net.Dialer
+
+	conn, err := d.DialContext(ctx, "udp", server)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return nil, err
+	}
+
+	if _, err := conn.Write(dnsQuery); err != nil {
+		return nil, err
+	}
+
+	reply := make([]byte, 512)
+
+	n, err := conn.Read(reply)
+	if err != nil {
+		return nil, err
+	}
+
+	if n < 12 {
+		return nil, fmt.Errorf("a reply of %d bytes", n)
+	}
+
+	return reply[:12], nil
 }
 
 // e2eHost is a host for the image in DALBANG_IMAGE whose layer cache is
