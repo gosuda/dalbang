@@ -125,6 +125,12 @@ var readCaptionsTool = typedTool[readCaptionsArgs]{
 
 			return err
 		})
+		// The captions are page text, read through the browser a fill may
+		// have reached, so the browser tool's hold applies after the read.
+		if env.r.a.computers.machine(env.owner).pageHeld() {
+			return toolResult{}, errPageHeld
+		}
+
 		if err != nil {
 			return toolResult{}, err
 		}
