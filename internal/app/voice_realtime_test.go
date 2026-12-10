@@ -431,6 +431,42 @@ func mustPlayback(t *testing.T, spoken time.Duration) port.Playback {
 	return p
 }
 
+// A line cut inside a vault value the model said back logs no part of it:
+// the line is masked first and then cut, so the cut falls in the mask. The
+// value here is said back in a language written without spaces, so no
+// space before the cut moves it out of the value.
+func TestConverse_realtimeCutLineShowsNoPartOfAValue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 0, nil)
+		value := b.vaultValue()
+
+		call := b.converse(port.VoiceRealtime)
+		defer call.end()
+
+		s := b.session()
+		said := "キーは" + value + "です"
+		s.Push(port.RealtimeSpeech{Item: "item-1", Audio: second}, port.RealtimeSpeechDone{Item: "item-1", Transcript: said})
+		synctest.Wait()
+
+		// Half of the line's audio is half of its runes: the cut falls in
+		// the middle of the value.
+		reply := outputsOf[port.VoiceSpeech](call)[0].Reply
+		call.send(port.VoiceBargeIn{Reply: reply, Played: 500 * time.Millisecond})
+
+		lines := payloads[port.VoiceTranscript](b.rig, port.KindVoiceTranscript)
+		if len(lines) != 1 || !lines[0].Cut {
+			t.Fatalf("voice.transcript %+v, want the one line, cut", lines)
+		}
+
+		const shortest = 4
+		for i := 0; i+shortest <= len(value); i++ {
+			if part := value[i : i+shortest]; strings.Contains(lines[0].Text, part) {
+				t.Errorf("the cut line %q shows %q of the value", lines[0].Text, part)
+			}
+		}
+	})
+}
+
 // A realtime conversation's tokens are logged as its own, count toward the
 // month, and end the conversation once the budget is reached.
 func TestConverse_realtimeBudget(t *testing.T) {

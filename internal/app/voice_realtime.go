@@ -306,9 +306,9 @@ func (t *talker) logLine(ctx context.Context, l *spokenLine) error {
 		return err
 	}
 
-	text, cut := playback.HeardText(l.transcript, l.played)
-
-	return t.c.logTranscript(ctx, port.MessageAssistant, text, cut)
+	return t.c.logTranscript(ctx, port.MessageAssistant, l.transcript, func(masked string) (string, bool) {
+		return playback.HeardText(masked, l.played)
+	})
 }
 
 // logUnreported logs each line whose transcript came but whose playing the
@@ -342,7 +342,7 @@ func (t *talker) output(ctx context.Context, o port.RealtimeOutput) error {
 	case port.RealtimeSpeechDone:
 		return t.speechDone(ctx, out)
 	case port.RealtimePersonSaid:
-		return t.c.logTranscript(ctx, port.MessageUser, out.Text, false)
+		return t.c.logTranscript(ctx, port.MessageUser, out.Text, nil)
 	case port.RealtimeSpeechStarted:
 		return t.bargeIn(ctx)
 	case port.RealtimeToolCall:
@@ -557,11 +557,18 @@ func (c *conversation) raised(payload json.RawMessage) (port.ApprovalCard, bool)
 }
 
 // logTranscript logs one line of the conversation with the owner's vault
-// values masked.
-func (c *conversation) logTranscript(ctx context.Context, from port.MessageRole, text string, cut bool) error {
+// values masked, then cut by heard to what the person heard of it, if
+// heard is not nil. The cut comes after the mask, which matches only whole
+// values, so no cut shows part of a value.
+func (c *conversation) logTranscript(ctx context.Context, from port.MessageRole, text string, heard func(masked string) (string, bool)) error {
 	text, err := c.a.scrubText(ctx, c.bot.Owner, text)
 	if err != nil {
 		return err
+	}
+
+	var cut bool
+	if heard != nil {
+		text, cut = heard(text)
 	}
 
 	line := port.VoiceTranscript{Session: c.id, From: from, Text: text, Cut: cut}
