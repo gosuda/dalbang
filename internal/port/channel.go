@@ -387,11 +387,9 @@ const (
 	maxChannelIDBytes = 512
 )
 
-// The caps of what a received message carries. An adapter cuts the sender
-// and the text to them, puts a space for each control character of the
-// sender, and turns each CR LF and lone CR of the text into LF and each
-// other control character but tab into a space, so a message it hands over
-// passes ChannelMessage.Check.
+// The caps of what a received message carries. An adapter makes the sender
+// with ChannelSender and the text with ChannelText, which cut them to these,
+// so a message it hands over passes ChannelMessage.Check.
 const (
 	MaxChannelSenderRunes = 200
 	MaxChannelTextRunes   = maxChatRunes
