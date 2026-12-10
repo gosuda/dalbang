@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -338,6 +339,17 @@ func (t *tx) TakeXSignIn(_ context.Context, h port.TokenHash) (port.XSignIn, err
 	s.Verifier = slices.Clone(s.Verifier)
 
 	return s, nil
+}
+
+func (t *tx) DropXSignIns(_ context.Context, account port.AccountID, now time.Time) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	maps.DeleteFunc(d.xSignIns, func(_ port.TokenHash, s port.XSignIn) bool { return s.Account == account || !s.ExpiresAt.After(now) })
+
+	return nil
 }
 
 func (t *tx) XMentionsCursor(context.Context) (string, error) {

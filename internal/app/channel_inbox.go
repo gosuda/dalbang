@@ -89,7 +89,10 @@ func (a *agent) receive(ctx context.Context, id port.ChannelID, in port.ChannelI
 // unless the bot has a task that has not ended or is archived. The task
 // takes the message up in the transaction that creates it, and a bot has
 // at most one open task, so each message is answered by one task however
-// many dispatches race.
+// many dispatches race. An open task it finds gets a runner if it has
+// none, as ResumeTasks gives one: a start that failed after the task was
+// stored, as when its caller left while the bot's last runner exited, is
+// made good by the next dispatch, the one that runner's exit makes.
 func (a *agent) dispatch(ctx context.Context, bot port.BotID) error {
 	var task port.TaskID
 
@@ -101,8 +104,10 @@ func (a *agent) dispatch(ctx context.Context, bot port.BotID) error {
 			return err
 		}
 
-		_, err = tx.OpenTask(ctx, bot)
+		open, err := tx.OpenTask(ctx, bot)
 		if !errors.Is(err, port.ErrNotFound) {
+			task = open.ID
+
 			return err
 		}
 

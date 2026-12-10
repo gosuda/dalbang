@@ -8,6 +8,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/model"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -48,6 +50,40 @@ func (c *chans) stateOf(id port.ChannelID) port.Channel {
 	c.t.Fatalf("channel %s is not stored", id)
 
 	return port.Channel{}
+}
+
+// TestDispatch_startsATaskWhoseStartWasCut: a message whose task was
+// stored while the bot's last runner exited, and whose start ended with
+// its caller, is answered once that runner has exited.
+func TestDispatch_startsATaskWhoseStartWasCut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		c.model.Script(model.Text("Seen."))
+		teams := c.create(c.teamsInput())
+
+		release := app.HoldExitingRunner(c.app, c.bot.ID)
+		ctx, cancel := context.WithCancel(t.Context())
+
+		var posting sync.WaitGroup
+
+		posting.Go(func() {
+			_ = c.app.ReceiveTeamsActivity(ctx, teams.ID, "Bearer "+c.teams.Token, activity("act-1", "Mallory", "Hello"))
+		})
+		synctest.Wait()
+		cancel()
+		posting.Wait()
+		release(t.Context())
+		synctest.Wait()
+
+		started := c.tasksStarted()
+		if len(started) != 1 {
+			t.Fatalf("%d tasks started, want 1", len(started))
+		}
+
+		if got := c.status(started[0].Task); got.State != port.TaskDone {
+			t.Errorf("the message's task is %s, want done", got.State)
+		}
+	})
 }
 
 // TestChannelUpdate_restartsTheListenerThoughTheCallerLeaves: an update is

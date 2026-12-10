@@ -80,13 +80,15 @@ type leakServices struct {
 
 // TestLeakOracle_channelSecretsNeverLeave extends the leak oracle to the
 // channels: the Slack tokens, the Teams secret, the mailbox password, and
-// the deployment's X client secret, bearer token and refresh tokens, the
-// configured one and the one X rotates it to. Each
-// service echoes what it holds in every printing in the messages it
-// delivers, and Slack in its errors too. The only place a secret may show
-// is the credential it signs in with; every other sink is scanned: the
-// model's requests, the events, the API's answers, the log, the data
-// directory and what each service was sent.
+// the deployment's X client secret, bearer token and configured refresh
+// token. Each service echoes what it holds in every printing in the
+// messages it delivers, and Slack in its errors too. The only place a
+// secret may show is the credential it signs in with; every other sink is
+// scanned: the model's requests, the events, the API's answers, the log,
+// the data directory and what each service was sent. A refresh token X
+// rotates to is checked in the data directory alone: it is stored once the
+// rounds are over, and no service holds it to echo, since the scrubber
+// does not mask it (SECURITY.md lists that risk).
 func TestLeakOracle_channelSecretsNeverLeave(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := leakServices{

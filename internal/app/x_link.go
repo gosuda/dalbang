@@ -50,9 +50,14 @@ func (a *agent) StartXLink(ctx context.Context, p port.Principal, bot port.BotID
 			return err
 		}
 
+		now := time.Now()
+		if err := tx.DropXSignIns(ctx, p.Account.ID, now); err != nil {
+			return err
+		}
+
 		return tx.CreateXSignIn(ctx, port.XSignIn{
 			StateHash: hashToken(state), Account: p.Account.ID, Bot: bot, Verifier: sealed,
-			RedirectURI: a.ch.XRedirectURI, ExpiresAt: time.Now().Add(port.XSignInLifetime),
+			RedirectURI: a.ch.XRedirectURI, ExpiresAt: now.Add(port.XSignInLifetime),
 		})
 	})
 	if err != nil {

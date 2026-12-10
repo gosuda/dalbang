@@ -20,6 +20,9 @@ var (
 	errReplyRefused = errors.New("the service refused the channel's credentials, so the reply was not sent; the person can fix the channel and press Test")
 	// errReplyUnsent fails a reply the service could not be reached for.
 	errReplyUnsent = errors.New("the service could not be reached, so the reply was not sent")
+	// errReplyForbidden fails a reply the service answered and refused to
+	// post, as X refuses a post that repeats a recent one of the account's.
+	errReplyForbidden = errors.New("the service refused to post the reply, so it was not sent")
 )
 
 type replyArgs struct {
@@ -214,17 +217,25 @@ func (env *taskEnv) reply(ctx context.Context, text string, g granted) (toolResu
 		return toolResult{}, err
 	}
 
-	err = a.sendReply(ctx, out, s.text(text))
+	if err := a.sendReply(ctx, out, s.text(text)); err != nil {
+		return toolResult{}, unsent(ctx, err)
+	}
 
+	return textResult("Sent the reply."), nil
+}
+
+// unsent is what the task learns of a reply that failed with err: why, in
+// the server's words, never the service's.
+func unsent(ctx context.Context, err error) error {
 	switch {
-	case err == nil:
-		return textResult("Sent the reply."), nil
 	case ctx.Err() != nil:
-		return toolResult{}, context.Cause(ctx)
+		return context.Cause(ctx)
 	case problemOf(err) == port.ProblemChannelCredentials:
-		return toolResult{}, errReplyRefused
+		return errReplyRefused
+	case errors.Is(err, port.ErrForbidden):
+		return errReplyForbidden
 	default:
-		return toolResult{}, errReplyUnsent
+		return errReplyUnsent
 	}
 }
 

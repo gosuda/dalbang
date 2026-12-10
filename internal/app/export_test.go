@@ -181,3 +181,23 @@ var PKCEChallenge = pkceChallenge
 
 // MCPCallTimeout bounds one MCP tool call, the person's answers included.
 const MCPCallTimeout = mcpCallTimeout
+
+// HoldExitingRunner stands in for a runner of bot that is exiting: until
+// release, it is the bot's runner and has not exited. release then exits
+// it as a runner's exit does, which dispatches the bot's waiting messages.
+func HoldExitingRunner(a *App, bot port.BotID) (release func(context.Context)) {
+	r := &runner{a: a.agent, bot: bot, done: make(chan struct{})}
+
+	a.agent.mu.Lock()
+	a.agent.runners[bot] = r
+	a.agent.mu.Unlock()
+
+	return func(ctx context.Context) {
+		a.agent.mu.Lock()
+		delete(a.agent.runners, bot)
+		a.agent.mu.Unlock()
+
+		close(r.done)
+		a.agent.redispatch(ctx, bot)
+	}
+}

@@ -475,6 +475,10 @@ func (x *X) ReplyX(_ context.Context, postID, text string) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 
+	if x.down != nil {
+		return x.down
+	}
+
 	x.replies = append(x.replies, Sent{To: port.ChannelAddress{Conversation: postID}, Text: text})
 
 	return nil

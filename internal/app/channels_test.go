@@ -415,6 +415,35 @@ func TestConfirmPost_repliesOnlyTheConfirmation(t *testing.T) {
 	})
 }
 
+// TestConfirmPost_refusalSaysSo: a reply X answered and refused fails
+// saying so, not that X could not be reached.
+func TestConfirmPost_refusalSaysSo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		c.linkX(c.p, c.bot.ID)
+		c.model.Script(model.Calls(model.Call("call-1", "confirm_post", map[string]string{})), model.Text("Done."))
+		c.startChannels()
+		synctest.Wait()
+
+		c.x.Mention("4242", "ada_lovelace", "@dalbang summarise https://example.com/paper")
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		cards := c.cards()
+		if len(cards) != 1 {
+			t.Fatalf("cards %+v, want one confirm_post card", cards)
+		}
+
+		c.x.Fail(fmt.Errorf("x: post the reply: %w", port.ErrForbidden))
+		c.allow(cards[0])
+		synctest.Wait()
+
+		if res, ok := lastResult(c.transcript(), "call-1"); !ok || !res.Failed || !strings.Contains(resultText(res), "refused to post") {
+			t.Errorf("confirm_post X refused gave %+v, want a failure that says X refused it", res)
+		}
+	})
+}
+
 // TestMailbox_readsAfterItsCursor: a mailbox channel's first read marks
 // the folder; mail after it starts a task whose reply goes, on an allow,
 // to the sender with the subject and In-Reply-To of the mail, from the
@@ -602,6 +631,25 @@ func TestXLink_completesOnce(t *testing.T) {
 	})
 }
 
+// TestXLink_aNewLinkReplacesTheUnfinishedOne: an account keeps one link
+// under way, so starting links again and again stores no more of them:
+// the earlier state completes nothing, and the latest one links.
+func TestXLink_aNewLinkReplacesTheUnfinishedOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		first := c.startLink(c.p, c.bot.ID)
+		latest := c.startLink(c.p, c.bot.ID)
+		c.x.SignIn("code-1", port.XUser{ID: "4242", Username: "ada_lovelace"})
+
+		_, err := c.app.FinishXLink(t.Context(), first, "code-1")
+		wantCode(t, "the state of a replaced link", err, port.CodeNotFound)
+
+		if _, err := c.app.FinishXLink(t.Context(), latest, "code-1"); err != nil {
+			t.Errorf("FinishXLink of the latest link: %v", err)
+		}
+	})
+}
+
 // TestXLink_refusals: a link lapses after XSignInLifetime, a code X refuses
 // is forbidden, and an X user another account linked is a conflict.
 func TestXLink_refusals(t *testing.T) {
@@ -786,14 +834,15 @@ func wantTokensOut(t *testing.T, c *chans) {
 }
 
 // TestMentions_backOffThenMoveOn: a read of the mentions that X fails is
-// tried again after a wait that doubles, from a minute, with the same
-// since_id; once X answers, the reads go on every minute after the newest
-// post read.
+// tried again after a wait that doubles, from a minute, with the since_id
+// of the last read that worked, and so is the first read once X answers;
+// after it, the reads go on every minute after the newest post read.
 func TestMentions_backOffThenMoveOn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChans(t)
-		c.x.Fail(port.ErrUnavailable)
 		c.startChannels()
+		synctest.Wait()
+		c.x.Fail(port.ErrUnavailable)
 
 		at := func(d time.Duration) int {
 			time.Sleep(d)
@@ -802,25 +851,27 @@ func TestMentions_backOffThenMoveOn(t *testing.T) {
 			return len(c.x.Reads())
 		}
 
-		// Failures at 0 and 1 min; the next waits 2 min, to 3 min.
-		got := []int{at(59 * time.Second), at(2 * time.Second), at(118 * time.Second), at(2 * time.Second)}
-		if want := []int{1, 2, 2, 3}; !slices.Equal(got, want) {
-			t.Errorf("reads by 59s, 61s, 179s and 181s: %v, want %v", got, want)
+		// The read at 0 marks the timeline; failures at 1 and 2 min, and
+		// the next waits 2 min, to 4 min.
+		got := []int{at(59 * time.Second), at(2 * time.Second), at(58 * time.Second), at(2 * time.Second), at(118 * time.Second), at(2 * time.Second)}
+		if want := []int{1, 2, 2, 3, 3, 4}; !slices.Equal(got, want) {
+			t.Errorf("reads by 59s, 61s, 119s, 121s, 239s and 241s: %v, want %v", got, want)
 		}
 
 		c.x.Fail(nil)
-		at(4 * time.Minute)
 		post := c.x.Mention("999", "stranger", "@dalbang hello")
-		at(time.Minute)
+		at(4 * time.Minute)
 		at(time.Minute)
 
 		reads := c.x.Reads()
-		if last := reads[len(reads)-1]; last != post {
-			t.Errorf("the reads asked after %q, %q at last, want after the newest post %s", reads, last, post)
+		mark := reads[1]
+
+		if mark == "" || slices.ContainsFunc(reads[1:5], func(since string) bool { return since != mark }) {
+			t.Errorf("the failed reads and the first after them asked after %q, want the mark %q of the first read each time", reads[1:5], mark)
 		}
 
-		if slices.ContainsFunc(reads[:4], func(since string) bool { return since != "" }) {
-			t.Errorf("the failed reads asked after %q, want the first read's mark each time", reads[:4])
+		if last := reads[len(reads)-1]; last != post {
+			t.Errorf("the reads asked after %q, %q at last, want after the newest post %s", reads, last, post)
 		}
 	})
 }

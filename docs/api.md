@@ -1524,7 +1524,7 @@ This deletes the channel with its waiting messages. A task that answers a
 message of the channel goes on, and its reply fails.
 
 - 204, with no body.
-- Errors: `not_found`.
+- Errors: `not_found`, `conflict` (the bot is archived).
 
 ### `POST /v1/channels/{id}/test` (auth)
 
@@ -1570,7 +1570,9 @@ already there start nothing.
 The link uses OAuth 2.0 with PKCE (S256) against X. The verifier is sealed
 to the account's vault key, the state is kept as its hash, completes one
 link and lapses after 10 minutes, and the token X gives is used once to
-read who signed in, then revoked.
+read who signed in, then revoked. An account has one link under way: a
+new one replaces the account's unfinished one, whose state then completes
+nothing.
 
 On a server whose operator configured no X account, both routes answer
 `unavailable`.

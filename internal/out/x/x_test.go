@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +37,9 @@ type tokenStore struct {
 	mu sync.Mutex
 	// +checklocks:mu
 	t port.Secret
+	// failSets is how many stores fail next, as a full disk fails them.
+	// +checklocks:mu
+	failSets int
 }
 
 func (s *tokenStore) PostingRefreshToken(context.Context) (port.Secret, error) {
@@ -48,6 +52,12 @@ func (s *tokenStore) PostingRefreshToken(context.Context) (port.Secret, error) {
 func (s *tokenStore) SetPostingRefreshToken(_ context.Context, t port.Secret) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.failSets > 0 {
+		s.failSets--
+
+		return errors.New("write x-refresh-token.age: no space left on device")
+	}
 
 	s.t = t
 
@@ -470,6 +480,95 @@ func TestReplyX_postsWithARotatingToken(t *testing.T) {
 
 // TestReplyX_keepsATokenXDoesNotReplace: when a trade gives no new
 // refresh token, the store keeps the one it holds, which works again.
+// TestReplyX_keepsTheNewTokenAStoreLost: a reply whose new refresh token
+// the store fails to keep still posts, and the next reply trades that
+// token, not the spent one, and stores its successor.
+func TestReplyX_keepsTheNewTokenAStoreLost(t *testing.T) {
+	api := xapi.Start(t)
+	mention := api.Mention(api.AddUser("ada_l"), "@dalbang_bot hi")
+	cfg, store := config(api)
+	c := clientOf(api, cfg)
+
+	store.mu.Lock()
+	store.failSets = 1
+	store.mu.Unlock()
+
+	for i := range 2 {
+		if err := c.ReplyX(t.Context(), mention, port.XConfirmation); err != nil {
+			t.Fatalf("reply %d: %v", i+1, err)
+		}
+	}
+
+	if err := clientOf(api, cfg).ReplyX(t.Context(), mention, port.XConfirmation); err != nil {
+		t.Errorf("a reply after a restart, with the token the second reply stored: %v", err)
+	}
+}
+
+// TestReplyX_cutReplyKeepsTheNewToken: a reply whose context ends after X
+// answered the trade of the refresh token still stores the token X gave,
+// so the next reply works.
+func TestReplyX_cutReplyKeepsTheNewToken(t *testing.T) {
+	api := xapi.Start(t)
+	mention := api.Mention(api.AddUser("ada_l"), "@dalbang_bot hi")
+	cfg, _ := config(api)
+	ctx, cancel := context.WithCancel(t.Context())
+
+	cut := x.NewClient(cfg, api.URL, signInPage, roundTrip(func(req *http.Request) (*http.Response, error) {
+		resp, err := api.Client.Transport.RoundTrip(req)
+		if err != nil || req.URL.Path != "/2/oauth2/token" {
+			return resp, err
+		}
+
+		// X has spent the old token; the caller goes before the answer.
+		cancel()
+
+		if cause := context.Cause(req.Context()); cause != nil {
+			_ = resp.Body.Close()
+
+			return nil, cause
+		}
+
+		return resp, nil
+	}))
+
+	_ = cut.ReplyX(ctx, mention, port.XConfirmation)
+
+	if err := clientOf(api, cfg).ReplyX(t.Context(), mention, port.XConfirmation); err != nil {
+		t.Errorf("a reply after one cut during its trade: %v, want it posted", err)
+	}
+}
+
+// TestReplyX_refusalIsForbidden: a post X answers with 403, as it answers
+// a post that repeats a recent one of the account's, is ErrForbidden, not
+// a service out of reach.
+func TestReplyX_refusalIsForbidden(t *testing.T) {
+	api := xapi.Start(t)
+	mention := api.Mention(api.AddUser("ada_l"), "@dalbang_bot hi")
+	cfg, _ := config(api)
+
+	refusing := x.NewClient(cfg, api.URL, signInPage, roundTrip(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/2/tweets" {
+			return api.Client.Transport.RoundTrip(req)
+		}
+
+		body := `{"detail":"You are not allowed to create a Tweet with duplicate content.","type":"about:blank","title":"Forbidden","status":403}`
+
+		return &http.Response{
+			StatusCode: http.StatusForbidden, Header: http.Header{"Content-Type": {"application/problem+json"}},
+			Body: io.NopCloser(strings.NewReader(body)), Request: req,
+		}, nil
+	}))
+
+	if err := refusing.ReplyX(t.Context(), mention, port.XConfirmation); !errors.Is(err, port.ErrForbidden) || errors.Is(err, port.ErrUnavailable) {
+		t.Errorf("a post X refused: %v, want ErrForbidden alone", err)
+	}
+}
+
+// roundTrip is an http.RoundTripper of a function.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 func TestReplyX_keepsATokenXDoesNotReplace(t *testing.T) {
 	api := xapi.Start(t)
 	api.KeepRefreshTokens()

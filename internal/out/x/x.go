@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -90,6 +91,12 @@ type Client struct {
 	// refreshing makes replies trade the refresh token one at a time, as
 	// each trade spends the token the next one needs.
 	refreshing sync.Mutex
+	// unstored is a refresh token X gave that the store failed to keep.
+	// The next trade spends it in place of the stored one, which X has
+	// spent, and stores its successor.
+	//
+	// +checklocks:refreshing
+	unstored port.Secret
 }
 
 var _ port.X = (*Client)(nil)
@@ -270,19 +277,30 @@ type tokens struct {
 }
 
 // postingToken trades the account's refresh token for an access token,
-// and stores the refresh token X gives in its place.
+// and stores the refresh token X gives in its place. The trade and the
+// store run to their end though ctx ends, since X spends the old token as
+// it answers: a reply cut short must not lose the new one. A new token
+// the store cannot keep stays in memory for the next trade, the log says
+// so, and the reply goes on.
 func (c *Client) postingToken(ctx context.Context) (port.Secret, error) {
 	c.refreshing.Lock()
 	defer c.refreshing.Unlock()
 
-	refresh, err := c.cfg.Tokens.PostingRefreshToken(ctx)
-	if err != nil {
-		return port.Secret{}, fmt.Errorf("x: open the account's refresh token: %w", err)
+	ctx = context.WithoutCancel(ctx)
+
+	refresh := c.unstored
+	if refresh.IsZero() {
+		stored, err := c.cfg.Tokens.PostingRefreshToken(ctx)
+		if err != nil {
+			return port.Secret{}, fmt.Errorf("x: open the account's refresh token: %w", err)
+		}
+
+		refresh = stored
 	}
 
 	var got tokens
 
-	err = refresh.Use(func(v []byte) error {
+	err := refresh.Use(func(v []byte) error {
 		return c.call(ctx, c.appRequest("/2/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {string(v)}}), &got)
 	})
 
@@ -297,9 +315,15 @@ func (c *Client) postingToken(ctx context.Context) (port.Secret, error) {
 		return got.AccessToken, nil
 	}
 
+	c.unstored = got.RefreshToken
+
 	if err := c.cfg.Tokens.SetPostingRefreshToken(ctx, got.RefreshToken); err != nil {
-		return port.Secret{}, fmt.Errorf("x: store the account's new refresh token: %w", err)
+		slog.ErrorContext(ctx, "the X account's new refresh token could not be stored; it is kept in memory until a store works", "err", err)
+
+		return got.AccessToken, nil
 	}
+
+	c.unstored = port.Secret{}
 
 	return got.AccessToken, nil
 }
@@ -425,13 +449,19 @@ func statusIs(err error, status int) bool {
 }
 
 // apiError says which step failed and how, in the port's terms: a refused
-// token is ErrChannelCredentials, anything else ErrUnavailable.
+// token is ErrChannelCredentials, a call X refused ErrForbidden, anything
+// else ErrUnavailable.
 func apiError(step string, err error) error {
-	if statusIs(err, http.StatusUnauthorized) {
+	switch {
+	case statusIs(err, http.StatusUnauthorized):
 		return fmt.Errorf("%w: %s: %w", port.ErrChannelCredentials, step, err)
+	case statusIs(err, http.StatusForbidden):
+		// X answered and refused this call, as it refuses a post that
+		// repeats one of the account's recent posts.
+		return fmt.Errorf("%w: %s: %w", port.ErrForbidden, step, err)
+	default:
+		return fmt.Errorf("%w: %s: %w", port.ErrUnavailable, step, err)
 	}
-
-	return fmt.Errorf("%w: %s: %w", port.ErrUnavailable, step, err)
 }
 
 // call sends r once, within requestTimeout, and decodes a 2xx answer into

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -368,6 +369,57 @@ func (t *tx) TakeXSignIn(ctx context.Context, h port.TokenHash) (port.XSignIn, e
 	}
 
 	return s, nil
+}
+
+func (t *tx) DropXSignIns(ctx context.Context, account port.AccountID, now time.Time) error {
+	lapsed, err := t.lapsedXSignIns(ctx, now)
+	if err != nil {
+		return fmt.Errorf("drop X sign-ins of %s: %w", account, err)
+	}
+
+	if _, err := t.exec(ctx, `DELETE FROM x_sign_ins WHERE account = ?`, string(account)); err != nil {
+		return fmt.Errorf("drop X sign-ins of %s: %w", account, err)
+	}
+
+	for _, h := range lapsed {
+		if _, err := t.exec(ctx, `DELETE FROM x_sign_ins WHERE state_hash = ?`, h); err != nil {
+			return fmt.Errorf("drop a lapsed X sign-in: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// lapsedXSignIns returns the state hashes of the sign-ins that expired by
+// now. The times are compared here, not in SQL: the text timeText writes
+// does not sort as the times do, and SQLite's date functions keep less
+// than a nanosecond.
+func (t *tx) lapsedXSignIns(ctx context.Context, now time.Time) ([][]byte, error) {
+	rows, err := t.sql.QueryContext(ctx, `SELECT state_hash, expires_at FROM x_sign_ins`)
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	var lapsed [][]byte
+
+	for rows.Next() {
+		var (
+			h       []byte
+			expires time.Time
+		)
+
+		if err := rows.Scan(&h, timeColumn(&expires)); err != nil {
+			return nil, err
+		}
+
+		if !expires.After(now) {
+			lapsed = append(lapsed, h)
+		}
+	}
+
+	return lapsed, rows.Err()
 }
 
 func (t *tx) XMentionsCursor(ctx context.Context) (string, error) {

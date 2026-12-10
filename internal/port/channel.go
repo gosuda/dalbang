@@ -539,6 +539,11 @@ type XLinkStore interface {
 	// so a redirect completes a link at most once.
 	TakeXSignIn(ctx context.Context, h TokenHash) (XSignIn, error)
 
+	// DropXSignIns deletes account's sign-ins and every sign-in that
+	// expired by now, so a new link replaces the account's unfinished one
+	// and no lapsed sign-in is kept.
+	DropXSignIns(ctx context.Context, account AccountID, now time.Time) error
+
 	// XMentionsCursor returns the ID of the newest mention read, and fails
 	// with ErrNotFound before the first SetXMentionsCursor. The cursor is the
 	// deployment's, not a channel's: a mention its author's channel refuses

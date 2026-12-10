@@ -484,6 +484,14 @@ func TestListenSlack_recordedFrames(t *testing.T) {
 			ExternalID: "D024BE91L/1355517523.000005", From: "U2147483697", Text: "Hello hello can you hear me?",
 			ReplyTo: port.ChannelAddress{Conversation: "D024BE91L"},
 		},
+		"events_api_file_share_im.json": {
+			ExternalID: "D0L4B9P0Q/1529342088.000086", From: "U123ABC456", Text: "We got one!",
+			ReplyTo: port.ChannelAddress{Conversation: "D0L4B9P0Q"},
+		},
+		"events_api_thread_broadcast_im.json": {
+			ExternalID: "D0L4B9P0Q/1673464745.620769", From: "U123ABC456", Text: "broadcasting this reply",
+			ReplyTo: port.ChannelAddress{Conversation: "D0L4B9P0Q", Thread: "1673464730.703009"},
+		},
 	}
 	dropped := []string{"events_api_message_channel.json", "events_api_bot_message_im.json", "events_api_own_reply_im.json", "events_api_message_changed_im.json", "slash_commands.json"}
 

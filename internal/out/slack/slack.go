@@ -426,12 +426,17 @@ type event struct {
 	ChannelType string `json:"channel_type"`
 }
 
+// personSubtypes are the subtypes of a message a person posted: a plain
+// one, one with a file, and a thread reply also sent to the conversation.
+// Every other subtype is an edit, a deletion, a join or an app's post.
+var personSubtypes = map[string]bool{"": true, "file_share": true, "thread_broadcast": true}
+
 // replyThread reports whether e is a message to the bot user from a person,
 // and the thread its reply goes to. Edits, deletions, joins and every
 // app's own posts, the bot's replies among them, are none.
 func (e *event) replyThread() (string, bool) {
 	switch {
-	case e.Subtype != "" || e.BotID != "":
+	case !personSubtypes[e.Subtype] || e.BotID != "":
 		return "", false
 	case e.Type == "app_mention":
 		// A mention in a channel is answered in its thread.

@@ -19,6 +19,7 @@ var channelChecks = []check{
 	{"ChannelMessageTakenUpOnce", checkChannelMessageTakenUpOnce},
 	{"ChannelWaitingCapped", checkChannelWaitingCapped},
 	{"XSignInTakenOnce", checkXSignInTakenOnce},
+	{"XSignInsDropped", checkXSignInsDropped},
 	{"XMentionsCursor", checkXMentionsCursor},
 }
 
@@ -305,6 +306,42 @@ func checkXSignInTakenOnce(t *testing.T, repo port.Repo) {
 	another := s
 	another.StateHash, another.Account = newHash(), grace.ID
 	refused(t, repo, "another account's bot", create(another))
+}
+
+// checkXSignInsDropped: a drop for an account deletes that account's
+// sign-ins and every one that expired, to the nanosecond, and keeps the
+// rest.
+func checkXSignInsDropped(t *testing.T, repo port.Repo) {
+	ada := addBot(t, repo)
+	grace := newBot("bot-grace", addAccount(t, repo, "acc-grace", "grace@example.com").ID, created)
+	commit(t, repo, createBot(grace))
+
+	signIn := func(b port.Bot, expires time.Time) port.XSignIn {
+		return port.XSignIn{StateHash: newHash(), Account: b.Owner, Bot: b.ID, Verifier: sealed(), RedirectURI: "https://dalbang.example.com/v1/x/oauth/callback", ExpiresAt: expires}
+	}
+
+	now := created.Add(time.Minute)
+	adas := signIn(ada, now.Add(port.XSignInLifetime))
+	lapsed := signIn(grace, now)
+	live := signIn(grace, now.Add(time.Nanosecond))
+
+	for _, s := range []port.XSignIn{adas, lapsed, live} {
+		commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.CreateXSignIn(ctx, s) })
+	}
+
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.DropXSignIns(ctx, ada.Owner, now) })
+
+	for _, s := range []port.XSignIn{adas, lapsed} {
+		failsWith(t, repo, port.ErrNotFound, func(ctx context.Context, tx port.RepoTx) error {
+			_, err := tx.TakeXSignIn(ctx, s.StateHash)
+
+			return err
+		})
+	}
+
+	deepEqual(t, "the live sign-in", read(t, repo, func(ctx context.Context, tx port.RepoTx) (port.XSignIn, error) {
+		return tx.TakeXSignIn(ctx, live.StateHash)
+	}), live)
 }
 
 // checkXMentionsCursor: the cursor is missing until set, and each set
