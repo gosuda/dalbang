@@ -147,7 +147,7 @@ func TestNew_skillErrors(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{port.ErrNoTeams, 403, "forbidden"}, {port.ErrNotFound, 404, "not_found"}, {errors.New("disk on fire"), 500, "internal"},
+		{port.ErrForbidden, 403, "forbidden"}, {port.ErrNotFound, 404, "not_found"}, {errors.New("disk on fire"), 500, "internal"},
 	} {
 		f := newFakeApp()
 		f.fakeLibrary.err = fail.err

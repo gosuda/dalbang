@@ -1,0 +1,594 @@
+package http_test
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	nethttp "net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"filippo.io/age"
+
+	"gosuda.org/dalbang/internal/app"
+	"gosuda.org/dalbang/internal/fake/disk"
+	"gosuda.org/dalbang/internal/fake/memrepo"
+	"gosuda.org/dalbang/internal/fake/model"
+	"gosuda.org/dalbang/internal/in/http"
+	"gosuda.org/dalbang/internal/port"
+)
+
+var teamModel = port.ModelRef{Provider: port.ProviderXAI, ID: "grok-team"}
+
+// org is the real app on a memrepo behind the API, with two teams, A and
+// B, each of an owner, a manager, a member and a second member, target;
+// an account in no team, outside; the instance admin, root; and spare, an
+// account in no team that a new team may take as its owner. Every person
+// keeps a private bot and a private skill. Each team's owner shares a
+// Team Bot, its member has a chat with it, and its member publishes a
+// skill to it.
+type org struct {
+	t     *testing.T
+	repo  *memrepo.Repo
+	app   *app.App
+	h     nethttp.Handler
+	model *model.Model
+
+	token    map[string]string
+	account  map[string]port.AccountID
+	team     map[string]port.TeamID
+	ownBot   map[string]port.BotID
+	ownSkill map[string]port.SkillID
+	teamBot  map[string]port.BotID
+	chat     map[string]port.BotID
+	shared   map[string]port.SkillID
+}
+
+// newOrg builds the org. Make it inside a synctest bubble.
+func newOrg(t *testing.T) *org {
+	t.Helper()
+
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	o := &org{
+		t: t, repo: memrepo.New(), model: model.New(port.ModelCapabilities{}, teamModel),
+		token: map[string]string{}, account: map[string]port.AccountID{}, team: map[string]port.TeamID{},
+		ownBot: map[string]port.BotID{}, ownSkill: map[string]port.SkillID{}, teamBot: map[string]port.BotID{},
+		chat: map[string]port.BotID{}, shared: map[string]port.SkillID{},
+	}
+
+	if o.app, err = app.New(o.repo, app.Computers{}, app.Agent{Model: o.model, VaultIdentity: id}, &disk.Meter{}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := o.app.Shutdown(context.Background()); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	})
+
+	if o.h, err = http.New(o.app, http.Config{}, testBuild, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+
+	o.person("root", port.RoleAdmin)
+	o.person("outside", port.RoleMember)
+	o.person("spare", port.RoleMember)
+
+	for _, team := range []string{"A", "B"} {
+		o.buildTeam(team)
+	}
+
+	return o
+}
+
+// person stores an account with a session, as a sign-in would without
+// argon2id's cost, and gives it a private bot and skill.
+func (o *org) person(name string, role port.Role) {
+	o.t.Helper()
+
+	now := time.Now()
+	acc := port.Account{ID: port.AccountID("acc-" + name), Email: name + "@example.com", Name: name, Role: role, CreatedAt: now}
+	token := rand.Text()
+	rec := port.SessionRecord{ID: port.SessionID("ses-" + name), AccountID: acc.ID, Current: port.SessionHashes{
+		AccessHash: sha256.Sum256([]byte(token)), AccessExpiresAt: now.Add(24 * 365 * time.Hour),
+		RefreshHash: sha256.Sum256([]byte(rand.Text())), RefreshExpiresAt: now.Add(24 * 365 * time.Hour),
+	}}
+
+	err := o.repo.Tx(o.t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.CreateAccount(ctx, acc, "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$c29tZWhhc2g"); err != nil {
+			return err
+		}
+
+		return tx.CreateSession(ctx, rec)
+	})
+	if err != nil {
+		o.t.Fatalf("person %s: %v", name, err)
+	}
+
+	o.token[name], o.account[name] = token, acc.ID
+
+	var bot struct {
+		ID port.BotID `json:"id"`
+	}
+	o.wantJSON(name, call{"POST", "/v1/bots", `{"name":"Own","model":{"provider":"xai","id":"grok-team"},"instructions":""}`}, 201, &bot)
+	o.ownBot[name] = bot.ID
+
+	var skill struct {
+		ID port.SkillID `json:"id"`
+	}
+	o.wantJSON(name, call{"POST", "/v1/skills", `{"name":"notes","description":"Use for notes.","instructions":"Take notes.","files":[]}`}, 201, &skill)
+	o.ownSkill[name] = skill.ID
+}
+
+// buildTeam creates team with its people, its Team Bot, its member's chat
+// and its member's published skill, through the API.
+func (o *org) buildTeam(team string) {
+	o.t.Helper()
+
+	owner, manager, member, target := "owner"+team, "manager"+team, "member"+team, "target"+team
+	for _, name := range []string{owner, manager, member, target} {
+		o.person(name, port.RoleMember)
+	}
+
+	var created struct {
+		ID port.TeamID `json:"id"`
+	}
+	o.wantJSON("root", call{"POST", "/v1/teams", fmt.Sprintf(`{"name":"Team %s","owner_id":%q}`, team, o.account[owner])}, 201, &created)
+	o.team[team] = created.ID
+
+	for name, role := range map[string]port.TeamRole{manager: port.TeamManager, member: port.TeamMember, target: port.TeamMember} {
+		o.wantJSON(name, call{"POST", "/v1/teams/join", fmt.Sprintf(`{"code":%q}`, o.invite(owner, role))}, 200, nil)
+	}
+
+	var bot struct {
+		ID port.BotID `json:"id"`
+	}
+	o.wantJSON(owner, call{"POST", "/v1/bots", `{"name":"Helper","model":{"provider":"xai","id":"grok-team"},"instructions":"Help the team."}`}, 201, &bot)
+	o.wantJSON(owner, call{"POST", "/v1/bots/" + string(bot.ID) + "/share", `{"shared":true}`}, 200, nil)
+	o.teamBot[team] = bot.ID
+
+	var chat struct {
+		ID      port.BotID `json:"id"`
+		TeamBot port.BotID `json:"team_bot_id"`
+	}
+	o.wantJSON(member, call{"POST", "/v1/team/bots/" + string(bot.ID) + "/chat", ""}, 201, &chat)
+	o.chat[team] = chat.ID
+
+	if chat.TeamBot != bot.ID {
+		o.t.Fatalf("team %s: the chat answers team_bot_id %q, want %q", team, chat.TeamBot, bot.ID)
+	}
+
+	var skill struct {
+		ID port.SkillID `json:"id"`
+	}
+	o.wantJSON(member, call{"POST", "/v1/skills", `{"name":"release","description":"Use to release.","instructions":"Tag it.","files":[]}`}, 201, &skill)
+	o.wantJSON(member, call{"POST", "/v1/skills/" + string(skill.ID) + "/publish", fmt.Sprintf(`{"team_id":%q}`, created.ID)}, 200, nil)
+	o.shared[team] = skill.ID
+}
+
+// invite returns the code of an invite by into its team as role.
+func (o *org) invite(by string, role port.TeamRole) string {
+	o.t.Helper()
+
+	var inv struct {
+		Code string `json:"code"`
+	}
+	o.wantJSON(by, call{"POST", "/v1/invites", fmt.Sprintf(`{"role":"member","team_role":%q}`, role)}, 201, &inv)
+
+	return inv.Code
+}
+
+// do sends a request as name, or with no session for an empty name.
+func (o *org) do(name, method, path, body string) (int, []byte) {
+	o.t.Helper()
+
+	r := httptest.NewRequestWithContext(o.t.Context(), method, path, strings.NewReader(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+
+	if name != "" {
+		r.Header.Set("Authorization", "Bearer "+o.token[name])
+	}
+
+	rec := httptest.NewRecorder()
+	o.h.ServeHTTP(rec, r)
+
+	return rec.Code, rec.Body.Bytes()
+}
+
+// call is one request.
+type call struct{ method, path, body string }
+
+// wantJSON fails the test unless name's request c answers status, and
+// decodes the answer into out when it is not nil.
+func (o *org) wantJSON(name string, c call, status int, out any) {
+	o.t.Helper()
+
+	got, raw := o.do(name, c.method, c.path, c.body)
+	if got != status {
+		o.t.Fatalf("%s %s %s as %s: %d %s, want %d", c.method, c.path, c.body, name, got, raw, status)
+	}
+
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			o.t.Fatalf("%s %s: decode %s: %v", c.method, c.path, raw, err)
+		}
+	}
+}
+
+// codeOf is the error code an answer carries, "ok" for a 2xx.
+func codeOf(status int, raw []byte) string {
+	if status/100 == 2 {
+		return "ok"
+	}
+
+	var e struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(raw, &e)
+
+	return e.Code
+}
+
+// errorOf is the code and message of an error answer, which two answers
+// share when they say the same.
+func errorOf(status int, raw []byte) string {
+	var e struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &e)
+
+	return fmt.Sprintf("%d %s: %s", status, e.Code, e.Message)
+}
+
+// The columns of the role table in docs/api.md, and the account of team A
+// that stands in each.
+var roleColumns = [5]string{"ownerA", "managerA", "memberA", "outside", "root"}
+
+// roleTable is the role table of docs/api.md's Teams section, written out
+// cell by cell as the oracle. A row naming two routes is two rows here. The
+// sign-on row is left out: its routes belong to the single sign-on change.
+var roleTable = []struct {
+	route string
+	cells [5]string
+}{
+	{"POST /v1/teams", [5]string{"-", "-", "-", "-", "yes"}},
+	{"GET /v1/team", [5]string{"yes", "yes", "yes", "not_found", "not_found"}},
+	{"PUT /v1/teams/{id}/policy", [5]string{"yes", "forbidden", "forbidden", "not_found", "not_found"}},
+	{"GET /v1/teams/{id}/members", [5]string{"yes", "yes", "yes", "not_found", "not_found"}},
+	{"PUT /v1/teams/{id}/members/{account_id}", [5]string{"yes", "members only", "forbidden", "not_found", "not_found"}},
+	{"DELETE /v1/teams/{id}/members/{account_id}", [5]string{"yes", "members only, and itself", "itself", "not_found", "not_found"}},
+	{"GET /v1/teams/{id}/audit", [5]string{"yes", "yes", "forbidden", "not_found", "not_found"}},
+	{"POST /v1/teams/join", [5]string{"conflict", "conflict", "conflict", "yes", "yes"}},
+	{"POST /v1/invites", [5]string{"yes", "yes", "forbidden", "forbidden", "forbidden"}},
+	{"POST /v1/bots/{id}/share", [5]string{"own bots", "own bots", "own bots", "not_found", "not_found"}},
+	{"GET /v1/team/bots", [5]string{"yes", "yes", "yes", "not_found", "not_found"}},
+	{"POST /v1/team/bots/{id}/chat", [5]string{"yes", "yes", "yes", "not_found", "not_found"}},
+	{"GET /v1/team/skills", [5]string{"yes", "yes", "yes", "not_found", "not_found"}},
+	{"POST /v1/skills/{id}/publish", [5]string{"yes", "yes", "yes", "not_found", "not_found"}},
+}
+
+// target is what a cell's request acts on: the route's usual object; for
+// the member routes, team A's owner or the caller itself; for sharing,
+// another account's bot.
+type target string
+
+const (
+	usual   target = "usual"
+	anOwner target = "owner"
+	itself  target = "itself"
+	others  target = "others"
+)
+
+// outcomes reads a cell of the docs' table: the answer each target gets.
+func outcomes(cell string) map[target]string {
+	switch cell {
+	case "yes":
+		return map[target]string{usual: "ok"}
+	case "-":
+		return map[target]string{usual: "forbidden"}
+	case "members only":
+		return map[target]string{usual: "ok", anOwner: "forbidden"}
+	case "members only, and itself":
+		return map[target]string{usual: "ok", anOwner: "forbidden", itself: "ok"}
+	case "itself":
+		return map[target]string{usual: "forbidden", itself: "ok"}
+	case "own bots":
+		return map[target]string{usual: "ok", others: "not_found"}
+	default:
+		return map[target]string{usual: cell}
+	}
+}
+
+// request is the request caller sends on route at tg, against team A.
+func (o *org) request(route, caller string, tg target) (string, string, string) {
+	method, path, _ := strings.Cut(route, " ")
+	member := o.account["targetA"]
+
+	switch tg {
+	case anOwner:
+		member = o.account["ownerA"]
+	case itself:
+		member = o.account[caller]
+	case usual, others:
+	}
+
+	bot := o.ownBot[caller]
+	if tg == others {
+		bot = o.ownBot["targetA"]
+	}
+
+	policy, err := json.Marshal(port.DefaultTeamPolicy)
+	if err != nil {
+		o.t.Fatal(err)
+	}
+
+	path = strings.NewReplacer(
+		"{account_id}", string(member),
+		"/v1/bots/{id}", "/v1/bots/"+string(bot),
+		"/v1/team/bots/{id}", "/v1/team/bots/"+string(o.teamBot["A"]),
+		"/v1/skills/{id}", "/v1/skills/"+string(o.ownSkill[caller]),
+		"{id}", string(o.team["A"]),
+	).Replace(path)
+
+	body := map[string]string{
+		"POST /v1/teams":                          fmt.Sprintf(`{"name":"New","owner_id":%q}`, o.account["spare"]),
+		"PUT /v1/teams/{id}/policy":               fmt.Sprintf(`{"name":"Research","policy":%s}`, policy),
+		"PUT /v1/teams/{id}/members/{account_id}": `{"role":"member"}`,
+		"POST /v1/teams/join":                     fmt.Sprintf(`{"code":%q}`, o.invite("ownerA", port.TeamMember)),
+		"POST /v1/invites":                        `{"role":"member","team_role":"member"}`,
+		"POST /v1/bots/{id}/share":                `{"shared":true}`,
+		"POST /v1/skills/{id}/publish":            fmt.Sprintf(`{"team_id":%q}`, o.team["A"]),
+	}[route]
+
+	return method, path, body
+}
+
+// TestTeamRoutes_answerAsTheRoleTableSays: every route of the Teams section
+// answers each column of docs/api.md's role table as its cell says, each
+// cell on a fresh org, since a cell's call may change it.
+func TestTeamRoutes_answerAsTheRoleTableSays(t *testing.T) {
+	for _, row := range roleTable {
+		for i, caller := range roleColumns {
+			for tg, want := range outcomes(row.cells[i]) {
+				t.Run(fmt.Sprintf("%s/%s/%s", row.route, caller, tg), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						o := newOrg(t)
+						method, path, body := o.request(row.route, caller, tg)
+
+						status, raw := o.do(caller, method, path, body)
+						if got := codeOf(status, raw); got != want {
+							t.Errorf("%s %s as %s: %d %s, want %s", method, path, caller, status, raw, want)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// TestRouteAccess_agreesWithTheRoleTable: each route of the docs' role
+// table has a row in the route table whose team actions, read through
+// port.TeamRole.Allows, give the cells the docs give, and every route that
+// takes a session answers 401 without one.
+func TestRouteAccess_agreesWithTheRoleTable(t *testing.T) {
+	rows := http.RouteAccess()
+	roles := [3]port.TeamRole{port.TeamOwner, port.TeamManager, port.TeamMember}
+
+	for _, row := range roleTable {
+		access, ok := rows[row.route]
+		if !ok {
+			t.Errorf("%s has no row in the route table", row.route)
+
+			continue
+		}
+
+		if access.Who != "team" || len(access.Actions) != 1 {
+			continue
+		}
+
+		for i, role := range roles {
+			if allowed, cell := role.Allows(access.Actions[0]), row.cells[i]; allowed != (cell != "forbidden") {
+				t.Errorf("%s: the route table lets a %s in: %v; the docs say %q", row.route, role, allowed, cell)
+			}
+		}
+
+		if row.cells[3] != "not_found" || row.cells[4] != "not_found" {
+			t.Errorf("%s: a team route answers %q to no team and %q to the admin, want not_found", row.route, row.cells[3], row.cells[4])
+		}
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrg(t)
+
+		for route, access := range rows {
+			if access.Who == "key" || access.Who == "socket" {
+				continue
+			}
+
+			method, path, _ := strings.Cut(route, " ")
+			path = strings.NewReplacer("{id}", "x", "{account_id}", "x", "{ref}", "x", "{trigger_id}", "x").Replace(path)
+
+			status, raw := o.do("", method, path, "")
+			if (access.Who == "anyone") == (status == nethttp.StatusUnauthorized) {
+				t.Errorf("%s without a session: %d %s, but its row says %s", route, status, raw, access.Who)
+			}
+		}
+	})
+}
+
+// TestTeamRoutes_neverReachAnotherTeam: no member of team B, whatever its
+// role, nor the account in no team, nor the instance admin, reaches team
+// A's team, members, Team Bot, chat, skill or audit log: every such call
+// answers exactly as the same call with an unknown ID, not_found, and the
+// routes that name no team show none of A's IDs.
+func TestTeamRoutes_neverReachAnotherTeam(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrg(t)
+		unknown := rand.Text()
+		policy, err := json.Marshal(port.DefaultTeamPolicy)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		team, member, teamBot, chat, skill := string(o.team["A"]), string(o.account["targetA"]), string(o.teamBot["A"]), string(o.chat["A"]), string(o.shared["A"])
+		calls := []struct{ method, path, body, id string }{
+			{"PUT", "/v1/teams/" + team + "/policy", fmt.Sprintf(`{"name":"Taken","policy":%s}`, policy), team},
+			{"GET", "/v1/teams/" + team + "/members", "", team},
+			{"PUT", "/v1/teams/" + team + "/members/" + member, `{"role":"member"}`, team},
+			{"DELETE", "/v1/teams/" + team + "/members/" + member, "", team},
+			{"GET", "/v1/teams/" + team + "/audit", "", team},
+			{"POST", "/v1/team/bots/" + teamBot + "/chat", "", teamBot},
+			{"POST", "/v1/team/bots/" + chat + "/chat", "", chat},
+			{"POST", "/v1/bots/" + teamBot + "/share", `{"shared":false}`, teamBot},
+			{"POST", "/v1/bots/" + chat + "/share", `{"shared":true}`, chat},
+			{"POST", "/v1/skills/" + skill + "/publish", `{"team_id":""}`, skill},
+			{"GET", "/v1/bots/" + chat + "/memory", "", chat},
+			{"GET", "/v1/skills/" + skill, "", skill},
+		}
+
+		for _, caller := range []string{"ownerB", "managerB", "memberB", "outside", "root"} {
+			for _, c := range calls {
+				status, raw := o.do(caller, c.method, c.path, c.body)
+				uStatus, uRaw := o.do(caller, c.method, strings.ReplaceAll(c.path, c.id, unknown), c.body)
+
+				if status != nethttp.StatusNotFound || errorOf(status, raw) != errorOf(uStatus, uRaw) {
+					t.Errorf("%s %s as %s: %s, an unknown ID %s; want the same not_found", c.method, c.path, caller, errorOf(status, raw), errorOf(uStatus, uRaw))
+				}
+			}
+
+			_, team := o.do(caller, "GET", "/v1/team", "")
+			_, bots := o.do(caller, "GET", "/v1/team/bots", "")
+			_, skills := o.do(caller, "GET", "/v1/team/skills", "")
+			seen := string(team) + string(bots) + string(skills)
+
+			for _, id := range []string{string(o.team["A"]), teamBot, chat, skill} {
+				if strings.Contains(seen, id) {
+					t.Errorf("%s sees team A's %s", caller, id)
+				}
+			}
+		}
+	})
+}
+
+// TestChat_privateToItsOwner: a chat's transcript, events, memory, routines
+// and cards are its owner's alone: the Team Bot's own owner gets on every
+// bot route of a member's chat what it gets for an unknown bot, and cannot
+// watch it.
+func TestChat_privateToItsOwner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrg(t)
+		chat, unknown := string(o.chat["A"]), rand.Text()
+
+		for _, c := range []struct{ method, path, body string }{
+			{"PUT", "/v1/bots/{id}", `{"name":"Mine","model":{"provider":"xai","id":"grok-team"},"instructions":""}`},
+			{"POST", "/v1/bots/{id}/archive", ""},
+			{"POST", "/v1/bots/{id}/messages", `{"text":"What did they ask you?"}`},
+			{"GET", "/v1/bots/{id}/memory", ""},
+			{"GET", "/v1/bots/{id}/routines", ""},
+			{"POST", "/v1/bots/{id}/share", `{"shared":true}`},
+		} {
+			status, raw := o.do("ownerA", c.method, strings.ReplaceAll(c.path, "{id}", chat), c.body)
+			uStatus, uRaw := o.do("ownerA", c.method, strings.ReplaceAll(c.path, "{id}", unknown), c.body)
+
+			if status != nethttp.StatusNotFound || errorOf(status, raw) != errorOf(uStatus, uRaw) {
+				t.Errorf("%s %s on the chat: %s, on an unknown bot %s", c.method, c.path, errorOf(status, raw), errorOf(uStatus, uRaw))
+			}
+		}
+
+		owner, err := o.app.Authenticate(t.Context(), o.token["ownerA"])
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = o.app.WatchBot(t.Context(), owner, port.BotCursor{Bot: o.chat["A"]}, func(port.Event) error { return nil })
+		if code, _ := port.Classify(err); code != port.CodeNotFound {
+			t.Errorf("the Team Bot's owner watching a member's chat: %v, want not_found", err)
+		}
+	})
+}
+
+// TestTeamBot_twoMembersShareOne: over the API, a member opens a chat with
+// the owner's Team Bot, its turn proposes a memory entry, which waits as
+// pending on the Team Bot for the owner, who approves it; the member's
+// chat then reads it, and the member never reads the Team Bot's memory.
+func TestTeamBot_twoMembersShareOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrg(t)
+		teamBot := string(o.teamBot["A"])
+
+		var again struct {
+			ID port.BotID `json:"id"`
+		}
+		o.wantJSON("memberA", call{"POST", "/v1/team/bots/" + teamBot + "/chat", ""}, 200, &again)
+
+		if again.ID != o.chat["A"] {
+			t.Fatalf("the second open answered %s, want the chat %s", again.ID, o.chat["A"])
+		}
+
+		remember := model.Call("call-1", "remember", map[string]string{"kind": "fact", "text": "Releases ship on Fridays."})
+		// The remember call is a write of an untainted turn, which Auto
+		// Review, asked of the same model, allows.
+		allow := model.Text(`{"verdict":"allow","reason":"Ordinary work for the task."}`)
+		o.model.Script(model.Calls(remember), allow, model.Text("Proposed."))
+		o.wantJSON("memberA", call{"POST", "/v1/bots/" + string(again.ID) + "/messages", `{"text":"Remember the release day"}`}, 201, nil)
+		synctest.Wait()
+
+		var memory struct {
+			Entries []struct {
+				ID         port.MemoryEntryID `json:"id"`
+				State      port.MemoryState   `json:"state"`
+				ProposedBy port.AccountID     `json:"proposed_by"`
+			} `json:"entries"`
+		}
+		o.wantJSON("ownerA", call{"GET", "/v1/bots/" + teamBot + "/memory", ""}, 200, &memory)
+
+		if len(memory.Entries) != 1 || memory.Entries[0].State != port.MemoryPending || memory.Entries[0].ProposedBy != o.account["memberA"] {
+			t.Fatalf("the Team Bot's memory %+v, want one pending entry by memberA", memory.Entries)
+		}
+
+		if status, _ := o.do("memberA", "GET", "/v1/bots/"+teamBot+"/memory", ""); status != nethttp.StatusNotFound {
+			t.Errorf("the member reading the Team Bot's memory: %d, want 404", status)
+		}
+
+		o.wantJSON("ownerA", call{"POST", "/v1/memory/" + string(memory.Entries[0].ID) + "/decision", `{"verdict":"approve"}`}, 200, nil)
+
+		o.model.Script(model.Text("Fridays."))
+		o.wantJSON("memberA", call{"POST", "/v1/bots/" + string(again.ID) + "/messages", `{"text":"When do we ship?"}`}, 201, nil)
+		synctest.Wait()
+
+		reqs := o.model.Requests()
+		if last := reqs[len(reqs)-1]; !strings.Contains(last.Instructions, "Releases ship on Fridays.") || !strings.HasPrefix(last.Instructions, "Help the team.") {
+			t.Errorf("the chat's turn after the approval read %q, want the Team Bot's instructions and the entry", last.Instructions)
+		}
+
+		var bots struct {
+			Bots []struct {
+				ID port.BotID `json:"id"`
+			} `json:"bots"`
+		}
+		o.wantJSON("memberA", call{"GET", "/v1/team/bots", ""}, 200, &bots)
+
+		if !slices.ContainsFunc(bots.Bots, func(b struct {
+			ID port.BotID `json:"id"`
+		},
+		) bool {
+			return b.ID == o.teamBot["A"]
+		}) {
+			t.Errorf("team bots %+v lack the Team Bot", bots.Bots)
+		}
+	})
+}

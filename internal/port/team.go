@@ -42,6 +42,12 @@ type Team struct {
 	CreatedAt time.Time
 }
 
+// Validate reports every invalid field of the name and policy an owner sets;
+// Classify shows the first.
+func (t Team) Validate() error {
+	return errors.Join(checkName(t.Name), t.Policy.Validate())
+}
+
 // Membership is an account's place in its team.
 type Membership struct {
 	Team    TeamID
@@ -242,14 +248,15 @@ type Teams interface {
 	// MyTeam returns p's team and p's membership in it, or ErrNoTeam.
 	MyTeam(ctx context.Context, p Principal) (Team, Membership, error)
 
-	// SetTeamPolicy replaces the name and policy of p's team; only an owner
-	// may. Network and sudo changes reach each member's computer at its next
-	// start: a computer runs under the policy it started with.
-	SetTeamPolicy(ctx context.Context, p Principal, team TeamID, name string, policy TeamPolicy) (Team, error)
+	// SetTeamPolicy replaces the name and policy of p's team t.ID with t's;
+	// only an owner may. Network and sudo changes reach each member's
+	// computer at its next start: a computer runs under the policy it
+	// started with.
+	SetTeamPolicy(ctx context.Context, p Principal, t Team) (Team, error)
 
-	// TeamAudit returns up to limit events of the team's audit log after
-	// seq after, for an owner or a manager.
-	TeamAudit(ctx context.Context, p Principal, team TeamID, after int64, limit int) ([]Event, error)
+	// TeamAudit returns up to q.Limit events of the audit log of team q.Team
+	// after seq q.After, for an owner or a manager.
+	TeamAudit(ctx context.Context, p Principal, q AuditQuery) ([]Event, error)
 }
 
 // TeamMembers is how a team's members come, change role and go. Each use
@@ -259,9 +266,10 @@ type TeamMembers interface {
 	// oldest member first.
 	ListMembers(ctx context.Context, p Principal, team TeamID) ([]Member, error)
 
-	// SetMemberRole changes a member's role as CheckMemberChange allows; the
-	// last owner's demotion fails with ErrConflict.
-	SetMemberRole(ctx context.Context, p Principal, team TeamID, account AccountID, role TeamRole) (Member, error)
+	// SetMemberRole makes m.Role the role of member m.Account of team m.Team
+	// as CheckMemberChange allows; m.Since is ignored. The last owner's
+	// demotion fails with ErrConflict.
+	SetMemberRole(ctx context.Context, p Principal, m Membership) (Member, error)
 
 	// RemoveMember takes a member out of p's team as CheckMemberChange
 	// allows. The member's shared bots and skills go back to private, and
@@ -290,10 +298,21 @@ type TeamBots interface {
 	// ListTeamBots returns the Team Bots of p's team, oldest first.
 	ListTeamBots(ctx context.Context, p Principal) ([]Bot, error)
 
-	// OpenTeamBotChat returns p's chat with a Team Bot of p's team, creating
-	// it on first use. For the Team Bot's own owner it returns the Team Bot
-	// itself. An archived Team Bot fails with ErrConflict.
-	OpenTeamBotChat(ctx context.Context, p Principal, teamBot BotID) (Bot, error)
+	// OpenTeamBotChat returns p's chat with a Team Bot of p's team, and
+	// whether this call created it, on first use. A chat archived when the
+	// Team Bot stopped being shared, or p left the team, comes back active
+	// with the Team Bot's settings and its history. For the Team Bot's own
+	// owner it returns the Team Bot itself. An archived Team Bot fails with
+	// ErrConflict.
+	OpenTeamBotChat(ctx context.Context, p Principal, teamBot BotID) (Bot, bool, error)
+}
+
+// AuditQuery is one page of a team's audit log: up to Limit events after
+// the Seq After.
+type AuditQuery struct {
+	Team  TeamID
+	After int64
+	Limit int
 }
 
 // Member is a membership with the account it names, as a team's member

@@ -99,21 +99,34 @@ func (c SetupClaim) Validate() error {
 	)
 }
 
-// InviteRequest is what an admin asks for: the role of the account to be
-// created, and optionally the one email address that may accept.
+// InviteRequest is what an admin, or a team's owner or manager, asks for:
+// the role of the account to be created, optionally the one email address
+// that may accept, and the role in the asker's team the holder takes.
 type InviteRequest struct {
 	Email string // empty: whoever holds the code may accept
 	Role  Role
+	// TeamRole places the holder into the asker's team, as a manager or a
+	// member; empty, the invite is onto the server alone. A team invite
+	// makes an instance member, never an admin and never a team owner.
+	TeamRole TeamRole
 }
 
 // Validate reports every invalid field; Classify shows the first.
 func (r InviteRequest) Validate() error {
-	var email error
+	var email, team error
 	if r.Email != "" {
 		email = checkEmail(r.Email)
 	}
 
-	return errors.Join(email, r.Role.Validate())
+	switch {
+	case r.TeamRole == "":
+	case r.TeamRole != TeamManager && r.TeamRole != TeamMember:
+		team = &InvalidError{Field: "team_role", Reason: "must be manager or member"}
+	case r.Role != RoleMember:
+		team = &InvalidError{Field: "role", Reason: "must be member for an invite into a team"}
+	}
+
+	return errors.Join(email, r.Role.Validate(), team)
 }
 
 // Invite lets one person create an account. CreateInvite returns it with

@@ -12,14 +12,6 @@ import (
 // SkillID identifies a skill; like every ID here it is opaque.
 type SkillID string
 
-// ErrNoTeams refuses to publish to a team on a server that has no teams. It
-// has the code of ErrForbidden but is not one: no other account would be
-// allowed, so its text names why.
-var ErrNoTeams error = &codeError{
-	code: CodeForbidden,
-	text: "this server has no teams yet, so a skill stays in its owner's private library",
-}
-
 // SkillName is a skill's name as a bot asks for it: lowercase letters and
 // digits in words joined by single hyphens, at most 64 bytes, unique in its
 // owner's library.
@@ -196,9 +188,14 @@ type Skills interface {
 }
 
 // SkillPublishing shares skills with teams. A skill that is not p's fails as
-// for Skills.
+// for Skills, and a team that is not p's as an unknown one does, with
+// ErrNotFound.
 type SkillPublishing interface {
-	// PublishSkill publishes p's skill to team. Until teams exist it fails
-	// with ErrNoTeams.
+	// PublishSkill publishes p's skill to team, which must be p's own, or
+	// makes it private again when team is empty.
 	PublishSkill(ctx context.Context, p Principal, id SkillID, team TeamID) (Skill, error)
+
+	// ListTeamSkills returns the skills published to p's team, by owner,
+	// then by name, or ErrNoTeam.
+	ListTeamSkills(ctx context.Context, p Principal) ([]Skill, error)
 }

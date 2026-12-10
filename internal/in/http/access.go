@@ -1,0 +1,149 @@
+package http
+
+import (
+	"fmt"
+
+	"gosuda.org/dalbang/internal/port"
+)
+
+// audience is who may call a route, as docs/api.md says of it.
+type audience int
+
+const (
+	// anyone: no session, such as the probes, sign-in, setup, accepting an
+	// invite, sign-in returns and published pages.
+	anyone audience = iota
+	// keyHolder: whoever holds the route's own key, as a webhook's.
+	keyHolder
+	// socketSession: a session the WebSocket's first message presents.
+	socketSession
+	// ownAccount: a session, on its own account's data; another account's
+	// IDs answer not_found.
+	ownAccount
+	// instanceAdmin: a session of the instance admin.
+	instanceAdmin
+	// teamRole: a session whose role in the team the route names, or its
+	// own, allows one of the row's actions; another team's data answers
+	// not_found.
+	teamRole
+)
+
+// access is the decision row that bounds a route.
+type access struct {
+	who audience
+	// actions are the rows of port.TeamRole.Allows the route needs, one of
+	// them: for teamRole, and for an instanceAdmin route a team's owner or
+	// manager may also call.
+	actions []port.TeamAction
+}
+
+// routeAccess bounds every route by method and path. New refuses a route
+// without a row, so no route ships whose callers nobody decided.
+var routeAccess = map[string]access{
+	"GET /healthz":                            {who: anyone},
+	"GET /readyz":                             {who: anyone},
+	"GET /v1/version":                         {who: anyone},
+	"POST /v1/setup":                          {who: anyone},
+	"POST /v1/sessions":                       {who: anyone},
+	"POST /v1/sessions/refresh":               {who: anyone},
+	"DELETE /v1/sessions/current":             {who: ownAccount},
+	"GET /v1/me":                              {who: ownAccount},
+	"POST /v1/invites":                        {who: instanceAdmin, actions: []port.TeamAction{port.InviteMembers}},
+	"POST /v1/invites/accept":                 {who: anyone},
+	"GET /v1/computer":                        {who: ownAccount},
+	"POST /v1/computer/wake":                  {who: ownAccount},
+	"POST /v1/computer/hibernate":             {who: ownAccount},
+	"POST /v1/computer/reset":                 {who: ownAccount},
+	"POST /v1/computer/recover":               {who: ownAccount},
+	"GET /v1/computer/screen":                 {who: socketSession},
+	"GET /v1/usage":                           {who: ownAccount},
+	"GET /v1/server":                          {who: anyone},
+	"GET /v1/server/status":                   {who: ownAccount},
+	"GET /v1/models":                          {who: ownAccount},
+	"GET /v1/bots":                            {who: ownAccount},
+	"POST /v1/bots":                           {who: ownAccount},
+	"PUT /v1/bots/{id}":                       {who: ownAccount},
+	"POST /v1/bots/{id}/archive":              {who: ownAccount},
+	"POST /v1/bots/{id}/messages":             {who: ownAccount},
+	"GET /v1/bots/{id}/events":                {who: socketSession},
+	"POST /v1/tasks/{id}/stop":                {who: ownAccount},
+	"POST /v1/approvals/{id}/decision":        {who: ownAccount},
+	"GET /v1/rules":                           {who: ownAccount},
+	"POST /v1/rules":                          {who: ownAccount},
+	"PUT /v1/rules/{id}":                      {who: ownAccount},
+	"DELETE /v1/rules/{id}":                   {who: ownAccount},
+	"GET /v1/images/{ref}":                    {who: ownAccount},
+	"GET /v1/vault/items":                     {who: ownAccount},
+	"POST /v1/vault/items":                    {who: ownAccount},
+	"PUT /v1/vault/items/{id}":                {who: ownAccount},
+	"DELETE /v1/vault/items/{id}":             {who: ownAccount},
+	"POST /v1/secure-forms/{id}/answer":       {who: ownAccount},
+	"POST /v1/secure-forms/{id}/decline":      {who: ownAccount},
+	"GET /v1/computer/files":                  {who: ownAccount},
+	"GET /v1/computer/files/content":          {who: ownAccount},
+	"PUT /v1/computer/files/content":          {who: ownAccount},
+	"GET /v1/bots/{id}/memory":                {who: ownAccount},
+	"PUT /v1/memory/{id}":                     {who: ownAccount},
+	"POST /v1/memory/{id}/decision":           {who: ownAccount},
+	"DELETE /v1/memory/{id}":                  {who: ownAccount},
+	"GET /v1/bots/{id}/routines":              {who: ownAccount},
+	"POST /v1/bots/{id}/routines":             {who: ownAccount},
+	"PUT /v1/routines/{id}":                   {who: ownAccount},
+	"DELETE /v1/routines/{id}":                {who: ownAccount},
+	"POST /v1/routines/{id}/test":             {who: ownAccount},
+	"GET /v1/routines/{id}/runs":              {who: ownAccount},
+	"POST /v1/hooks/{trigger_id}":             {who: keyHolder},
+	"GET /v1/skills":                          {who: ownAccount},
+	"POST /v1/skills":                         {who: ownAccount},
+	"GET /v1/skills/{id}":                     {who: ownAccount},
+	"PUT /v1/skills/{id}":                     {who: ownAccount},
+	"DELETE /v1/skills/{id}":                  {who: ownAccount},
+	"POST /v1/skills/{id}/publish":            {who: teamRole, actions: []port.TeamAction{port.PublishSkill}},
+	"GET /v1/pages":                           {who: ownAccount},
+	"DELETE /v1/pages/{id}":                   {who: ownAccount},
+	"GET /p/{id}":                             {who: anyone},
+	"GET /v1/mcp-servers":                     {who: ownAccount},
+	"POST /v1/mcp-servers":                    {who: ownAccount},
+	"PUT /v1/mcp-servers/{id}":                {who: ownAccount},
+	"DELETE /v1/mcp-servers/{id}":             {who: ownAccount},
+	"POST /v1/mcp-servers/{id}/connect":       {who: ownAccount},
+	"GET /v1/mcp/oauth/callback":              {who: anyone},
+	"POST /v1/mcp-elicitations/{id}/answer":   {who: ownAccount},
+	"POST /v1/teams":                          {who: instanceAdmin},
+	"GET /v1/team":                            {who: teamRole, actions: []port.TeamAction{port.ViewTeam}},
+	"PUT /v1/teams/{id}/policy":               {who: teamRole, actions: []port.TeamAction{port.SetPolicy}},
+	"GET /v1/teams/{id}/members":              {who: teamRole, actions: []port.TeamAction{port.ViewTeam}},
+	"PUT /v1/teams/{id}/members/{account_id}": {who: teamRole, actions: []port.TeamAction{port.ManageMembers}},
+	"DELETE /v1/teams/{id}/members/{account_id}": {
+		who: teamRole, actions: []port.TeamAction{port.ManageMembers, port.LeaveTeam},
+	},
+	"POST /v1/teams/join":          {who: ownAccount},
+	"GET /v1/teams/{id}/audit":     {who: teamRole, actions: []port.TeamAction{port.ViewAudit}},
+	"POST /v1/bots/{id}/share":     {who: teamRole, actions: []port.TeamAction{port.ShareBot}},
+	"GET /v1/team/bots":            {who: teamRole, actions: []port.TeamAction{port.ViewTeam}},
+	"POST /v1/team/bots/{id}/chat": {who: teamRole, actions: []port.TeamAction{port.UseTeamBot}},
+	"GET /v1/team/skills":          {who: teamRole, actions: []port.TeamAction{port.ViewTeam}},
+}
+
+// checkAccess fails unless routeAccess has a row for each route and a route
+// for each row, so the table is exactly the API.
+func checkAccess(routes []route) error {
+	served := map[string]bool{}
+
+	for _, r := range routes {
+		key := r.method + " " + r.path
+		if _, ok := routeAccess[key]; !ok {
+			return fmt.Errorf("route %s has no row in routeAccess: name who may call it", key)
+		}
+
+		served[key] = true
+	}
+
+	for key := range routeAccess {
+		if !served[key] {
+			return fmt.Errorf("routeAccess has a row for %s, which no route serves", key)
+		}
+	}
+
+	return nil
+}

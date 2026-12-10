@@ -249,10 +249,12 @@ func (tb toolbox) specs() []port.ToolSpec {
 	return specs
 }
 
-// toolsFor returns the tools a task of owner's on a model with caps gets:
+// toolsFor returns the tools a task of b's on a model with caps gets:
 // those whose backend the server has, the computer only for a model that
-// can see the screen, and those of owner's MCP servers.
-func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.ModelCapabilities) (toolbox, error) {
+// can see the screen, the team's skills for a member of a team, and those
+// of b's owner's MCP servers. A chat with a Team Bot only proposes to the
+// Team Bot's memory, so it gets remember alone of the memory tools.
+func (a *agent) toolsFor(ctx context.Context, b port.Bot, caps port.ModelCapabilities) (toolbox, error) {
 	tb := toolbox{tools: map[port.ToolName]tool{}}
 
 	if a.computers.backend() == nil {
@@ -263,8 +265,12 @@ func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.Mo
 		tb.add(fetchTool)
 	}
 
-	for _, t := range memoryTools {
-		tb.add(t)
+	if b.TeamBot != "" {
+		tb.add(rememberTool)
+	} else {
+		for _, t := range memoryTools {
+			tb.add(t)
+		}
 	}
 
 	if a.keys.server != nil {
@@ -274,6 +280,17 @@ func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.Mo
 
 	tb.add(listSkillsTool)
 	tb.add(loadSkillTool)
+
+	inTeam, err := a.inTeam(ctx, b.Owner)
+	if err != nil {
+		return toolbox{}, err
+	}
+
+	if inTeam {
+		tb.add(listTeamSkillsTool)
+		tb.add(loadTeamSkillTool)
+	}
+
 	tb.add(publishPageTool)
 	a.mu.Lock()
 	for _, t := range a.extra {
@@ -281,7 +298,7 @@ func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.Mo
 	}
 	a.mu.Unlock()
 
-	return tb, a.addMCPTools(ctx, &tb, owner)
+	return tb, a.addMCPTools(ctx, &tb, b.Owner)
 }
 
 // addComputerTools adds the tools that use the computer. A media tool is

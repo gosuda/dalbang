@@ -21,7 +21,7 @@ func weeklyReport(instructions string) port.SkillInput {
 // TestSkills_ownersLibrary: a skill keeps its files' text, an update
 // replaces every file, a name is unique in a library but not across them,
 // and another account's skill is unknown to every use case, publishing
-// included, while publishing one's own is refused for want of teams.
+// included, while an account in no team has no team to publish its own to.
 func TestSkills_ownersLibrary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBots(t, nil, 0)
@@ -47,7 +47,7 @@ func TestSkills_ownersLibrary(t *testing.T) {
 
 		wantUnknownSkill(t, b.app, bob, s.ID)
 		_, err = b.app.PublishSkill(ctx, b.p, s.ID, "team-1")
-		wantCode(t, "a publish", err, port.CodeForbidden)
+		wantCode(t, "a publish from no team", err, port.CodeNotFound)
 
 		if err := b.app.DeleteSkill(ctx, b.p, s.ID); err != nil {
 			t.Fatalf("DeleteSkill: %v", err)
