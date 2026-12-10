@@ -1,0 +1,66 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Microsoft Teams meeting</title>
+<!-- A reproduction of Microsoft Teams' join for the meeting tests, built
+from the markers in meeting_platforms.go; README.md says which a recorded
+page confirms. -->
+<div id="screen" data-tid="calling-prejoin-screen">
+	<input id="name" type="text" placeholder="Type your name" data-tid="prejoin-display-name-input">
+	<input role="switch" type="checkbox" data-tid="toggle-video">
+	<input role="switch" type="checkbox" data-tid="toggle-mute">
+	<button id="prejoin-join-button" data-tid="prejoin-join-button" aria-label="Join now">Join now</button>
+</div>
+<div id="gum" role="alertdialog" aria-modal="true" data-tid="get-user-media-wrapper">
+	<button type="button" data-focus-target="gum-continue">Continue without audio or video</button>
+</div>
+<div id="refused" hidden>Sorry, but you were denied access to the meeting.</div>
+<div id="call" hidden>
+	<button id="hangup-button">Leave</button>
+	<button id="callingButtons-showMoreBtn">More</button>
+	<div id="closed-captions-button" role="menuitemcheckbox" hidden>Turn on live captions</div>
+</div>
+<script>
+const $ = (selector) => document.querySelector(selector);
+window.platform = {
+	devices: {camera: $('[data-tid="toggle-video"]'), microphone: $('[data-tid="toggle-mute"]')},
+	isOn: (el) => el.dataset.cid.endsWith("-true"),
+	setDevice: (el, on) => { el.checked = on; el.dataset.cid = el.dataset.tid + "-" + on; },
+	name: $("#name"),
+	join: $("#prejoin-join-button"),
+	showLobby: () => { $("#name").remove(); $("#screen").dataset.tid = "calling-lobby-screen"; },
+	showRefused: () => { $("#screen").hidden = true; $("#refused").hidden = false; },
+	showCall: () => { $("#screen").hidden = true; $("#call").hidden = false; },
+	// The More menu holds the captions control itself here, with no
+	// "Language and speech" menu before it, so the join passes that step over.
+	wireCaptions: (play) => {
+		$("#callingButtons-showMoreBtn").addEventListener("click", () => { $("#closed-captions-button").hidden = false; }, {once: true});
+		$("#closed-captions-button").addEventListener("click", () => {
+			const wrapper = document.createElement("div");
+			const list = document.createElement("div");
+			wrapper.dataset.tid = "closed-caption-renderer-wrapper";
+			list.dataset.tid = "closed-caption-v2-virtual-list-content";
+			wrapper.append(list);
+			$("#call").append(wrapper);
+			wrapper.append(document.createElement("div"));
+			play();
+		}, {once: true});
+	},
+	addEntry: (speaker, text) => {
+		const entry = document.createElement("div");
+		const author = document.createElement("span");
+		entry.className = "fui-ChatMessageCompact";
+		const body = document.createElement("div");
+		const said = document.createElement("span");
+		author.dataset.tid = "author";
+		said.dataset.tid = "closed-caption-text";
+		author.textContent = speaker;
+		said.textContent = text;
+		body.append(said);
+		entry.append(author, body);
+		$('[data-tid="closed-caption-v2-virtual-list-content"]').append(entry);
+		return {say: (t) => { said.firstChild.data = t; }, remove: () => entry.remove()};
+	},
+};
+$("#gum button").addEventListener("click", () => $("#gum").remove());
+</script>
+<script src="/stage.js"></script>

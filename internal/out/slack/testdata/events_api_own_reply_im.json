@@ -1,0 +1,33 @@
+{
+  "envelope_id": "dbdd0ef3-1543-4f94-bfb4-000000000006",
+  "payload": {
+    "token": "one-long-verification-token",
+    "team_id": "T123ABC456",
+    "api_app_id": "A0PNCHHK2",
+    "event": {
+      "type": "message",
+      "user": "U0LAN0Z89",
+      "bot_id": "B123ABC456",
+      "text": "A reply the app posted",
+      "ts": "1355517524.000006",
+      "event_ts": "1355517524.000006",
+      "channel": "D024BE91L",
+      "channel_type": "im"
+    },
+    "type": "event_callback",
+    "authorizations": [
+      {
+        "team_id": "T123ABC456",
+        "user_id": "U2147483697",
+        "is_bot": false,
+        "is_enterprise_install": false
+      }
+    ],
+    "event_id": "Ev0PV52K22",
+    "event_time": 1355517523
+  },
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": ""
+}

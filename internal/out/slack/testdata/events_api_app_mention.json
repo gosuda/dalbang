@@ -1,0 +1,31 @@
+{
+  "envelope_id": "dbdd0ef3-1543-4f94-bfb4-000000000001",
+  "payload": {
+    "token": "ZZZZZZWSxiZZZ2yIvs3peJ",
+    "team_id": "T123ABC456",
+    "api_app_id": "A123ABC456",
+    "event": {
+      "type": "app_mention",
+      "user": "U123ABC456",
+      "text": "What is the hour of the pearl, <@U0LAN0Z89>?",
+      "ts": "1515449522.000016",
+      "channel": "C123ABC456",
+      "event_ts": "1515449522000016"
+    },
+    "type": "event_callback",
+    "event_id": "Ev123ABC456",
+    "event_time": 1515449522000016,
+    "authorizations": [
+      {
+        "team_id": "T123ABC456",
+        "user_id": "U123ABC456",
+        "is_bot": false,
+        "is_enterprise_install": false
+      }
+    ]
+  },
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": ""
+}

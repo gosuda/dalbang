@@ -1,0 +1,43 @@
+{
+  "envelope_id": "dbdd0ef3-1543-4f94-bfb4-000000000008",
+  "payload": {
+    "token": "XXYYZZ",
+    "team_id": "T123ABC456",
+    "api_app_id": "A123ABC456",
+    "event": {
+      "type": "message",
+      "subtype": "thread_broadcast",
+      "text": "broadcasting this reply",
+      "user": "U123ABC456",
+      "ts": "1673464745.620769",
+      "thread_ts": "1673464730.703009",
+      "root": {
+        "client_msg_id": "123abc456-...",
+        "type": "message",
+        "text": "This is the original message",
+        "user": "U123ABC456",
+        "ts": "1673464730.703009",
+        "team": "T123ABC456",
+        "thread_ts": "1673464730.703009",
+        "reply_count": 1,
+        "reply_users_count": 1,
+        "latest_reply": "1673464745.620769",
+        "reply_users": [
+          "U123ABC456"
+        ],
+        "is_locked": false
+      },
+      "client_msg_id": "123abc456-...",
+      "channel": "D0L4B9P0Q",
+      "event_ts": "1673464745.620769",
+      "channel_type": "im"
+    },
+    "type": "event_callback",
+    "event_id": "Ev0PV52K29",
+    "event_time": 1673464745
+  },
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": ""
+}

@@ -249,10 +249,11 @@ func (tb toolbox) specs() []port.ToolSpec {
 	return specs
 }
 
-// toolsFor returns the tools a task of owner's on a model with caps gets:
+// toolsFor returns the tools task, of owner's, on a model with caps gets:
 // those whose backend the server has, the computer only for a model that
-// can see the screen, and those of owner's MCP servers.
-func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.ModelCapabilities) (toolbox, error) {
+// can see the screen, the reply tool of a task that answers a channel
+// message, and those of owner's MCP servers.
+func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, task port.TaskID, caps port.ModelCapabilities) (toolbox, error) {
 	tb := toolbox{tools: map[port.ToolName]tool{}}
 
 	if a.computers.backend() == nil {
@@ -281,6 +282,10 @@ func (a *agent) toolsFor(ctx context.Context, owner port.AccountID, caps port.Mo
 	}
 	a.mu.Unlock()
 
+	if err := a.addChannelTools(ctx, &tb, task); err != nil {
+		return toolbox{}, err
+	}
+
 	return tb, a.addMCPTools(ctx, &tb, owner)
 }
 
@@ -304,6 +309,8 @@ func (a *agent) addComputerTools(tb *toolbox, caps port.ModelCapabilities) {
 	if a.browsers != nil && a.keys.server != nil {
 		tb.add(fillFormTool)
 	}
+
+	a.addMeetingTools(tb)
 
 	if a.media != nil {
 		for _, t := range mediaTools {

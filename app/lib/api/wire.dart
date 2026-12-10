@@ -6,6 +6,7 @@ library;
 import 'dart:convert';
 
 import 'automation_wire.dart';
+import 'channel_wire.dart';
 import 'safety_wire.dart';
 
 /// The error codes of the API's error contract.
@@ -589,6 +590,43 @@ final class VoiceTranscript extends EventPayload {
   final bool cut;
 }
 
+/// A check or a connection moved a channel to state.
+final class ChannelStateChanged extends EventPayload {
+  const ChannelStateChanged({
+    required this.channelId,
+    required this.kind,
+    required this.state,
+    this.problem,
+  });
+
+  final String channelId;
+  final ChannelKind kind;
+  final ChannelState state;
+
+  /// Why the channel failed; null when it is ready.
+  final ChannelProblem? problem;
+}
+
+/// A message a channel received started a task.
+final class ChannelTaskStarted extends EventPayload {
+  const ChannelTaskStarted({
+    required this.channelId,
+    required this.kind,
+    required this.messageId,
+    required this.taskId,
+    required this.from,
+  });
+
+  final String channelId;
+  final ChannelKind kind;
+  final String messageId;
+  final String taskId;
+
+  /// The sender as the service names them: outside content, never the
+  /// person's or the bot's words.
+  final String from;
+}
+
 /// decodeEventPayload decodes the payload of kind at version, or returns
 /// null for a kind or version the client does not render, which docs/api.md
 /// asks it to skip.
@@ -677,8 +715,26 @@ EventPayload? decodeEventPayload(String kind, int version, JsonObject p) {
       text: p.string('text'),
       cut: p.flag('cut'),
     ),
+    ('channel.state_changed', 1) => _channelState(p),
+    ('channel.task_started', 1) => ChannelTaskStarted(
+      channelId: p.string('channel_id'),
+      kind: ChannelKind.decode(p, 'kind'),
+      messageId: p.string('message_id'),
+      taskId: p.string('task_id'),
+      from: p.string('from'),
+    ),
     _ => null,
   };
+}
+
+ChannelStateChanged _channelState(JsonObject p) {
+  final (state, problem) = decodeChannelState(p);
+  return ChannelStateChanged(
+    channelId: p.string('channel_id'),
+    kind: ChannelKind.decode(p, 'kind'),
+    state: state,
+    problem: problem,
+  );
 }
 
 /// _mcpQuestion reads mcp.elicitation_requested: a form question carries

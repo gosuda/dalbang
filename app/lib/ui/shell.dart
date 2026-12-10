@@ -9,6 +9,7 @@ import '../state/notifier.dart';
 import '../state/device_marks.dart';
 import '../state/workspace.dart';
 import '../voice/devices.dart';
+import 'channels.dart';
 import 'chat.dart';
 import 'files.dart';
 import 'live_view.dart';
@@ -137,6 +138,13 @@ class _ShellState extends State<Shell> {
     await feed.reloadRoutines();
   }
 
+  /// _openChannels opens the bot's channels; the X link and every change
+  /// there are read again once the screen closes.
+  Future<void> _openChannels(BotFeed feed) async {
+    await _page(ChannelsScreen(workspace: _workspace, bot: feed.bot));
+    await _workspace.readChannels();
+  }
+
   void _fullScreen() => unawaited(
     _cover(
       MaterialPageRoute<void>(
@@ -174,6 +182,11 @@ class _ShellState extends State<Shell> {
                     onPressed: () => unawaited(_openMemory(feed)),
                   ),
                   IconButton(
+                    tooltip: 'Channels of ${feed.bot.name}',
+                    icon: const Icon(Icons.forum_outlined),
+                    onPressed: () => unawaited(_openChannels(feed)),
+                  ),
+                  IconButton(
                     tooltip: 'Routines of ${feed.bot.name}',
                     icon: const Icon(Icons.schedule),
                     onPressed: () => unawaited(_openRoutines(feed)),
@@ -204,6 +217,7 @@ class _ShellState extends State<Shell> {
                           workspace: _workspace,
                           feed: feed,
                           voice: widget.voice,
+                          openChannels: () => unawaited(_openChannels(feed)),
                         ),
                 ),
                 if (wide && _panel) ...[

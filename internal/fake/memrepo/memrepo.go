@@ -61,6 +61,9 @@ func New() *Repo {
 		mcp:       map[port.MCPServerID]port.MCPServerRecord{},
 		signIns:   map[port.TokenHash]port.MCPSignIn{},
 		pages:     map[port.PageID]port.Page{},
+		channels:  map[port.ChannelID]port.ChannelRecord{},
+		inbox:     map[port.ChannelMessageID]port.ChannelMessage{},
+		xSignIns:  map[port.TokenHash]port.XSignIn{},
 	}, blobs: map[port.BlobRef][]byte{}}
 }
 
@@ -132,6 +135,12 @@ type data struct {
 	mcp       map[port.MCPServerID]port.MCPServerRecord
 	signIns   map[port.TokenHash]port.MCPSignIn
 	pages     map[port.PageID]port.Page
+	channels  map[port.ChannelID]port.ChannelRecord
+	// inbox holds every message channels received, taken up or waiting.
+	inbox    map[port.ChannelMessageID]port.ChannelMessage
+	xSignIns map[port.TokenHash]port.XSignIn
+	// xSince is the X mentions cursor, empty before the first.
+	xSince string
 }
 
 // imageKey is one image an account keeps.
@@ -142,7 +151,7 @@ type imageKey struct {
 
 // clone copies every map and list. Stored event payloads, computer
 // failures, messages, cards, decisions, vault records, closures, routines'
-// triggers, runs' failures, skills' files and MCP servers' slices are never
+// triggers, runs' failures, skills' files, MCP servers' slices and X sign-ins' verifiers are never
 // written to, so the copies share them; an append to a copied list goes through slices.Clip, so it never
 // writes into an array the original shares.
 func (d data) clone() data {
@@ -176,6 +185,9 @@ func (d data) clone() data {
 	d.mcp = maps.Clone(d.mcp)
 	d.signIns = maps.Clone(d.signIns)
 	d.pages = maps.Clone(d.pages)
+	d.channels = maps.Clone(d.channels)
+	d.inbox = maps.Clone(d.inbox)
+	d.xSignIns = maps.Clone(d.xSignIns)
 
 	return d
 }

@@ -102,8 +102,8 @@ func (s *server) run(ctx context.Context, listeners *httpin.Listeners) error {
 
 // start migrates storage, settles the computers that ran when the server
 // last stopped, resumes the bots' tasks that had not ended, starts the
-// routines' scheduler with every stored routine, and logs a setup token
-// while the instance is unclaimed.
+// routines' scheduler with every stored routine and the channels'
+// listeners, and logs a setup token while the instance is unclaimed.
 func (s *server) start(ctx context.Context) error {
 	err := s.repo.Migrate(ctx)
 	if err == nil {
@@ -116,6 +116,10 @@ func (s *server) start(ctx context.Context) error {
 
 	if err == nil {
 		err = s.app.StartRoutines(ctx)
+	}
+
+	if err == nil {
+		err = s.app.StartChannels(ctx)
 	}
 
 	if err == nil {

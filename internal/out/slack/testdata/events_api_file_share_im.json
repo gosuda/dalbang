@@ -1,0 +1,51 @@
+{
+  "envelope_id": "dbdd0ef3-1543-4f94-bfb4-000000000007",
+  "payload": {
+    "token": "XXYYZZ",
+    "team_id": "T123ABC456",
+    "api_app_id": "A123ABC456",
+    "event": {
+      "type": "message",
+      "subtype": "file_share",
+      "text": "We got one!",
+      "files": [
+        {
+          "id": "F0RDC39U1",
+          "created": 1529342081,
+          "timestamp": 1529342081,
+          "name": "ghostrap.png",
+          "title": "ghostrap.png",
+          "mimetype": "image/png",
+          "filetype": "png",
+          "pretty_type": "PNG",
+          "user": "U061F7AUR",
+          "editable": false,
+          "size": 196920,
+          "mode": "hosted",
+          "is_external": false,
+          "external_type": "",
+          "is_public": false,
+          "public_url_shared": false,
+          "display_as_bot": false,
+          "username": "",
+          "url_private": "https://files.slack.com/files-pri/T061EG9R6-F0RDC39U1/ghostrap.png"
+        }
+      ],
+      "user": "U123ABC456",
+      "upload": true,
+      "display_as_bot": false,
+      "bot_id": null,
+      "ts": "1529342088.000086",
+      "channel": "D0L4B9P0Q",
+      "event_ts": "1529342088.000086",
+      "channel_type": "im"
+    },
+    "type": "event_callback",
+    "event_id": "Ev0PV52K28",
+    "event_time": 1529342088
+  },
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": ""
+}

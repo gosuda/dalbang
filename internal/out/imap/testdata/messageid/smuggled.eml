@@ -1,0 +1,5 @@
+From: ada@example.com
+Subject: Smuggled
+Message-ID: <a.2@example.com> Bcc: everyone@example.com
+
+The Message-ID carries text that looks like another header.

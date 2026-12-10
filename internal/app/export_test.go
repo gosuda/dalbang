@@ -146,6 +146,14 @@ func allTools() map[port.ToolName]tool {
 		tools[t.info().spec.Name] = t
 	}
 
+	for _, t := range meetingTools {
+		tools[t.info().spec.Name] = t
+	}
+
+	mail := port.ChannelMessage{ReplyTo: port.ChannelAddress{Conversation: "carol@example.com"}}
+	tools[port.ReplyMessageTool] = replyMessageTool(mail, port.ChannelMailbox)
+	tools[port.ConfirmPostTool] = confirmPostTool(port.ChannelMessage{})
+
 	return tools
 }
 
@@ -172,5 +180,28 @@ func ScopeOf(name port.ToolName, args string) (port.CallScope, error) {
 // reads, by which a test model tells it from a turn.
 const VoiceIntentInstructions = voiceIntentInstructions
 
+// PKCEChallenge is the S256 code challenge an X link sends.
+var PKCEChallenge = pkceChallenge
+
 // MCPCallTimeout bounds one MCP tool call, the person's answers included.
 const MCPCallTimeout = mcpCallTimeout
+
+// HoldExitingRunner stands in for a runner of bot that is exiting: until
+// release, it is the bot's runner and has not exited. release then exits
+// it as a runner's exit does, which dispatches the bot's waiting messages.
+func HoldExitingRunner(a *App, bot port.BotID) (release func(context.Context)) {
+	r := &runner{a: a.agent, bot: bot, done: make(chan struct{})}
+
+	a.agent.mu.Lock()
+	a.agent.runners[bot] = r
+	a.agent.mu.Unlock()
+
+	return func(ctx context.Context) {
+		a.agent.mu.Lock()
+		delete(a.agent.runners, bot)
+		a.agent.mu.Unlock()
+
+		close(r.done)
+		a.agent.redispatch(ctx, bot)
+	}
+}

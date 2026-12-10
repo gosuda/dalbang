@@ -115,6 +115,10 @@ type RepoTx interface {
 	MCPServerStore
 	MCPSignInStore
 	PageStore
+	ChannelStore
+	ChannelWatchStore
+	ChannelMessageStore
+	XLinkStore
 }
 
 // SetupStore keeps the setup token hash until the instance is claimed.

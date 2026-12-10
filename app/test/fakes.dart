@@ -162,6 +162,20 @@ final class FakeApi implements Api {
   /// Each answer to an MCP question: its id, action and content as JSON.
   final mcpAnswers = <String>[];
 
+  var channelList = <Channel>[];
+
+  /// Each channel call: its verb, the channel or bot id, and for a create
+  /// or update the spec's kind.
+  final channelCalls = <String>[];
+  final channelInputs = <ChannelInput>[];
+
+  /// The problem a Test answers for each channel id; a channel absent
+  /// from it tests ready.
+  var testProblems = <String, ChannelProblem>{};
+
+  /// What an X link answers as X's sign-in.
+  Uri? xSignIn;
+
   var pageList = <PublishedPage>[];
   final pageDocs = <String, String>{};
   final pageCalls = <String>[];
@@ -662,6 +676,83 @@ final class FakeApi implements Api {
       '$id ${action.name}${content == null ? '' : ' ${jsonEncode(content)}'}',
     );
   }
+
+  /// While set, a read of the channels answers what it read only once the
+  /// gate completes, as a slow server would.
+  Completer<void>? channelGate;
+
+  @override
+  Future<List<Channel>> channels() async {
+    final read = channelList;
+    await channelGate?.future;
+    return read;
+  }
+
+  Channel _saveChannel(String id, String botId, ChannelInput input) {
+    channelInputs.add(input);
+    final channel = Channel(
+      id: id,
+      botId: botId,
+      spec: input.spec,
+      enabled: input.enabled,
+      state: ChannelState.ready,
+    );
+    channelList = [
+      for (final c in channelList)
+        if (c.id != id) c,
+      channel,
+    ];
+    return channel;
+  }
+
+  @override
+  Future<Channel> createChannel(String botId, ChannelInput input) async {
+    channelCalls.add('create $botId ${input.spec.kind.name}');
+    return _saveChannel('ch-new', botId, input);
+  }
+
+  @override
+  Future<Channel> updateChannel(String id, ChannelInput input) async {
+    channelCalls.add('update $id ${input.spec.kind.name}');
+    final old = channelList.firstWhere(
+      (c) => c.id == id,
+      orElse: () => throw notServed,
+    );
+    return _saveChannel(id, old.botId, input);
+  }
+
+  @override
+  Future<void> deleteChannel(String id) async {
+    channelCalls.add('delete $id');
+    channelList = [
+      for (final c in channelList)
+        if (c.id != id) c,
+    ];
+  }
+
+  @override
+  Future<Channel> testChannel(String id) async {
+    channelCalls.add('test $id');
+    final problem = testProblems[id];
+    final tested = channelList
+        .firstWhere((c) => c.id == id, orElse: () => throw notServed)
+        .withState(
+          problem == null ? ChannelState.ready : ChannelState.failed,
+          problem,
+        );
+    channelList = [for (final c in channelList) c.id == id ? tested : c];
+    return tested;
+  }
+
+  @override
+  Future<Uri> linkX(String botId) async {
+    channelCalls.add('linkX $botId');
+    return xSignIn ?? (throw notServed);
+  }
+
+  @override
+  Uri teamsEndpoint(String channelId) =>
+      Uri.parse('https://dalbang.test/v1/channels/$channelId/teams/activities');
 
   @override
   Future<List<PublishedPage>> pages() async => pageList;

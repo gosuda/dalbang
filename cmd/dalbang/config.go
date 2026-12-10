@@ -17,8 +17,6 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	httpin "gosuda.org/dalbang/internal/in/http"
-	"gosuda.org/dalbang/internal/out/realtime"
-	"gosuda.org/dalbang/internal/out/speech"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -44,6 +42,7 @@ type config struct {
 	Speech             speechSettings   `toml:"speech"`
 	Computers          computers        `toml:"computers"`
 	Vault              vault            `toml:"vault"`
+	X                  xAccount         `toml:"x"`
 }
 
 // vault is the server's identity, which wraps every account's vault key: an
@@ -133,30 +132,15 @@ type mediaModels struct {
 	Video string `toml:"video"`
 }
 
-// speechSettings is the speech endpoint every voice use case needs, and
-// the realtime model a realtime conversation needs besides: an OpenAI or
-// xAI model, paid for and reached with its provider's api_key and
-// base_url. Without base_url the server takes no voice.
-type speechSettings struct {
-	BaseURL            string         `toml:"base_url"`
-	APIKey             string         `toml:"api_key"`
-	APIKeyEnv          string         `toml:"api_key_env"`
-	Dialect            speech.Dialect `toml:"dialect"`
-	TranscriptionModel string         `toml:"transcription_model"`
-	SpeechModel        string         `toml:"speech_model"`
-	Voice              string         `toml:"voice"`
-	RealtimeModel      string         `toml:"realtime_model"`
-	RealtimeVoice      string         `toml:"realtime_voice"`
-	// RealtimeTranscriptionModel transcribes the person in a realtime
-	// conversation: OpenAI's transcribes nothing without one, and xAI's
-	// adds live updates with grok-transcribe.
-	RealtimeTranscriptionModel string `toml:"realtime_transcription_model"`
-}
-
 // setting is a key that an environment variable may set.
 type setting struct {
 	key string
 	set func(value string) error
+}
+
+// textSetting is the setting of key that sets a string field.
+func textSetting(key string, field *string) setting {
+	return setting{key, func(v string) error { *field = v; return nil }}
 }
 
 // settings lists every key of c but the model tables, which only the file
@@ -164,24 +148,20 @@ type setting struct {
 // a list separated by commas or spaces there. A variable that gives a
 // provider's key replaces the way the file gives it.
 func (c *config) settings() []setting {
-	text := func(key string, field *string) setting {
-		return setting{key, func(v string) error { *field = v; return nil }}
-	}
-
 	settings := []setting{
-		text("data_dir", &c.DataDir),
+		textSetting("data_dir", &c.DataDir),
 		{"listen.mode", func(v string) error { c.Listen.Mode = httpin.Mode(v); return nil }},
-		text("listen.addr", &c.Listen.Addr),
+		textSetting("listen.addr", &c.Listen.Addr),
 		{"listen.acme_hosts", func(v string) error {
 			c.Listen.ACMEHosts = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 
 			return nil
 		}},
-		text("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
-		text("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
-		text("listen.public_origin", &c.Listen.PublicOrigin),
-		text("default_model", &c.DefaultModel),
-		text("auto_review_model", &c.AutoReviewModel),
+		textSetting("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
+		textSetting("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
+		textSetting("listen.public_origin", &c.Listen.PublicOrigin),
+		textSetting("default_model", &c.DefaultModel),
+		textSetting("auto_review_model", &c.AutoReviewModel),
 		{"monthly_token_budget", func(v string) error {
 			budget, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {
@@ -191,29 +171,22 @@ func (c *config) settings() []setting {
 
 			return nil
 		}},
-		text("speech.base_url", &c.Speech.BaseURL),
-		{"speech.api_key", func(v string) error { c.Speech.APIKey, c.Speech.APIKeyEnv = v, ""; return nil }},
-		{"speech.api_key_env", func(v string) error { c.Speech.APIKey, c.Speech.APIKeyEnv = "", v; return nil }},
-		{"speech.dialect", func(v string) error { c.Speech.Dialect = speech.Dialect(v); return nil }},
-		text("speech.transcription_model", &c.Speech.TranscriptionModel),
-		text("speech.speech_model", &c.Speech.SpeechModel),
-		text("speech.voice", &c.Speech.Voice),
-		text("speech.realtime_model", &c.Speech.RealtimeModel),
-		text("speech.realtime_voice", &c.Speech.RealtimeVoice),
-		text("speech.realtime_transcription_model", &c.Speech.RealtimeTranscriptionModel),
-		text("media.image", &c.Media.Image),
-		text("media.video", &c.Media.Video),
-		text("computers.image", &c.Computers.Image),
-		text("computers.platform", &c.Computers.Platform),
+		textSetting("media.image", &c.Media.Image),
+		textSetting("media.video", &c.Media.Video),
+		textSetting("computers.image", &c.Computers.Image),
+		textSetting("computers.platform", &c.Computers.Platform),
 		{"vault.identity_file", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = v, ""; return nil }},
 		{"vault.identity_env", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = "", v; return nil }},
 	}
+
+	settings = append(settings, c.Speech.settings()...)
+	settings = append(settings, c.X.settings()...)
 
 	for _, n := range c.Providers.named() {
 		settings = append(settings,
 			setting{"providers." + n.name + ".api_key", func(v string) error { n.p.APIKey, n.p.APIKeyEnv = v, ""; return nil }},
 			setting{"providers." + n.name + ".api_key_env", func(v string) error { n.p.APIKey, n.p.APIKeyEnv = "", v; return nil }},
-			text("providers."+n.name+".base_url", &n.p.BaseURL),
+			textSetting("providers."+n.name+".base_url", &n.p.BaseURL),
 		)
 	}
 
@@ -329,7 +302,9 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	return c, c.Media.check()
+	err := errors.Join(c.Media.check(), c.resolveX(lookupEnv))
+
+	return c, err
 }
 
 // resolve defaults the platform to kvm when computers are on, and refuses a
@@ -617,143 +592,4 @@ func (ps *providers) checkModels(paid []port.Provider) error {
 	}
 
 	return nil
-}
-
-// resolve reads the speech key, defaults the dialect to openai, and checks
-// the endpoint and the realtime model as their adapters will use them. A
-// speech setting without base_url is refused, since it would be ignored.
-func (s *speechSettings) resolve(lookupEnv func(string) (string, bool), ps *providers) error {
-	if err := s.readKey(lookupEnv); err != nil {
-		return err
-	}
-
-	if s.BaseURL == "" {
-		if set := s.setKeys(); len(set) > 0 {
-			return fmt.Errorf("%s set but speech.base_url (%s) is not; set the speech endpoint, which every voice use case needs",
-				strings.Join(set, ", "), envName("speech.base_url"))
-		}
-
-		return nil
-	}
-
-	if s.Dialect == "" {
-		s.Dialect = speech.DialectOpenAI
-	}
-
-	if err := s.speechConfig().Validate(); err != nil {
-		return explainField(err, func(field string) string { return "speech." + field })
-	}
-
-	return s.resolveRealtime(ps)
-}
-
-// resolveRealtime checks the realtime model as its adapter will use it,
-// with its provider's key and base URL.
-func (s *speechSettings) resolveRealtime(ps *providers) error {
-	if s.RealtimeModel == "" {
-		if s.RealtimeVoice != "" || s.RealtimeTranscriptionModel != "" {
-			return fmt.Errorf("speech.realtime_voice and speech.realtime_transcription_model need speech.realtime_model (%s)",
-				envName("speech.realtime_model"))
-		}
-
-		return nil
-	}
-
-	ref, err := parseModel(s.RealtimeModel)
-	if err != nil {
-		return fmt.Errorf("speech.realtime_model (%s): %w", envName("speech.realtime_model"), err)
-	}
-
-	return explainField(s.realtimeConfig(ref, ps.of(ref.Provider)).Validate(), func(field string) string {
-		switch field {
-		case "api_key", "base_url":
-			return "providers." + string(ref.Provider) + "." + field
-		case "transcription_model":
-			return "speech.realtime_transcription_model"
-		default:
-			return "speech.realtime_model"
-		}
-	})
-}
-
-// setKeys names the speech keys that are set, but the key.
-func (s *speechSettings) setKeys() []string {
-	var set []string
-
-	for _, k := range []struct{ key, value string }{
-		{"speech.dialect", string(s.Dialect)},
-		{"speech.transcription_model", s.TranscriptionModel},
-		{"speech.speech_model", s.SpeechModel},
-		{"speech.voice", s.Voice},
-		{"speech.realtime_model", s.RealtimeModel},
-		{"speech.realtime_voice", s.RealtimeVoice},
-		{"speech.realtime_transcription_model", s.RealtimeTranscriptionModel},
-	} {
-		if k.value != "" {
-			set = append(set, fmt.Sprintf("%s (%s) is", k.key, envName(k.key)))
-		}
-	}
-
-	return set
-}
-
-// readKey reads api_key_env; a local endpoint may take no key at all.
-func (s *speechSettings) readKey(lookupEnv func(string) (string, bool)) error {
-	switch {
-	case s.APIKeyEnv == "":
-		return nil
-	case s.APIKey != "":
-		return errors.New("speech sets both api_key and api_key_env; keep one")
-	}
-
-	key, ok := lookupEnv(s.APIKeyEnv)
-	if !ok || key == "" {
-		return fmt.Errorf("speech.api_key_env names %s, which is not set; set it to the speech endpoint's API key", s.APIKeyEnv)
-	}
-	s.APIKey = key
-
-	return nil
-}
-
-func (s *speechSettings) speechConfig() speech.Config {
-	return speech.Config{
-		Dialect:            s.Dialect,
-		BaseURL:            s.BaseURL,
-		APIKey:             s.APIKey,
-		TranscriptionModel: s.TranscriptionModel,
-		SpeechModel:        s.SpeechModel,
-		Voice:              s.Voice,
-	}
-}
-
-// realtimeConfig is the realtime model ref of provider p.
-func (s *speechSettings) realtimeConfig(ref port.ModelRef, p *provider) realtime.Config {
-	return realtime.Config{
-		Model:              ref,
-		APIKey:             p.APIKey,
-		BaseURL:            p.BaseURL,
-		Voice:              s.RealtimeVoice,
-		TranscriptionModel: s.RealtimeTranscriptionModel,
-	}
-}
-
-// explainField names the setting and its environment variable behind an
-// adapter's field error, key giving the setting of each field. The value is
-// never quoted, since it may hold a secret.
-func explainField(err error, key func(field string) string) error {
-	named := func(field string, err error) error {
-		k := key(field)
-
-		return fmt.Errorf("%s (%s): %w", k, envName(k), err)
-	}
-
-	if f, ok := errors.AsType[*speech.FieldError](err); ok {
-		return named(f.Field, f.Err)
-	}
-
-	if f, ok := errors.AsType[*realtime.FieldError](err); ok {
-		return named(f.Field, f.Err)
-	}
-
-	return err
 }

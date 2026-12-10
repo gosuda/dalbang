@@ -1,0 +1,5 @@
+From: ada@example.com
+Subject: Non-ASCII
+Message-ID: <café.3@example.com>
+
+The Message-ID is not ASCII.
