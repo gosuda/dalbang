@@ -40,3 +40,6 @@ func RouteAccess() map[string]Access {
 
 	return out
 }
+
+// ClientAddr is clientAddr.
+var ClientAddr = clientAddr

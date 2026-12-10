@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -23,6 +24,11 @@ const (
 	ssoGrantLifetime = 2 * time.Minute
 	// ssoAppReturn is the native app's link a sign-in ends at.
 	ssoAppReturn = "dalbang://sso"
+	// maxStartsPerClient is how many sign-ins one client may start in
+	// failureWindow: more than the people behind one shared address start in
+	// that time, and few enough that a spray from one address stores no more
+	// flows than this.
+	maxStartsPerClient = 60
 )
 
 // SSO is how the app reaches teams' OpenID Connect providers. The zero SSO
@@ -181,11 +187,17 @@ func (a *App) ssoReady(p port.Principal) error {
 	}
 }
 
-// StartSSO counts every start against start.Email, since each stores a
-// flow and reaches the provider without a session.
+// StartSSO counts every start against start.Client and start.Email, since
+// each stores a flow and reaches the provider without a session. The client
+// is counted first, so a client already refused spends none of an email's
+// starts.
 func (a *App) StartSSO(ctx context.Context, start port.SSOStart) (string, error) {
 	if err := start.Validate(); err != nil {
 		return "", fmt.Errorf("start a sign-in: %w", err)
+	}
+
+	if _, ok := a.ssoAddrs.admit(clientKey(start.Client)); !ok {
+		return "", fmt.Errorf("start a sign-in: %w", port.ErrRateLimited)
 	}
 
 	if _, ok := a.ssoStarts.admit(asciiLower(start.Email)); !ok {
@@ -206,6 +218,25 @@ func (a *App) StartSSO(ctx context.Context, start port.SSOStart) (string, error)
 	}
 
 	return a.beginFlow(ctx, prov, start, "")
+}
+
+// clientKey is what the limit counts a client as: its IPv4 address, or its
+// IPv6 /64, the least a network gives one subscriber, so a spray over the
+// addresses of one network fills one count; and one key for a request whose
+// address no one could tell.
+func clientKey(a netip.Addr) string {
+	a = a.Unmap()
+
+	switch {
+	case !a.IsValid():
+		return ""
+	case a.Is6():
+		prefix, _ := a.Prefix(64)
+
+		return prefix.String()
+	default:
+		return a.String()
+	}
 }
 
 // StartSSOLink names p's own email in the flow's start, so the flow is

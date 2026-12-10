@@ -30,10 +30,11 @@ type App struct {
 	passwords passwords
 	dummyHash port.PasswordHash
 	disk      port.DiskMeter
-	// sso reaches teams' providers, and ssoStarts counts the sign-ins
-	// started for each email.
+	// sso reaches teams' providers, ssoStarts counts the sign-ins started
+	// for each email and ssoAddrs those each client address started.
 	sso       SSO
 	ssoStarts *limiter
+	ssoAddrs  *limiter
 	// telemetry is the operator's collector; nil exports nothing.
 	telemetry port.TelemetryExporter
 	*computers
@@ -88,12 +89,13 @@ func New(repo port.Repo, c Computers, ag Agent, disk port.DiskMeter) (*App, erro
 
 	return &App{
 		repo:      repo,
-		signIns:   newLimiter(),
+		signIns:   newLimiter(maxFailures),
 		passwords: newPasswords(),
 		dummyHash: encodePassword(make([]byte, saltBytes), make([]byte, keyBytes)),
 		disk:      disk,
 		sso:       ag.SSO,
-		ssoStarts: newLimiter(),
+		ssoStarts: newLimiter(maxFailures),
+		ssoAddrs:  newLimiter(maxStartsPerClient),
 		telemetry: ag.Telemetry,
 		computers: comps,
 		agent:     bots,

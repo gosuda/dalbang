@@ -92,6 +92,9 @@ type listen struct {
 	ACMECacheDir string      `toml:"acme_cache_dir"`
 	ACMEHTTPAddr string      `toml:"acme_http_addr"`
 	PublicOrigin string      `toml:"public_origin"`
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For counts, as
+	// CIDR prefixes; empty, the API counts the address of the connection.
+	TrustedProxies []string `toml:"trusted_proxies"`
 }
 
 type providers struct {
@@ -176,6 +179,11 @@ func (c *config) settings() []setting {
 		text("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
 		text("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
 		text("listen.public_origin", &c.Listen.PublicOrigin),
+		{"listen.trusted_proxies", func(v string) error {
+			c.Listen.TrustedProxies = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+
+			return nil
+		}},
 		text("default_model", &c.DefaultModel),
 		text("auto_review_model", &c.AutoReviewModel),
 		{"monthly_token_budget", func(v string) error {
@@ -432,6 +440,8 @@ func (l listen) http() httpin.Config {
 		ACMECacheDir: l.ACMECacheDir,
 		ACMEHTTPAddr: l.ACMEHTTPAddr,
 		PublicOrigin: l.PublicOrigin,
+
+		TrustedProxies: l.TrustedProxies,
 	}
 }
 

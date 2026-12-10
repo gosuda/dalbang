@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -573,6 +575,76 @@ func TestSSO_limitsStartsForAnEmail(t *testing.T) {
 
 	if _, err := w.a.StartSSO(t.Context(), newClient("cy@example.com", port.SSOReturnWeb).start); err != nil {
 		t.Errorf("another email's start: %v", err)
+	}
+}
+
+// TestSSO_limitsStartsForAClientAddress: a client address may start 60
+// sign-ins in a window, and the 61st fails with rate_limited before it spends
+// anything of its email's five.
+func TestSSO_limitsStartsForAClientAddress(t *testing.T) {
+	w := newSSOWorld(t)
+
+	start := func(email, client string) error {
+		s := newClient(email, port.SSOReturnWeb).start
+		s.Client = netip.MustParseAddr(client)
+		_, err := w.a.StartSSO(t.Context(), s)
+
+		return err
+	}
+
+	for i := range 60 {
+		if err := start(fmt.Sprintf("u%d@example.com", i), "198.51.100.7"); err != nil {
+			t.Fatalf("start %d of one address: %v", i+1, err)
+		}
+	}
+
+	wantCode(t, "the 61st start of one address", start("bo@example.com", "198.51.100.7"), port.CodeRateLimited)
+
+	for i := range 5 {
+		if err := start("bo@example.com", fmt.Sprintf("203.0.113.%d", i+1)); err != nil {
+			t.Fatalf("start %d for bo from other addresses, after the refused one: %v", i+1, err)
+		}
+	}
+}
+
+// TestSSO_countsAClientByItsNetwork: an IPv4 address and its mapped form are
+// one client, and so are the addresses of one IPv6 /64, which a spray changes
+// at will; two IPv4 addresses, two /64s and the address of a request no one
+// could tell are not.
+func TestSSO_countsAClientByItsNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second netip.Addr
+		one           bool
+	}{
+		{"an IPv4 address and its mapped form", netip.MustParseAddr("203.0.113.9"), netip.MustParseAddr("::ffff:203.0.113.9"), true},
+		{"two addresses of one IPv6 /64", netip.MustParseAddr("2001:db8:1:2::1"), netip.MustParseAddr("2001:db8:1:2:ffff::7"), true},
+		{"addresses of two IPv6 /64s", netip.MustParseAddr("2001:db8:1:2::1"), netip.MustParseAddr("2001:db8:1:3::1"), false},
+		{"two IPv4 addresses", netip.MustParseAddr("203.0.113.9"), netip.MustParseAddr("203.0.113.10"), false},
+		{"an address and none", netip.MustParseAddr("203.0.113.9"), netip.Addr{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newSSOWorld(t)
+
+			start := func(i int, client netip.Addr) error {
+				s := newClient(fmt.Sprintf("u%d@example.com", i), port.SSOReturnWeb).start
+				s.Client = client
+				_, err := w.a.StartSSO(t.Context(), s)
+
+				return err
+			}
+
+			for i := range 60 {
+				if err := start(i, tc.first); err != nil {
+					t.Fatalf("start %d of %s: %v", i+1, tc.first, err)
+				}
+			}
+
+			err := start(60, tc.second)
+			if tc.one != errors.Is(err, port.ErrRateLimited) || !tc.one && err != nil {
+				t.Errorf("the 61st start, from %s after 60 from %s: %v, want refused %v", tc.second, tc.first, err, tc.one)
+			}
+		})
 	}
 }
 

@@ -1423,9 +1423,12 @@ random verifier and sends its challenge first.
 - 200: `{"url":"https://accounts.example.com/authorize?..."}`. Open it in
   the browser.
 - Errors: `not_found` for a domain no team signs in with, `invalid`,
-  `rate_limited` after five starts for one email within 15 minutes,
-  `unavailable` when the server has no public origin or the provider cannot
-  be reached.
+  `rate_limited` after five starts for one email, or 60 from one client
+  address, within 15 minutes, `unavailable` when the server has no public
+  origin or the provider cannot be reached. The client address is the one the
+  connection came from, an IPv6 one counted by its /64; behind a reverse proxy
+  that `listen.trusted_proxies` lists, it is the address `X-Forwarded-For`
+  names. A refusal by address comes before the email is counted.
 
 #### `POST /v1/sso/link` (auth)
 

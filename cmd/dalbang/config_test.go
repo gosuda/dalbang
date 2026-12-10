@@ -284,6 +284,29 @@ func TestLoadConfig(t *testing.T) {
 			wantErr: []string{"listen.public_origin", "DALBANG_LISTEN_PUBLIC_ORIGIN", "nothing after"},
 		},
 		{
+			name: "trusted proxies from the file",
+			file: "[listen]\ntrusted_proxies = [\"127.0.0.1/32\", \"10.0.0.0/8\"]\n",
+			check: func(t *testing.T, c config) {
+				if want := []string{"127.0.0.1/32", "10.0.0.0/8"}; !slices.Equal(c.Listen.http().TrustedProxies, want) {
+					t.Errorf("trusted proxies %v, want %v", c.Listen.http().TrustedProxies, want)
+				}
+			},
+		},
+		{
+			name: "trusted proxies from the environment, separated by commas or spaces",
+			env:  map[string]string{"DALBANG_LISTEN_TRUSTED_PROXIES": "127.0.0.1/32, 10.0.0.0/8 fd00::/8"},
+			check: func(t *testing.T, c config) {
+				if want := []string{"127.0.0.1/32", "10.0.0.0/8", "fd00::/8"}; !slices.Equal(c.Listen.TrustedProxies, want) {
+					t.Errorf("trusted proxies %v, want %v", c.Listen.TrustedProxies, want)
+				}
+			},
+		},
+		{
+			name:    "a trusted proxy that is no prefix",
+			env:     map[string]string{"DALBANG_LISTEN_TRUSTED_PROXIES": "10.0.0.1"},
+			wantErr: []string{"listen.trusted_proxies", "DALBANG_LISTEN_TRUSTED_PROXIES", "not a CIDR prefix"},
+		},
+		{
 			name:    "unknown listen mode",
 			env:     map[string]string{"DALBANG_LISTEN_MODE": "tls"},
 			wantErr: []string{"listen.mode", "DALBANG_LISTEN_MODE"},

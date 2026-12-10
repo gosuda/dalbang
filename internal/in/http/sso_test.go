@@ -3,6 +3,7 @@ package http_test
 import (
 	"log/slog"
 	nethttp "net/http"
+	"net/netip"
 	"reflect"
 	"testing"
 	"time"
@@ -49,8 +50,11 @@ func TestNew_ssoRoutes(t *testing.T) {
 			"start", "POST", "/v1/sso/start", false,
 			map[string]any{"email": "bo@example.com", "client_challenge": challenge, "return_to": "app"},
 			200,
+			// httptest gives every request the peer 192.0.2.1, the client the start counts.
 			func(port.Principal) any {
-				return startSSOCall{start: port.SSOStart{Email: "bo@example.com", ClientChallenge: challenge, ReturnTo: port.SSOReturnApp}}
+				return startSSOCall{start: port.SSOStart{
+					Email: "bo@example.com", ClientChallenge: challenge, ReturnTo: port.SSOReturnApp, Client: netip.MustParseAddr("192.0.2.1"),
+				}}
 			},
 			func(f *fakeApp) map[string]any { return map[string]any{"url": f.url} },
 		},

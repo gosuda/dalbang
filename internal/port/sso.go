@@ -3,6 +3,7 @@ package port
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -117,6 +118,10 @@ type SSOStart struct {
 	// client keeps, as RFC 7636 S256 has it: 43 characters.
 	ClientChallenge string
 	ReturnTo        SSOReturn
+	// Client is the address the request came from, which StartSSO counts
+	// besides the email. The zero address is the one of a request whose
+	// address no one could tell; StartSSOLink does not count it.
+	Client netip.Addr
 }
 
 const s256ChallengeLen = 43

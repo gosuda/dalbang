@@ -166,9 +166,10 @@ To serve other hosts, pick one mode, and set `public_origin` to the origin brows
 mode = "proxy"
 addr = "/run/dalbang/dalbang.sock"
 public_origin = "https://dalbang.example.com"
+trusted_proxies = ["127.0.0.1/32"]
 ```
 
-The server creates the socket, so its directory must exist and be writable by the server's user. The proxy must forward every path to `addr`, pass WebSocket upgrades through (`/v1/computer/screen` and `/v1/bots/{id}/events` use them), and keep the browser's `Origin` header. To reach the socket, the proxy's user needs write permission on it. The socket takes its mode from the server's umask, so a proxy in the server's group needs a umask such as `0007`. On the reference host, the server answered on the socket:
+`trusted_proxies` lists the proxy, which a Unix socket counts as `127.0.0.1`, so the server counts each sign-in start against the client address the proxy adds to `X-Forwarded-For` (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`) rather than against the proxy's own, which would give every client one limit of 60 starts. The server creates the socket, so its directory must exist and be writable by the server's user. The proxy must forward every path to `addr`, pass WebSocket upgrades through (`/v1/computer/screen` and `/v1/bots/{id}/events` use them), and keep the browser's `Origin` header. To reach the socket, the proxy's user needs write permission on it. The socket takes its mode from the server's umask, so a proxy in the server's group needs a umask such as `0007`. On the reference host, the server answered on the socket:
 
 ```sh
 curl -sS --unix-socket /run/dalbang/dalbang.sock http://dalbang/v1/version

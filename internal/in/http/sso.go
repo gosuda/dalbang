@@ -95,7 +95,9 @@ func (h *handler) startSSO(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 
-	h.writeSSOURL(w, r)(h.app.StartSSO(r.Context(), port.SSOStart(in)))
+	h.writeSSOURL(w, r)(h.app.StartSSO(r.Context(), port.SSOStart{
+		Email: in.Email, ClientChallenge: in.ClientChallenge, ReturnTo: in.ReturnTo, Client: h.clientAddr(r),
+	}))
 }
 
 func (h *handler) startSSOLink(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
