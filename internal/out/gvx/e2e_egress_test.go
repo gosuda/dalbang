@@ -12,7 +12,10 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -266,6 +269,7 @@ func TestEgress_aListedLANAddressIsReachable(t *testing.T) {
 	urlAt := func(a netip.Addr, p uint16) string { return "http://" + netip.AddrPortFrom(a, p).String() + "/" }
 	viaGateway := urlAt(netip.MustParseAddr("10.0.2.2"), loopback.Port())
 
+	udp := hostUDPListener(t)
 	h := e2eHostWith(t, lan)
 
 	for _, tc := range []struct {
@@ -298,8 +302,190 @@ func TestEgress_aListedLANAddressIsReachable(t *testing.T) {
 			refused(ctx, t, comp, viaGateway)
 			noNonPublicAddress(ctx, t, comp)
 			udpStaysInside(ctx, t, comp, "with a LAN list under "+tc.name)
+			udp.missesGuest(ctx, t, comp, append([]netip.Addr{netip.MustParseAddr("10.0.2.2")}, addrs...)...)
 
 			endsCleanly(ctx, t, comp)
+		})
+	}
+}
+
+// udpListener counts the datagrams that reach the host, on any of its
+// addresses, at a port of its own.
+type udpListener struct {
+	port     uint16
+	received atomic.Int64
+}
+
+// hostUDPListener starts a udpListener. A datagram from the host itself
+// counts, which it checks first, or a count of none would prove nothing.
+func hostUDPListener(t *testing.T) *udpListener {
+	t.Helper()
+
+	pc, err := net.ListenPacket("udp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	l := &udpListener{}
+
+	var reading sync.WaitGroup
+
+	reading.Go(func() {
+		buf := make([]byte, 64)
+
+		for {
+			if _, _, err := pc.ReadFrom(buf); err != nil {
+				return
+			}
+
+			l.received.Add(1)
+		}
+	})
+	t.Cleanup(func() { _ = pc.Close(); reading.Wait() })
+
+	at, err := netip.ParseAddrPort(pc.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	l.port = at.Port()
+
+	conn, err := net.Dial("udp4", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), l.port).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = io.WriteString(conn, "x")
+	_ = conn.Close()
+
+	for range 40 {
+		if l.received.Load() == 1 {
+			return l
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	t.Fatal("the host's UDP listener counted no datagram of the host's own")
+
+	return l
+}
+
+// missesGuest sends one datagram from the guest to each of addrs at the
+// listener's port, and fails when the listener counts one: the UDP filter
+// drops the flow before gvx dials, for the host's own addresses, the gateway
+// that leads to its loopback and a listed LAN address alike.
+func (l *udpListener) missesGuest(ctx context.Context, t *testing.T, comp port.Computer, addrs ...netip.Addr) {
+	t.Helper()
+
+	before := l.received.Load()
+
+	for _, a := range addrs {
+		argv := []string{"bash", "-c", `exec 3<>"/dev/udp/$1/$2" && printf x >&3`, "bash", a.String(), strconv.Itoa(int(l.port))}
+		if status, err := comp.Exec(ctx, port.ExecSpec{Argv: argv}); err != nil || status != 0 {
+			t.Fatalf("send a datagram to %s = %d, %v", a, status, err)
+		}
+	}
+
+	time.Sleep(time.Second)
+
+	if got := l.received.Load() - before; got != 0 {
+		t.Errorf("the host's UDP listener counted %d datagrams of the guest's to %v, want none", got, addrs)
+	}
+}
+
+// hibernate boots the computer of spec on h, waits for its desktop, saves a
+// checkpoint and stops it.
+func hibernate(ctx context.Context, t *testing.T, h *gvx.Host, spec port.ComputerSpec) port.CheckpointRef {
+	t.Helper()
+
+	comp, err := h.Boot(ctx, spec)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	t.Cleanup(func() { _ = comp.Stop(context.WithoutCancel(ctx)) })
+
+	if err := awaitFrame(ctx, comp.(*gvx.Computer), spec.ScreenPassword); err != nil {
+		t.Fatalf("no frame from the booted desktop: %v", err)
+	}
+
+	ref, err := comp.Checkpoint(ctx)
+	if err != nil {
+		t.Fatalf("Checkpoint: %v", err)
+	}
+
+	endsCleanly(ctx, t, comp)
+
+	return ref
+}
+
+// TestEgress_aChangedLANListAppliesAfterARestore: the list belongs to the
+// server, not to a checkpoint, so a computer that hibernated under one list
+// wakes under the list of the server that restores it: a list kept or added
+// reaches the listed host address, a list removed isolates the guest again,
+// and the host's loopback behind the gateway stays refused throughout.
+func TestEgress_aChangedLANListAppliesAfterARestore(t *testing.T) {
+	if os.Getenv("DALBANG_E2E") != "1" {
+		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
+	}
+
+	addrs := hostPrivateAddrs(t)
+	if len(addrs) == 0 {
+		t.Skip("the host has no private IPv4 address of its own to serve from")
+	}
+
+	listed := addrs[0]
+
+	lan, err := port.ParseLANAllowlist([]string{netip.PrefixFrom(listed, 32).String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service := serveOn(t, "0.0.0.0:0", "lan-ok")
+	loopback := serveOn(t, "127.0.0.1:0", "host-loopback")
+	urlAt := func(a netip.Addr, p uint16) string { return "http://" + netip.AddrPortFrom(a, p).String() + "/" }
+	dir := e2eDir(t)
+
+	for _, tc := range []struct {
+		name          string
+		before, after port.LANAllowlist
+		reached       bool
+	}{
+		{"a list added", port.LANAllowlist{}, lan, true},
+		{"the same list", lan, lan, true},
+		{"a list removed", lan, port.LANAllowlist{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+			defer cancel()
+
+			spec := port.ComputerSpec{
+				Owner:          port.AccountID("lan-" + rand.Text()[:8]),
+				ScreenPassword: rand.Text()[:8],
+				Checkpoints:    gvx.NewSealer(t),
+				Policy:         port.TeamPolicy{Network: port.NetworkPolicy{Mode: port.NetworkAllowAll}},
+			}
+
+			ref := hibernate(ctx, t, e2eHostIn(t, dir, tc.before), spec)
+
+			spec.ScreenPassword = rand.Text()[:8]
+
+			restored, err := e2eHostIn(t, dir, tc.after).Restore(ctx, spec, ref)
+			if err != nil {
+				t.Fatalf("Restore under the list %q after a checkpoint under %q: %v", tc.after, tc.before, err)
+			}
+			t.Cleanup(func() { _ = restored.Stop(context.WithoutCancel(ctx)) })
+
+			if tc.reached {
+				if code, out := curl(ctx, t, restored, urlAt(listed, service.Port())); code != 0 || out != "200" {
+					t.Errorf("%s after the restore = exit %d, status %s, want 200", urlAt(listed, service.Port()), code, out)
+				}
+			} else {
+				refused(ctx, t, restored, urlAt(listed, service.Port()))
+			}
+
+			refused(ctx, t, restored, urlAt(netip.MustParseAddr("10.0.2.2"), loopback.Port()))
+			endsCleanly(ctx, t, restored)
 		})
 	}
 }

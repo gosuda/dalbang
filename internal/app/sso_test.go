@@ -648,6 +648,30 @@ func TestSSO_countsAClientByItsNetwork(t *testing.T) {
 	}
 }
 
+// TestSSO_aLinkStartIsNotCountedByClientAddress: linking is the signed-in
+// account's own act, so an address whose starts a spray has used up can
+// still link.
+func TestSSO_aLinkStartIsNotCountedByClientAddress(t *testing.T) {
+	w := newSSOWorld(t)
+	spray := netip.MustParseAddr("198.51.100.7")
+
+	for i := range 60 {
+		s := newClient(fmt.Sprintf("u%d@example.com", i), port.SSOReturnWeb).start
+		s.Client = spray
+
+		if _, err := w.a.StartSSO(t.Context(), s); err != nil {
+			t.Fatalf("start %d: %v", i+1, err)
+		}
+	}
+
+	link := newClient("", port.SSOReturnWeb).start
+	link.Client = spray
+
+	if _, err := w.a.StartSSOLink(t.Context(), w.admin, link); err != nil {
+		t.Errorf("a link start from an address whose sign-in starts are used up: %v", err)
+	}
+}
+
 func TestSSO_withoutAPublicOriginHasNoReturn(t *testing.T) {
 	a, _ := newApp(t)
 

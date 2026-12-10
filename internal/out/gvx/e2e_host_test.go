@@ -214,6 +214,14 @@ func e2eHost(t *testing.T) *gvx.Host {
 func e2eHostWith(t *testing.T, lan port.LANAllowlist) *gvx.Host {
 	t.Helper()
 
+	return e2eHostIn(t, e2eDir(t), lan)
+}
+
+// e2eDir is a fresh directory for a host, with the shared layer cache of
+// DALBANG_LAYER_CACHE when that is set.
+func e2eDir(t *testing.T) string {
+	t.Helper()
+
 	// The control socket path must stay under 100 bytes; t.TempDir can be long.
 	dir, err := os.MkdirTemp("", "host")
 	if err != nil {
@@ -226,6 +234,15 @@ func e2eHostWith(t *testing.T, lan port.LANAllowlist) *gvx.Host {
 			t.Fatal(err)
 		}
 	}
+
+	return dir
+}
+
+// e2eHostIn is a host over dir for computers that may reach the ranges lan:
+// a second one over the same dir is the server started again, perhaps with
+// another list.
+func e2eHostIn(t *testing.T, dir string, lan port.LANAllowlist) *gvx.Host {
+	t.Helper()
 
 	h, err := gvx.NewHost(gvx.HostConfig{
 		Platform:    gvx.Platform(os.Getenv("DALBANG_PLATFORM")),
