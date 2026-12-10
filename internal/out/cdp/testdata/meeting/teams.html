@@ -17,12 +17,10 @@ page confirms. -->
 <div id="call" hidden>
 	<button id="hangup-button">Leave</button>
 	<button id="callingButtons-showMoreBtn">More</button>
-	<button id="LanguageSpeechMenuControl-id" hidden>Language and speech</button>
-	<button id="closed-captions-button" hidden>Turn on live captions</button>
+	<div id="closed-captions-button" role="menuitemcheckbox" hidden>Turn on live captions</div>
 </div>
 <script>
 const $ = (selector) => document.querySelector(selector);
-const reveal = (from, to) => $(from).addEventListener("click", () => { $(to).hidden = false; }, {once: true});
 window.platform = {
 	devices: {camera: $('[data-tid="toggle-video"]'), microphone: $('[data-tid="toggle-mute"]')},
 	isOn: (el) => el.dataset.cid.endsWith("-true"),
@@ -32,9 +30,10 @@ window.platform = {
 	showLobby: () => { $("#name").remove(); $("#screen").dataset.tid = "calling-lobby-screen"; },
 	showRefused: () => { $("#screen").hidden = true; $("#refused").hidden = false; },
 	showCall: () => { $("#screen").hidden = true; $("#call").hidden = false; },
+	// The More menu holds the captions control itself here, with no
+	// "Language and speech" menu before it, so the join passes that step over.
 	wireCaptions: (play) => {
-		reveal("#callingButtons-showMoreBtn", "#LanguageSpeechMenuControl-id");
-		reveal("#LanguageSpeechMenuControl-id", "#closed-captions-button");
+		$("#callingButtons-showMoreBtn").addEventListener("click", () => { $("#closed-captions-button").hidden = false; }, {once: true});
 		$("#closed-captions-button").addEventListener("click", () => {
 			const wrapper = document.createElement("div");
 			const list = document.createElement("div");
@@ -42,12 +41,14 @@ window.platform = {
 			list.dataset.tid = "closed-caption-v2-virtual-list-content";
 			wrapper.append(list);
 			$("#call").append(wrapper);
+			wrapper.append(document.createElement("div"));
 			play();
 		}, {once: true});
 	},
 	addEntry: (speaker, text) => {
 		const entry = document.createElement("div");
 		const author = document.createElement("span");
+		entry.className = "fui-ChatMessageCompact";
 		const body = document.createElement("div");
 		const said = document.createElement("span");
 		author.dataset.tid = "author";

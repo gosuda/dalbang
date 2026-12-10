@@ -40,6 +40,10 @@ type fakeMeetingPage struct {
 	// worlds are the sessions whose page holds the meeting world.
 	// +checklocks:mu
 	worlds map[string]bool
+	// refuseStep makes the browser refuse the next step, as it does when
+	// the document the world was made in has just gone.
+	// +checklocks:mu
+	refuseStep bool
 	// askOnClose makes the page ask "Leave site?" when it is closed; it
 	// closes once the dialog is accepted.
 	// +checklocks:mu
@@ -117,6 +121,17 @@ func (p *fakeMeetingPage) answer(fc *fakeChrome, d *devtools, cmd command) {
 	case "Runtime.enable":
 		p.reportContexts(d, cmd)
 	case "Runtime.callFunctionOn":
+		p.mu.Lock()
+		refuse := p.refuseStep
+		p.refuseStep = false
+		p.mu.Unlock()
+
+		if refuse {
+			d.fail(cmd, -32000, "Cannot find context with specified id")
+
+			return
+		}
+
 		d.reply(cmd, map[string]any{"result": map[string]any{"type": "object", "value": p.run(cmd)}})
 	case "Target.closeTarget", "Page.handleJavaScriptDialog":
 		p.close(fc, d, cmd)

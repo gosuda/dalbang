@@ -25,14 +25,17 @@ import (
 
 // The meeting pages the tests serve, each at an address on its platform's
 // host, which the test's Chrome resolves to meetingSite.
+// A Zoom invite link joins through the web client on app.zoom.us.
 var meetingPlatforms = []struct {
 	name, host, address, page string
-	// speakers says whether the platform's captions name who speaks.
-	speakers bool
+	// speakers says whether the platform's captions name who speaks, and
+	// devicesOn whether the page shows its camera and microphone on before
+	// the join turns them off.
+	speakers, devicesOn bool
 }{
-	{"Google Meet", "meet.google.com", "https://meet.google.com/abc-defg-hij", "meet.html", true},
-	{"Microsoft Teams", "teams.microsoft.com", "https://teams.microsoft.com/l/meetup-join/19%3ameeting_test%40thread.v2/0", "teams.html", true},
-	{"Zoom", "zoom.us", "https://zoom.us/wc/join/96722746600", "zoom.html", false},
+	{"Google Meet", "meet.google.com", "https://meet.google.com/abc-defg-hij", "meet.html", true, true},
+	{"Microsoft Teams", "teams.microsoft.com", "https://teams.microsoft.com/l/meetup-join/19%3ameeting_test%40thread.v2/0", "teams.html", true, true},
+	{"Zoom", "app.zoom.us", "https://zoom.us/j/96722746600?pwd=passcode", "zoom.html", false, false},
 }
 
 // meetingSite serves testdata/meeting over TLS: each platform host gets its
@@ -193,7 +196,7 @@ func expectedCaptions(t *testing.T, speakers bool) []port.Caption {
 }
 
 // readCaptions reads lines after after on a connection of its own until it
-// has want of them.
+// has want of them, at least once.
 func readCaptions(t *testing.T, c chrome, after, want int) []port.Caption {
 	t.Helper()
 
@@ -203,7 +206,7 @@ func readCaptions(t *testing.T, c chrome, after, want int) []port.Caption {
 	var lines []port.Caption
 
 	deadline := time.Now().Add(30 * time.Second)
-	for len(lines) < want && time.Now().Before(deadline) {
+	for first := true; first || (len(lines) < want && time.Now().Before(deadline)); first = false {
 		got, err := m.Captions(bounded(t), after+len(lines))
 		if err != nil {
 			t.Fatalf("Captions(%d): %v", after+len(lines), err)
@@ -221,8 +224,9 @@ func readCaptions(t *testing.T, c chrome, after, want int) []port.Caption {
 // page in a real Chrome, then reads the captions it plays across three
 // connections. The meeting tab stays out of the browser tool's way, behind
 // the tab in front. The lines must be the script's finished utterances,
-// numbered from 1 without a gap; the page must have seen the name, and its
-// camera and microphone, on when it opened, turned off and never on again.
+// numbered from 1 without a gap, the same on every connection; the page
+// must have seen the name, and its camera and microphone turned off if they
+// were on, and never on again.
 func TestMeeting_chromeJoinsAndReadsCaptions(t *testing.T) {
 	site := newMeetingSite(t)
 	c := startMeetingChrome(t, site)
@@ -248,11 +252,14 @@ func TestMeeting_chromeJoinsAndReadsCaptions(t *testing.T) {
 			_ = b.Close()
 
 			want := expectedCaptions(t, p.speakers)
-			first := readCaptions(t, c, 0, 2)
-			lines := slices.Concat(first, readCaptions(t, c, len(first), len(want)-len(first)))
+			checkCaptions(t, readCaptions(t, c, 0, len(want)), want)
+			checkCaptions(t, readCaptions(t, c, 2, len(want)-2), want[2:])
 
-			checkCaptions(t, lines, want)
-			checkPageSaw(t, site.recorded(p.host))
+			if more := readCaptions(t, c, len(want), 0); len(more) != 0 {
+				t.Errorf("Captions(%d) on a new connection = %+v, want none", len(want), more)
+			}
+
+			checkPageSaw(t, site.recorded(p.host), p.devicesOn)
 			leaves(t, c, p.host)
 		})
 	}
@@ -273,8 +280,8 @@ func checkCaptions(t *testing.T, lines, want []port.Caption) {
 }
 
 // checkPageSaw checks the page's records: one join as "Dal Bot", and each
-// device on at first, then off, and never on again.
-func checkPageSaw(t *testing.T, records []pageRecord) {
+// device on at first, when startedOn, then off, and never on again.
+func checkPageSaw(t *testing.T, records []pageRecord, startedOn bool) {
 	t.Helper()
 
 	var joins []string
@@ -295,9 +302,14 @@ func checkPageSaw(t *testing.T, records []pageRecord) {
 		t.Errorf("the page saw joins as %q, want one as Dal Bot", joins)
 	}
 
+	want := []bool{false}
+	if startedOn {
+		want = []bool{true, false}
+	}
+
 	for _, device := range []string{"camera", "microphone"} {
-		if seen := last[device]; !slices.Equal(seen, []bool{true, false}) {
-			t.Errorf("the %s went %v, want on at first, then off once", device, seen)
+		if seen := last[device]; !slices.Equal(seen, want) {
+			t.Errorf("the %s went %v, want %v", device, seen, want)
 		}
 	}
 }
@@ -329,7 +341,12 @@ func TestMeeting_chromeRefusedJoinClosesItsTab(t *testing.T) {
 
 	for _, p := range meetingPlatforms {
 		t.Run(p.name, func(t *testing.T) {
-			err := dialChromeMeeting(t, c).JoinMeeting(bounded(t), p.address+"?refuse", "Dal Bot")
+			refusing := p.address + "?refuse"
+			if strings.Contains(p.address, "?") {
+				refusing = p.address + "&refuse"
+			}
+
+			err := dialChromeMeeting(t, c).JoinMeeting(bounded(t), refusing, "Dal Bot")
 			if !errors.Is(err, port.ErrMeetingNotAdmitted) {
 				t.Fatalf("JoinMeeting = %v, want ErrMeetingNotAdmitted", err)
 			}
@@ -352,9 +369,9 @@ func TestMeeting_chromeReadsRecordedPages(t *testing.T) {
 		host, file string
 		want       cdp.ProbedPage
 	}{
-		{"zoom.us", "zoom-prejoin.html", cdp.ProbedPage{State: "prejoin"}},
-		{"zoom.us", "zoom-prejoin-mic-on.html", cdp.ProbedPage{State: "prejoin", MicOn: true}},
-		{"zoom.us", "zoom-bot-blocked.html", cdp.ProbedPage{State: "refused"}},
+		{"app.zoom.us", "zoom-prejoin.html", cdp.ProbedPage{State: "prejoin"}},
+		{"app.zoom.us", "zoom-prejoin-mic-on.html", cdp.ProbedPage{State: "prejoin", MicOn: true}},
+		{"app.zoom.us", "zoom-bot-blocked.html", cdp.ProbedPage{State: "refused"}},
 		{"teams.microsoft.com", "teams-prejoin.html", cdp.ProbedPage{State: "prejoin"}},
 		{"teams.microsoft.com", "teams-lobby.html", cdp.ProbedPage{State: "lobby"}},
 		{"meet.google.com", "meet-cant-join.html", cdp.ProbedPage{State: "refused"}},
