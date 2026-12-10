@@ -194,19 +194,20 @@ type conversation struct {
 	// has not ended.
 	task port.TaskID
 	open bool
-	// cards are the cards of the bot's tasks that wait for a decision.
-	cards map[port.ApprovalID]port.ApprovalCard
+	// card is the card the followed task waits on, nil for none, as
+	// followOpen last read it.
+	card *port.ApprovalCard
 	// shown is the state the client was last sent.
 	shown port.VoiceStateChanged
 }
 
-// openConversation checks that the bot is p's and not archived, and reads
-// where its events stand: the cards that wait, then the open task, which
-// the conversation follows from the start; with none open it follows none,
-// whichever task the events read last. It returns the Seq of the last
-// event read, after which the conversation follows the bot's events live.
+// openConversation checks that the bot is p's and not archived, and finds
+// where its events end: it returns the Seq of the last one, after which the
+// conversation follows them live. The conversation follows the bot's open
+// task from the start, and the card that task waits on; with none open it
+// follows none.
 func (a *agent) openConversation(ctx context.Context, p port.Principal, bot port.BotID) (*conversation, int64, error) {
-	c := &conversation{a: a, p: p, id: port.VoiceSessionID(rand.Text()), cards: map[port.ApprovalID]port.ApprovalCard{}}
+	c := &conversation{a: a, p: p, id: port.VoiceSessionID(rand.Text())}
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		b, err := ownedBot(ctx, tx, p, bot)
@@ -231,11 +232,7 @@ func (a *agent) openConversation(ctx context.Context, p port.Principal, bot port
 	for {
 		var full bool
 
-		after, full, err = a.sendEvents(ctx, botStream(bot), after, func(e port.Event) error {
-			c.track(e)
-
-			return nil
-		})
+		after, full, err = a.sendEvents(ctx, botStream(bot), after, func(port.Event) error { return nil })
 		if err != nil {
 			return nil, 0, err
 		}
@@ -244,8 +241,6 @@ func (a *agent) openConversation(ctx context.Context, p port.Principal, bot port
 			break
 		}
 	}
-
-	c.task, c.open = "", false
 
 	return c, after, c.followOpen(ctx)
 }
@@ -285,9 +280,9 @@ func (a *agent) follow(ctx context.Context, bot port.BotID, after int64, feed ch
 	}
 }
 
-// track keeps the cards that wait and whether the followed task is open,
-// and returns the text an assistant message of the followed task posted,
-// or empty for any other event.
+// track keeps whether the followed task is open, and returns the text an
+// assistant message of the followed task posted, or empty for any other
+// event.
 func (c *conversation) track(e port.Event) string {
 	if update, ok := trackers[e.Kind]; ok {
 		return update(c, e.Payload)
@@ -300,22 +295,6 @@ func (c *conversation) track(e port.Event) string {
 // follows. The payloads are the server's own, so one that does not decode
 // changes nothing.
 var trackers = map[port.EventKind]func(c *conversation, payload json.RawMessage) string{
-	port.KindApprovalRequested: func(c *conversation, payload json.RawMessage) string {
-		var card port.ApprovalCard
-		if json.Unmarshal(payload, &card) == nil {
-			c.cards[card.ID] = card
-		}
-
-		return ""
-	},
-	port.KindApprovalDecided: func(c *conversation, payload json.RawMessage) string {
-		var d port.ApprovalDecided
-		if json.Unmarshal(payload, &d) == nil {
-			delete(c.cards, d.Approval)
-		}
-
-		return ""
-	},
 	// A bot has at most one task that has not ended, so a task that moves
 	// to such a state is the bot's open task, which the conversation
 	// follows wherever it started.
@@ -342,17 +321,6 @@ var trackers = map[port.EventKind]func(c *conversation, payload json.RawMessage)
 
 		return m.Text
 	},
-}
-
-// waiting returns the card the followed task waits on, if any.
-func (c *conversation) waiting() (port.ApprovalCard, bool) {
-	for _, card := range c.cards {
-		if c.open && card.Task == c.task {
-			return card, true
-		}
-	}
-
-	return port.ApprovalCard{}, false
 }
 
 // send sends out to the client.
@@ -420,14 +388,17 @@ const (
 
 var noArguments = json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
 
-func commandSpecs(card port.ApprovalCard, waits bool) []port.ToolSpec {
+// commandSpecs returns the functions offered for the words of one utterance:
+// stop_task, and deny_card while card, the one the followed task waits on, is
+// not nil.
+func commandSpecs(card *port.ApprovalCard) []port.ToolSpec {
 	specs := []port.ToolSpec{{
 		Name:        stopTaskTool,
 		Description: "Stop the agent's task now, when the person says to stop it.",
 		Parameters:  noArguments,
 	}}
 
-	if waits {
+	if card != nil {
 		specs = append(specs, port.ToolSpec{
 			Name:        denyCardTool,
 			Description: "Deny the call the agent's task waits to make, when the person says to deny it: " + card.Action + ": " + card.Target,
@@ -480,10 +451,12 @@ func (c *conversation) stop(ctx context.Context) (string, error) {
 // deny denies the card the followed task waits on as the person, and tells
 // the client.
 func (c *conversation) deny(ctx context.Context) (string, error) {
-	card, ok := c.waiting()
-	if !ok {
+	card := c.card
+	if card == nil {
 		return "No card waits for a decision.", nil
 	}
+
+	c.card = nil
 
 	err := c.denyCard(ctx, card.ID)
 
@@ -493,8 +466,6 @@ func (c *conversation) deny(ctx context.Context) (string, error) {
 	case err != nil:
 		return "", err
 	}
-
-	delete(c.cards, card.ID)
 
 	return "Denied.", c.send(port.VoiceDenied{Approval: card.ID})
 }

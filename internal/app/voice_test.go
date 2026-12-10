@@ -294,29 +294,69 @@ func TestConverse_sayingDenyDeniesTheCard(t *testing.T) {
 		b.model.Script(model.Text("I did not send it."))
 		call.say("No, deny that")
 
-		rec := b.card(card.ID)
-		if rec.Decision == nil || rec.Decision.Verdict != port.VerdictDeny || rec.Decision.Source != port.DecidedByPerson {
-			t.Fatalf("the card's decision is %+v, want a person's deny", rec.Decision)
-		}
-
-		if denied := outputsOf[port.VoiceDenied](call); len(denied) != 1 || denied[0].Approval != card.ID {
-			t.Errorf("denied frames %+v, want one for the card", denied)
-		}
-
-		if tools := b.intents.Asked()[0].Tools; len(tools) != 2 {
-			t.Errorf("the intent call was offered %+v, want stop_task and deny_card", tools)
-		}
-
-		events := storedEvents(t, b.repo)
-		i := slices.IndexFunc(events, func(e port.Event) bool { return e.Kind == port.KindApprovalDecided })
-		if !strings.HasPrefix(events[i].Actor, "voice/") {
-			t.Errorf("the deny was logged by %q, want the conversation", events[i].Actor)
-		}
-
-		if b.sent.Load() != 0 {
-			t.Error("a denied call ran")
-		}
+		wantVoiceDenied(t, b, call, card)
 	})
+}
+
+// The task raises its card while the person's words are being transcribed,
+// when the loop reads no event of the bot's: the deny still denies it.
+func TestConverse_denyOfACardRaisedWhileTranscribing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 0, nil)
+		call := b.converse(port.VoicePipeline)
+		defer call.end()
+
+		raise := make(chan struct{})
+		b.model.Script(model.Answer{Wait: raise, Events: answerThenAsk("Sending.").Events}, model.Text("I did not send it."))
+		call.say("Send it to Bob")
+
+		transcribed := b.speech.GateTranscribe()
+		b.intents.Intend(command("deny_card"))
+		call.say("No, deny that")
+
+		close(raise)
+		synctest.Wait()
+
+		cards := b.cards()
+		if len(cards) != 1 {
+			t.Fatalf("the task raised %d cards while the words were transcribed, want one", len(cards))
+		}
+
+		transcribed <- struct{}{}
+		synctest.Wait()
+
+		wantVoiceDenied(t, b, call, cards[0])
+	})
+}
+
+// wantVoiceDenied checks that the conversation denied card as the person did, and
+// that no call ran: the decision stored, the frame the client got, the
+// functions the intent call was offered and the actor that logged the deny.
+func wantVoiceDenied(t *testing.T, b *voiceBots, call *voiceCall, card port.ApprovalCard) {
+	t.Helper()
+
+	rec := b.card(card.ID)
+	if rec.Decision == nil || rec.Decision.Verdict != port.VerdictDeny || rec.Decision.Source != port.DecidedByPerson {
+		t.Fatalf("the card's decision is %+v, want a person's deny", rec.Decision)
+	}
+
+	if denied := outputsOf[port.VoiceDenied](call); len(denied) != 1 || denied[0].Approval != card.ID {
+		t.Errorf("denied frames %+v, want one for the card", denied)
+	}
+
+	if tools := b.intents.Asked()[0].Tools; len(tools) != 2 {
+		t.Errorf("the intent call was offered %+v, want stop_task and deny_card", tools)
+	}
+
+	events := storedEvents(t, b.repo)
+	i := slices.IndexFunc(events, func(e port.Event) bool { return e.Kind == port.KindApprovalDecided })
+	if !strings.HasPrefix(events[i].Actor, "voice/") {
+		t.Errorf("the deny was logged by %q, want the conversation", events[i].Actor)
+	}
+
+	if b.sent.Load() != 0 {
+		t.Error("a denied call ran")
+	}
 }
 
 // With no card waiting, deny_card is not offered, and an answer that calls
