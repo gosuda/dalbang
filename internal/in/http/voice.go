@@ -25,6 +25,11 @@ const (
 	// carry small JSON objects.
 	maxVoiceFrameBytes = port.AudioSampleRate * 2
 	maxVoiceTextBytes  = 4 << 10
+	// maxVoiceBacklogFrames bounds the frames a voice socket holds for a
+	// conversation busy with what came before them, beside
+	// maxRecordingBytes of their data: an utterance at its longest, in
+	// pieces of 18 ms or more.
+	maxVoiceBacklogFrames = 1 << 14
 	// audioType is the media type of a recording: Audio as it is.
 	audioType = "audio/pcm"
 )
@@ -33,6 +38,10 @@ const (
 // past maxVoiceTextBytes with status 1009, as a frame past the read limit
 // does.
 var errTextFrameTooLong = errors.New("the client sent a text frame longer than 4 KiB")
+
+// errVoiceBacklog ends a voice socket whose client sent more than its
+// backlog holds while the conversation was busy.
+var errVoiceBacklog = fmt.Errorf("the client sent more than one utterance while the conversation was busy: %w", port.ErrRateLimited)
 
 type (
 	transcriptionBody struct {
@@ -167,14 +176,21 @@ func (h *handler) converse(w nethttp.ResponseWriter, r *nethttp.Request) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
-	v := &voiceSocket{s: s, frames: make(chan clientFrame)}
+	v := &voiceSocket{s: s, ready: make(chan struct{}, 1)}
 
 	wg.Go(func() {
 		defer cancel()
 
 		s.keepAlive(ctx)
 	})
-	wg.Go(func() { v.read(ctx) })
+	wg.Go(func() {
+		// A conversation busy with what came before learns of the overflow
+		// only once it is done, so the socket ends now.
+		if err := v.read(ctx); errors.Is(err, errVoiceBacklog) {
+			s.end(ctx, "", err)
+			cancel()
+		}
+	})
 
 	err = h.app.Converse(ctx, s.principal, setup, v)
 
@@ -199,11 +215,21 @@ func voiceSetup(r *nethttp.Request) (port.VoiceSetup, error) {
 }
 
 // voiceSocket is a voice socket as Converse's client: it converts the
-// socket's frames to and from Converse's inputs and outputs.
+// socket's frames to and from Converse's inputs and outputs. Its reader
+// never waits for Converse, which can be busy for minutes with a
+// transcription, since only a read takes the client's pongs in: the frames
+// wait in a bounded backlog instead.
 type voiceSocket struct {
 	s *apiSocket
-	// frames carries what read reads.
-	frames chan clientFrame
+	// ready holds a token once backlog has a frame for Recv.
+	ready chan struct{}
+	mu    sync.Mutex
+	// backlog holds what read read and Recv has not taken, and
+	// backlogBytes the length of its data.
+	// +checklocks:mu
+	backlog []clientFrame
+	// +checklocks:mu
+	backlogBytes int
 	// announced is the reply whose audio the binary frames carry now.
 	// Converse sends one output at a time, so only Send uses it.
 	announced port.VoiceReplyID
@@ -216,37 +242,78 @@ type clientFrame struct {
 	err  error
 }
 
-// read reads the socket, which lets pongs in, and hands each frame to
-// Recv, until the socket fails or ctx ends.
-func (v *voiceSocket) read(ctx context.Context) {
+// read reads the socket, which lets pongs in, and queues each frame for
+// Recv, until the socket fails, which Recv then returns, or the backlog
+// overflows, which read returns.
+func (v *voiceSocket) read(ctx context.Context) error {
 	for {
 		typ, data, err := v.s.conn.Read(ctx)
-
-		select {
-		case v.frames <- clientFrame{typ: typ, data: data, err: err}:
-		case <-ctx.Done():
-			return
+		if err != nil {
+			return v.queue(clientFrame{err: errGone})
 		}
 
-		if err != nil {
-			return
+		if err := v.queue(clientFrame{typ: typ, data: data}); err != nil {
+			return err
 		}
 	}
 }
 
-func (v *voiceSocket) Recv(ctx context.Context) (port.VoiceInput, error) {
+// queue adds f to the backlog, or fails with errVoiceBacklog when a frame
+// is past its bounds. The socket's failure, its last, always goes in.
+func (v *voiceSocket) queue(f clientFrame) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if f.err == nil && (len(v.backlog) >= maxVoiceBacklogFrames || int64(v.backlogBytes+len(f.data)) > maxRecordingBytes) {
+		return errVoiceBacklog
+	}
+
+	v.backlog = append(v.backlog, f)
+	v.backlogBytes += len(f.data)
+
 	select {
-	case f := <-v.frames:
-		return f.input()
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
+	case v.ready <- struct{}{}:
+	default:
+	}
+
+	return nil
+}
+
+// next takes the oldest frame of the backlog, if there is one.
+func (v *voiceSocket) next() (clientFrame, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	if len(v.backlog) == 0 {
+		return clientFrame{}, false
+	}
+
+	f := v.backlog[0]
+	v.backlog[0] = clientFrame{}
+	v.backlog = v.backlog[1:]
+	v.backlogBytes -= len(f.data)
+
+	return f, true
+}
+
+func (v *voiceSocket) Recv(ctx context.Context) (port.VoiceInput, error) {
+	for {
+		if f, ok := v.next(); ok {
+			return f.input()
+		}
+
+		select {
+		case <-v.ready:
+		case <-ctx.Done():
+			return nil, context.Cause(ctx)
+		}
 	}
 }
 
 func (f clientFrame) input() (port.VoiceInput, error) {
 	switch {
 	case f.err != nil:
-		return nil, errGone
+		return nil, f.err
 	case f.typ == websocket.MessageBinary:
 		return port.VoiceAudio{Audio: f.data}, nil
 	case len(f.data) > maxVoiceTextBytes:

@@ -8,7 +8,9 @@ import (
 	nethttp "net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -297,6 +299,86 @@ func TestNew_voiceEnd(t *testing.T) {
 				wantError(t, conn, tc.want)
 
 				wantClose(t, conn, tc.wantStatus)
+			})
+		})
+	}
+}
+
+// A conversation busy for longer than a ping takes, as a transcription can
+// be, keeps the socket of a client that answers pings, and gets every frame
+// the client sent meanwhile; a client that sends more than an utterance's
+// worth meanwhile is told rate_limited.
+func TestNew_voiceBusyConversation(t *testing.T) {
+	t.Parallel()
+
+	const backlog = 5 * 60 * 48000
+
+	cases := []struct {
+		name   string
+		frames [][]byte
+		// overflow is whether the frames are past the backlog.
+		overflow bool
+	}{
+		{"frames within the backlog", [][]byte{{1, 0}, {2, 0}, {3, 0}}, false},
+		{"one sample past the backlog", append(slices.Repeat([][]byte{make([]byte, 48000)}, backlog/48000), []byte{1, 0}), true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				f := newFakeApp()
+				f.fakeVoice.hold = make(chan struct{})
+
+				// The client's reader ends as stop closes the socket.
+				var reader sync.WaitGroup
+				defer reader.Wait()
+
+				conn, stop := dialVoice(t, f, "?mode=pipeline")
+				defer stop()
+
+				for _, frame := range tc.frames {
+					if err := conn.Write(t.Context(), websocket.MessageBinary, frame); err != nil {
+						t.Fatalf("write: %v", err)
+					}
+				}
+
+				if tc.overflow {
+					wantError(t, conn, errorWant{code: "rate_limited"})
+					wantClose(t, conn, websocket.StatusPolicyViolation)
+
+					return
+				}
+
+				// The client reads on, so it answers each ping.
+				closed := make(chan struct{})
+				reader.Go(func() {
+					defer close(closed)
+
+					_, _, _ = conn.Read(t.Context())
+				})
+
+				time.Sleep(3 * (pingInterval + pongTimeout))
+				synctest.Wait()
+
+				select {
+				case <-closed:
+					t.Fatal("the socket of a client answering pings ended while the conversation was busy")
+				default:
+				}
+
+				close(f.fakeVoice.hold)
+				synctest.Wait()
+
+				var want []port.VoiceInput
+				for _, frame := range tc.frames {
+					want = append(want, port.VoiceAudio{Audio: frame})
+				}
+
+				if got := f.fakeVoice.received(); !reflect.DeepEqual(got, want) {
+					t.Errorf("inputs %+v, want %+v", got, want)
+				}
 			})
 		})
 	}
