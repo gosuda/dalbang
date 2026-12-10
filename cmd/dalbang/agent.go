@@ -6,10 +6,12 @@ import (
 	"iter"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"slices"
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/out/anthropic"
+	"gosuda.org/dalbang/internal/out/botframework"
 	"gosuda.org/dalbang/internal/out/cdp"
 	"gosuda.org/dalbang/internal/out/egress"
 	"gosuda.org/dalbang/internal/out/fetch"
@@ -17,6 +19,9 @@ import (
 	mcpout "gosuda.org/dalbang/internal/out/mcp"
 	"gosuda.org/dalbang/internal/out/media"
 	"gosuda.org/dalbang/internal/out/responses"
+	"gosuda.org/dalbang/internal/out/slack"
+	"gosuda.org/dalbang/internal/out/smtp"
+	"gosuda.org/dalbang/internal/out/x"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -33,7 +38,7 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 		return app.Agent{}, err
 	}
 
-	ag := app.Agent{Model: models, Web: fetch.New(), Mail: imap.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget, MCP: c.mcp()}
+	ag := app.Agent{Model: models, Web: fetch.New(), Mail: imap.New(), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget, MCP: c.mcp(), Channels: c.channels()}
 
 	// checkAutoReviewModel has parsed it; empty leaves each bot's own model.
 	if ref, err := parseModel(c.AutoReviewModel); err == nil {
@@ -63,6 +68,32 @@ func (c config) mcp() app.MCP {
 	}
 
 	return ag
+}
+
+// channels builds the adapters of the channels and meetings. Slack and
+// Bot Framework reach public addresses only; Teams activities reach the
+// server at the public origin, which Bot Framework needs to be HTTPS. X is
+// on when the operator configured its account.
+func (c config) channels() app.Channels {
+	transport := mcpout.Transport(egress.System())
+	ch := app.Channels{Slack: slack.New(transport), BotFramework: botframework.New(transport), SMTP: smtp.New(), Meetings: cdp.Dialer{}}
+
+	if c.X.AccountID == "" {
+		return ch
+	}
+
+	ch.Secrets = []port.Secret{c.X.clientSecret, c.X.bearerToken, c.X.refreshToken}
+	ch.X = x.New(x.Config{
+		AccountID: c.X.AccountID, ClientID: c.X.ClientID, ClientSecret: c.X.clientSecret, BearerToken: c.X.bearerToken,
+		Tokens: xTokens{path: filepath.Join(c.DataDir, xTokensFile), identity: c.Vault.identity, initial: c.X.refreshToken},
+	})
+
+	// x.resolve has required the origin, and listen.resolve has checked it.
+	if origin, err := c.Listen.http().Origin(); err == nil {
+		ch.XRedirectURI = origin + "/v1/x/oauth/callback"
+	}
+
+	return ch
 }
 
 // models builds the adapter of each provider with a key, and offers their
