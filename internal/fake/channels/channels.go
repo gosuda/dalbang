@@ -60,6 +60,8 @@ type Slack struct {
 	// +checklocks:mu
 	connections int
 	// +checklocks:mu
+	checks int
+	// +checklocks:mu
 	posts []Sent
 }
 
@@ -107,6 +109,14 @@ func (s *Slack) Release() {
 	s.held = nil
 }
 
+// Checks returns how many times CheckSlack was called.
+func (s *Slack) Checks() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.checks
+}
+
 // Connections returns how many Socket Mode connections opened.
 func (s *Slack) Connections() int {
 	s.mu.Lock()
@@ -133,6 +143,7 @@ func (s *Slack) signIn(t port.SlackTokens) error {
 func (s *Slack) CheckSlack(ctx context.Context, t port.SlackTokens) error {
 	s.mu.Lock()
 	held := s.held
+	s.checks++
 	s.mu.Unlock()
 
 	if held != nil {

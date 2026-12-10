@@ -219,6 +219,69 @@ func TestChannelTest_keepsAHealthyConnection(t *testing.T) {
 	})
 }
 
+// TestChannelTest_restartsNoListenerItWouldFail: Tests of a failed channel
+// whose service still fails each check it once and restart no listener,
+// which would only sign in and fail again.
+func TestChannelTest_restartsNoListenerItWouldFail(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		ch := c.create(c.slackInput())
+		c.startChannels()
+		synctest.Wait()
+
+		c.slack.Fail(port.ErrUnavailable)
+		synctest.Wait()
+
+		checks := c.slack.Checks()
+
+		for range 3 {
+			if _, err := c.app.TestChannel(t.Context(), c.p, ch.ID); err != nil {
+				t.Fatalf("TestChannel: %v", err)
+			}
+		}
+
+		synctest.Wait()
+
+		if got := c.slack.Checks() - checks; got != 3 {
+			t.Errorf("three Tests of a channel Slack fails made %d checks, want 3: one each, and no listener restarted", got)
+		}
+	})
+}
+
+// TestChannel_disabledTakesNoMessage: a message that reaches a channel
+// stored as disabled is dropped, not stored, and starts no task.
+func TestChannel_disabledTakesNoMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		ch := c.create(c.slackInput())
+		c.startChannels()
+		synctest.Wait()
+
+		if err := c.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			rec, err := tx.Channel(ctx, ch.ID)
+			if err != nil {
+				return err
+			}
+
+			rec.Channel.Enabled = false
+
+			return tx.UpdateChannel(ctx, rec)
+		}); err != nil {
+			t.Fatalf("disable the channel in storage: %v", err)
+		}
+
+		if err := c.slack.Deliver(t.Context(), slackMessage()); err != nil {
+			t.Fatalf("Deliver: %v, want the message acknowledged and dropped", err)
+		}
+
+		synctest.Wait()
+
+		if n, started := len(c.waiting()), len(c.tasksStarted()); n != 0 || started != 0 {
+			t.Errorf("%d messages wait and %d tasks started on a disabled channel, want none", n, started)
+		}
+	})
+}
+
 // TestVaultItem_changeStopsTheListenerUsingIt: deleting or changing a vault
 // item a channel signs in with restarts its listener on what the vault now
 // holds, so no listener keeps the old token.

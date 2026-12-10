@@ -175,6 +175,9 @@ func (l *listeners) runs(id port.ChannelID) bool {
 // held. A listener that storage keeps it from restarting goes on until
 // its channel changes, and the log says so.
 func (a *agent) relisten(ctx context.Context, owner port.AccountID, id port.VaultItemID) {
+	// The item changed already, so the restart must not end with its caller.
+	ctx = context.WithoutCancel(ctx)
+
 	var recs []port.ChannelRecord
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {

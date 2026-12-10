@@ -243,9 +243,10 @@ func (a *agent) TestChannel(ctx context.Context, p port.Principal, id port.Chann
 		return port.Channel{}, fmt.Errorf("test channel: %w", err)
 	}
 
-	// A listener that runs on a channel that was ready keeps its
-	// connection; one that stopped, or failed, starts again.
-	if rec.Channel.State == port.ChannelFailed || !a.listen.runs(id) {
+	// A channel the check finds working gets its listener back when it
+	// stopped or failed; a running one on a channel that was ready keeps its
+	// connection, and one the check finds failing would fail again.
+	if c.State == port.ChannelReady && (rec.Channel.State == port.ChannelFailed || !a.listen.runs(id)) {
 		rec.Channel = c
 		a.listen.restart(ctx, rec)
 	}
