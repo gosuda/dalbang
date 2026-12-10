@@ -262,6 +262,11 @@ type AttentionStore interface {
 	// OpenAttentions returns bot's open attentions by RaisedAt, then by
 	// ID's byte order. A bot with none, stored or not, has an empty list.
 	OpenAttentions(ctx context.Context, bot BotID) ([]Attention, error)
+
+	// DropEndedAttentions removes bot's attentions that ended before before,
+	// and returns how many it removed. An open one stays. Only the retention
+	// sweep calls it.
+	DropEndedAttentions(ctx context.Context, bot BotID, before time.Time) (int, error)
 }
 
 // EscalationStore moves stored attentions along their ladder. Storage holds

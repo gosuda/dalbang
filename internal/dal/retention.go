@@ -114,6 +114,78 @@ func (t *tx) oldEvents(ctx context.Context, stream string, before time.Time, upT
 	return old, nil
 }
 
+// DropChannelMessages reads the messages of bot's channels that a task took
+// up and compares their times in Go, as DropStreamEvents does.
+func (t *tx) DropChannelMessages(ctx context.Context, bot port.BotID, before time.Time) (int, error) {
+	n, err := t.dropOld(ctx, aged{"channel_messages", `
+		SELECT channel_messages.id, channel_messages.received_at FROM channel_messages
+		JOIN channels ON channels.id = channel_messages.channel
+		WHERE channels.bot = ? AND channel_messages.task IS NOT NULL`}, before, string(bot))
+	if err != nil {
+		return 0, fmt.Errorf("drop old channel messages of bot %s: %w", bot, err)
+	}
+
+	return n, nil
+}
+
+// DropEndedAttentions reads the attentions of bot that ended, and compares
+// their times in Go.
+func (t *tx) DropEndedAttentions(ctx context.Context, bot port.BotID, before time.Time) (int, error) {
+	n, err := t.dropOld(ctx, aged{"attentions", `SELECT id, ended_at FROM attentions WHERE bot = ? AND ended_at IS NOT NULL`}, before, string(bot))
+	if err != nil {
+		return 0, fmt.Errorf("drop old attentions of bot %s: %w", bot, err)
+	}
+
+	return n, nil
+}
+
+// aged is a table, and the query that selects the ID and the time of the
+// rows of it that a retention drop may remove.
+type aged struct{ table, query string }
+
+// dropOld deletes the rows a names, with args, whose time is before before,
+// and returns how many.
+func (t *tx) dropOld(ctx context.Context, a aged, before time.Time, args ...any) (int, error) {
+	rows, err := t.sql.QueryContext(ctx, a.query, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var old []string
+
+	for rows.Next() {
+		var (
+			id string
+			at time.Time
+		)
+		if err := rows.Scan(&id, timeColumn(&at)); err != nil {
+			return 0, err
+		}
+
+		if at.Before(before) {
+			old = append(old, id)
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	if len(old) == 0 {
+		return 0, nil
+	}
+
+	ids, err := json.Marshal(old)
+	if err != nil {
+		return 0, err
+	}
+
+	n, err := t.exec(ctx, `DELETE FROM `+a.table+` WHERE id IN (SELECT value FROM json_each(?))`, string(ids))
+
+	return int(n), err
+}
+
 func (t *tx) LastTaskStart(ctx context.Context, owner port.AccountID) (time.Time, error) {
 	rows, err := t.sql.QueryContext(ctx, `
 		SELECT tasks.created_at FROM tasks JOIN bots ON bots.id = tasks.bot WHERE bots.owner = ?`, string(owner))

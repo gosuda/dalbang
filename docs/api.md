@@ -1448,10 +1448,11 @@ A **member** answer:
   `always_allow`. A computer that started while the team allowed no root
   commands runs none until it starts again.
 - `retention.messages_days` deletes, once a day, from every bot of the
-  team's members, chats with Team Bots included, the transcript messages
-  and the bot's events older than the period. A bot with a task under way
-  waits for the next day; a task waits on a card 30 days at most, since a
-  card lapses by then. A deletion ends just before a user message, so a
+  team's members, chats with Team Bots included, the transcript messages,
+  the messages its channels received that a task took up, the attentions
+  that ended, and the bot's events older than the period. A bot with a
+  task under way waits for the next day; a task waits on a card 30 days at
+  most, since a card lapses by then. A deletion ends just before a user message, so a
   conversation never opens with an answer or a tool result, and a few
   messages past the period can stay until a later day. A bot whose deleted
   messages held outside content, such as a page or another member's skill,

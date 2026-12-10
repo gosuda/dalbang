@@ -32,6 +32,8 @@ var retentionChecks = []check{
 	{"DropStreamEventsStopsAtANewerEvent", checkDropStreamEventsStopsAtANewerEvent},
 	{"KeepTaintOutlivesUpdates", checkKeepTaintOutlivesUpdates},
 	{"EventsKeepTheirTeamStamp", checkEventsKeepTheirTeamStamp},
+	{"DropChannelMessagesKeepsWhatWaitsAndWhatIsNew", checkDropChannelMessages},
+	{"DropEndedAttentionsKeepsOpenAndNew", checkDropEndedAttentions},
 }
 
 // namer makes the stored records of acc-ada's bot-1 name ref.

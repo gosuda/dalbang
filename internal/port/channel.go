@@ -500,7 +500,8 @@ type ChannelWatchStore interface {
 }
 
 // ChannelMessageStore keeps the messages channels received until tasks take
-// them up, and which task answers which.
+// them up, and which task answers which, until the retention sweep drops the
+// old ones.
 type ChannelMessageStore interface {
 	// ReceiveChannelMessage stores m, waiting, on its stored channel. It
 	// fails with ErrConflict when m.ID is taken or the channel holds a
@@ -524,6 +525,12 @@ type ChannelMessageStore interface {
 
 	// ChannelMessageOfTask returns the message task answers.
 	ChannelMessageOfTask(ctx context.Context, task TaskID) (ChannelMessage, error)
+
+	// DropChannelMessages removes the messages that bot's channels received
+	// before before and a task took up, and returns how many it removed. A
+	// message that still waits for a task stays, since nothing has answered
+	// it.
+	DropChannelMessages(ctx context.Context, bot BotID, before time.Time) (int, error)
 }
 
 // XLinkStore keeps the links of X accounts under way and where the reading
