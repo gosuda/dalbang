@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -332,6 +333,110 @@ func TestReadActivity_keySetRefresh(t *testing.T) {
 		}
 
 		fetches(3)
+	})
+}
+
+// TestReadActivity_keySetOutage: with no key set read, an outage of Bot
+// Framework's metadata is ErrUnavailable and is tried again at most once
+// in five minutes; once a set was read, a failed daily refresh keeps it.
+func TestReadActivity_keySetOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, err := fakebf.New(guid(), guid(), rand.Text())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var down atomic.Bool
+
+		var tries atomic.Int32
+
+		network := pipenet.Serve(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Host == "login.botframework.com" && down.Load() {
+				tries.Add(1)
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+
+				return
+			}
+
+			service.ServeHTTP(w, req)
+		}))
+		defer network.Close()
+
+		client := botframework.New(network.Transport())
+		appID := audienceOf(t, service.Token(fakebf.ServiceURL))
+		read := func() error {
+			_, _, err := client.ReadActivity(t.Context(), appID, "Bearer "+service.Token(fakebf.ServiceURL), fakebf.Message("1", "a:1", "Ann", "hi"))
+
+			return err
+		}
+
+		down.Store(true)
+
+		for range 3 {
+			if err := read(); !errors.Is(err, port.ErrUnavailable) {
+				t.Fatalf("with the metadata down: %v, want ErrUnavailable", err)
+			}
+		}
+
+		if got := tries.Load(); got != 1 {
+			t.Fatalf("the metadata was tried %d times within five minutes, want 1", got)
+		}
+
+		time.Sleep(5 * time.Minute)
+		down.Store(false)
+
+		if err := read(); err != nil {
+			t.Fatalf("with the metadata back: %v", err)
+		}
+
+		time.Sleep(25 * time.Hour)
+		down.Store(true)
+
+		if err := read(); err != nil {
+			t.Fatalf("a failed daily refresh refused a known key: %v", err)
+		}
+	})
+}
+
+// audienceOf returns the aud claim of token.
+func audienceOf(t *testing.T, token string) string {
+	t.Helper()
+
+	data, err := base64.RawURLEncoding.DecodeString(strings.Split(token, ".")[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var c struct {
+		Aud string `json:"aud"`
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		t.Fatal(err)
+	}
+
+	return c.Aud
+}
+
+// TestReadActivity_cleansText: a sender and text with control characters
+// and past the caps arrive as one line and cut text that storage keeps.
+func TestReadActivity_cleansText(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		text := "first\r\nsecond\x00" + strings.Repeat("x", port.MaxChannelTextRunes)
+		body := fakebf.Message("1", "a:1", "Ann\nBob\x1b"+strings.Repeat("y", port.MaxChannelSenderRunes), text)
+
+		in, ok, err := r.client.ReadActivity(t.Context(), r.app.AppID, "Bearer "+r.service.Token(fakebf.ServiceURL), body)
+		if err != nil || !ok {
+			t.Fatalf("ok %v, %v", ok, err)
+		}
+
+		if err := (port.ChannelMessage{ChannelInbound: in}).Check(port.ChannelTeams); err != nil {
+			t.Fatal(err)
+		}
+
+		if !strings.HasPrefix(string(in.Text), "first\nsecond ") || !strings.HasPrefix(string(in.From), "Ann Bob ") {
+			t.Fatalf("from %.20q, text %.20q", in.From, in.Text)
+		}
 	})
 }
 

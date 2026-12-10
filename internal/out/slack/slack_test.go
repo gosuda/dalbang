@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -347,6 +348,70 @@ func TestPostSlack_postsToTheThread(t *testing.T) {
 			t.Fatal("PostSlack took an address of two lines")
 		}
 	})
+}
+
+// TestListenSlack_cleansText: a message with control characters and past
+// the cap arrives as cut text that storage keeps.
+func TestListenSlack_cleansText(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		b := &inbox{}
+		r.listen(t, b)
+		synctest.Wait()
+
+		text := "first\r\nsecond\x00" + strings.Repeat("x", port.MaxChannelTextRunes)
+		payload, err := json.Marshal(map[string]any{"type": "event_callback", "event": map[string]any{
+			"type": "message", "channel_type": "im", "channel": "D024BE91L", "user": "U2147483697", "text": text, "ts": "1355517523.000005",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		r.slack.Queue("e1", "events_api", payload)
+		synctest.Wait()
+
+		got := b.delivered()
+		if len(got) != 1 {
+			t.Fatalf("delivered %d messages, want 1", len(got))
+		}
+
+		if err := (port.ChannelMessage{ChannelInbound: got[0]}).Check(port.ChannelSlack); err != nil {
+			t.Fatal(err)
+		}
+
+		if !strings.HasPrefix(string(got[0].Text), "first\nsecond ") {
+			t.Fatalf("text %.20q", got[0].Text)
+		}
+	})
+}
+
+// TestCheckSlack_refusesWhatIsNotSlack: a bot token that signs in as no
+// bot is refused, and a Socket Mode URL that is not wss at slack.com is
+// not followed.
+func TestCheckSlack_refusesWhatIsNotSlack(t *testing.T) {
+	for _, tc := range []struct {
+		name, authTest, open string
+		want                 error
+	}{
+		{"a user token as the bot's", `{"ok":true,"user_id":"U1","user":"ann"}`, `{"ok":true,"url":"wss://wss-primary.slack.com/link/?ticket=1"}`, port.ErrChannelCredentials},
+		{"a URL at another host", `{"ok":true,"bot_id":"B1"}`, `{"ok":true,"url":"wss://slack.com.example.net/link/?ticket=1"}`, port.ErrUnavailable},
+		{"a URL that is not wss", `{"ok":true,"bot_id":"B1"}`, `{"ok":true,"url":"ws://wss-primary.slack.com/link/?ticket=1"}`, port.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				answers := map[string]string{"/api/auth.test": tc.authTest, "/api/apps.connections.open": tc.open}
+				network := pipenet.Serve(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					_, _ = w.Write([]byte(answers[req.URL.Path]))
+				}))
+				defer network.Close()
+
+				tokens := port.SlackTokens{App: port.NewSecret([]byte("xapp-1-" + rand.Text())), Bot: port.NewSecret([]byte("xoxb-" + rand.Text()))}
+				if err := slack.New(network.Transport()).CheckSlack(t.Context(), tokens); !errors.Is(err, tc.want) {
+					t.Fatalf("CheckSlack: %v, want %v", err, tc.want)
+				}
+			})
+		})
+	}
 }
 
 // TestListenSlack_recordedFrames: every recorded frame is read; the
