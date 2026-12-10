@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -50,148 +49,18 @@ func (l *mcpLink) refreshSlot(id port.MCPServerID) *semaphore.Weighted {
 	return slot
 }
 
-// FinishMCPSignIn completes p's sign-in whose state parameter is state: it
-// exchanges code for tokens at the authorization server the sign-in's
-// client was registered with, seals them and connects the server.
-func (a *agent) FinishMCPSignIn(ctx context.Context, p port.Principal, state, code string) (port.MCPServer, error) {
-	if err := a.serving(); err != nil {
-		return port.MCPServer{}, fmt.Errorf("finish MCP sign-in: %w", err)
-	}
-
-	in, err := a.takeSignIn(ctx, p, state)
-	if err != nil {
-		return port.MCPServer{}, fmt.Errorf("finish MCP sign-in: %w", err)
-	}
-
-	tokens, err := a.exchange(ctx, in, code)
-	if err == nil {
-		err = a.storeTokens(ctx, in.rec, tokens)
-	}
-
-	if err != nil {
-		return port.MCPServer{}, fmt.Errorf("finish MCP sign-in: %w", err)
-	}
-
-	conn, err := a.connect(ctx, in.rec)
-
-	return conn.Server, err
-}
-
-// signIn is a sign-in taken from storage, opened, with its server.
-type signIn struct {
-	rec port.MCPServerRecord
-	req port.MCPAuthorization
-}
-
-// takeSignIn takes p's sign-in of state from storage, so a redirect
-// completes it at most once, and opens it. One past its expiry, or of a
-// server that is not p's, is taken too, and fails as refusal says.
-func (a *agent) takeSignIn(ctx context.Context, p port.Principal, state string) (signIn, error) {
-	var in signIn
-
-	// refused is why a sign-in that was taken cannot complete; the take
-	// stands.
-	var refused error
-
-	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		s, err := tx.TakeMCPSignIn(ctx, hashToken(state))
-		if err != nil {
-			return err
-		}
-
-		if in.rec, err = tx.MCPServer(ctx, s.Server); err != nil {
-			return err
-		}
-
-		if refused = refusal(in.rec, s, p); refused != nil {
-			return nil
-		}
-
-		if in.rec.OAuth == nil {
-			return fmt.Errorf("the server's sign-in was dropped: %w", port.ErrNotFound)
-		}
-
-		key, err := a.keys.account(ctx, tx, in.rec.Owner)
-		if err != nil {
-			return err
-		}
-
-		verifier, err := open(s.Verifier, key)
-		if err != nil {
-			return err
-		}
-		defer clear(verifier)
-
-		in.req = port.MCPAuthorization{State: state, Verifier: string(verifier), RedirectURI: s.RedirectURI}
-		in.req.Client, err = openClient(in.rec.OAuth, key)
-
-		return err
-	})
-	if err = cmp.Or(err, refused); err != nil {
-		return signIn{}, err
-	}
-
-	return in, nil
-}
-
-// refusal says why p cannot complete sign-in s to rec's server, or nil.
-// Whoever opens a sign-in URL brings its code back, so only the owner's
-// session completes it: another account's would bind its authorization to
-// the owner's server. That try spends the sign-in, so the code its browser
-// holds completes nothing later, even when passed on to the owner, and it
-// is told not found before expired, so it learns nothing of the sign-in.
-func refusal(rec port.MCPServerRecord, s port.MCPSignIn, p port.Principal) error {
-	switch {
-	case rec.Owner != p.Account.ID:
-		return fmt.Errorf("the sign-in is another account's: %w", port.ErrNotFound)
-	case !time.Now().Before(s.ExpiresAt):
-		return fmt.Errorf("the sign-in lapsed: %w", port.ErrExpired)
-	default:
-		return nil
-	}
-}
-
-// exchange trades code for tokens at the authorization server of in's
-// server, which must be the one its client was registered with. A code the
-// authorization server refuses fails with ErrForbidden.
-func (a *agent) exchange(ctx context.Context, in signIn, code string) (port.MCPTokens, error) {
-	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
-	defer cancel()
-
-	as, err := a.mcp.OAuth.DiscoverMCPAuth(ctx, in.rec.Server.Transport.URL)
-	if err != nil {
-		return port.MCPTokens{}, fmt.Errorf("%w: %w", port.ErrUnavailable, err)
-	}
-
-	if as.Issuer != in.rec.OAuth.Issuer {
-		return port.MCPTokens{}, fmt.Errorf("the server's authorization server changed to %s: %w", as.Issuer, port.ErrForbidden)
-	}
-
-	in.req.AuthServer = as
-
-	tokens, err := a.mcp.OAuth.ExchangeMCPCode(ctx, in.req, code)
-
-	switch {
-	case errors.Is(err, port.ErrMCPGrantRefused):
-		return port.MCPTokens{}, fmt.Errorf("%w: %w", port.ErrForbidden, err)
-	case err != nil:
-		return port.MCPTokens{}, fmt.Errorf("%w: %w", port.ErrUnavailable, err)
-	default:
-		return tokens, nil
-	}
-}
-
 // startSignIn registers a client with the authorization server of rec's
-// server when it has none there, and starts a sign-in: the server waits in
-// MCPNeedsSignIn, and the connection carries the URL its owner opens.
-func (a *agent) startSignIn(ctx context.Context, rec port.MCPServerRecord) (port.MCPConnection, error) {
+// server when it has none there, and starts a sign-in whose return is ret:
+// the server waits in MCPNeedsSignIn, and the connection carries the URL its
+// owner opens.
+func (a *agent) startSignIn(ctx context.Context, rec port.MCPServerRecord, ret port.MCPReturn) (port.MCPConnection, error) {
 	if a.mcp.RedirectURI == "" {
 		server, err := a.record(ctx, rec, mcpOutcome{state: port.MCPFailed, problem: "This server has no public address for the sign-in to return to; the operator sets listen.public_origin."})
 
 		return port.MCPConnection{Server: server}, err
 	}
 
-	signInURL, err := a.signInURL(ctx, rec)
+	signInURL, err := a.signInURL(ctx, rec, ret)
 	if err != nil {
 		server, recErr := a.record(ctx, rec, mcpOutcome{state: port.MCPFailed, problem: a.problem(ctx, rec.Owner, err)})
 
@@ -206,7 +75,7 @@ func (a *agent) startSignIn(ctx context.Context, rec port.MCPServerRecord) (port
 // signInURL stores a new sign-in to rec's server, with a client registered
 // first when the server has none at its authorization server, and returns
 // the URL of its authorization request.
-func (a *agent) signInURL(ctx context.Context, rec port.MCPServerRecord) (string, error) {
+func (a *agent) signInURL(ctx context.Context, rec port.MCPServerRecord, ret port.MCPReturn) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 
@@ -243,16 +112,23 @@ func (a *agent) signInURL(ctx context.Context, rec port.MCPServerRecord) (string
 		req.Scopes = as.Scopes
 	}
 
-	if err := a.storeSignIn(ctx, rec, grant, req); err != nil {
+	if err := a.storeSignIn(ctx, rec, grant, startedSignIn{req, ret}); err != nil {
 		return "", err
 	}
 
 	return a.mcp.OAuth.MCPSignInURL(req), nil
 }
 
-// storeSignIn stores grant as rec's server's and the sign-in req, its
+// startedSignIn is a sign-in being started: its authorization request, and
+// how its redirect hands its result back.
+type startedSignIn struct {
+	req port.MCPAuthorization
+	ret port.MCPReturn
+}
+
+// storeSignIn stores grant as rec's server's and the sign-in started, its
 // state only as a hash and its verifier sealed.
-func (a *agent) storeSignIn(ctx context.Context, rec port.MCPServerRecord, grant *port.MCPOAuthGrant, req port.MCPAuthorization) error {
+func (a *agent) storeSignIn(ctx context.Context, rec port.MCPServerRecord, grant *port.MCPOAuthGrant, started startedSignIn) error {
 	return a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		stored, err := tx.MCPServer(ctx, rec.Server.ID)
 		if err != nil {
@@ -268,7 +144,7 @@ func (a *agent) storeSignIn(ctx context.Context, rec port.MCPServerRecord, grant
 			return err
 		}
 
-		verifier, err := seal([]byte(req.Verifier), key.Recipient())
+		verifier, err := seal([]byte(started.req.Verifier), key.Recipient())
 		if err != nil {
 			return err
 		}
@@ -283,8 +159,8 @@ func (a *agent) storeSignIn(ctx context.Context, rec port.MCPServerRecord, grant
 		}
 
 		return tx.CreateMCPSignIn(ctx, port.MCPSignIn{
-			StateHash: hashToken(req.State), Server: rec.Server.ID, Verifier: verifier,
-			RedirectURI: req.RedirectURI, ExpiresAt: time.Now().Add(signInLifetime),
+			StateHash: hashToken(started.req.State), Server: rec.Server.ID, Verifier: verifier,
+			RedirectURI: started.req.RedirectURI, Return: started.ret, ExpiresAt: time.Now().Add(signInLifetime),
 		})
 	})
 }

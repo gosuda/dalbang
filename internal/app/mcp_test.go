@@ -29,31 +29,34 @@ func mcpOwner(t *testing.T, f *fakeMCP) (*rig, port.Principal) {
 
 // TestMCP_signInRoundTrip: an OAuth server without tokens waits for a
 // sign-in, whose redirect, carrying the state and a code only the sign-in's
-// verifier exchanges, leaves the server Ready with its tools, each
-// external since the server is remote. The tokens are stored sealed, and
-// the state completes one sign-in: used again, or never issued, it is not
-// found.
+// verifier exchanges, lands it once, with the sign-in's return. The handoff
+// that landing gives finishes it once, and leaves the server Ready with its
+// tools, each external since the server is remote. The tokens are stored
+// sealed. An unknown state lands nothing, and a used handoff finishes
+// nothing.
 func TestMCP_signInRoundTrip(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFakeMCP(searchTool)
 		r, p := mcpOwner(t, f)
 
-		conn, err := r.app.CreateMCPServer(t.Context(), p, oauthInput)
-		if err != nil || conn.Server.State != port.MCPNeedsSignIn || conn.SignInURL == "" {
-			t.Fatalf("CreateMCPServer = %+v, %v; want a server that needs a sign-in, with its URL", conn, err)
+		_, state, code := firstLanding(t, r, f, p)
+
+		h, ret, err := r.app.LandMCPSignIn(t.Context(), state, secretOf(code))
+		if err != nil || ret != port.MCPReturnWeb || h.State != state || h.Secret.IsZero() {
+			t.Fatalf("LandMCPSignIn = %+v, %q, %v; want the handoff of the web sign-in", h, ret, err)
 		}
 
-		state, code := f.approve(t, conn.SignInURL)
+		server, err := r.app.FinishMCPSignIn(t.Context(), p, h)
+		wantReady(t, "FinishMCPSignIn", server, err)
 
-		server, err := r.app.FinishMCPSignIn(t.Context(), p, state, code)
-		if err != nil || server.State != port.MCPReady || len(server.Tools) != 1 || server.Tools[0].Effect != port.EffectExternal {
-			t.Fatalf("FinishMCPSignIn = %+v, %v; want a Ready server whose read-only tool is external", server, err)
+		if len(server.Tools) != 1 || server.Tools[0].Effect != port.EffectExternal {
+			t.Errorf("the tools %+v, want the read-only tool, external since the server is remote", server.Tools)
 		}
 
-		_, err = r.app.FinishMCPSignIn(t.Context(), p, state, code)
-		wantCode(t, "a used state", err, port.CodeNotFound)
+		_, err = r.app.FinishMCPSignIn(t.Context(), p, h)
+		wantCode(t, "a used handoff", err, port.CodeNotFound)
 
-		_, err = r.app.FinishMCPSignIn(t.Context(), p, "never-issued", code)
+		_, _, err = r.app.LandMCPSignIn(t.Context(), "never-issued", secretOf(code))
 		wantCode(t, "an unknown state", err, port.CodeNotFound)
 
 		wantSealed(t, r.repo, server.ID, f.secrets())
@@ -91,9 +94,10 @@ func wantSealed(t *testing.T, repo *memrepo.Repo, id port.MCPServerID, secrets [
 	}
 }
 
-// TestMCP_signInLapses: a sign-in whose redirect comes more than ten
-// minutes after it started fails with ErrExpired and is gone after, and a
-// code the authorization server refuses fails with ErrForbidden.
+// TestMCP_signInLapses: a sign-in lives ten minutes from its start, landed
+// or not, since landing does not extend it. A redirect that comes later
+// fails with ErrExpired and is gone after, and so does a landing finished
+// later. A code the authorization server refuses fails with ErrForbidden.
 func TestMCP_signInLapses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFakeMCP(searchTool)
@@ -108,20 +112,40 @@ func TestMCP_signInLapses(t *testing.T) {
 
 		time.Sleep(10*time.Minute + time.Second)
 
-		_, err = r.app.FinishMCPSignIn(t.Context(), p, state, code)
-		wantCode(t, "a sign-in past ten minutes", err, port.CodeExpired)
+		_, _, err = r.app.LandMCPSignIn(t.Context(), state, port.NewSecret([]byte(code)))
+		wantCode(t, "a redirect past ten minutes", err, port.CodeExpired)
 
-		_, err = r.app.FinishMCPSignIn(t.Context(), p, state, code)
+		_, _, err = r.app.LandMCPSignIn(t.Context(), state, port.NewSecret([]byte(code)))
 		wantCode(t, "a lapsed sign-in again", err, port.CodeNotFound)
 
-		conn, err = r.app.ConnectMCPServer(t.Context(), p, conn.Server.ID)
+		conn, err = r.app.ConnectMCPServer(t.Context(), p, conn.Server.ID, port.MCPReturnWeb)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h, _ := returned(t, r.app, f, conn.SignInURL)
+
+		time.Sleep(10*time.Minute + time.Second)
+
+		_, err = r.app.FinishMCPSignIn(t.Context(), p, h)
+		wantCode(t, "a landing finished past ten minutes", err, port.CodeExpired)
+
+		_, err = r.app.FinishMCPSignIn(t.Context(), p, h)
+		wantCode(t, "a lapsed landing again", err, port.CodeNotFound)
+
+		conn, err = r.app.ConnectMCPServer(t.Context(), p, conn.Server.ID, port.MCPReturnWeb)
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		state, _ = f.approve(t, conn.SignInURL)
 
-		_, err = r.app.FinishMCPSignIn(t.Context(), p, state, "a code the authorization server never gave")
+		h, _, err = r.app.LandMCPSignIn(t.Context(), state, port.NewSecret([]byte("a code the authorization server never gave")))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = r.app.FinishMCPSignIn(t.Context(), p, h)
 		wantCode(t, "a refused code", err, port.CodeForbidden)
 	})
 }
@@ -145,7 +169,7 @@ func TestMCP_refreshesOnceAtATime(t *testing.T) {
 			errs  [2]error
 		)
 
-		connect := func(i int) { conns[i], errs[i] = r.app.ConnectMCPServer(t.Context(), p, server.ID) }
+		connect := func(i int) { conns[i], errs[i] = r.app.ConnectMCPServer(t.Context(), p, server.ID, port.MCPReturnWeb) }
 		wg.Go(func() { connect(0) })
 		wg.Go(func() { connect(1) })
 		wg.Wait()
@@ -177,7 +201,7 @@ func TestMCP_refusedRefreshNeedsSignIn(t *testing.T) {
 		f.revokeAccess()
 		f.revokeRefresh()
 
-		conn, err := r.app.ConnectMCPServer(t.Context(), p, server.ID)
+		conn, err := r.app.ConnectMCPServer(t.Context(), p, server.ID, port.MCPReturnWeb)
 		if err != nil || conn.Server.State != port.MCPNeedsSignIn || conn.SignInURL == "" {
 			t.Fatalf("ConnectMCPServer = %+v, %v; want a server that needs a sign-in", conn, err)
 		}
@@ -211,18 +235,18 @@ func TestMCP_movedOriginRegistersANewClient(t *testing.T) {
 			t.Fatalf("CreateMCPServer = %+v, %v; want a sign-in", conn, err)
 		}
 
-		ag.MCP.RedirectURI = "https://moved.example.com/mcp-sign-in"
+		ag.MCP.RedirectURI = "https://moved.example.com/v1/mcp/oauth/callback"
 		moved := appWith(t, r.store, app.Computers{}, ag)
 		t.Cleanup(func() { _ = moved.Shutdown(context.Background()) })
 
-		conn, err = moved.ConnectMCPServer(t.Context(), p, conn.Server.ID)
+		conn, err = moved.ConnectMCPServer(t.Context(), p, conn.Server.ID, port.MCPReturnWeb)
 		if err != nil || conn.SignInURL == "" {
 			t.Fatalf("ConnectMCPServer after the move = %+v, %v; want a sign-in", conn, err)
 		}
 
-		state, code := f.approve(t, conn.SignInURL)
+		h, _ := returned(t, moved, f, conn.SignInURL)
 
-		if server, err := moved.FinishMCPSignIn(t.Context(), p, state, code); err != nil || server.State != port.MCPReady {
+		if server, err := moved.FinishMCPSignIn(t.Context(), p, h); err != nil || server.State != port.MCPReady {
 			t.Errorf("FinishMCPSignIn after the move = %+v, %v; want a Ready server", server, err)
 		}
 	})
@@ -337,7 +361,7 @@ func TestMCP_droppedSignInStaysMasked(t *testing.T) {
 		"refused": func(t *testing.T, b *bots, f *fakeMCP, id port.MCPServerID) error {
 			f.revokeAccess()
 			f.revokeRefresh()
-			_, err := b.app.ConnectMCPServer(t.Context(), b.p, id)
+			_, err := b.app.ConnectMCPServer(t.Context(), b.p, id, port.MCPReturnWeb)
 
 			return err
 		},

@@ -199,7 +199,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `/v1/bots/{id}/routines`, `/v1/routines` | bearer | | Routines with their triggers, Test and run history; see [`docs/api.md`](docs/api.md#routines) |
 | `POST /v1/hooks/{trigger_id}` | the trigger's key as bearer | any bytes, at most 64 KiB | 202 and the run it started or skipped |
 | `/v1/skills` | bearer | | The account's skill library; see [`docs/api.md`](docs/api.md#skills) |
-| `/v1/mcp-servers`, `/v1/mcp-elicitations`, `/v1/mcp/oauth/finish` | bearer | | MCP servers, their sign-in, and answers to their questions; see [`docs/api.md`](docs/api.md#mcp-servers) |
+| `/v1/mcp-servers`, `/v1/mcp-elicitations`, `/v1/mcp/oauth/finish`, `GET /v1/mcp/oauth/callback` | bearer, but none for the callback | | MCP servers, their sign-in, and answers to their questions; see [`docs/api.md`](docs/api.md#mcp-servers) |
 | `/v1/pages` | bearer | | The pages of the caller's bots; see [`docs/api.md`](docs/api.md#pages) |
 | `GET /p/{id}` | none, or bearer | none | A published page, for whoever its access lets read it |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
@@ -223,7 +223,7 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `listen.acme_hosts` | none | acme mode: the host names to get certificates for. The environment variable takes them separated by commas or spaces |
 | `listen.acme_cache_dir` | `<data_dir>/acme` | acme mode: the ACME account key and the certificates |
 | `listen.acme_http_addr` | `:80` | acme mode: HTTP-01 challenges, and redirects to HTTPS |
-| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass. It also makes the MCP OAuth redirect address, the web client's `/mcp-sign-in` page, so outside loopback mode an OAuth MCP server needs it |
+| `listen.public_origin` | `http://` and `listen.addr` in loopback mode, none otherwise | Where browsers reach the server, as `https://host` with an optional port. The WebSockets, the live screen and the bot events, refuse pages of any other origin, and with none they refuse every page; clients that are not browsers send no origin and pass. It also makes the MCP OAuth redirect address, `/v1/mcp/oauth/callback`, so outside loopback mode an OAuth MCP server needs it |
 | `providers.xai.api_key` | none | The xAI key. `providers.openai` and `providers.anthropic` take the same keys. A provider without a key offers nothing |
 | `providers.xai.api_key_env` | none | In place of `api_key`: the name of the environment variable that holds the key |
 | `providers.xai.base_url` | the provider's API | The endpoint, for a gateway in front of the provider |

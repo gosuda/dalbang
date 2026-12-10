@@ -140,6 +140,7 @@ func (t *tx) DeleteMCPServer(_ context.Context, id port.MCPServerID) error {
 		return port.ErrNotFound
 	default:
 		delete(d.mcp, id)
+		delete(d.landings, id)
 
 		for h, s := range d.signIns {
 			if s.Server == id {
@@ -157,8 +158,8 @@ func (t *tx) CreateMCPSignIn(_ context.Context, s port.MCPSignIn) error {
 	switch {
 	case err != nil:
 		return err
-	case s.Verifier.Validate() != nil:
-		return fmt.Errorf("memrepo: the verifier of an MCP sign-in for %s is not sealed", s.Server)
+	case s.Verifier.Validate() != nil, s.Return.Validate() != nil:
+		return fmt.Errorf("memrepo: the verifier of an MCP sign-in for %s is not sealed, or its return is none of web and app", s.Server)
 	case hasKey(d.signIns, s.StateHash):
 		return port.ErrConflict
 	case !hasKey(d.mcp, s.Server):
@@ -186,4 +187,41 @@ func (t *tx) TakeMCPSignIn(_ context.Context, h port.TokenHash) (port.MCPSignIn,
 	s.Verifier = slices.Clone(s.Verifier)
 
 	return s, nil
+}
+
+func (t *tx) ParkMCPLanding(_ context.Context, l port.MCPLanding) error {
+	d, err := t.live()
+
+	switch {
+	case err != nil:
+		return err
+	case l.Verifier.Validate() != nil, l.Code.Validate() != nil:
+		return fmt.Errorf("memrepo: the verifier or the code of an MCP landing for %s is not sealed", l.Server)
+	case !hasKey(d.mcp, l.Server):
+		return fmt.Errorf("memrepo: MCP landing names server %s, which is not stored", l.Server)
+	default:
+		l.Verifier, l.Code = slices.Clone(l.Verifier), slices.Clone(l.Code)
+		d.landings[l.Server] = l
+
+		return nil
+	}
+}
+
+func (t *tx) TakeMCPLanding(_ context.Context, h port.TokenHash) (port.MCPLanding, error) {
+	d, err := t.live()
+	if err != nil {
+		return port.MCPLanding{}, err
+	}
+
+	for server, l := range d.landings {
+		if l.StateHash == h {
+			delete(d.landings, server)
+
+			l.Verifier, l.Code = slices.Clone(l.Verifier), slices.Clone(l.Code)
+
+			return l, nil
+		}
+	}
+
+	return port.MCPLanding{}, port.ErrNotFound
 }

@@ -638,8 +638,8 @@ final class FakeApi implements Api {
   }
 
   @override
-  Future<McpServer> finishMcpSignIn(String state, String code) async {
-    mcpCalls.add('finish $state $code');
+  Future<McpServer> finishMcpSignIn(String state, String handoff) async {
+    mcpCalls.add('finish $state $handoff');
     if (mcpFailure case final failure?) {
       throw failure;
     }

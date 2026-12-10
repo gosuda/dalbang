@@ -265,14 +265,14 @@ func registered(t *testing.T) (*fakeAuthServer, *mcp.Client, port.MCPAuthorizati
 		t.Fatalf("DiscoverMCPAuth = %+v, want %+v", found, want)
 	}
 
-	client, err := c.RegisterMCPClient(t.Context(), found, "https://dalbang.example.com/mcp-sign-in")
+	client, err := c.RegisterMCPClient(t.Context(), found, "https://dalbang.example.com/v1/mcp/oauth/callback")
 	if err != nil || client.ID == "" || client.Secret.IsZero() {
 		t.Fatalf("RegisterMCPClient = %+v, %v", client, err)
 	}
 
 	return as, c, port.MCPAuthorization{
 		AuthServer: found, Client: client, State: rand.Text(), Verifier: rand.Text() + rand.Text(),
-		RedirectURI: "https://dalbang.example.com/mcp-sign-in", Scopes: found.Scopes,
+		RedirectURI: "https://dalbang.example.com/v1/mcp/oauth/callback", Scopes: found.Scopes,
 	}
 }
 

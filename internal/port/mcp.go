@@ -262,6 +262,31 @@ type MCPServerRecord struct {
 	OAuth  *MCPOAuthGrant
 }
 
+// MCPReturn says how the page that an authorization server's redirect
+// reaches hands what the redirect brought to the client that started the
+// sign-in. The client names it when it starts the sign-in, since only the
+// client knows where it can be reached.
+type MCPReturn string
+
+const (
+	// MCPReturnWeb: the page posts the handoff on the BroadcastChannel
+	// dalbang-mcp-sign-in, which the pages of the server's origin share, to
+	// the web client tab that started the sign-in.
+	MCPReturnWeb MCPReturn = "web"
+	// MCPReturnApp: the page links the native app at
+	// dalbang://mcp-sign-in#state=<state>&handoff=<secret>.
+	MCPReturnApp MCPReturn = "app"
+)
+
+// Validate accepts web and app.
+func (r MCPReturn) Validate() error {
+	if r != MCPReturnWeb && r != MCPReturnApp {
+		return &InvalidError{Field: "return_to", Reason: "must be web or app"}
+	}
+
+	return nil
+}
+
 // MCPSignIn is an OAuth sign-in under way, between ConnectMCPServer and the
 // redirect back. Storage keeps the state parameter only as its hash.
 type MCPSignIn struct {
@@ -270,20 +295,51 @@ type MCPSignIn struct {
 	// Verifier is the PKCE code verifier, sealed to the owner's vault key.
 	Verifier    Sealed
 	RedirectURI string
-	ExpiresAt   time.Time
+	// Return is how the redirect hands its result to the client.
+	Return    MCPReturn
+	ExpiresAt time.Time
 }
 
-// MCPServerInput is what a server's owner sets.
+// MCPLanding is a sign-in whose redirect came back: what the sign-in held,
+// less its return, which the redirect's page acted on, and the authorization
+// code the redirect carried, parked until the owner's client finishes the
+// sign-in with the handoff secret that the page gave the browser.
+type MCPLanding struct {
+	StateHash   TokenHash
+	Server      MCPServerID
+	Verifier    Sealed
+	RedirectURI string
+	// Code is the authorization code, sealed to the owner's vault key.
+	Code Sealed
+	// Handoff is the hash of the handoff secret, which storage never keeps.
+	Handoff TokenHash
+	// ExpiresAt is the sign-in's: landing does not extend it.
+	ExpiresAt time.Time
+}
+
+// MCPHandoff is what finishes a landed sign-in besides its owner's session:
+// the state the sign-in started with, and the secret that the page the
+// redirect reached gave the browser, in its body alone. The state alone
+// finishes nothing, since whoever started the sign-in knows it.
+type MCPHandoff struct {
+	State  string
+	Secret Secret
+}
+
+// MCPServerInput is what a server's owner sets, and how the sign-in that
+// saving it may start hands its result back.
 type MCPServerInput struct {
 	Name      MCPServerName
 	Transport MCPTransport
 	Auth      MCPAuth
 	Enabled   bool
+	// Return is no setting of the server, so nothing stores it.
+	Return MCPReturn
 }
 
 // Validate reports every invalid field; Classify shows the first.
 func (in MCPServerInput) Validate() error {
-	return errors.Join(in.Name.Validate(), in.Transport.Validate(), in.Auth.Validate(in.Transport))
+	return errors.Join(in.Name.Validate(), in.Transport.Validate(), in.Auth.Validate(in.Transport), in.Return.Validate())
 }
 
 // MCPConnection is where a connection left a server: the server, and the
@@ -317,17 +373,31 @@ type MCPServerStore interface {
 	DeleteMCPServer(ctx context.Context, id MCPServerID) error
 }
 
-// MCPSignInStore keeps the OAuth sign-ins under way. Each names a stored MCP
-// server and goes with it, and CreateMCPSignIn refuses one of a missing
-// server, or whose verifier fails Sealed.Validate, with a storage failure.
+// MCPSignInStore keeps the OAuth sign-ins under way, and the redirects parked
+// until a client finishes them. Each names a stored MCP server and goes with
+// it. CreateMCPSignIn refuses one of a missing server, with a return that
+// fails MCPReturn.Validate, or whose verifier fails Sealed.Validate, and
+// ParkMCPLanding one of a missing server, or whose verifier or code fails
+// Sealed.Validate, with a storage failure.
 type MCPSignInStore interface {
 	// CreateMCPSignIn stores s. It fails with ErrConflict when its state
 	// hash is taken.
 	CreateMCPSignIn(ctx context.Context, s MCPSignIn) error
 
 	// TakeMCPSignIn returns the sign-in whose state hash is h and deletes
-	// it, so a redirect completes a sign-in at most once.
+	// it, so a redirect lands a sign-in at most once. A sign-in that has
+	// landed is no longer there to take.
 	TakeMCPSignIn(ctx context.Context, h TokenHash) (MCPSignIn, error)
+
+	// ParkMCPLanding stores l, the sign-in that TakeMCPSignIn took with the
+	// code its redirect carried, in place of the landing its server had
+	// parked: a server has at most one, which bounds what redirects park.
+	ParkMCPLanding(ctx context.Context, l MCPLanding) error
+
+	// TakeMCPLanding returns the landing whose state hash is h and deletes
+	// it, so a handoff finishes a sign-in at most once. A sign-in that has
+	// not landed is not found: only a landing can be finished.
+	TakeMCPLanding(ctx context.Context, h TokenHash) (MCPLanding, error)
 }
 
 // MCPServers is how a person connects MCP servers for their bots. A server
@@ -342,11 +412,12 @@ type MCPServers interface {
 	ListMCPServers(ctx context.Context, p Principal) ([]MCPServer, error)
 
 	// CreateMCPServer adds a server of p's and connects it, as
-	// ConnectMCPServer does.
+	// ConnectMCPServer does, with the return in names.
 	CreateMCPServer(ctx context.Context, p Principal, in MCPServerInput) (MCPConnection, error)
 
 	// UpdateMCPServer replaces p's server's settings with in and connects
-	// it again. A change of transport or auth drops its OAuth grant.
+	// it again, as ConnectMCPServer does, with the return in names. A change
+	// of transport or auth drops its OAuth grant.
 	UpdateMCPServer(ctx context.Context, p Principal, id MCPServerID, in MCPServerInput) (MCPConnection, error)
 
 	// DeleteMCPServer deletes p's server with its grant.
@@ -358,17 +429,31 @@ type MCPServers interface {
 type MCPConnections interface {
 	// ConnectMCPServer connects p's server and lists its tools. An OAuth
 	// server without working tokens registers a client when it has none,
-	// starts a sign-in and returns its SignInURL, with the server in
-	// MCPNeedsSignIn. A connection that fails is no error: the server comes
-	// back MCPFailed with its Problem. A stdio server on a computer that is
-	// not Ready fails with ErrConflict.
-	ConnectMCPServer(ctx context.Context, p Principal, id MCPServerID) (MCPConnection, error)
+	// starts a sign-in whose return is ret and returns its SignInURL, with
+	// the server in MCPNeedsSignIn. A connection that fails is no error: the
+	// server comes back MCPFailed with its Problem. A stdio server on a
+	// computer that is not Ready fails with ErrConflict.
+	ConnectMCPServer(ctx context.Context, p Principal, id MCPServerID, ret MCPReturn) (MCPConnection, error)
 
-	// FinishMCPSignIn completes p's sign-in whose state parameter is state
-	// with the authorization code the redirect carried, seals the tokens and
-	// connects the server. An unknown or used state, and a sign-in to a
-	// server that is not p's, fail with ErrNotFound, an expired sign-in with
-	// ErrExpired, and a code the authorization server refuses with
-	// ErrForbidden.
-	FinishMCPSignIn(ctx context.Context, p Principal, state, code string) (MCPServer, error)
+	// LandMCPSignIn is what the redirect of an authorization server does:
+	// it lands the sign-in whose state parameter is state, at most once, and
+	// parks code, which it seals to the owner's vault key, until the owner's
+	// client finishes the sign-in. It returns the handoff, whose secret
+	// exists nowhere else, and how the sign-in's client wants it handed over.
+	// The redirect carries no session, and the state is no secret from
+	// whoever started the sign-in, so landing finishes nothing. An unknown or
+	// landed state fails with ErrNotFound, an expired sign-in with
+	// ErrExpired, and an empty or over-long state or code with an
+	// *InvalidError.
+	LandMCPSignIn(ctx context.Context, state string, code Secret) (MCPHandoff, MCPReturn, error)
+
+	// FinishMCPSignIn completes p's landed sign-in with h: it exchanges the
+	// parked code for tokens at the authorization server the sign-in's
+	// client was registered with, seals them and connects the server. Any
+	// finish of a landing takes it, so none finishes twice. A state that has
+	// not landed or was taken, a sign-in to a server that is not p's, and a
+	// secret that is not the landing's fail with ErrNotFound, whatever the
+	// sign-in's age, an expired sign-in with ErrExpired, and a code the
+	// authorization server refuses with ErrForbidden.
+	FinishMCPSignIn(ctx context.Context, p Principal, h MCPHandoff) (MCPServer, error)
 }

@@ -15,7 +15,8 @@ A server started without its vault identity answers every
 
 - **Bodies.** Every request and response body is one JSON object in UTF-8,
   except the bytes of [images](#images) and [files](#files), a webhook's
-  request body, and the HTML of pages, with `Content-Type: application/json`. A request body must be one object
+  request body, and the HTML of pages and of the
+  [MCP sign-in landing page](#get-v1mcpoauthcallback-no-auth), with `Content-Type: application/json`. A request body must be one object
   with only the documented fields, at most 1 MiB. Field names are snake_case.
 - **Times.** Times are RFC 3339 strings in UTC with up to nanosecond
   precision, such as `"2026-12-08T09:30:15.123456789Z"`.
@@ -1227,13 +1228,13 @@ Every input error is `invalid`, and its `field` is `name`,
 
 A **connection** answer is `{"server": <server>, "sign_in_url": "..."}`.
 `sign_in_url` is present when the server needs a person to sign in: open
-it in a browser. The authorization server sends that browser back to the
-web client's page `/mcp-sign-in` on this server's public origin, which is
-the redirect URI. The page has the person sign in to dalbang and posts the
-state and code it was opened with to
-[`POST /v1/mcp/oauth/finish`](#post-v1mcpoauthfinish-auth), so a sign-in
-completes only with a session of the account that started it. A
-server built without the web client cannot complete a sign-in. OAuth uses PKCE with S256 and resource indicators, and the server
+it in a browser window beside the client, which stays open. Its `state`
+parameter names the sign-in, so a client recognizes the return of a sign-in
+it started. The authorization server sends the browser back to the redirect
+URI, [`GET /v1/mcp/oauth/callback`](#get-v1mcpoauthcallback-no-auth) on this
+server's public origin, and the signed-in client that started the sign-in
+finishes it; see [How a sign-in returns](#how-a-sign-in-returns). OAuth uses
+PKCE with S256 and resource indicators, and the server
 registers itself as a client by dynamic client registration when it has no
 client yet at the server's authorization server. Tokens and the client
 secret are sealed to the account's vault key and never leave the server,
@@ -1253,7 +1254,8 @@ with `unavailable`.
 
 This adds a server and connects it.
 
-- Request: server input.
+- Request: server input, and the query parameter `return_to` of
+  [How a sign-in returns](#how-a-sign-in-returns).
 - 201: the connection answer. A connection that fails is no error: the
   server comes back `failed`, and so does a stdio server whose computer
   is not `ready`.
@@ -1264,7 +1266,8 @@ This adds a server and connects it.
 This replaces the settings and connects the server again. A change of
 transport or auth drops its OAuth tokens.
 
-- Request: server input.
+- Request: server input, and the query parameter `return_to` of
+  [How a sign-in returns](#how-a-sign-in-returns).
 - 200: the connection answer, as for create.
 - Errors: `not_found`, `conflict` (the name is taken), `invalid`.
 
@@ -1278,25 +1281,78 @@ transport or auth drops its OAuth tokens.
 This connects the server again and lists its tools, and starts a sign-in
 when an OAuth server has no working tokens.
 
+- Request: no body, and the query parameter `return_to` of
+  [How a sign-in returns](#how-a-sign-in-returns).
 - 200: the connection answer.
 - Errors: `not_found`, `conflict` (a stdio server on a computer that is not
   `ready`).
 
+### How a sign-in returns
+
+A request that starts a sign-in, create, update or connect, says how the
+redirect hands its result back by the query parameter `return_to`: `web`,
+the default, for a client in a browser, or `app` for the native app. Any
+other value, or a second `return_to`, is `invalid` with `field`
+`return_to`.
+
+1. The client opens `sign_in_url` and keeps its `state` parameter as a
+   sign-in it started.
+2. The person signs in at the authorization server, which sends the browser
+   to the redirect URI with `state` and `code`. That browser holds no
+   session. The landing route takes the sign-in, parks the code on the
+   server, and answers with a page that holds the *handoff*: the state and a
+   one-time secret that no header, log, event or other answer carries.
+3. The page hands the handoff to a client of the same device. For `web` it
+   posts the text `{"state":"...","handoff":"..."}` on the BroadcastChannel
+   `dalbang-mcp-sign-in`, which every page of the server's origin shares. For
+   `app` it links the native app at
+   `dalbang://mcp-sign-in#state=<state>&handoff=<secret>` and runs no script.
+4. The client that started the sign-in takes the return up, and only when
+   its state is one that client started: every tab of the origin sees every
+   return, and a tab that did not start the sign-in ignores it. The client
+   posts the handoff to
+   [`POST /v1/mcp/oauth/finish`](#post-v1mcpoauthfinish-auth) with its
+   session.
+
+The state alone finishes nothing, since whoever started a sign-in knows it:
+the server finishes a sign-in only with the secret, for the account that
+started it. The address of the redirect lands at most once, so a second load
+of it gets no handoff, and any finish of a landing takes it.
+
+### `GET /v1/mcp/oauth/callback` (no auth)
+
+This is the redirect URI of every OAuth MCP server, on this server's public
+origin. The authorization server sends the browser here, and the browser has
+no session. Only GET lands a sign-in: HEAD and every other method answer
+`invalid` and land nothing.
+
+- Query: `state` and `code`, each given once, the code at most 4 KiB.
+  `error` is the authorization server's refusal.
+- 200: an HTML page that hands the handoff over as the sign-in's `return_to`
+  says. The `web` page's one script posts it, and the policy admits that
+  script by its nonce and nothing else.
+- Errors, as the HTML page that says the sign-in failed and holds no
+  handoff: 400 (`error`, a missing or repeated parameter, or a code that is
+  empty or too long), 404 (an unknown state, or one that already landed,
+  which is every load of an address after the first), 410 (more than 10
+  minutes after the sign-in started) and 503 (the server serves no MCP).
+- Every page it answers with is `Cache-Control: no-store` and
+  `Referrer-Policy: no-referrer`, and no header carries the handoff.
+
 ### `POST /v1/mcp/oauth/finish` (auth)
 
-This completes a sign-in with what its redirect brought back to
-`/mcp-sign-in`. Only a session of the account that started the sign-in
-completes it: whoever opens a sign-in URL brings its code back, and the
-check keeps the code that someone led to another account's sign-in URL
-posts with their own session off that account's server.
+This finishes a landed sign-in with its handoff. Only a session of the
+account that started the sign-in does, and only with the secret the landing
+page gave the browser. Any finish of a landing takes it, whether it succeeds
+or not, so a try with another account's session or another secret spends the
+sign-in without exchanging its code.
 
-- Request: `{"state":"...","code":"..."}`.
+- Request: `{"state":"...","handoff":"..."}`.
 - 200: `{"server": <server>}`, connected again with its tools listed.
-- Errors: `not_found` (an unknown or used `state`, or a sign-in of
-  another account's, which the post spends without exchanging the code),
-  `expired` (more than 10 minutes after it started; a sign-in completes
-  at most once either way), `forbidden` (the authorization server
-  refused the code).
+- Errors: `not_found` (a state that has not landed or was taken, a sign-in
+  of another account's, or a missing or wrong `handoff`), `expired` (more
+  than 10 minutes after the sign-in started, landed or not),
+  `forbidden` (the authorization server refused the code).
 
 ### MCP questions
 

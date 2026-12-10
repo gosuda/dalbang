@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"net/url"
 	"slices"
@@ -17,7 +18,7 @@ import (
 const (
 	fakeIssuer      = "https://auth.example.com"
 	fakeMCPURL      = "https://mcp.example.com/mcp"
-	testRedirectURI = "https://dalbang.example.com/mcp-sign-in"
+	testRedirectURI = "https://dalbang.example.com/v1/mcp/oauth/callback"
 )
 
 // fakeMCP is one remote MCP server behind its authorization server, as a
@@ -291,11 +292,46 @@ var oauthInput = port.MCPServerInput{
 	Transport: port.MCPTransport{Kind: port.TransportStreamableHTTP, URL: fakeMCPURL},
 	Auth:      port.MCPAuth{Kind: port.AuthOAuth},
 	Enabled:   true,
+	Return:    port.MCPReturnWeb,
 }
 
 var searchTool = port.MCPTool{
 	Name: "search", Description: "Searches issues.", InputSchema: json.RawMessage(`{"type":"object","properties":{"q":{"type":"string"}}}`),
 	Hints: port.MCPToolHints{ReadOnly: true},
+}
+
+// returned is the redirect of the sign-in at signInURL, which the person
+// approved: the browser it reached lands the sign-in and holds the handoff,
+// and the code it carried is returned too, for what no one may do with it.
+func returned(t *testing.T, a *app.App, f *fakeMCP, signInURL string) (h port.MCPHandoff, code string) {
+	t.Helper()
+
+	state, code := f.approve(t, signInURL)
+
+	h, _, err := a.LandMCPSignIn(t.Context(), state, port.NewSecret([]byte(code)))
+	if err != nil {
+		t.Fatalf("LandMCPSignIn: %v", err)
+	}
+
+	return h, code
+}
+
+// parked takes the landing of state out of storage, as the finish that
+// holds its handoff would, and returns it.
+func parked(t *testing.T, r *rig, state string) (port.MCPLanding, error) {
+	t.Helper()
+
+	var l port.MCPLanding
+
+	err := r.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		l, err = tx.TakeMCPLanding(ctx, sha256.Sum256([]byte(state)))
+
+		return err
+	})
+
+	return l, err
 }
 
 // signedIn adds oauthInput as p's and signs in to it, and returns the
@@ -308,9 +344,9 @@ func signedIn(t *testing.T, a *app.App, f *fakeMCP, p port.Principal) port.MCPSe
 		t.Fatalf("CreateMCPServer: %v", err)
 	}
 
-	state, code := f.approve(t, conn.SignInURL)
+	h, _ := returned(t, a, f, conn.SignInURL)
 
-	server, err := a.FinishMCPSignIn(t.Context(), p, state, code)
+	server, err := a.FinishMCPSignIn(t.Context(), p, h)
 	if err != nil || server.State != port.MCPReady {
 		t.Fatalf("FinishMCPSignIn = %+v, %v; want a Ready server", server, err)
 	}

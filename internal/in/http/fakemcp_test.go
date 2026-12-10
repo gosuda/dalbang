@@ -12,6 +12,9 @@ import (
 // sets. Every use case records its call.
 type fakeMCP struct {
 	conn port.MCPConnection
+	// landed is what LandMCPSignIn answers with: the handoff and the return
+	// of the sign-in it lands.
+	landed landedMCP
 	// err fails every use case.
 	err error
 
@@ -21,6 +24,10 @@ type fakeMCP struct {
 }
 
 type (
+	landedMCP struct {
+		handoff port.MCPHandoff
+		ret     port.MCPReturn
+	}
 	createMCPServerCall struct {
 		p  port.Principal
 		in port.MCPServerInput
@@ -34,9 +41,19 @@ type (
 		p  port.Principal
 		id port.MCPServerID
 	}
-	finishMCPSignInCall struct {
-		p           port.Principal
+	connectMCPServerCall struct {
+		p   port.Principal
+		id  port.MCPServerID
+		ret port.MCPReturn
+	}
+	// landMCPSignInCall and finishMCPSignInCall hold the code and the
+	// secret as plain text, which a port.Secret cannot be compared as.
+	landMCPSignInCall struct {
 		state, code string
+	}
+	finishMCPSignInCall struct {
+		p              port.Principal
+		state, handoff string
 	}
 	answerMCPElicitationCall struct {
 		p  port.Principal
@@ -48,7 +65,9 @@ type (
 func newFakeMCP() *fakeMCP {
 	created := time.Date(2026, 12, 9, 18, 30, 0, 0, seoul)
 
-	return &fakeMCP{conn: port.MCPConnection{
+	return &fakeMCP{landed: landedMCP{
+		handoff: port.MCPHandoff{State: "s1", Secret: port.NewSecret([]byte("the-handoff"))}, ret: port.MCPReturnWeb,
+	}, conn: port.MCPConnection{
 		Server: port.MCPServer{
 			ID: "mcp-1", Name: "github", Enabled: true, State: port.MCPNeedsSignIn,
 			Transport: port.MCPTransport{Kind: port.TransportStreamableHTTP, URL: "https://mcp.example.com/mcp"},
@@ -101,16 +120,39 @@ func (f *fakeMCP) DeleteMCPServer(_ context.Context, p port.Principal, id port.M
 	return f.err
 }
 
-func (f *fakeMCP) ConnectMCPServer(_ context.Context, p port.Principal, id port.MCPServerID) (port.MCPConnection, error) {
-	f.record(mcpServerCall{p, id})
+func (f *fakeMCP) ConnectMCPServer(_ context.Context, p port.Principal, id port.MCPServerID, ret port.MCPReturn) (port.MCPConnection, error) {
+	f.record(connectMCPServerCall{p, id, ret})
 
 	return f.conn, f.err
 }
 
-func (f *fakeMCP) FinishMCPSignIn(_ context.Context, p port.Principal, state, code string) (port.MCPServer, error) {
-	f.record(finishMCPSignInCall{p, state, code})
+func (f *fakeMCP) LandMCPSignIn(_ context.Context, state string, code port.Secret) (port.MCPHandoff, port.MCPReturn, error) {
+	f.record(landMCPSignInCall{state, revealed(code)})
+
+	if f.err != nil {
+		return port.MCPHandoff{}, "", f.err
+	}
+
+	return f.landed.handoff, f.landed.ret, nil
+}
+
+func (f *fakeMCP) FinishMCPSignIn(_ context.Context, p port.Principal, h port.MCPHandoff) (port.MCPServer, error) {
+	f.record(finishMCPSignInCall{p, h.State, revealed(h.Secret)})
 
 	return f.conn.Server, f.err
+}
+
+// revealed is the text of s, which only a test may read.
+func revealed(s port.Secret) string {
+	var text string
+
+	_ = s.Use(func(v []byte) error {
+		text = string(v)
+
+		return nil
+	})
+
+	return text
 }
 
 func (f *fakeMCP) AnswerMCPElicitation(_ context.Context, p port.Principal, id port.MCPElicitationID, a port.MCPElicitAnswer) error {

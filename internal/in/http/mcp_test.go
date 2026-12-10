@@ -2,9 +2,7 @@ package http_test
 
 import (
 	"log/slog"
-	nethttp "net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"testing"
 	"time"
@@ -43,6 +41,7 @@ func TestNew_mcpServerRoutes(t *testing.T) {
 		Transport: port.MCPTransport{Kind: port.TransportStdio, Command: []string{"npx", "server-github"}},
 		Auth:      port.MCPAuth{Kind: port.AuthBearer, Token: "item-1", Scopes: []string{"repo"}},
 		Enabled:   true,
+		Return:    port.MCPReturnWeb,
 	}
 
 	cases := []struct {
@@ -71,7 +70,7 @@ func TestNew_mcpServerRoutes(t *testing.T) {
 		},
 		{
 			"connect", "POST", "/v1/mcp-servers/mcp-1/connect", nil, 200,
-			func(p port.Principal) any { return mcpServerCall{p, "mcp-1"} }, connectionJSON,
+			func(p port.Principal) any { return connectMCPServerCall{p, "mcp-1", port.MCPReturnWeb} }, connectionJSON,
 		},
 	}
 
@@ -105,41 +104,138 @@ func connectionJSON(f *fakeMCP) map[string]any {
 	return map[string]any{"server": mcpServerJSON(f.conn.Server), "sign_in_url": f.conn.SignInURL}
 }
 
-// TestNew_mcpSignInNeedsTheOwnersSession: the redirect back from an
-// authorization server carries no session, so it reaches no use case; the
-// code it carries finishes a sign-in only when a signed-in client posts it,
-// and the use case gets that client's principal with the state and code.
-// A post without a session is refused before the use case too.
-func TestNew_mcpSignInNeedsTheOwnersSession(t *testing.T) {
+// TestNew_mcpFinishNeedsTheOwnersSession: a finish without a session is
+// refused before the use case; with one, the use case gets that client's
+// principal with the state and the handoff secret the client posted, and
+// the answer is the server alone.
+func TestNew_mcpFinishNeedsTheOwnersSession(t *testing.T) {
 	t.Parallel()
 
-	sessionless := []*nethttp.Request{
-		newRequest(t, "GET", "/v1/mcp/oauth/callback?"+url.Values{"state": {"s1"}, "code": {"c1"}}.Encode(), ""),
-		newRequest(t, "POST", "/v1/mcp/oauth/finish", `{"state":"s1","code":"c1"}`),
-	}
-
-	for _, r := range sessionless {
-		f := newFakeApp()
-		h := newAgentHandler(t, f, slog.New(slog.DiscardHandler))
-
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, r)
-
-		if rec.Code < 400 || len(f.fakeMCP.recorded()) != 0 {
-			t.Errorf("%s %s without a session: %d, calls %+v; want an error and no use case", r.Method, r.URL.Path, rec.Code, f.fakeMCP.recorded())
-		}
-	}
-
 	f := newFakeApp()
-	r := newRequest(t, "POST", "/v1/mcp/oauth/finish", `{"state":"s1","code":"c1"}`)
+	h := newAgentHandler(t, f, slog.New(slog.DiscardHandler))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, newRequest(t, "POST", "/v1/mcp/oauth/finish", `{"state":"s1","handoff":"h1"}`))
+
+	if rec.Code < 400 || len(f.fakeMCP.recorded()) != 0 {
+		t.Errorf("a finish without a session: %d, calls %+v; want an error and no use case", rec.Code, f.fakeMCP.recorded())
+	}
+
+	r := newRequest(t, "POST", "/v1/mcp/oauth/finish", `{"state":"s1","handoff":"h1"}`)
 	r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
-	rec, got := serve(t, newAgentHandler(t, f, slog.New(slog.DiscardHandler)), r)
+	rec, got := serve(t, h, r)
 	if want := map[string]any{"server": mcpServerJSON(f.conn.Server)}; rec.Code != 200 || !reflect.DeepEqual(got, want) {
 		t.Errorf("answer %d %v, want 200 %v", rec.Code, got, want)
 	}
 
-	if calls := f.fakeMCP.recorded(); len(calls) != 1 || calls[0] != (finishMCPSignInCall{f.principal, "s1", "c1"}) {
-		t.Errorf("the use case got %+v, want one call with the session's principal, s1 and c1", calls)
+	if calls := f.fakeMCP.recorded(); len(calls) != 1 || calls[0] != (finishMCPSignInCall{f.principal, "s1", "h1"}) {
+		t.Errorf("the use case got %+v, want one call with the session's principal, s1 and h1", calls)
+	}
+}
+
+// TestNew_mcpFinishTakesOnlyAHandoff: the body of a finish is the state and
+// the handoff and nothing else, so a client that posts the code, as the
+// redirect of a sign-in once carried it to the client, reaches no use case.
+func TestNew_mcpFinishTakesOnlyAHandoff(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{`{"state":"s1","code":"c1"}`, `{"state":"s1","handoff":"h1","code":"c1"}`, `{"state":"s1","handoff":7}`} {
+		f := newFakeApp()
+		r := newRequest(t, "POST", "/v1/mcp/oauth/finish", body)
+		r.Header.Set("Authorization", "Bearer "+f.accessToken)
+
+		rec, got := serve(t, newAgentHandler(t, f, slog.New(slog.DiscardHandler)), r)
+		if rec.Code != 400 || got["code"] != "invalid" || len(f.fakeMCP.recorded()) != 0 {
+			t.Errorf("the finish %s: %d %v, calls %+v; want invalid and no use case", body, rec.Code, got, f.fakeMCP.recorded())
+		}
+	}
+}
+
+var mcpStartInput = port.MCPServerInput{
+	Name: "github", Transport: port.MCPTransport{Kind: port.TransportStreamableHTTP, URL: "https://mcp.example.com/mcp"},
+	Auth: port.MCPAuth{Kind: port.AuthOAuth}, Enabled: true,
+}
+
+// mcpStart is a request that may start a sign-in, and the use case call it
+// makes when the sign-in's return is ret.
+type mcpStart struct {
+	name, method, path, body string
+	call                     func(p port.Principal, ret port.MCPReturn) any
+}
+
+func mcpStarts(t *testing.T) []mcpStart {
+	t.Helper()
+
+	input := jsonObject(t, map[string]any{
+		"name": "github", "transport": map[string]any{"kind": "streamable_http", "url": "https://mcp.example.com/mcp"},
+		"auth": map[string]any{"kind": "oauth"}, "enabled": true,
+	})
+
+	return []mcpStart{
+		{"create", "POST", "/v1/mcp-servers", input, func(p port.Principal, ret port.MCPReturn) any {
+			in := mcpStartInput
+			in.Return = ret
+
+			return createMCPServerCall{p, in}
+		}},
+		{"update", "PUT", "/v1/mcp-servers/mcp-1", input, func(p port.Principal, ret port.MCPReturn) any {
+			in := mcpStartInput
+			in.Return = ret
+
+			return updateMCPServerCall{p, "mcp-1", in}
+		}},
+		{"connect", "POST", "/v1/mcp-servers/mcp-1/connect", "", func(p port.Principal, ret port.MCPReturn) any {
+			return connectMCPServerCall{p, "mcp-1", ret}
+		}},
+	}
+}
+
+// TestNew_mcpStartsNameTheirReturn: each request that may start a sign-in
+// says how its redirect hands the result back, by return_to: web when it
+// gives none, or app.
+func TestNew_mcpStartsNameTheirReturn(t *testing.T) {
+	t.Parallel()
+
+	for _, start := range mcpStarts(t) {
+		for query, want := range map[string]port.MCPReturn{"": port.MCPReturnWeb, "?return_to=web": port.MCPReturnWeb, "?return_to=app": port.MCPReturnApp} {
+			t.Run(start.name+query, func(t *testing.T) {
+				t.Parallel()
+
+				f := newFakeApp()
+				r := newRequest(t, start.method, start.path+query, start.body)
+				r.Header.Set("Authorization", "Bearer "+f.accessToken)
+
+				rec, _ := serve(t, newAgentHandler(t, f, slog.New(slog.DiscardHandler)), r)
+				calls := f.fakeMCP.recorded()
+
+				if rec.Code >= 400 || len(calls) != 1 || !reflect.DeepEqual(calls[0], start.call(f.principal, want)) {
+					t.Errorf("answer %d, calls %+v; want one call with the return %q", rec.Code, calls, want)
+				}
+			})
+		}
+	}
+}
+
+// TestNew_mcpStartsRefuseAReturnThatIsNoneOfWebAndApp: a return_to that is
+// none of web and app, or given twice, is invalid, and starts nothing.
+func TestNew_mcpStartsRefuseAReturnThatIsNoneOfWebAndApp(t *testing.T) {
+	t.Parallel()
+
+	for _, start := range mcpStarts(t) {
+		for _, query := range []string{"?return_to=email", "?return_to=", "?return_to=app&return_to=web"} {
+			t.Run(start.name+query, func(t *testing.T) {
+				t.Parallel()
+
+				f := newFakeApp()
+				r := newRequest(t, start.method, start.path+query, start.body)
+				r.Header.Set("Authorization", "Bearer "+f.accessToken)
+
+				rec, got := serve(t, newAgentHandler(t, f, slog.New(slog.DiscardHandler)), r)
+				if rec.Code != 400 || got["field"] != "return_to" || len(f.fakeMCP.recorded()) != 0 {
+					t.Errorf("answer %d %v, calls %+v; want invalid return_to and no use case", rec.Code, got, f.fakeMCP.recorded())
+				}
+			})
+		}
 	}
 }

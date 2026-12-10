@@ -12,7 +12,8 @@ final class _SystemBrowser implements Browser {
 }
 
 /// A page in the system browser, which holds none of the app's tokens, so a
-/// sign-in there finishes in the browser and not in the app.
+/// sign-in there reaches the app only as a dalbang:// link, which the app
+/// registers no handler of.
 final class _SystemWindow implements BrowserWindow {
   const _SystemWindow();
 

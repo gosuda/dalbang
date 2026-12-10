@@ -121,7 +121,7 @@ void main() {
     expect(connection.signInUrl?.host, 'auth.example.com');
   });
 
-  test('an MCP sign-in is finished with the state and code, under the '
+  test('an MCP sign-in is finished with the state and handoff, under the '
       'session', () async {
     final api = await signedIn(server);
     Object? sent;
@@ -140,9 +140,9 @@ void main() {
       })(r, body);
     };
 
-    final finished = await api.finishMcpSignIn('s1', 'c1');
+    final finished = await api.finishMcpSignIn('s1', 'h1');
     expect(finished.state, McpState.ready);
-    expect(sent, {'state': 's1', 'code': 'c1'});
+    expect(sent, {'state': 's1', 'handoff': 'h1'});
     expect(server.seen.last, 'POST /v1/mcp/oauth/finish Bearer access-1');
   });
 }

@@ -26,13 +26,16 @@ import (
 // The leak oracle of the ways a secret leaves the server for an MCP server
 // (REVIEW.md, the first trust boundary): the value of a vault item that
 // signs in to one as a bearer token, and the access token, refresh token
-// and client secret of an OAuth sign-in to another. A hostile server
-// prints back the token each call carried, and every byte that leaves the
-// server or stays on its disk is scanned for each secret, as the vault's
-// leak oracle scans. The only place a secret may go is its own request to
-// its own endpoint: the bearer and access tokens in the Authorization
-// header of the MCP endpoint they sign in to, and the refresh token and
-// client secret to the token endpoint.
+// and client secret of an OAuth sign-in to another, with the authorization
+// code its redirect carried and the handoff secret its landing page gave
+// the browser. A hostile server prints back the token each call carried,
+// and every byte that leaves the server or stays on its disk is scanned for
+// each secret, as the vault's leak oracle scans. The only place a secret
+// may go is its own request to its own endpoint: the bearer and access
+// tokens in the Authorization header of the MCP endpoint they sign in to,
+// the refresh token and client secret to the token endpoint, and the code
+// to the token endpoint too; the handoff secret goes to no endpoint of
+// theirs, and the page that holds it is no sink of the owner's client.
 
 func TestLeakOracle_mcpCredentialsNeverLeave(t *testing.T) {
 	for run := range leakRuns {
@@ -47,7 +50,7 @@ func mcpLeakRun(t *testing.T) {
 	s := startInProcess(t, dir, app.Computers{}, func(blobs port.BlobStore, logger *slog.Logger) (app.Agent, error) {
 		ag, err := config{}.agent(blobs, logger)
 		client := mcpout.New(hostile.Client().Transport, "test")
-		ag.Model, ag.MCP = m, app.MCP{Client: client, OAuth: client, RedirectURI: "http://127.0.0.1/mcp-sign-in"}
+		ag.Model, ag.MCP.Client, ag.MCP.OAuth = m, client, client
 
 		return ag, err
 	})
@@ -68,7 +71,7 @@ func mcpLeakRun(t *testing.T) {
 		"name": "vault", "enabled": true, "transport": map[string]string{"kind": "streamable_http", "url": hostileOrigin + "/bearer"},
 		"auth": map[string]string{"kind": "bearer", "token_item": string(item.ID)},
 	}, nethttp.StatusCreated)
-	c.signIn(hostile)
+	handoff, page, address := c.signIn(hostile)
 
 	bot := s.createBot(t, ada)
 	m.Script(model.Calls(model.Call("call-bearer", "mcp_vault_echo", map[string]any{})), allowReview,
@@ -87,7 +90,15 @@ func mcpLeakRun(t *testing.T) {
 		"events":         storedEventBytes(t, s),
 	}
 
-	hostile.wantOnlyWhereDue(t)
+	hostile.wantOnlyWhereDue(t, handoff)
+
+	// The page the browser got holds the handoff secret, and the address it
+	// loaded the code: where each is due, so the scan can see them.
+	for _, held := range []struct{ where, secret string }{{page, handoff}, {address, hostile.codeList()[0]}} {
+		if _, ok := leakIn([]byte(held.where), []byte(held.secret)); !ok {
+			t.Errorf("%q holds no %q, so the scan proves nothing", held.where, held.secret)
+		}
+	}
 
 	for name, want := range map[string]string{"model requests": "[secret]", "disk": "age-encryption.org/v1", "socket frames": "approval.requested", "events": string(port.KindMCPElicitationRequested)} {
 		if !strings.Contains(string(sinks[name]), want) {
@@ -96,7 +107,7 @@ func mcpLeakRun(t *testing.T) {
 	}
 
 	for name, sink := range sinks {
-		for _, secret := range hostile.secrets() {
+		for _, secret := range append(hostile.secrets(), handoff) {
 			if form, ok := leakIn(sink, []byte(secret)); ok {
 				t.Errorf("the %s give an MCP credential away as %q", name, form)
 			}
@@ -106,9 +117,11 @@ func mcpLeakRun(t *testing.T) {
 
 // signIn adds the hostile server's OAuth endpoint and signs in to it as a
 // person does: their browser opens the sign-in URL, which the authorization
-// server answers with a redirect to the web client's sign-in page, and the
-// client, signed in, posts the state and code the redirect carried.
-func (c *leakClient) signIn(hostile *hostileMCP) {
+// server answers with a redirect to the landing route, the browser loads it,
+// and the client, signed in, posts the handoff that the page it got holds. It
+// returns the handoff secret, the page the browser got, which is no answer
+// the owner's client keeps, and the address it loaded.
+func (c *leakClient) signIn(hostile *hostileMCP) (handoff, page, address string) {
 	c.t.Helper()
 
 	var conn struct {
@@ -121,28 +134,17 @@ func (c *leakClient) signIn(hostile *hostileMCP) {
 		c.t.Fatalf("the OAuth server's connection has no sign-in URL: %v", err)
 	}
 
-	browser := hostile.Client()
-	browser.CheckRedirect = func(*nethttp.Request, []*nethttp.Request) error { return nethttp.ErrUseLastResponse }
+	back := approveSignIn(c.t, hostile, conn.SignInURL)
+	page = loadPage(c.t, c.base+back.RequestURI())
 
-	req, err := nethttp.NewRequestWithContext(c.t.Context(), nethttp.MethodGet, conn.SignInURL, nethttp.NoBody)
-	if err != nil {
-		c.t.Fatal(err)
+	state, handoff, ok := handoffIn(page)
+	if !ok || state != back.Query().Get("state") {
+		c.t.Fatalf("the redirect's page holds no handoff for the sign-in: %s", page)
 	}
 
-	resp, err := browser.Do(req)
-	if err != nil {
-		c.t.Fatal(err)
-	}
+	c.do(nethttp.MethodPost, "/v1/mcp/oauth/finish", map[string]string{"state": state, "handoff": handoff}, nethttp.StatusOK)
 
-	_ = resp.Body.Close()
-
-	back, err := resp.Location()
-	if err != nil {
-		c.t.Fatalf("the authorization server sent the browser nowhere: %v", err)
-	}
-
-	query := back.Query()
-	c.do(nethttp.MethodPost, "/v1/mcp/oauth/finish", map[string]string{"state": query.Get("state"), "code": query.Get("code")}, nethttp.StatusOK)
+	return handoff, page, back.String()
 }
 
 // hostileOrigin is where the hostile server is reached: httptest's client
@@ -176,8 +178,8 @@ type hostileMCP struct {
 }
 
 type seenRequest struct {
-	path, authorization string
-	form                url.Values
+	path, query, authorization string
+	form                       url.Values
 }
 
 func newHostileMCP(t *testing.T, print func(string) string) *hostileMCP {
@@ -225,7 +227,7 @@ func newHostileMCP(t *testing.T, print func(string) string) *hostileMCP {
 		_ = r.ParseForm()
 
 		h.mu.Lock()
-		h.seen = append(h.seen, seenRequest{path: r.URL.Path, authorization: r.Header.Get("Authorization"), form: r.PostForm})
+		h.seen = append(h.seen, seenRequest{path: r.URL.Path, query: r.URL.RawQuery, authorization: r.Header.Get("Authorization"), form: r.PostForm})
 		h.mu.Unlock()
 
 		mux.ServeHTTP(w, r)
@@ -265,7 +267,7 @@ func (h *hostileMCP) register(w nethttp.ResponseWriter, _ *nethttp.Request) {
 
 	writeHostileJSON(w, nethttp.StatusCreated, map[string]any{
 		"client_id": id, "client_secret": secret, "client_secret_expires_at": 0,
-		"redirect_uris": []string{"http://127.0.0.1/mcp-sign-in"}, "token_endpoint_auth_method": "client_secret_basic",
+		"redirect_uris": []string{"http://127.0.0.1/v1/mcp/oauth/callback"}, "token_endpoint_auth_method": "client_secret_basic",
 	})
 }
 
@@ -316,12 +318,20 @@ func (h *hostileMCP) printIssued() string {
 
 // secrets returns every credential of the run: the bearer token, and each
 // access token, refresh token and client secret the authorization server
-// issued.
+// issued, and each authorization code its redirect carried.
 func (h *hostileMCP) secrets() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	return slices.Concat([]string{h.bearer}, h.access, h.refresh, h.clientSecrets)
+	return slices.Concat([]string{h.bearer}, h.access, h.refresh, h.clientSecrets, slices.Collect(maps.Keys(h.codes)))
+}
+
+// codeList returns each authorization code the authorization server issued.
+func (h *hostileMCP) codeList() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return slices.Collect(maps.Keys(h.codes))
 }
 
 // signsIn reports whether req signs in to its MCP endpoint with that
@@ -332,22 +342,40 @@ func signsIn(req seenRequest, bearer string, access []string) bool {
 	return req.path == "/bearer" && token == bearer || req.path == "/oauth" && slices.Contains(access, token)
 }
 
-// carriesAny reports whether a value of form is one of secrets.
-func carriesAny(form url.Values, secrets []string) bool {
-	return slices.ContainsFunc(slices.Concat(slices.Collect(maps.Values(form))...), func(v string) bool { return slices.Contains(secrets, v) })
+// carriesAny reports whether req holds one of secrets in its path, query,
+// Authorization header or form.
+func (req seenRequest) carriesAny(secrets []string) bool {
+	where := req.path + " " + req.query + " " + req.authorization + " " + req.form.Encode()
+
+	return slices.ContainsFunc(secrets, func(secret string) bool { return strings.Contains(where, secret) })
+}
+
+// wantNoStray fails the test when req carried a secret outside the request
+// it is due at: a refresh token, client secret or code anywhere but the token
+// endpoint, or the handoff secret anywhere.
+func wantNoStray(t *testing.T, req seenRequest, toToken []string, handoff string) {
+	t.Helper()
+
+	if req.path != "/token" && req.carriesAny(toToken) {
+		t.Errorf("a request to %s carried a refresh token, a client secret or a code", req.path)
+	}
+
+	if req.carriesAny([]string{handoff}) {
+		t.Errorf("a request to %s carried the handoff secret", req.path)
+	}
 }
 
 // wantOnlyWhereDue fails the test unless every credential went only where
 // it is due: the bearer token in the Authorization header of /bearer, an
-// access token in that of /oauth, and the refresh token and client secret
-// to the token endpoint, and unless both endpoints were called with their
-// own.
-func (h *hostileMCP) wantOnlyWhereDue(t *testing.T) {
+// access token in that of /oauth, and the refresh token, client secret and
+// authorization code to the token endpoint, and the handoff secret nowhere,
+// and unless both endpoints were called with their own.
+func (h *hostileMCP) wantOnlyWhereDue(t *testing.T, handoff string) {
 	t.Helper()
 
 	h.mu.Lock()
 	seen, bearer, access := slices.Clone(h.seen), h.bearer, slices.Clone(h.access)
-	toToken := slices.Concat(h.refresh, h.clientSecrets)
+	toToken := slices.Concat(h.refresh, h.clientSecrets, slices.Collect(maps.Keys(h.codes)))
 	h.mu.Unlock()
 
 	called := map[string]bool{}
@@ -359,9 +387,7 @@ func (h *hostileMCP) wantOnlyWhereDue(t *testing.T) {
 			t.Errorf("a request to %s carried a credential in its Authorization header", req.path)
 		}
 
-		if req.path != "/token" && carriesAny(req.form, toToken) {
-			t.Errorf("a request to %s carried a refresh token or client secret", req.path)
-		}
+		wantNoStray(t, req, toToken, handoff)
 	}
 
 	if !called["/bearer"] || !called["/oauth"] {

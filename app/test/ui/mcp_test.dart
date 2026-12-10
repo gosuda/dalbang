@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/state/mcp_returns.dart';
 import 'package:dalbang/state/workspace.dart';
 import 'package:dalbang/ui/mcp.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,16 +28,26 @@ const github = McpServer(
 void main() {
   late FakeApi api;
   late FakeBrowser browser;
+  late StreamController<McpReturn> returns;
   late Workspace workspace;
 
   setUp(() {
     useMemoryPrefs();
     api = FakeApi();
     browser = FakeBrowser();
-    workspace = Workspace(api: api, marks: memoryMarks(), browser: browser);
+    returns = StreamController.broadcast();
+    workspace = Workspace(
+      api: api,
+      marks: memoryMarks(),
+      browser: browser,
+      returns: returns.stream,
+    );
   });
 
-  tearDown(() => workspace.dispose());
+  tearDown(() async {
+    workspace.dispose();
+    await returns.close();
+  });
 
   Future<void> open(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1000, 2000);

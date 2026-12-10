@@ -7,6 +7,7 @@ import '../api/api.dart';
 import '../screen/session.dart';
 import 'bot_feed.dart';
 import 'browser.dart';
+import 'mcp_returns.dart';
 import 'notifier.dart';
 import 'device_marks.dart';
 import 'surfaces.dart';
@@ -34,12 +35,17 @@ final class Workspace extends ChangeNotifier {
     required this.marks,
     required this.browser,
     this.notifier,
+    this.returns,
   }) : screen = ScreenSession(api);
 
   final Api api;
   final DeviceMarks marks;
   final Browser browser;
   final Notifier? notifier;
+
+  /// The returns of MCP sign-ins that reach this device, or null where the
+  /// platform hears none, so a sign-in cannot finish here.
+  final Stream<McpReturn>? returns;
   final ScreenSession screen;
 
   List<Bot>? bots;
@@ -70,12 +76,27 @@ final class Workspace extends ChangeNotifier {
   Timer? _serverTimer;
   var _disposed = false;
 
+  /// The state of each MCP sign-in this client started and has not taken the
+  /// return of. Every tab of the client on the origin sees every return, so
+  /// a return is taken up only when its state is in here: a return for a
+  /// sign-in another tab, another account or someone else started finishes
+  /// nothing here, and posts nothing that the server would refuse and spend.
+  final _started = <String>{};
+
+  StreamSubscription<McpReturn>? _returnSubscription;
+  final _signInNotices = StreamController<String>.broadcast();
+
+  /// What became of each sign-in this client took the return of, for the
+  /// person to read.
+  Stream<String> get mcpSignInNotices => _signInNotices.stream;
+
   /// start loads the bots and begins following the computer and server.
   Future<void> start() async {
     _serverTimer = Timer.periodic(_serverPoll, (_) {
       unawaited(_readServer());
       unawaited(readMcpServers());
     });
+    _returnSubscription = returns?.listen((r) => unawaited(_takeUp(r)));
     await Future.wait([
       loadBots(),
       readComputer(),
@@ -288,8 +309,9 @@ final class Workspace extends ChangeNotifier {
   /// opens the sign-in it answers in the browser. When signIn says one is
   /// likely, the window opens before the server answers, inside the
   /// person's tap, since a web browser blocks a popup opened later; it
-  /// closes when there is nothing to sign in to. Then the servers are read
-  /// again.
+  /// closes when there is nothing to sign in to. The sign-in's return finishes
+  /// it here, in the tab that started it, so a sign-in on a platform that
+  /// hears no return opens nothing. Then the servers are read again.
   Future<void> connectMcp(
     Future<McpConnection> Function() call, {
     required bool signIn,
@@ -300,13 +322,59 @@ final class Workspace extends ChangeNotifier {
       if (url == null) {
         window?.close();
       } else {
-        await (window ?? browser.open()).show(url);
+        await (window ?? browser.open()).show(_remember(url));
       }
     } on Object {
       window?.close();
       rethrow;
     } finally {
       await readMcpServers();
+    }
+  }
+
+  /// _remember remembers the sign-in at url as this client's, and returns
+  /// url. It throws when the sign-in cannot return here: the platform hears
+  /// no return, or the address has no state to recognize it by.
+  Uri _remember(Uri url) {
+    final state = url.queryParameters['state'];
+    if (returns == null) {
+      throw Exception(
+        'This app cannot finish an MCP sign-in. Open dalbang in a web '
+        'browser to sign in.',
+      );
+    }
+    if (state == null) {
+      throw const ProtocolException('sign_in_url has no state');
+    }
+    _started.add(state);
+    return url;
+  }
+
+  /// _takeUp finishes the sign-in that r returned, when this client started
+  /// it, with the session this client holds, and says what came of it.
+  Future<void> _takeUp(McpReturn r) async {
+    if (!_started.remove(r.state)) {
+      return;
+    }
+    try {
+      final server = await api.finishMcpSignIn(r.state, r.handoff);
+      _say('${server.name} is signed in, and your bots can use its tools.');
+    } on Exception catch (e) {
+      _say(switch (e) {
+        ApiException(code: ErrorCode.notFound) =>
+          'The sign-in was used already, or it is not one this account '
+              'started. Start it again from the server that needs it.',
+        ApiException(code: ErrorCode.expired) =>
+          'The sign-in took more than ten minutes. Start it again.',
+        _ => 'The sign-in did not finish: $e',
+      });
+    }
+    await readMcpServers();
+  }
+
+  void _say(String text) {
+    if (!_signInNotices.isClosed) {
+      _signInNotices.add(text);
     }
   }
 
@@ -343,6 +411,8 @@ final class Workspace extends ChangeNotifier {
     _disposed = true;
     _computerTimer?.cancel();
     _serverTimer?.cancel();
+    unawaited(_returnSubscription?.cancel());
+    unawaited(_signInNotices.close());
     for (final feed in feeds.values) {
       feed.dispose();
     }
