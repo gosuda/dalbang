@@ -334,6 +334,52 @@ func (t *tx) ChannelMessageOfTask(ctx context.Context, task port.TaskID) (port.C
 	return m, nil
 }
 
+// DropChannelMessages compares times in Go, as DropStreamEvents does, since
+// the text of a time does not sort as the time does.
+func (t *tx) DropChannelMessages(ctx context.Context, bot port.BotID, before time.Time) (int, error) {
+	type received struct {
+		id string
+		at time.Time
+	}
+
+	rows, err := t.sql.QueryContext(ctx, `
+		SELECT m.id, m.received_at FROM channel_messages m JOIN channels c ON c.id = m.channel WHERE c.bot = ?`, string(bot))
+
+	all, err := scanAll(rows, err, func(row scanner) (received, error) {
+		var m received
+		err := row.Scan(&m.id, timeColumn(&m.at))
+
+		return m, err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("old messages of bot %s: %w", bot, err)
+	}
+
+	var old []string
+
+	for _, m := range all {
+		if m.at.Before(before) {
+			old = append(old, m.id)
+		}
+	}
+
+	if len(old) == 0 {
+		return 0, nil
+	}
+
+	ids, err := json.Marshal(old)
+	if err != nil {
+		return 0, fmt.Errorf("drop old messages of bot %s: %w", bot, err)
+	}
+
+	n, err := t.exec(ctx, `DELETE FROM channel_messages WHERE id IN (SELECT value FROM json_each(?))`, string(ids))
+	if err != nil {
+		return 0, fmt.Errorf("drop old messages of bot %s: %w", bot, err)
+	}
+
+	return int(n), nil
+}
+
 func (t *tx) CreateXSignIn(ctx context.Context, s port.XSignIn) error {
 	if s.Verifier.Validate() != nil {
 		return fmt.Errorf("create X sign-in of %s: the verifier is not sealed", s.Account)

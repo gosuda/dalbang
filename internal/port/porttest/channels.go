@@ -18,6 +18,7 @@ var channelChecks = []check{
 	{"ChannelMessageStoredOnce", checkChannelMessageStoredOnce},
 	{"ChannelMessageTakenUpOnce", checkChannelMessageTakenUpOnce},
 	{"ChannelWaitingCapped", checkChannelWaitingCapped},
+	{"ChannelMessagesDropped", checkChannelMessagesDropped},
 	{"XSignInTakenOnce", checkXSignInTakenOnce},
 	{"XSignInsDropped", checkXSignInsDropped},
 	{"XMentionsCursor", checkXMentionsCursor},
@@ -278,6 +279,51 @@ func checkChannelWaitingCapped(t *testing.T, repo port.Repo) {
 	commit(t, repo, createTask(task))
 	commit(t, repo, takeUp("cmsg-00", task.ID))
 	commit(t, repo, receive(newChannelMessage("cmsg-over", "chn-1", "EvOver", created)))
+}
+
+// checkChannelMessagesDropped: DropChannelMessages removes the messages of
+// the bot's channels received before the cutoff, taken up or waiting, and
+// counts them; a message at the cutoff or after it, and another bot's, stay,
+// and the external ID of a dropped one can be stored again.
+func checkChannelMessagesDropped(t *testing.T, repo port.Repo) {
+	bot := addBot(t, repo)
+	stranger := newBot("bot-2", bot.Owner, created)
+	commit(t, repo, createBot(stranger))
+	commit(t, repo, createChannel(newSlackChannel("chn-1", bot)))
+	commit(t, repo, createChannel(newSlackChannel("chn-2", stranger)))
+
+	cutoff := created.Add(48 * time.Hour)
+	taken, waiting := newChannelMessage("cmsg-1", "chn-1", "Ev1", created), newChannelMessage("cmsg-2", "chn-1", "Ev2", created.Add(time.Hour))
+	atCutoff, later := newChannelMessage("cmsg-3", "chn-1", "Ev3", cutoff), newChannelMessage("cmsg-4", "chn-1", "Ev4", cutoff.Add(time.Second))
+	strangers := newChannelMessage("cmsg-5", "chn-2", "Ev5", created)
+
+	for _, m := range []port.ChannelMessage{taken, waiting, atCutoff, later, strangers} {
+		commit(t, repo, receive(m))
+	}
+
+	task := newTask("task-1", bot.ID, port.TaskIdle)
+	commit(t, repo, createTask(task))
+	commit(t, repo, takeUp(taken.ID, task.ID))
+
+	drop := func(ctx context.Context, tx port.RepoTx) (int, error) {
+		return tx.DropChannelMessages(ctx, bot.ID, cutoff)
+	}
+
+	if n := read(t, repo, drop); n != 2 {
+		t.Errorf("DropChannelMessages = %d, want the 2 before the cutoff", n)
+	}
+
+	deepEqual(t, "waiting after the drop", read(t, repo, waitingOf(bot.ID)), []port.ChannelMessage{atCutoff, later})
+	deepEqual(t, "waiting of another bot", read(t, repo, waitingOf(stranger.ID)), []port.ChannelMessage{strangers})
+	failsWith(t, repo, port.ErrNotFound, onlyErr(func(ctx context.Context, tx port.RepoTx) (port.ChannelMessage, error) {
+		return tx.ChannelMessageOfTask(ctx, task.ID)
+	}))
+
+	if n := read(t, repo, drop); n != 0 {
+		t.Errorf("a second DropChannelMessages = %d, want none left to drop", n)
+	}
+
+	commit(t, repo, receive(newChannelMessage("cmsg-6", "chn-1", "Ev1", cutoff.Add(time.Minute))))
 }
 
 // checkXSignInTakenOnce: a redirect completes a link at most once; storage

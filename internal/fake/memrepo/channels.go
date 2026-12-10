@@ -301,6 +301,25 @@ func (t *tx) ChannelMessageOfTask(_ context.Context, task port.TaskID) (port.Cha
 	})
 }
 
+func (t *tx) DropChannelMessages(_ context.Context, bot port.BotID, before time.Time) (int, error) {
+	d, err := t.live()
+	if err != nil {
+		return 0, err
+	}
+
+	n := 0
+
+	for id, m := range d.inbox {
+		if m.ReceivedAt.Before(before) && d.channels[m.Channel].Channel.Bot == bot {
+			delete(d.inbox, id)
+
+			n++
+		}
+	}
+
+	return n, nil
+}
+
 func (t *tx) CreateXSignIn(_ context.Context, s port.XSignIn) error {
 	d, err := t.live()
 	if err != nil {

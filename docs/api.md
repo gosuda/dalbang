@@ -1259,8 +1259,10 @@ A **member** answer:
   `always_allow`. A computer that started while the team allowed no root
   commands runs none until it starts again.
 - `retention.messages_days` deletes, once a day, from every bot of the
-  team's members, chats with Team Bots included, the transcript messages
-  and the bot's events older than the period. A bot with a task under way
+  team's members, chats with Team Bots included, the transcript messages,
+  the bot's events and the messages its channels received that are older
+  than the period, a channel's message whether a task took it up or it
+  still waits. A bot with a task under way
   waits for the next day; a task waits on a card 30 days at most, since a
   card lapses by then. A deletion ends just before a user message, so a
   conversation never opens with an answer or a tool result, and a few
@@ -1811,8 +1813,11 @@ public, so the bot's answers stay in its chat.
 
 Tokens, secrets and passwords live in the account's vault, as items the
 channel names, and reach no model; the vault scrubber masks every value
-of them in what tasks read. An X link keeps no token of the person's: it
-keeps their X user ID and username alone.
+of them in what tasks read. A message whose ID or reply address holds one
+is refused and kept nowhere, since a masked ID would name another message.
+An X link keeps no token of the person's: it keeps their X user ID and
+username alone. A team's `retention.messages_days` deletes a channel's
+messages with its bot's transcript.
 
 A **channel** answer:
 

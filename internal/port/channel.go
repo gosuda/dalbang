@@ -524,6 +524,13 @@ type ChannelMessageStore interface {
 
 	// ChannelMessageOfTask returns the message task answers.
 	ChannelMessageOfTask(ctx context.Context, task TaskID) (ChannelMessage, error)
+
+	// DropChannelMessages removes the messages of bot's channels received
+	// before before, taken up or waiting, and returns how many it removed.
+	// It is how a retention sweep deletes the senders and texts the
+	// channels kept beside a transcript. A message dropped is forgotten
+	// with its external ID.
+	DropChannelMessages(ctx context.Context, bot BotID, before time.Time) (int, error)
 }
 
 // XLinkStore keeps the links of X accounts under way and where the reading
