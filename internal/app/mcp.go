@@ -142,6 +142,10 @@ func (a *agent) UpdateMCPServer(ctx context.Context, p port.Principal, id port.M
 
 		// What was learned of how the server was reached holds no more.
 		if !sameReach(rec.Server, in) {
+			if err := a.retireGrant(ctx, tx, rec, nil); err != nil {
+				return err
+			}
+
 			rec.OAuth = nil
 			rec.Server.State, rec.Server.Problem, rec.Server.Tools = port.MCPFailed, notConnected, nil
 		}
@@ -187,7 +191,12 @@ func (a *agent) DeleteMCPServer(ctx context.Context, p port.Principal, id port.M
 	}
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if _, err := ownedMCPServer(ctx, tx, p, id); err != nil {
+		rec, err := ownedMCPServer(ctx, tx, p, id)
+		if err != nil {
+			return err
+		}
+
+		if err := a.retireGrant(ctx, tx, rec, nil); err != nil {
 			return err
 		}
 
