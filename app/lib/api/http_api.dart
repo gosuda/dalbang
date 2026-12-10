@@ -65,6 +65,39 @@ final class HttpGateway implements Gateway {
     'password': password,
   });
 
+  @override
+  Future<Uri> startSso(
+    Uri server, {
+    required String email,
+    required String challenge,
+    required SsoReturnTo returnTo,
+  }) async {
+    final client = http.Client();
+    try {
+      return _providerPage(
+        await _request(
+          client,
+          'POST',
+          server.resolve('v1/sso/start'),
+          body: {
+            'email': email,
+            'client_challenge': challenge,
+            'return_to': returnTo.name,
+          },
+        ),
+      );
+    } finally {
+      client.close();
+    }
+  }
+
+  @override
+  Future<Api> exchangeSso(
+    Uri server, {
+    required String code,
+    required String verifier,
+  }) => _open(server, 'v1/sso/exchange', {'code': code, 'verifier': verifier});
+
   Future<Api> _open(Uri server, String path, Map<String, Object?> body) async {
     final client = http.Client();
     try {
@@ -420,6 +453,118 @@ final class HttpApi implements Api {
       _EventWatch(this, 'v1/bots/${_segment(botId)}/events').events.stream;
 
   @override
+  Future<Account> me() async =>
+      Account.decode(_object(await _call('GET', 'v1/me')));
+
+  @override
+  Future<TeamView> team() async =>
+      TeamView.decode(_object(await _call('GET', 'v1/team')));
+
+  @override
+  Future<Team> createTeam(String name, String ownerId) async => Team.decode(
+    _object(
+      await _call('POST', 'v1/teams', {'name': name, 'owner_id': ownerId}),
+    ),
+  );
+
+  @override
+  Future<Team> setPolicy(String teamId, String name, TeamPolicy policy) async =>
+      Team.decode(
+        _object(
+          await _call('PUT', 'v1/teams/${_segment(teamId)}/policy', {
+            'name': name,
+            'policy': policy.toJson(),
+          }),
+        ),
+      );
+
+  @override
+  Future<List<Member>> members(String teamId) async => [
+    for (final member in _object(
+      await _call('GET', 'v1/teams/${_segment(teamId)}/members'),
+    ).objects('members'))
+      Member.decode(member),
+  ];
+
+  @override
+  Future<Member> setRole(
+    String teamId,
+    String accountId,
+    TeamRole role,
+  ) async => Member.decode(
+    _object(
+      await _call(
+        'PUT',
+        'v1/teams/${_segment(teamId)}/members/${_segment(accountId)}',
+        {'role': role.name},
+      ),
+    ),
+  );
+
+  @override
+  Future<void> removeMember(String teamId, String accountId) => _call(
+    'DELETE',
+    'v1/teams/${_segment(teamId)}/members/${_segment(accountId)}',
+  );
+
+  @override
+  Future<Member> joinTeam(String code) async => Member.decode(
+    _object(await _call('POST', 'v1/teams/join', {'code': code})),
+  );
+
+  @override
+  Future<Invite> createInvite(InviteInput input) async =>
+      Invite.decode(_object(await _call('POST', 'v1/invites', input.toJson())));
+
+  @override
+  Future<Bot> shareBot(String botId, {required bool shared}) async =>
+      Bot.decode(
+        _object(
+          await _call('POST', 'v1/bots/${_segment(botId)}/share', {
+            'shared': shared,
+          }),
+        ),
+      );
+
+  @override
+  Future<List<Bot>> teamBots() async => [
+    for (final bot in _object(
+      await _call('GET', 'v1/team/bots'),
+    ).objects('bots'))
+      Bot.decode(bot),
+  ];
+
+  @override
+  Future<Bot> openTeamBotChat(String teamBotId) async => Bot.decode(
+    _object(await _call('POST', 'v1/team/bots/${_segment(teamBotId)}/chat')),
+  );
+
+  @override
+  Future<SsoProvider> setSso(String teamId, SsoProviderInput input) async =>
+      SsoProvider.decode(
+        _object(
+          await _call(
+            'PUT',
+            'v1/teams/${_segment(teamId)}/sso',
+            input.toJson(),
+          ),
+        ),
+      );
+
+  @override
+  Future<void> removeSso(String teamId) =>
+      _call('DELETE', 'v1/teams/${_segment(teamId)}/sso');
+
+  @override
+  Future<Uri> linkSso(String challenge, SsoReturnTo returnTo) async =>
+      _providerPage(
+        await _call('POST', 'v1/sso/link', {
+          'client_challenge': challenge,
+          'return_to': returnTo.name,
+        }),
+      );
+
+  @override
   ScreenLink openScreen() => _ScreenSocket(this);
 
   /// signOut ends the session. One that has ended already counts as signed
@@ -769,6 +914,18 @@ final class _ScreenSocket implements ScreenLink {
 }
 
 String _segment(String id) => Uri.encodeComponent(id);
+
+/// _providerPage reads the provider's page a sign-in start answers, which
+/// the client opens in the browser: an https address only, so a server out
+/// of step cannot send the person to a page of another kind.
+Uri _providerPage(JsonObject? answer) {
+  final text = _object(answer).string('url');
+  final url = Uri.tryParse(text);
+  if (url == null || !url.isScheme('https') || url.host.isEmpty) {
+    throw ProtocolException('the sign-in page is not https: $text');
+  }
+  return url;
+}
 
 JsonObject _object(JsonObject? body) =>
     body ?? (throw const ProtocolException('an answer without a body'));

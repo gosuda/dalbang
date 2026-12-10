@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes.dart';
+import 'team_fakes.dart';
 import 'harness.dart';
 import 'secrets.dart';
 
@@ -45,6 +46,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        ssoReturns: FakeSsoReturns(),
       ),
     );
     await tester.enterText(
