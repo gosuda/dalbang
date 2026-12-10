@@ -11,16 +11,21 @@ recorded page confirms. -->
 	<button type="button" class="zm-btn preview-join-button">Join</button>
 	<button type="button" class="zm-btn preview-join-button preview-join-app-button">Join from Zoom Workplace App</button>
 </div>
-<div id="lobby" hidden>Please wait, the meeting host will let you in soon.</div>
+<div id="lobby" hidden>Waiting for the host to start the meeting</div>
 <div id="preview-bot-blocked-info" hidden>Automated bots aren't allowed to join this meeting.</div>
 <div id="call" hidden>
 	<div class="footer__leave-btn-container"><button>Leave</button></div>
-	<button id="captions">Show Captions</button>
+	<div role="button" tabindex="0" aria-label="More meeting control ">More</div>
+	<a id="captions-menu" role="menuitem" tabindex="0" aria-label="Captions" hidden>Captions</a>
+	<a id="show-captions" role="menuitem" tabindex="0" aria-label="Your caption settings grouping Show Captions" hidden>Show Captions</a>
 </div>
 <script>
 const $ = (selector) => document.querySelector(selector);
-const labels = {"preview-audio-control-button": ["Mute", "Unmute"], "preview-video-control-button": ["Stop Video", "Start Video"]};
+// A denied camera and microphone read "Video" and "Audio", as on the
+// recorded page; the labels a device that is on shows are this page's own.
+const labels = {"preview-audio-control-button": ["Mute", "Audio"], "preview-video-control-button": ["Stop Video", "Video"]};
 window.platform = {
+	startsOn: false,
 	devices: {camera: $("#preview-video-control-button"), microphone: $("#preview-audio-control-button")},
 	isOn: (el) => el.getAttribute("aria-label") === labels[el.id][0],
 	setDevice: (el, on) => el.setAttribute("aria-label", labels[el.id][on ? 0 : 1]),
@@ -29,12 +34,16 @@ window.platform = {
 	showLobby: () => { $("#prejoin").hidden = true; $("#lobby").hidden = false; },
 	showRefused: () => { $("#lobby").hidden = true; $("#preview-bot-blocked-info").hidden = false; },
 	showCall: () => { $("#lobby").hidden = true; $("#call").hidden = false; },
-	wireCaptions: (play) => $("#captions").addEventListener("click", () => {
-		const box = document.createElement("div");
-		box.className = "live-transcription-subtitle__box";
-		$("#call").append(box);
-		play();
-	}, {once: true}),
+	wireCaptions: (play) => {
+		$('[aria-label="More meeting control "]').addEventListener("click", () => { $("#captions-menu").hidden = false; }, {once: true});
+		$("#captions-menu").addEventListener("click", () => { $("#show-captions").hidden = false; }, {once: true});
+		$("#show-captions").addEventListener("click", () => {
+			const box = document.createElement("div");
+			box.className = "live-transcription-subtitle__box";
+			$("#call").append(box);
+			play();
+		}, {once: true});
+	},
 	addEntry: (speaker, text) => {
 		const item = document.createElement("div");
 		item.className = "live-transcription-subtitle__item";

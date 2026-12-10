@@ -170,6 +170,19 @@ func TestMeeting_unknownPageIsTyped(t *testing.T) {
 	}
 }
 
+// TestMeeting_joinWaitsOutADocumentChange: a step the browser refuses
+// because the page moved to another document while it ran counts as a page
+// between states, not as the end of the join.
+func TestMeeting_joinWaitsOutADocumentChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		page := &fakeMeetingPage{state: "prejoin", afterJoin: "incall", refuseStep: true}
+
+		if _, err := joinTimed(t, dialMeeting(t, newFakeMeeting(t, page))); err != nil {
+			t.Errorf("JoinMeeting = %v, want nil", err)
+		}
+	})
+}
+
 // TestMeeting_oneMeetingAtATime: a second join while the browser is in a
 // meeting opens no tab, and the meeting is found again on a new connection.
 func TestMeeting_oneMeetingAtATime(t *testing.T) {

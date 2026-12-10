@@ -1,6 +1,11 @@
 package cdp
 
-import "gosuda.org/dalbang/internal/port"
+import (
+	"net/url"
+	"strings"
+
+	"gosuda.org/dalbang/internal/port"
+)
 
 // meetingPage is where one platform's web client shows each step of a join.
 // testdata/meeting/README.md names the recorded page or the dated public
@@ -15,7 +20,8 @@ type meetingPage struct {
 	// join is the control that asks to join; exactly one element of its
 	// markers must show.
 	join []marker
-	// captionsOn are the controls clicked in turn to turn captions on.
+	// captionsOn are the controls clicked in turn to turn captions on. A
+	// control is passed over when the one after it already shows.
 	captionsOn []marker
 }
 
@@ -82,13 +88,13 @@ var meetingPages = map[port.MeetingPlatform]*meetingPage{
 		},
 		name: marker{Selector: `input[type="text"][aria-label="Your name"]`},
 		camera: toggle{
-			at:   marker{Selector: `[role="button"][aria-label="Turn off camera"], [role="button"][aria-label="Turn on camera"], button[aria-label="Turn off camera"], button[aria-label="Turn on camera"]`},
+			at:   marker{Selector: `div[aria-label="Turn off camera"], button[aria-label="Turn off camera"], div[aria-label="Turn on camera"], button[aria-label="Turn on camera"]`},
 			attr: "aria-label",
 			on:   []string{"Turn off camera"},
 			off:  []string{"Turn on camera"},
 		},
 		mic: toggle{
-			at:   marker{Selector: `[role="button"][aria-label="Turn off microphone"], [role="button"][aria-label="Turn on microphone"], button[aria-label="Turn off microphone"], button[aria-label="Turn on microphone"]`},
+			at:   marker{Selector: `div[aria-label="Turn off microphone"], button[aria-label="Turn off microphone"], div[aria-label="Turn on microphone"], button[aria-label="Turn on microphone"]`},
 			attr: "aria-label",
 			on:   []string{"Turn off microphone"},
 			off:  []string{"Turn on microphone"},
@@ -98,14 +104,17 @@ var meetingPages = map[port.MeetingPlatform]*meetingPage{
 	},
 	port.MeetingTeams: {
 		signs: pageSigns{
-			Prejoin:       marker{Selector: `[data-tid="calling-prejoin-screen"]`},
-			Lobby:         []marker{{Selector: `[data-tid="calling-lobby-screen"]`}},
-			InCall:        marker{Selector: "#hangup-button"},
-			Refused:       []marker{{Selector: "body", Text: "denied access to the meeting"}},
+			Prejoin: marker{Selector: `[data-tid="calling-prejoin-screen"]`},
+			Lobby:   []marker{{Selector: `[data-tid="calling-lobby-screen"]`}},
+			InCall:  marker{Selector: "#hangup-button"},
+			Refused: []marker{
+				{Selector: "body", Text: "denied access to the meeting"},
+				{Selector: "body", Text: "Your request to join was declined"},
+			},
 			CaptionsShown: marker{Selector: `[data-tid="closed-caption-renderer-wrapper"]`},
 			Captions: captionDOM{
-				Region:  `[data-tid="closed-caption-v2-virtual-list-content"]`,
-				Entry:   ":scope > *",
+				Region:  `[data-tid="closed-caption-renderer-wrapper"]`,
+				Entry:   ".fui-ChatMessageCompact",
 				Speaker: `[data-tid="author"]`,
 				Text:    `[data-tid="closed-caption-text"]`,
 			},
@@ -133,30 +142,50 @@ var meetingPages = map[port.MeetingPlatform]*meetingPage{
 	},
 	port.MeetingZoom: {
 		signs: pageSigns{
-			Prejoin:       marker{Selector: "#input-for-name"},
-			Lobby:         []marker{{Selector: "body", Text: "the meeting host will let you in soon"}},
-			InCall:        marker{Selector: ".footer__leave-btn-container"},
-			Refused:       []marker{{Selector: "#preview-bot-blocked-info"}},
+			Prejoin: marker{Selector: "#input-for-name"},
+			Lobby:   []marker{{Selector: "body", Text: "host to start the meeting"}},
+			InCall:  marker{Selector: ".footer__leave-btn-container"},
+			Refused: []marker{
+				{Selector: "#preview-bot-blocked-info"},
+				{Selector: "body", Text: "Passcode wrong"},
+				{Selector: "body", Text: "The host requires authentication on the commercial Zoom platform to join this meeting"},
+			},
 			CaptionsShown: marker{Selector: ".live-transcription-subtitle__box"},
 			Captions: captionDOM{
 				Region: ".live-transcription-subtitle__box",
-				Entry:  ".live-transcription-subtitle__item",
+				Entry:  ":scope > *",
 			},
 		},
 		name: marker{Selector: "#input-for-name"},
 		camera: toggle{
 			at:   marker{Selector: "#preview-video-control-button"},
 			attr: "aria-label",
-			on:   []string{"Stop Video"},
-			off:  []string{"Start Video", "Video"},
+			off:  []string{"Video"},
 		},
 		mic: toggle{
 			at:   marker{Selector: "#preview-audio-control-button"},
 			attr: "aria-label",
 			on:   []string{"Mute"},
-			off:  []string{"Unmute", "Audio"},
+			off:  []string{"Audio"},
 		},
-		join:       []marker{{Selector: "button.preview-join-button:not(.preview-join-app-button)"}},
-		captionsOn: []marker{{Selector: "button", Text: "Show Captions"}},
+		join: []marker{{Selector: "button.preview-join-button:not(.preview-join-app-button)"}},
+		captionsOn: []marker{
+			{Selector: `div[aria-label="More meeting control "]`},
+			{Selector: `a[aria-label="Captions"]`},
+			{Selector: `a[aria-label="Your caption settings grouping Show Captions"]`},
+		},
 	},
+}
+
+// joinAddress is the address the browser opens to join the meeting at u. A
+// Zoom invite link, /j/<id>, opens a page that offers the desktop app; the
+// web client is /wc/join/<id> on app.zoom.us, which takes the invite's
+// query and the passcode in it.
+func joinAddress(platform port.MeetingPlatform, u *url.URL) string {
+	id, invite := strings.CutPrefix(u.Path, "/j/")
+	if platform != port.MeetingZoom || !invite || id == "" || strings.Trim(id, "0123456789") != "" {
+		return u.String()
+	}
+
+	return (&url.URL{Scheme: "https", Host: "app.zoom.us", Path: "/wc/join/" + id, RawQuery: u.RawQuery}).String()
 }

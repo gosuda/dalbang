@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -79,13 +80,17 @@ type meeting struct {
 	b *browser
 }
 
-// JoinMeeting opens address in a background tab of its own, which no
-// browser tool call reaches, so no fill writes into the tab the adapter runs
-// script in. Before the tab opens, every page is denied the camera and the
-// microphone. A join that fails closes its tab.
+// JoinMeeting opens address in a background tab of its own. The browser
+// tool works on the tab in front, so neither it nor a fill reaches the
+// meeting tab while it stays in the background; a person who brings it to
+// the front on the screen can change that. Before the tab opens, every page
+// is denied the camera and the microphone. A join that fails closes its
+// tab.
 func (m *meeting) JoinMeeting(ctx context.Context, address, name string) error {
 	platform, ok := port.MeetingPlatformOf(address)
-	if !ok {
+
+	u, err := url.Parse(address)
+	if !ok || err != nil {
 		return &port.InvalidError{Field: "url", Reason: "must be an https link to a Google Meet, Microsoft Teams or Zoom meeting"}
 	}
 
@@ -112,7 +117,7 @@ func (m *meeting) JoinMeeting(ctx context.Context, address, name string) error {
 	}
 
 	j := &joining{t: t, p: meetingPages[platform]}
-	if err := j.join(ctx, address, name); err != nil {
+	if err := j.join(ctx, joinAddress(platform, u), name); err != nil {
 		return errors.Join(err, m.close(context.WithoutCancel(ctx), t))
 	}
 

@@ -15,9 +15,11 @@
 		channel.port2.postMessage(0);
 	});
 
+	// A page starts with its devices on, unless it sets startsOn to false.
+	const startsOn = p.startsOn ?? true;
 	for (const [device, el] of Object.entries(p.devices)) {
-		p.setDevice(el, true);
-		record({device, on: true});
+		p.setDevice(el, startsOn);
+		record({device, on: startsOn});
 		el.addEventListener("click", () => {
 			const on = !p.isOn(el);
 			p.setDevice(el, on);

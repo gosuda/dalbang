@@ -198,14 +198,9 @@ func (j *joining) captionsOn(ctx context.Context) error {
 		return err
 	}
 
-	for i, control := range j.p.captionsOn {
+	for i := range j.p.captionsOn {
 		clicked, err := poll(ctx, settleTimeout, func() (bool, error) {
-			n, err := j.press(ctx, control)
-			if err == nil && n > 1 {
-				err = oneControl(n, "a captions control")
-			}
-
-			return n == 1, err
+			return j.pressStep(ctx, i)
 		})
 
 		switch {
@@ -230,6 +225,24 @@ func (j *joining) captionsOn(ctx context.Context) error {
 	default:
 		return nil
 	}
+}
+
+// pressStep clicks captions control i, unless the one after it already
+// shows, and reports whether the step is done.
+func (j *joining) pressStep(ctx context.Context, i int) (bool, error) {
+	if i+1 < len(j.p.captionsOn) {
+		var next controlRead
+		if err := j.step(ctx, scriptRequest{Op: "read", At: j.p.captionsOn[i+1 : i+2]}, &next); err != nil || next.Count == 1 {
+			return next.Count == 1, err
+		}
+	}
+
+	n, err := j.press(ctx, j.p.captionsOn[i])
+	if err == nil && n > 1 {
+		err = oneControl(n, "a captions control")
+	}
+
+	return n == 1, err
 }
 
 // oneControl reports a control that n elements show, unless n is 1.
@@ -295,12 +308,19 @@ func (j *joining) probe(ctx context.Context) (pageView, error) {
 
 // awaitState reads the page's state until accept takes it, for at most
 // limit; it reports false when limit passed first. A page that shows no
-// state its table knows for settleTimeout fails with ErrMeetingPage.
+// state its table knows for settleTimeout fails with ErrMeetingPage; so
+// does one the browser cannot run a step in for that long.
 func (j *joining) awaitState(ctx context.Context, limit time.Duration, accept func(pageState) (bool, error)) (bool, error) {
 	var unknownSince time.Time
 
 	return poll(ctx, limit, func() (bool, error) {
 		v, err := j.probe(ctx)
+		if _, refused := errors.AsType[*commandError](err); refused {
+			// The document the world was made in went away between the two
+			// commands of the step: the page is between documents.
+			v, err = pageView{}, nil
+		}
+
 		if err != nil {
 			return false, err
 		}
