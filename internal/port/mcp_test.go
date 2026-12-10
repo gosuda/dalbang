@@ -64,8 +64,19 @@ func TestMCPServerInput_Validate(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		checkField(t, tc.in.Validate(), tc.field)
+		in := tc.in
+		in.Return = port.MCPReturnWeb
+
+		checkField(t, in.Validate(), tc.field)
 	}
+
+	for _, ret := range []port.MCPReturn{"", "email", "Web"} {
+		in := port.MCPServerInput{Name: "github", Transport: https, Auth: none, Return: ret}
+		checkField(t, in.Validate(), "return_to")
+	}
+
+	in := port.MCPServerInput{Name: "github", Transport: https, Auth: none, Return: port.MCPReturnApp}
+	checkField(t, in.Validate(), "")
 }
 
 // TestMCPServer_Check: storage keeps a server whose problem goes with a

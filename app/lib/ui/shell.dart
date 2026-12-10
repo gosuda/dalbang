@@ -7,6 +7,7 @@ import '../state/bot_feed.dart';
 import '../state/browser.dart';
 import '../state/notifier.dart';
 import '../state/device_marks.dart';
+import '../state/mcp_returns.dart';
 import '../state/sso.dart';
 import '../state/workspace.dart';
 import 'chat.dart';
@@ -38,6 +39,7 @@ class Shell extends StatefulWidget {
     required this.notifier,
     required this.local,
     required this.browser,
+    required this.returns,
     required this.ssoReturns,
     required this.signOut,
   });
@@ -47,6 +49,10 @@ class Shell extends StatefulWidget {
   final Notifier? notifier;
   final LocalFiles local;
   final Browser browser;
+
+  /// The returns of MCP sign-ins that reach this device; see
+  /// [Workspace.returns].
+  final Stream<McpReturn>? returns;
 
   /// How the team's sign-in page returns, for a link from Settings.
   final SsoReturns ssoReturns;
@@ -62,8 +68,10 @@ class _ShellState extends State<Shell> {
     marks: widget.marks,
     browser: widget.browser,
     notifier: widget.notifier,
+    returns: widget.returns,
   );
   late final AppLifecycleListener _lifecycle;
+  late final StreamSubscription<String> _signInNotices;
   var _panel = false;
 
   @override
@@ -73,11 +81,18 @@ class _ShellState extends State<Shell> {
       onStateChange: (state) =>
           _workspace.foreground = state == AppLifecycleState.resumed,
     );
+    _signInNotices = _workspace.mcpSignInNotices.listen((text) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(text)));
+      }
+    });
     unawaited(_workspace.start());
   }
 
   @override
   void dispose() {
+    unawaited(_signInNotices.cancel());
     _lifecycle.dispose();
     _workspace.dispose();
     super.dispose();
