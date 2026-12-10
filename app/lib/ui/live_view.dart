@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -5,15 +7,20 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api.dart';
 import '../screen/input.dart';
 import '../screen/session.dart';
+import '../screen/view.dart';
 import '../state/surfaces.dart';
 import '../state/workspace.dart';
 import 'act.dart';
 
 /// The live view comes in three sizes that share the workspace's one
 /// screen session: LiveViewChip in the chat's bar, LiveViewPanel beside the
-/// chat, and LiveViewScreen, the full screen where the person takes
-/// control. "I'm done" shows at every size while the person holds the
-/// screen.
+/// chat or in a sheet under it, and LiveViewScreen, the full screen where
+/// the person takes control, which a phone held sideways turns into a
+/// takeover of the whole display. "I'm done" shows at every size while the
+/// person holds the screen.
+
+/// The shortest side of a display below which it is a phone's.
+const phoneSide = 600.0;
 
 /// _statusText is the live view's state in a few words.
 String _statusText(Workspace workspace) {
@@ -50,27 +57,38 @@ class LiveViewChip extends StatelessWidget {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          // On a phone's width the words shorten before anything is cut.
           if (workspace.anyCardWaiting)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Chip(
-                avatar: const Icon(Icons.front_hand_outlined),
-                label: const Text('Needs your approval'),
-                backgroundColor: Theme.of(context)
-                    .colorScheme
-                    .tertiaryContainer,
+            Flexible(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Chip(
+                  avatar: const Icon(Icons.front_hand_outlined),
+                  label: const Text(
+                    'Needs your approval',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  backgroundColor: Theme.of(context)
+                      .colorScheme
+                      .tertiaryContainer,
+                ),
               ),
             ),
-          ActionChip(
-            avatar: waking
-                ? const SizedBox.square(
-                    dimension: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.desktop_windows_outlined),
-            label: Text(_statusText(workspace)),
-            tooltip: 'Open the live view',
-            onPressed: open,
+          Flexible(
+            child: ActionChip(
+              avatar: waking
+                  ? const SizedBox.square(
+                      dimension: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.desktop_windows_outlined),
+              label: Text(
+                _statusText(workspace),
+                overflow: TextOverflow.ellipsis,
+              ),
+              tooltip: 'Open the live view',
+              onPressed: open,
+            ),
           ),
           if (workspace.screen.wanted) _DoneButton(screen: workspace.screen),
         ],
@@ -181,6 +199,9 @@ class _LiveViewPanelState extends State<LiveViewPanel> {
                   child: Text(
                     _statusText(workspace),
                     style: Theme.of(context).textTheme.titleSmall,
+                    // The chip bar above a phone's sheet says it in full.
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ),
@@ -222,9 +243,11 @@ class _ApprovalStrip extends StatelessWidget {
 }
 
 /// LiveViewScreen is the full-screen live view. "Take control" asks for
-/// the screen lease; while it is held, the pointer, the keys and a text
-/// field for any language, Korean included, drive the desktop. F8 takes the
-/// keyboard back to "I'm done".
+/// the screen lease; while it is held, the pointer, the keys, one finger and
+/// a text field for any language, Korean included, drive the desktop. Two
+/// fingers zoom and pan the picture and send nothing. F8 takes the keyboard
+/// back to "I'm done". On a phone held sideways the controls move to a rail
+/// beside the picture, which takes the rest of the display.
 class LiveViewScreen extends StatefulWidget {
   const LiveViewScreen({super.key, required this.workspace});
 
@@ -237,6 +260,14 @@ class LiveViewScreen extends StatefulWidget {
 class _LiveViewScreenState extends State<LiveViewScreen> {
   final _text = TextEditingController();
   final _doneFocus = FocusNode(debugLabel: "I'm done");
+
+  /// Carries the picture, its zoom and its focus from one layout to the
+  /// other when the phone turns.
+  final _area = GlobalKey();
+
+  /// Whether the takeover shows the type-text field, which would otherwise
+  /// cover the bottom of a sideways phone's picture.
+  var _typing = false;
 
   ScreenSession get _screen => widget.workspace.screen;
 
@@ -255,85 +286,125 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
   }
 
   void _type() {
-    final value = _text.value;
-    if (value.text.isEmpty ||
-        value.composing.isValid && !value.composing.isCollapsed) {
-      return;
+    if (typableText(_text.value) case final text?) {
+      _screen.type(text);
+      _text.clear();
     }
-    _screen.type(value.text);
-    _text.clear();
   }
+
+  Widget _screenArea() => _ScreenArea(
+    key: _area,
+    workspace: widget.workspace,
+    interactive: true,
+    leave: _doneFocus.requestFocus,
+  );
+
+  Widget _control() => _screen.wanted
+      ? _DoneButton(screen: _screen, focusNode: _doneFocus)
+      : Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: FilledButton.tonal(
+            onPressed: _screen.phase == ScreenPhase.showing
+                ? _screen.takeControl
+                : null,
+            child: const Text('Take control'),
+          ),
+        );
+
+  String? get _notice =>
+      _screen.phase == ScreenPhase.showing ? _screen.notice : null;
 
   @override
   Widget build(BuildContext context) {
-    final workspace = widget.workspace;
+    final size = MediaQuery.sizeOf(context);
+    final takeover = size.width > size.height && size.shortestSide < phoneSide;
     return ListenableBuilder(
-      listenable: Listenable.merge([workspace, _screen]),
-      builder: (context, _) => Scaffold(
-        appBar: AppBar(
-          title: Text(_statusText(workspace)),
-          actions: [
-            if (_screen.wanted)
-              _DoneButton(screen: _screen, focusNode: _doneFocus)
-            else
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: FilledButton.tonal(
-                  onPressed: _screen.phase == ScreenPhase.showing
-                      ? _screen.takeControl
-                      : null,
-                  child: const Text('Take control'),
-                ),
-              ),
-          ],
-        ),
-        body: Column(
+      listenable: Listenable.merge([widget.workspace, _screen]),
+      builder: (context, _) => takeover ? _takeover(context) : _framed(context),
+    );
+  }
+
+  Widget _framed(BuildContext context) {
+    final workspace = widget.workspace;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_statusText(workspace)),
+        actions: [_control()],
+      ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (workspace.anyCardWaiting) const _ApprovalStrip(),
+          if (_notice case final notice?)
+            Padding(padding: const EdgeInsets.all(8), child: Text(notice)),
+          Expanded(child: _screenArea()),
+          if (_screen.held) _TypeText(controller: _text, type: _type),
+        ],
+      ),
+    );
+  }
+
+  Widget _takeover(BuildContext context) {
+    final workspace = widget.workspace;
+    final text = Theme.of(context).textTheme;
+    return Scaffold(
+      body: SafeArea(
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (workspace.anyCardWaiting) const _ApprovalStrip(),
-            if (_screen.notice case final notice?
-                when _screen.phase == ScreenPhase.showing)
-              Padding(padding: const EdgeInsets.all(8), child: Text(notice)),
             Expanded(
-              child: _ScreenArea(
-                workspace: workspace,
-                interactive: true,
-                leave: _doneFocus.requestFocus,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _screenArea()),
+                  if (_screen.held && _typing)
+                    _TypeText(controller: _text, type: _type, autofocus: true),
+                ],
               ),
             ),
-            if (_screen.held)
-              Padding(
-                padding: const EdgeInsets.all(8),
-                child: ValueListenableBuilder(
-                  valueListenable: _text,
-                  builder: (context, value, _) => Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _text,
-                          decoration: const InputDecoration(
-                            labelText: 'Type text into the computer',
-                          ),
-                          onSubmitted: (_) => _type(),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Type',
-                        icon: const Icon(Icons.keyboard_return),
-                        // Text still being composed, such as a Korean
-                        // syllable in an input method, is not typed until
-                        // committed.
-                        onPressed:
-                            value.text.isEmpty ||
-                                value.composing.isValid &&
-                                    !value.composing.isCollapsed
-                            ? null
-                            : _type,
-                      ),
-                    ],
+            SizedBox(
+              width: 144,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: BackButton(),
                   ),
-                ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(_statusText(workspace), style: text.titleSmall),
+                          if (workspace.anyCardWaiting) ...[
+                            const SizedBox(height: 8),
+                            const _ApprovalStrip(),
+                          ],
+                          if (_notice case final notice?) ...[
+                            const SizedBox(height: 8),
+                            Text(notice, style: text.bodySmall),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_screen.held)
+                    IconButton(
+                      tooltip: 'Type text',
+                      isSelected: _typing,
+                      icon: const Icon(Icons.keyboard_outlined),
+                      selectedIcon: const Icon(Icons.keyboard_hide_outlined),
+                      onPressed: () => setState(() => _typing = !_typing),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _control(),
+                  ),
+                ],
               ),
+            ),
           ],
         ),
       ),
@@ -341,10 +412,53 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
   }
 }
 
+/// _TypeText types text into the computer. Return or the Type button sends
+/// what the field holds, but never while an input method is composing: a
+/// Korean syllable goes out once it is whole.
+class _TypeText extends StatelessWidget {
+  const _TypeText({
+    required this.controller,
+    required this.type,
+    this.autofocus = false,
+  });
+
+  final TextEditingController controller;
+  final VoidCallback type;
+  final bool autofocus;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(8),
+    child: ValueListenableBuilder(
+      valueListenable: controller,
+      builder: (context, value, _) => Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              autofocus: autofocus,
+              decoration: const InputDecoration(
+                labelText: 'Type text into the computer',
+              ),
+              onSubmitted: (_) => type(),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Type',
+            icon: const Icon(Icons.keyboard_return),
+            onPressed: typableText(value) == null ? null : type,
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// _ScreenArea draws the screen, or what covers it. When interactive, it
-/// takes the pointer and the keys under the lease.
+/// takes the pointer, the fingers and the keys under the lease.
 class _ScreenArea extends StatefulWidget {
   const _ScreenArea({
+    super.key,
     required this.workspace,
     required this.interactive,
     this.leave,
@@ -363,6 +477,20 @@ class _ScreenArea extends StatefulWidget {
 class _ScreenAreaState extends State<_ScreenArea> {
   final _focus = FocusNode(debugLabel: 'Computer screen');
   late final AppLifecycleListener _lifecycle;
+  late final _touch = TouchMouse(press: _screen.press, move: _screen.move);
+  var _zoom = Zoom.whole;
+
+  /// The fingers on the picture, by pointer, where they are now.
+  final _fingers = <int, Offset>{};
+
+  /// Whether the fingers on the picture pinch: from a second finger until
+  /// the last one lifts, none of them reaches the desktop.
+  var _pinching = false;
+  ({Zoom zoom, Offset focal, double span})? _pinch;
+
+  /// Whether a mouse button went down on the picture and is still held, so
+  /// the drag reports even off the picture.
+  var _dragging = false;
 
   @override
   void initState() {
@@ -393,14 +521,112 @@ class _ScreenAreaState extends State<_ScreenArea> {
 
   ScreenSession get _screen => widget.workspace.screen;
 
-  /// _at is where e points on the desktop. A drag that leaves the view
-  /// keeps reporting, so the point is kept on the screen.
-  PointerInput _at(PointerEvent e, int buttons) {
-    final image = _screen.canvas.image!;
-    return PointerInput(
-      e.localPosition.dx.round().clamp(0, image.width - 1),
-      e.localPosition.dy.round().clamp(0, image.height - 1),
-      buttons,
+  ui.Image get _image => _screen.canvas.image!;
+
+  Size get _picture => Size(_image.width.toDouble(), _image.height.toDouble());
+
+  Rect get _rect => _zoom.place(_picture, context.size!);
+
+  Pixel? _under(Offset p) => pixelUnder(_rect, _image.width, _image.height, p);
+
+  Pixel _nearest(Offset p) =>
+      nearestPixel(_rect, _image.width, _image.height, p);
+
+  static PointerInput _input(Pixel on, int buttons) =>
+      PointerInput(on.x, on.y, buttons);
+
+  void _onDown(PointerDownEvent e) {
+    _focus.requestFocus();
+    final on = _under(e.localPosition);
+    if (e.kind != PointerDeviceKind.touch) {
+      _dragging = on != null;
+      if (on != null) {
+        _screen.press(_input(on, buttonsOf(e.buttons)));
+      }
+      return;
+    }
+    _fingers[e.pointer] = e.localPosition;
+    if (_fingers.length == 1) {
+      if (on != null) {
+        _touch.land(e.localPosition, on);
+      }
+      return;
+    }
+    _touch.abandon();
+    _startPinch();
+  }
+
+  void _onMove(PointerMoveEvent e) {
+    final p = e.localPosition;
+    if (e.kind != PointerDeviceKind.touch) {
+      if (_dragging) {
+        _screen.move(_input(_nearest(p), buttonsOf(e.buttons)));
+      }
+      return;
+    }
+    if (!_fingers.containsKey(e.pointer)) {
+      return;
+    }
+    _fingers[e.pointer] = p;
+    if (_pinching) {
+      _pinchTo();
+    } else {
+      _touch.slide(p, _nearest(p));
+    }
+  }
+
+  void _onUp(PointerEvent e) {
+    final p = e.localPosition;
+    if (e.kind != PointerDeviceKind.touch) {
+      if (_dragging) {
+        _screen.press(_input(_nearest(p), buttonsOf(e.buttons)));
+      }
+      _dragging = false;
+      return;
+    }
+    if (_fingers.remove(e.pointer) == null) {
+      return;
+    }
+    if (!_pinching) {
+      if (e is PointerUpEvent) {
+        _touch.lift(_nearest(p));
+      } else {
+        _touch.abandon();
+      }
+    } else if (_fingers.isEmpty) {
+      _pinching = false;
+      _pinch = null;
+    } else if (_fingers.length >= 2) {
+      _startPinch();
+    }
+  }
+
+  void _onHover(PointerHoverEvent e) {
+    if (_under(e.localPosition) case final on?) {
+      _screen.move(_input(on, 0));
+    }
+  }
+
+  void _startPinch() {
+    _pinching = true;
+    final [a, b, ...] = _fingers.values.toList();
+    _pinch = (zoom: _zoom, focal: (a + b) / 2, span: (a - b).distance);
+  }
+
+  void _pinchTo() {
+    final pinch = _pinch;
+    if (pinch == null || _fingers.length < 2) {
+      return;
+    }
+    final [a, b, ...] = _fingers.values.toList();
+    setState(
+      () => _zoom = pinch.zoom.pinched(
+        _picture,
+        context.size!,
+        from: pinch.focal,
+        to: (a + b) / 2,
+        factor: pinch.span == 0 ? 1 : (a - b).distance / pinch.span,
+      ),
     );
   }
 
@@ -408,13 +634,17 @@ class _ScreenAreaState extends State<_ScreenArea> {
     if (e is! PointerScrollEvent || e.scrollDelta.dy == 0) {
       return;
     }
+    final on = _under(e.localPosition);
+    if (on == null) {
+      return;
+    }
     final held = buttonsOf(e.buttons);
     final wheel = e.scrollDelta.dy < 0
         ? PointerButtons.wheelUp
         : PointerButtons.wheelDown;
     _screen
-      ..press(_at(e, held | wheel))
-      ..press(_at(e, held));
+      ..press(_input(on, held | wheel))
+      ..press(_input(on, held));
   }
 
   KeyEventResult _onKey(FocusNode _, KeyEvent event) {
@@ -435,11 +665,10 @@ class _ScreenAreaState extends State<_ScreenArea> {
       _screen.phase,
       problem: workspace.computerProblem,
     );
-    final image = _screen.canvas.image;
     if (overlay != null) {
       return _OverlayView(overlay: overlay, workspace: workspace);
     }
-    if (image == null) {
+    if (_screen.canvas.image == null) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -453,20 +682,27 @@ class _ScreenAreaState extends State<_ScreenArea> {
         ),
       );
     }
-    final painted = FittedBox(
-      child: SizedBox(
-        width: image.width.toDouble(),
-        height: image.height.toDouble(),
-        child: CustomPaint(painter: _ScreenPainter(_screen)),
-      ),
-    );
     if (!widget.interactive) {
+      // The panel never zooms: the whole picture, fitted.
       return Semantics(
         label: 'Computer screen',
         image: true,
-        child: ExcludeSemantics(child: painted),
+        child: ExcludeSemantics(
+          child: FittedBox(
+            child: SizedBox.fromSize(
+              size: _picture,
+              child: CustomPaint(painter: _ScreenPainter(_screen, Zoom.whole)),
+            ),
+          ),
+        ),
       );
     }
+    final painted = ClipRect(
+      child: CustomPaint(
+        size: Size.infinite,
+        painter: _ScreenPainter(_screen, _zoom),
+      ),
+    );
     return Semantics(
       label: 'Computer screen',
       hint: _screen.held
@@ -476,22 +712,15 @@ class _ScreenAreaState extends State<_ScreenArea> {
         focusNode: _focus,
         onKeyEvent: _onKey,
         onFocusChange: _onFocusChange,
-        child: FittedBox(
-          child: SizedBox(
-            width: image.width.toDouble(),
-            height: image.height.toDouble(),
-            child: Listener(
-              onPointerDown: (e) {
-                _focus.requestFocus();
-                _screen.press(_at(e, buttonsOf(e.buttons)));
-              },
-              onPointerUp: (e) => _screen.press(_at(e, buttonsOf(e.buttons))),
-              onPointerMove: (e) => _screen.move(_at(e, buttonsOf(e.buttons))),
-              onPointerHover: (e) => _screen.move(_at(e, 0)),
-              onPointerSignal: _onScroll,
-              child: CustomPaint(painter: _ScreenPainter(_screen)),
-            ),
-          ),
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: _onDown,
+          onPointerMove: _onMove,
+          onPointerUp: _onUp,
+          onPointerCancel: _onUp,
+          onPointerHover: _onHover,
+          onPointerSignal: _onScroll,
+          child: painted,
         ),
       ),
     );
@@ -506,7 +735,8 @@ class _OverlayView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Center(
-    child: Padding(
+    // A phone's sheet can be shorter than the overlay's words.
+    child: SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -571,23 +801,28 @@ class _OverlayView extends StatelessWidget {
   );
 }
 
+/// _ScreenPainter draws the desktop where zoom places it in the view.
 class _ScreenPainter extends CustomPainter {
-  _ScreenPainter(this.screen) : super(repaint: screen.canvas);
+  _ScreenPainter(this.screen, this.zoom) : super(repaint: screen.canvas);
 
   final ScreenSession screen;
+  final Zoom zoom;
 
   @override
   void paint(Canvas c, Size size) {
     final image = screen.canvas.image;
     if (image != null) {
-      c.drawImage(
+      final picture = Size(image.width.toDouble(), image.height.toDouble());
+      c.drawImageRect(
         image,
-        Offset.zero,
+        Offset.zero & picture,
+        zoom.place(picture, size),
         Paint()..filterQuality = FilterQuality.medium,
       );
     }
   }
 
   @override
-  bool shouldRepaint(_ScreenPainter old) => old.screen != screen;
+  bool shouldRepaint(_ScreenPainter old) =>
+      old.screen != screen || old.zoom != zoom;
 }
