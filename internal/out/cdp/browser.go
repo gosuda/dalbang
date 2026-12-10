@@ -97,7 +97,22 @@ func (b *browser) ReadPage(ctx context.Context) (port.BrowserPage, error) {
 		return port.BrowserPage{}, err
 	}
 
-	return port.BrowserPage{URL: page.URL, Text: port.UntrustedText(truncateUTF8(page.Text, maxPageText))}, nil
+	return port.BrowserPage{Tab: port.TabID(t.id), URL: page.URL, Text: port.UntrustedText(truncateUTF8(page.Text, maxPageText))}, nil
+}
+
+// Tabs returns the pages the browser has open.
+func (b *browser) Tabs(ctx context.Context) ([]port.TabID, error) {
+	ids, err := b.pages(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	tabs := make([]port.TabID, len(ids))
+	for i, id := range ids {
+		tabs[i] = port.TabID(id)
+	}
+
+	return tabs, nil
 }
 
 // Close ends the connection; the browser keeps running.
@@ -105,11 +120,10 @@ func (b *browser) Close() error {
 	return b.conn.close()
 }
 
-// frontTab attaches to the page in front. /json/list orders pages by when
-// they were last shown, which a page cannot change by itself, but a tab
-// opened in the background comes first until it is shown; its document is
-// hidden, so the visibility check passes over it.
-func (b *browser) frontTab(ctx context.Context) (*tab, error) {
+// pages returns the ids of the pages the browser has open, in the order of
+// /json/list: by when they were last shown, which a page cannot change by
+// itself, but a tab opened in the background comes first until it is shown.
+func (b *browser) pages(ctx context.Context) ([]target.ID, error) {
 	// A Browser that has ended dials the guest no more: a checkpoint can
 	// follow its end.
 	if err := b.conn.failure(); err != nil {
@@ -125,12 +139,27 @@ func (b *browser) frontTab(ctx context.Context) (*tab, error) {
 		return nil, err
 	}
 
-	for _, listed := range targets {
-		if listed.Type != "page" {
-			continue
-		}
+	var ids []target.ID
 
-		t, err := b.attach(ctx, listed.ID)
+	for _, listed := range targets {
+		if listed.Type == "page" {
+			ids = append(ids, listed.ID)
+		}
+	}
+
+	return ids, nil
+}
+
+// frontTab attaches to the page in front: the first page of pages whose
+// document is visible, which passes over a tab opened in the background.
+func (b *browser) frontTab(ctx context.Context) (*tab, error) {
+	ids, err := b.pages(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, id := range ids {
+		t, err := b.attach(ctx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -215,7 +244,7 @@ func (t *tab) info(ctx context.Context) (port.BrowserTab, error) {
 		return port.BrowserTab{}, err
 	}
 
-	return port.BrowserTab{URL: res.TargetInfo.URL, Title: port.UntrustedText(res.TargetInfo.Title), Document: doc}, nil
+	return port.BrowserTab{ID: port.TabID(t.id), URL: res.TargetInfo.URL, Title: port.UntrustedText(res.TargetInfo.Title), Document: doc}, nil
 }
 
 // document names the tab's top-level document by its frame and loader. A

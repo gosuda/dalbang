@@ -426,10 +426,10 @@ var schema = []step{
 			updated_at TEXT NOT NULL
 		) STRICT;
 		CREATE INDEX pages_by_bot ON pages (bot)`},
-	// held_sites is the JSON array of port.ComputerRecord.HeldSites. A
+	// held_tabs is the JSON array of port.ComputerRecord.HeldTabs. A
 	// checkpoint saved before it was kept restores holding nothing.
-	{name: "add-computer-held-sites", sql: `
-		ALTER TABLE computers ADD COLUMN held_sites TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_sites) = 'array')`},
+	{name: "add-computer-held-tabs", sql: `
+		ALTER TABLE computers ADD COLUMN held_tabs TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_tabs) = 'array')`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

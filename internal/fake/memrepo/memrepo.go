@@ -502,8 +502,8 @@ func (t *tx) Computers(context.Context) ([]port.ComputerRecord, error) {
 	return records, nil
 }
 
-// ownFailure gives rec a failure and held sites of its own, so a caller
-// that changes the failure or the sites it put or got changes nothing
+// ownFailure gives rec a failure and held tabs of its own, so a caller
+// that changes the failure or the tabs it put or got changes nothing
 // stored.
 func ownFailure(rec port.ComputerRecord) port.ComputerRecord {
 	if rec.Status.Failure != nil {
@@ -511,7 +511,7 @@ func ownFailure(rec port.ComputerRecord) port.ComputerRecord {
 		rec.Status.Failure = &f
 	}
 
-	rec.HeldSites = slices.Clone(rec.HeldSites)
+	rec.HeldTabs = slices.Clone(rec.HeldTabs)
 
 	return rec
 }

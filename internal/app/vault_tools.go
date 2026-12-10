@@ -192,13 +192,19 @@ var fillFormTool = typedTool[fillFormArgs]{
 }
 
 // fillHeld fills req into tab, the tab in front, through b, holding back
-// first what the fill may show: the pages of heldSites, and the screen
-// while tab's document is in front when req writes a sealed value. A fill
-// that wrote nothing holds nothing.
+// first what the fill may show: tab itself when req writes a value too short
+// to mask, and the screen while tab's document is in front when req writes a
+// sealed value. The fill writes only into the tab that shows req.Document,
+// which is tab. A fill that wrote nothing holds nothing.
 func (m *machine) fillHeld(ctx context.Context, b port.Browser, req port.FillRequest, tab port.BrowserTab) error {
-	sites, sealed := heldSites(req, tab), writesSealed(req)
+	release, sealed := func() {}, writesSealed(req)
 
-	m.holdPages(sites)
+	if writesShort(req) {
+		var err error
+		if release, err = m.holds.hold(tab.ID); err != nil {
+			return err
+		}
+	}
 
 	if sealed {
 		m.holdScreen(req.Document)
@@ -209,7 +215,7 @@ func (m *machine) fillHeld(ctx context.Context, b port.Browser, req port.FillReq
 		return err
 	}
 
-	m.unholdPages(sites)
+	release()
 
 	if sealed {
 		m.unholdScreen(req.Document)
@@ -224,14 +230,11 @@ func writesSealed(req port.FillRequest) bool {
 	return slices.ContainsFunc(req.Fields, func(f port.FillField) bool { return f.Field != usernameField })
 }
 
-// heldSites returns the sites whose pages may show a value of req that is
-// too short to mask once it is filled (port.MinMaskedBytes): the item's
-// origins, where the frame of each field is, and that of tab, the tab in
-// front; or none when req fills no such value but the login's username,
-// which the model sees anyway. The hold does not wait for the tab to leave
-// those sites: the submit can carry the value to another one.
-func heldSites(req port.FillRequest, tab port.BrowserTab) []string {
-	short := slices.ContainsFunc(req.Fields, func(f port.FillField) bool {
+// writesShort reports whether req fills a value too short to mask
+// (port.MinMaskedBytes), any but the login's username, which the model sees
+// anyway.
+func writesShort(req port.FillRequest) bool {
+	return slices.ContainsFunc(req.Fields, func(f port.FillField) bool {
 		n := 0
 		_ = f.Value.Use(func(v []byte) error {
 			n = len(v)
@@ -241,16 +244,6 @@ func heldSites(req port.FillRequest, tab port.BrowserTab) []string {
 
 		return f.Field != usernameField && n < port.MinMaskedBytes
 	})
-	if !short {
-		return nil
-	}
-
-	var sites []string
-	for _, o := range req.Origins {
-		sites = append(sites, urlDomain(string(o)))
-	}
-
-	return append(sites, urlDomain(tab.URL))
 }
 
 // fillPlaces says where a's fill puts each value and what it clicks, as
@@ -280,8 +273,8 @@ func (env *taskEnv) frontURL(ctx context.Context) (string, error) {
 	defer b.Close()
 
 	tab, err := b.ActiveTab(ctx)
-	if m.pageHeld() {
-		return "", errPageHeld
+	if herr := m.refuseHeld(ctx, b, tab.ID); herr != nil {
+		return "", herr
 	}
 
 	return tab.URL, err

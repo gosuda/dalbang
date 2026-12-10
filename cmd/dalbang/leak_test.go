@@ -553,18 +553,23 @@ func (p *echoingPage) typed() []string {
 }
 
 func (p *echoingPage) ReadPage(context.Context) (port.BrowserPage, error) {
-	return port.BrowserPage{URL: shopPage, Text: port.UntrustedText("Welcome back, " + strings.Join(p.typed(), " and "))}, nil
+	return port.BrowserPage{Tab: shopTab, URL: shopPage, Text: port.UntrustedText("Welcome back, " + strings.Join(p.typed(), " and "))}, nil
 }
 
-const shopPage = "https://shop.example.com/"
+const (
+	shopPage = "https://shop.example.com/"
+	shopTab  = port.TabID("shop-tab")
+)
 
 func (*echoingPage) ActiveTab(context.Context) (port.BrowserTab, error) {
-	return port.BrowserTab{URL: shopPage}, nil
+	return port.BrowserTab{ID: shopTab, URL: shopPage}, nil
 }
 
 func (*echoingPage) Navigate(context.Context, string) (port.BrowserTab, error) {
-	return port.BrowserTab{URL: shopPage}, nil
+	return port.BrowserTab{ID: shopTab, URL: shopPage}, nil
 }
+
+func (*echoingPage) Tabs(context.Context) ([]port.TabID, error) { return []port.TabID{shopTab}, nil }
 
 func (*echoingPage) Close() error { return nil }
 

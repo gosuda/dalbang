@@ -68,12 +68,14 @@ func (g *guestBrowser) launched() []time.Time {
 // frontTab is a browser showing one page, which holds no form to fill.
 type frontTab struct{}
 
-var shownTab = port.BrowserTab{URL: "https://example.com/", Title: "Example Domain"}
+var shownTab = port.BrowserTab{ID: "tab-1", URL: "https://example.com/", Title: "Example Domain"}
 
 func (frontTab) ActiveTab(context.Context) (port.BrowserTab, error)        { return shownTab, nil }
 func (frontTab) Navigate(context.Context, string) (port.BrowserTab, error) { return shownTab, nil }
+func (frontTab) Tabs(context.Context) ([]port.TabID, error)                { return []port.TabID{shownTab.ID}, nil }
+
 func (frontTab) ReadPage(context.Context) (port.BrowserPage, error) {
-	return port.BrowserPage{URL: shownTab.URL, Text: "Example Domain"}, nil
+	return port.BrowserPage{Tab: shownTab.ID, URL: shownTab.URL, Text: "Example Domain"}, nil
 }
 
 func (frontTab) FillForm(context.Context, port.FillRequest) error { return port.ErrFillTarget }
@@ -181,7 +183,7 @@ func (p *pageInFront) ActiveTab(context.Context) (port.BrowserTab, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	return port.BrowserTab{URL: p.url, Title: "A page"}, nil
+	return port.BrowserTab{ID: shownTab.ID, URL: p.url, Title: "A page"}, nil
 }
 
 func (p *pageInFront) ReadPage(context.Context) (port.BrowserPage, error) {
@@ -190,7 +192,7 @@ func (p *pageInFront) ReadPage(context.Context) (port.BrowserPage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	return port.BrowserPage{URL: p.url, Text: pageInFrontText}, nil
+	return port.BrowserPage{Tab: shownTab.ID, URL: p.url, Text: pageInFrontText}, nil
 }
 
 const pageInFrontText = "The text of the page in front."
