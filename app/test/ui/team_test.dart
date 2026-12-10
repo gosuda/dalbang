@@ -547,4 +547,76 @@ void main() {
       expect(find.text(text), findsOneWidget);
     });
   }
+
+  testWidgets('Team skills: a member sees what others published and '
+      'publishes its own, then makes it private again', (tester) async {
+    inTeam(TeamRole.member);
+    api
+      ..teamSkillList = const [
+        Skill(
+          id: 'sk-team',
+          name: 'weekly-report',
+          description: "Bo's weekly report",
+          instructions: 'Count the tasks.',
+          files: [],
+          teamId: 'team-1',
+        ),
+      ]
+      ..skillList = const [
+        Skill(
+          id: 'sk-mine',
+          name: 'notes',
+          description: 'Take notes.',
+          instructions: 'Write them down.',
+          files: [],
+        ),
+      ];
+    await openTeam(tester);
+    await tester.tap(find.text('Team skills'));
+    await tester.pumpAndSettle();
+    expect(find.text('weekly-report'), findsOneWidget);
+    expect(find.text("Bo's weekly report"), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(SwitchListTile, 'notes'));
+    await tester.pumpAndSettle();
+    expect(api.teamCalls.last, 'publish sk-mine to "team-1"');
+    expect(
+      tester
+          .widget<SwitchListTile>(find.widgetWithText(SwitchListTile, 'notes'))
+          .value,
+      isTrue,
+    );
+
+    await tester.tap(find.widgetWithText(SwitchListTile, 'notes'));
+    await tester.pumpAndSettle();
+    expect(api.teamCalls.last, 'publish sk-mine to ""');
+  });
+
+  testWidgets('the audit log is offered to owners and managers only, and '
+      'reads on a page at a time', (tester) async {
+    AuditEvent event(int seq) => AuditEvent(
+      seq: seq,
+      kind: seq == 1 ? 'team.created' : 'team.member_added',
+      time: DateTime.utc(2026, 12, 10, 9),
+      actor: 'account/acc-1',
+    );
+    api.auditLog = [for (var seq = 1; seq <= auditPage + 1; seq++) event(seq)];
+
+    inTeam(TeamRole.member);
+    await openTeam(tester);
+    expect(find.text('Audit log'), findsNothing);
+
+    inTeam(TeamRole.manager);
+    await openTeam(tester);
+    await tester.tap(find.text('Audit log'));
+    await tester.pumpAndSettle();
+    expect(find.text('Team created'), findsOneWidget);
+    expect(api.teamCalls, ['audit after 0']);
+
+    await tester.scrollUntilVisible(find.text('Show more'), 200);
+    await tester.tap(find.text('Show more'));
+    await tester.pumpAndSettle();
+    expect(api.teamCalls, ['audit after 0', 'audit after $auditPage']);
+    expect(find.text('Show more'), findsNothing);
+  });
 }

@@ -184,6 +184,59 @@ void main() {
   );
 
   test(
+    'the team skills, a publish and its undoing, and the audit log by page',
+    () async {
+      final api = await signedIn(server);
+      final published = <Object?>[];
+      String? auditQuery;
+      Map<String, Object?> skillJson(String? team) => {
+        'id': 's1',
+        'name': 'notes',
+        'description': 'Take notes.',
+        'instructions': 'Write.',
+        'files': <Object?>[],
+        'created_at': '2026-12-10T09:30:00Z',
+        'updated_at': '2026-12-10T09:30:00Z',
+        'team_id': ?team,
+      };
+      server.routes['GET /v1/team/skills'] = (r, _) => answer(r, 200, {
+        'skills': [skillJson('t1')],
+      });
+      server.routes['POST /v1/skills/s1/publish'] = (r, body) {
+        published.add(body);
+        final team = (body! as Map<String, Object?>)['team_id']! as String;
+        return answer(r, 200, skillJson(team.isEmpty ? null : team));
+      };
+      server.routes['GET /v1/teams/t1/audit'] = (r, _) {
+        auditQuery = r.uri.query;
+        return answer(r, 200, {
+          'events': [
+            {
+              'seq': 51,
+              'kind': 'team.created',
+              'time': '2026-12-10T09:30:00Z',
+              'actor': 'account/a1',
+              'payload': {'team_id': 't1'},
+            },
+          ],
+        });
+      };
+
+      expect((await api.teamSkills()).single.teamId, 't1');
+      expect((await api.publishSkill('s1', 't1')).teamId, 't1');
+      expect((await api.publishSkill('s1', '')).teamId, isNull);
+      expect(published, [
+        {'team_id': 't1'},
+        {'team_id': ''},
+      ]);
+      final events = await api.audit('t1', after: 50);
+      expect(events.single.seq, 51);
+      expect(events.single.kind, 'team.created');
+      expect(auditQuery, 'after=50&limit=$auditPage');
+    },
+  );
+
+  test(
     'the provider form sends the secret, and reads no secret back',
     () async {
       final api = await signedIn(server);

@@ -8,6 +8,9 @@ import '../api/api.dart';
 /// Whether a member may change the team's name and policy.
 bool maySetPolicy(TeamRole role) => role == TeamRole.owner;
 
+/// Whether a member may read the team's audit log: owners and managers.
+bool mayReadAudit(TeamRole role) => role != TeamRole.member;
+
 /// The team roles actor may give in an invite into its team: an owner
 /// either, a manager only member, a member none.
 List<TeamRole> invitableRoles(TeamRole actor) => switch (actor) {

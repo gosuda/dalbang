@@ -240,6 +240,9 @@ abstract interface class PagesApi {
   Uri pageAddress(String id);
 }
 
+/// How many audit events one read asks for, the server's default.
+const auditPage = 50;
+
 abstract interface class TeamsApi {
   Future<Account> me();
 
@@ -275,6 +278,21 @@ abstract interface class TeamsApi {
   /// The caller's chat with a Team Bot, created on first use; the Team Bot
   /// itself for its owner.
   Future<Bot> openTeamBotChat(String teamBotId);
+
+  /// The skills other members published to the caller's team.
+  Future<List<Skill>> teamSkills();
+
+  /// Publishes one of the caller's skills to its team, teamId, or makes it
+  /// private again when teamId is empty.
+  Future<Skill> publishSkill(String skillId, String teamId);
+
+  /// Up to limit events of the team's audit log after seq after, oldest
+  /// first, for its owners and managers.
+  Future<List<AuditEvent>> audit(
+    String teamId, {
+    int after = 0,
+    int limit = auditPage,
+  });
 
   /// Sets a team's sign-in provider, for the instance admin.
   Future<SsoProvider> setSso(String teamId, SsoProviderInput input);

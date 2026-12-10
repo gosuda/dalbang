@@ -12,6 +12,7 @@ import 'loaded.dart';
 import 'policy.dart';
 import 'sso_provider.dart';
 import 'team_bots.dart';
+import 'team_library.dart';
 
 /// TeamScreen is the account's organisation: its team, members and roles,
 /// invites, and the ways to its Team Bots, policy and sign-in provider. An
@@ -78,6 +79,23 @@ class _TeamView extends StatelessWidget {
           title: const Text('Team Bots'),
           onTap: () => _push(context, TeamBotsScreen(workspace: workspace)),
         ),
+        ListTile(
+          leading: const Icon(Icons.menu_book_outlined),
+          title: const Text('Team skills'),
+          onTap: () => _push(
+            context,
+            TeamSkillsScreen(api: workspace.api, teamId: view.team.id),
+          ),
+        ),
+        if (mayReadAudit(role))
+          ListTile(
+            leading: const Icon(Icons.history_outlined),
+            title: const Text('Audit log'),
+            onTap: () => _push(
+              context,
+              AuditLogScreen(teams: workspace.api, teamId: view.team.id),
+            ),
+          ),
         if (maySetPolicy(role))
           ListTile(
             leading: const Icon(Icons.policy_outlined),

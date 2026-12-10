@@ -540,6 +540,39 @@ final class HttpApi implements Api {
   );
 
   @override
+  Future<List<Skill>> teamSkills() async => [
+    for (final skill in _object(
+      await _call('GET', 'v1/team/skills'),
+    ).objects('skills'))
+      Skill.decode(skill),
+  ];
+
+  @override
+  Future<Skill> publishSkill(String skillId, String teamId) async =>
+      Skill.decode(
+        _object(
+          await _call('POST', 'v1/skills/${_segment(skillId)}/publish', {
+            'team_id': teamId,
+          }),
+        ),
+      );
+
+  @override
+  Future<List<AuditEvent>> audit(
+    String teamId, {
+    int after = 0,
+    int limit = auditPage,
+  }) async => [
+    for (final event in _object(
+      await _call('GET', 'v1/teams/${_segment(teamId)}/audit', null, {
+        'after': '$after',
+        'limit': '$limit',
+      }),
+    ).objects('events'))
+      AuditEvent.decode(event),
+  ];
+
+  @override
   Future<SsoProvider> setSso(String teamId, SsoProviderInput input) async =>
       SsoProvider.decode(
         _object(

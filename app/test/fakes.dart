@@ -178,6 +178,7 @@ final class FakeApi with FakeTeams implements Api {
   var nextKeys = <WebhookKey>[];
   Exception? routineFailure;
 
+  @override
   var skillList = <Skill>[];
   final skillCalls = <String>[];
   final skillInputs = <SkillInput>[];

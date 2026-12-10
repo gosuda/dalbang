@@ -32,6 +32,14 @@ Member member(String id, String name, TeamRole role) => Member(
 mixin FakeTeams implements TeamsApi {
   List<Bot> get botList;
   set botList(List<Bot> bots);
+  List<Skill> get skillList;
+  set skillList(List<Skill> skills);
+
+  /// The skills other members published to the team.
+  var teamSkillList = <Skill>[];
+
+  /// The team's audit log, oldest first.
+  var auditLog = <AuditEvent>[];
 
   Account account = ada;
 
@@ -187,6 +195,39 @@ mixin FakeTeams implements TeamsApi {
         botList = [...botList, chat];
         return chat;
       });
+
+  @override
+  Future<List<Skill>> teamSkills() async =>
+      teamView == null ? throw notServed : teamSkillList;
+
+  @override
+  Future<Skill> publishSkill(String skillId, String teamId) =>
+      _change('publish $skillId to "$teamId"', () {
+        final skill = skillList.firstWhere((s) => s.id == skillId);
+        final next = Skill(
+          id: skill.id,
+          name: skill.name,
+          description: skill.description,
+          instructions: skill.instructions,
+          files: skill.files,
+          teamId: teamId.isEmpty ? null : teamId,
+        );
+        skillList = [for (final s in skillList) s.id == skillId ? next : s];
+        return next;
+      });
+
+  @override
+  Future<List<AuditEvent>> audit(
+    String teamId, {
+    int after = 0,
+    int limit = auditPage,
+  }) async {
+    teamCalls.add('audit after $after');
+    return [
+      for (final e in auditLog)
+        if (e.seq > after) e,
+    ].take(limit).toList();
+  }
 
   @override
   Future<SsoProvider> setSso(String teamId, SsoProviderInput input) =>

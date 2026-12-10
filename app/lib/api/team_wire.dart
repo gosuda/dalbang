@@ -304,3 +304,28 @@ final class SsoProviderInput {
 /// Where the provider sends the browser back: the web client, or the
 /// native app's dalbang://sso link.
 enum SsoReturnTo { web, app }
+
+/// AuditEvent is one entry of a team's audit log. Its payload stays raw:
+/// the screen shows what happened, by whom and when.
+final class AuditEvent {
+  const AuditEvent({
+    required this.seq,
+    required this.kind,
+    required this.time,
+    required this.actor,
+  });
+
+  factory AuditEvent.decode(JsonObject o) => AuditEvent(
+    seq: o.integer('seq'),
+    kind: o.string('kind'),
+    time: o.time('time'),
+    actor: o.string('actor'),
+  );
+
+  final int seq;
+  final String kind;
+  final DateTime time;
+
+  /// Who did it, as `account/<id>` or `instance`.
+  final String actor;
+}
