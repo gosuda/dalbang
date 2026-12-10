@@ -1440,6 +1440,38 @@ void main() {
     await h.close();
   });
 
+  testWidgets("30 a change from another bot's stream, an X channel's before "
+      'a link moved it, does not count', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.channelList = [slackChannel(id: 'ch-x', kind: ChannelKind.x)];
+    await h.open();
+    await h.emit(
+      const ChannelStateChanged(
+        channelId: 'ch-x',
+        kind: ChannelKind.x,
+        state: ChannelState.failed,
+        problem: ChannelProblem.unreachable,
+      ),
+      botId: 'bot-2',
+    );
+    expect(h.badge('Scout'), isNull);
+    expect(h.badge('Other'), isNull);
+    await h.close();
+  });
+
+  testWidgets('29 Channels of a bot opens its channel settings', (
+    tester,
+  ) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.select('Scout');
+    await tester.tap(find.byTooltip('Channels of Scout'));
+    await h.settleRoute();
+    expect(find.text('Channels of Scout'), findsOneWidget);
+    expect(find.text('Link X account'), findsOneWidget);
+    await h.close();
+  });
+
   testWidgets('30 a change the stream gives outlasts a read of the channels '
       'begun before it', (tester) async {
     final h = ShellHarness(tester, api, notifier);

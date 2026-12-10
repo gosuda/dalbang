@@ -68,9 +68,9 @@ final class Workspace extends ChangeNotifier {
   String? channelsError;
 
   /// The newest state change of each channel the streams gave, with its
-  /// place in the order of all of them, so a read begun before a change
-  /// does not undo it.
-  final _channelChanges = <String, (int, ChannelStateChanged)>{};
+  /// place in the order of all of them and the bot whose stream gave it, so
+  /// a read begun before a change does not undo it.
+  final _channelChanges = <String, (int, String, ChannelStateChanged)>{};
   var _channelChangeCount = 0;
   final _channelRead = Reread();
 
@@ -205,7 +205,7 @@ final class Workspace extends ChangeNotifier {
   /// shown.
   void _onEvent(BotFeed feed, BotEvent event, {required bool unseen}) {
     if (event.payload case final ChannelStateChanged change) {
-      _channelChanged(change);
+      _channelChanged(feed.bot.id, change);
     }
     final recent = clock.now().difference(event.time) <= _noticeAge;
     switch (noticeFor(feed, event.payload)) {
@@ -311,10 +311,9 @@ final class Workspace extends ChangeNotifier {
       channels = [
         for (final channel in read)
           switch (_channelChanges[channel.id]) {
-            (final at, final change) when at > begun => channel.withState(
-              change.state,
-              change.problem,
-            ),
+            (final at, final botId, final change)
+                when at > begun && botId == channel.botId =>
+              channel.withState(change.state, change.problem),
             _ => channel,
           },
       ];
@@ -325,17 +324,22 @@ final class Workspace extends ChangeNotifier {
     _spreadChannels();
   });
 
-  /// _channelChanged moves a listed channel to its new state, and reads the
-  /// channels again for one the list does not hold yet.
-  void _channelChanged(ChannelStateChanged change) {
-    _channelChanges[change.channelId] = (++_channelChangeCount, change);
-    final list = channels;
-    if (list == null || !list.any((c) => c.id == change.channelId)) {
+  /// _channelChanged moves a listed channel of botId to its new state, and
+  /// reads the channels again for one the list does not hold yet. A change
+  /// from another bot's stream is that of an X channel before a link moved
+  /// it, so it does not count.
+  void _channelChanged(String botId, ChannelStateChanged change) {
+    final listed = channels?.where((c) => c.id == change.channelId).firstOrNull;
+    if (listed != null && listed.botId != botId) {
+      return;
+    }
+    _channelChanges[change.channelId] = (++_channelChangeCount, botId, change);
+    if (listed == null) {
       unawaited(readChannels());
       return;
     }
     channels = [
-      for (final c in list)
+      for (final c in channels!)
         c.id == change.channelId
             ? c.withState(change.state, change.problem)
             : c,
@@ -348,6 +352,7 @@ final class Workspace extends ChangeNotifier {
   void putChannel(Channel channel) {
     _channelChanges[channel.id] = (
       ++_channelChangeCount,
+      channel.botId,
       ChannelStateChanged(
         channelId: channel.id,
         kind: channel.kind,

@@ -224,27 +224,54 @@ void main() {
     });
   });
 
-  testWidgets('Test shows ready, or the problem words of each problem', (
-    tester,
-  ) async {
+  testWidgets('Test on each kind shows ready, or the problem words of each '
+      'problem', (tester) async {
     const words = {
       ChannelProblem.credentials: 'the service refused its credentials',
       ChannelProblem.vaultItem: 'a vault item it uses is gone or changed',
       ChannelProblem.unreachable: 'the service could not be reached',
     };
-    api.channelList = [channelOf(slack)];
+    const kinds = <String, ChannelSpec>{
+      'Slack': slack,
+      'Microsoft Teams': TeamsSettings(
+        appId: '00000000-0000-0000-0000-000000000001',
+        tenantId: '00000000-0000-0000-0000-000000000002',
+        clientSecretItem: 'secret',
+      ),
+      'Mailbox': MailboxSettings(
+        loginItem: 'login',
+        address: 'scout@example.com',
+        imapHost: 'imap.example.com',
+        imapPort: 993,
+        smtpHost: 'smtp.example.com',
+        smtpPort: 465,
+        folder: 'INBOX',
+      ),
+      'X': ada,
+    };
+    api.channelList = [
+      for (final MapEntry(key: heading, value: spec) in kinds.entries)
+        channelOf(spec, id: heading),
+    ];
     await open(tester);
-    for (final MapEntry(key: problem, value: text) in words.entries) {
-      api.testProblems = {'ch-1': problem};
-      await tester.tap(find.byTooltip('Test the Slack channel'));
+    for (final heading in kinds.keys) {
+      final test = find.byTooltip('Test the $heading channel');
+      await tester.ensureVisible(test);
+      for (final MapEntry(key: problem, value: text) in words.entries) {
+        api.testProblems = {heading: problem};
+        await tester.tap(test);
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Stopped: $text'),
+          findsOneWidget,
+          reason: '$heading ${problem.wire}',
+        );
+      }
+      api.testProblems = {};
+      await tester.tap(test);
       await tester.pumpAndSettle();
-      expect(find.text('Stopped: $text'), findsOneWidget, reason: problem.wire);
+      expect(find.text('Ready'), findsNWidgets(4), reason: heading);
     }
-    api.testProblems = {};
-    await tester.tap(find.byTooltip('Test the Slack channel'));
-    await tester.pumpAndSettle();
-    expect(find.text('Ready'), findsOneWidget);
-    expect(api.channelCalls, List.filled(4, 'test ch-1'));
   });
 
   testWidgets('enabling resends the spec as it is', (tester) async {
@@ -268,6 +295,13 @@ void main() {
     expect(api.channelCalls, ['linkX bot-1']);
     expect(browser.shown, [signIn]);
     expect(browser.windows.single.closed, isFalse);
+
+    // The link finishes in the browser; coming back reads the channels.
+    api.channelList = [channelOf(ada, id: 'ch-x')];
+    workspace.foreground = false;
+    workspace.foreground = true;
+    await tester.pumpAndSettle();
+    expect(find.text('Linked as @ada'), findsOneWidget);
   });
 
   testWidgets('a refused X link closes the window it opened', (tester) async {
