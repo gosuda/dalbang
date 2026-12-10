@@ -78,7 +78,7 @@ func TestConverse_pipelineSpeaksSentenceBySentence(t *testing.T) {
 func TestConverse_pipelineReplyWithoutAudio(t *testing.T) {
 	for name, answer := range map[string]func(b *voiceBots) string{
 		"empty audio": func(b *voiceBots) string {
-			b.speech.AnswerEmpty()
+			b.speech.Unvoiced("👍")
 
 			return "👍"
 		},
@@ -93,15 +93,11 @@ func TestConverse_pipelineReplyWithoutAudio(t *testing.T) {
 				defer call.end()
 
 				call.say("Hello")
+				call.say("Thanks")
 
-				if ends := outputsOf[port.VoiceReplyEnd](call); len(ends) != 0 {
-					t.Errorf("reply ends %+v for a reply with no audio", ends)
-				}
-
-				select {
-				case err := <-call.ended:
-					t.Fatalf("the conversation ended with %v, want it going on", err)
-				default:
+				ends := outputsOf[port.VoiceReplyEnd](call)
+				if len(ends) != 1 || heardText(call, ends[0].Reply) != "Noted." {
+					t.Errorf("reply ends %+v, want only the next answer's, spoken", ends)
 				}
 			})
 		})

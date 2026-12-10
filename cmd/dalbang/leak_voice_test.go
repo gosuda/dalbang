@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"iter"
@@ -31,7 +32,10 @@ import (
 // pipeline conversation speaks; the fake speech endpoint speaks text as its
 // own bytes, so a spoken value would be in the audio. In a realtime
 // conversation the person says the value aloud, and the realtime model
-// repeats it in its transcript and hands it to the agent. Every byte that
+// repeats it in its transcript and hands it to the agent. The person says
+// a second value too, which the model says back first, and the client
+// reports that it played that line only into the value: the line is
+// logged cut there, and no part of the value may show in it. Every byte that
 // leaves the server for the speech endpoint, the realtime model, the
 // model or a client, and every byte of its events, logs and disk, is
 // scanned for the value as the vault's oracle scans. The audio the person
@@ -66,6 +70,11 @@ func voiceLeakRun(t *testing.T) {
 		"name": "API key", "kind": "command_variable", "env_name": "API_KEY", "values": map[string]string{"value": key},
 	}, nethttp.StatusCreated)
 
+	passphrase := rand.Text()
+	c.do(nethttp.MethodPost, "/v1/vault/items", map[string]any{
+		"name": "Passphrase", "kind": "command_variable", "env_name": "PASSPHRASE", "values": map[string]string{"value": passphrase},
+	}, nethttp.StatusCreated)
+
 	bot := s.createBot(t, ada)
 	m.Script(model.Calls(model.Call("call-key", "shell", map[string]any{"command": "echo $API_KEY", "variable": "API key"})), model.Text("Noted."))
 
@@ -79,12 +88,20 @@ func voiceLeakRun(t *testing.T) {
 	pipeline.close()
 
 	talk := dialVoiceSocket(t, c, bot, port.VoiceRealtime)
-	talk.say(t, "My key is "+key)
+	talk.say(t, passphrase+" is my passphrase. My key is "+key)
 
-	reply := talk.waitFor(t, func(f map[string]any) bool { return f["type"] == "reply_end" })
+	// The echo's 26 runes of passphrase come first in its 80 or so, over
+	// a second of audio: 200 ms of it ends some 16 runes in, inside the
+	// passphrase, with no space before.
+	echo := talk.waitFor(t, func(f map[string]any) bool { return f["type"] == "reply_end" })
+	talk.sendJSON(t, map[string]any{"type": "played", "reply_id": echo["reply_id"], "played_ms": 200})
+
+	reply := talk.waitFor(t, func(f map[string]any) bool { return f["type"] == "reply_end" && f["reply_id"] != echo["reply_id"] })
 	talk.sendJSON(t, map[string]any{"type": "played", "reply_id": reply["reply_id"], "played_ms": 60000})
-	waitUntil(t, func() bool { return len(payloadsOf[port.VoiceTranscript](t, s, port.KindVoiceTranscript)) == 2 })
+	waitUntil(t, func() bool { return len(payloadsOf[port.VoiceTranscript](t, s, port.KindVoiceTranscript)) == 3 })
 	talk.close()
+
+	wantNoPartOf(t, payloadsOf[port.VoiceTranscript](t, s, port.KindVoiceTranscript), passphrase)
 
 	sinks := map[string][]byte{
 		"speech requests":   speechRequests(sp),
@@ -106,9 +123,37 @@ func voiceLeakRun(t *testing.T) {
 	}
 
 	for name, sink := range sinks {
-		if form, ok := leakIn(sink, []byte(key)); ok {
-			t.Errorf("the %s give a vault value away as %q", name, form)
+		for _, value := range []string{key, passphrase} {
+			if form, ok := leakIn(sink, []byte(value)); ok {
+				t.Errorf("the %s give a vault value away as %q", name, form)
+			}
 		}
+	}
+}
+
+// wantNoPartOf checks that no line of lines shows 8 characters of value
+// in a row, and that one was cut: a cut must not fall inside the value.
+func wantNoPartOf(t *testing.T, lines []port.VoiceTranscript, value string) {
+	t.Helper()
+
+	const shortest = 8
+
+	cut := false
+
+	for _, line := range lines {
+		cut = cut || line.Cut
+
+		for i := 0; i+shortest <= len(value); i++ {
+			if strings.Contains(line.Text, value[i:i+shortest]) {
+				t.Errorf("the transcript line %q shows part of a vault value", line.Text)
+
+				break
+			}
+		}
+	}
+
+	if !cut {
+		t.Errorf("transcript %+v holds no cut line, so the scan proves nothing of a cut", lines)
 	}
 }
 
@@ -155,9 +200,13 @@ func (m *repeatingModel) repeated() []byte {
 	return b.Bytes()
 }
 
+// halfSecond is half a second of audio, a frame the test's socket reads
+// whole.
+var halfSecond = make(port.Audio, port.AudioSampleRate)
+
 // repeatAndHandOff is a realtime model that transcribes what the person
-// says, the fake speech's way, hands it to the agent, and speaks each note
-// it is told.
+// says, the fake speech's way, says it back in a line of one second, hands
+// it to the agent, and speaks each note it is told.
 func repeatAndHandOff(s *realtime.Session, in port.RealtimeInput) []port.RealtimeOutput {
 	switch in := in.(type) {
 	case port.RealtimeAudio:
@@ -166,6 +215,9 @@ func repeatAndHandOff(s *realtime.Session, in port.RealtimeInput) []port.Realtim
 
 		return []port.RealtimeOutput{
 			port.RealtimePersonSaid{Item: "said", Text: said},
+			port.RealtimeSpeech{Item: "echo", Audio: halfSecond},
+			port.RealtimeSpeech{Item: "echo", Audio: halfSecond},
+			port.RealtimeSpeechDone{Item: "echo", Transcript: said},
 			port.RealtimeToolCall{Call: "call-ask", Name: "ask_agent", Arguments: args},
 		}
 	case port.RealtimeNote:
