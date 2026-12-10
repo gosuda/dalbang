@@ -1,6 +1,8 @@
 # Build output
 /bin/
 /dist/
+# what `go build ./cmd/dalbang` writes when run from the checkout root
+/dalbang
 
 # Local caches: OCI archives, gvx layer cache, volumes, spike output
 /.cache/

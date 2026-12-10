@@ -451,6 +451,10 @@ func (downRepo) BlobSize(context.Context, port.BlobRef) (int64, error) {
 	return 0, fmt.Errorf("blob size: %w", port.ErrUnavailable)
 }
 
+func (downRepo) SweepBlobs(context.Context, time.Time) (int, error) {
+	return 0, fmt.Errorf("sweep blobs: %w", port.ErrUnavailable)
+}
+
 // TestApp_Ready: an App on storage that serves is ready.
 func TestApp_Ready(t *testing.T) {
 	t.Parallel()

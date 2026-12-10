@@ -36,7 +36,7 @@ func (l *limiter) spray(prefix string, n int) {
 // admitted after it: the spray's failures are not its own.
 func TestLimiter_admit_sprayLocksOutNobody(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := newLimiter()
+		l := newLimiter(maxFailures)
 
 		for range maxFailures {
 			l.admit("victim")
@@ -67,7 +67,7 @@ func TestLimiter_admit_sprayLocksOutNobody(t *testing.T) {
 // and a success frees its key's slot.
 func TestLimiter_admit_fullLimiterEvictsTheCheapestKey(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := newLimiter()
+		l := newLimiter(maxFailures)
 
 		l.admit("stale")
 		time.Sleep(failureWindow)
@@ -98,6 +98,33 @@ func TestLimiter_admit_fullLimiterEvictsTheCheapestKey(t *testing.T) {
 
 		if l.tracks("twice-0") {
 			t.Errorf("a success kept its key's count")
+		}
+	})
+}
+
+// TestLimiter_admit_countsToItsOwnLimit: a limiter admits as many tries as
+// its limit says inside the window, and one more once the oldest has left
+// it.
+func TestLimiter_admit_countsToItsOwnLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLimiter(3)
+
+		for i := range 3 {
+			if _, ok := l.admit("key"); !ok {
+				t.Fatalf("try %d of 3 was refused", i+1)
+			}
+
+			time.Sleep(time.Minute)
+		}
+
+		if _, ok := l.admit("key"); ok {
+			t.Error("a fourth try inside the window was admitted")
+		}
+
+		time.Sleep(failureWindow - 3*time.Minute)
+
+		if _, ok := l.admit("key"); !ok {
+			t.Error("a try after the first had left the window was refused")
 		}
 	})
 }

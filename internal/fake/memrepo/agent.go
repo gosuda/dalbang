@@ -23,9 +23,12 @@ func (r *Repo) PutBlob(ctx context.Context, data []byte) (port.BlobRef, error) {
 	defer r.turn.Release(1)
 
 	ref := port.BlobRefOf(data)
-	if _, ok := r.blobs[ref]; !ok {
-		r.blobs[ref] = slices.Clone(data)
+	stored, ok := r.blobs[ref]
+	if !ok {
+		stored.data = slices.Clone(data)
 	}
+	stored.put = time.Now()
+	r.blobs[ref] = stored
 
 	return ref, nil
 }
@@ -37,12 +40,12 @@ func (r *Repo) Blob(ctx context.Context, ref port.BlobRef) ([]byte, error) {
 	}
 	defer r.turn.Release(1)
 
-	data, ok := r.blobs[ref]
+	stored, ok := r.blobs[ref]
 	if !ok {
 		return nil, port.ErrNotFound
 	}
 
-	return slices.Clone(data), nil
+	return slices.Clone(stored.data), nil
 }
 
 // BlobSize takes the turn as PutBlob does.
@@ -52,12 +55,12 @@ func (r *Repo) BlobSize(ctx context.Context, ref port.BlobRef) (int64, error) {
 	}
 	defer r.turn.Release(1)
 
-	data, ok := r.blobs[ref]
+	stored, ok := r.blobs[ref]
 	if !ok {
 		return 0, port.ErrNotFound
 	}
 
-	return int64(len(data)), nil
+	return int64(len(stored.data)), nil
 }
 
 func (t *tx) CreateBot(_ context.Context, b port.Bot) error {
@@ -66,10 +69,14 @@ func (t *tx) CreateBot(_ context.Context, b port.Bot) error {
 	switch {
 	case err != nil:
 		return err
-	case hasKey(d.bots, b.ID):
+	case b.Team != "" && (b.TeamBot != "" || b.Status == port.BotArchived):
+		return fmt.Errorf("memrepo: bot %s is shared, yet a chat or archived", b.ID)
+	case hasKey(d.bots, b.ID), b.TeamBot != "" && d.hasChat(b.TeamBot, b.Owner):
 		return port.ErrConflict
 	case !hasKey(d.accounts, b.Owner):
 		return fmt.Errorf("memrepo: bot %s names account %s, which is not stored", b.ID, b.Owner)
+	case !d.sharedWithOwnersTeam(b):
+		return fmt.Errorf("memrepo: bot %s is shared with, or a chat of, a team its owner is not in", b.ID)
 	default:
 		d.bots[b.ID] = b
 
@@ -86,6 +93,11 @@ func (t *tx) Bot(_ context.Context, id port.BotID) (port.Bot, error) {
 }
 
 func (t *tx) Bots(_ context.Context, owner port.AccountID) ([]port.Bot, error) {
+	return t.botsWhere(func(b port.Bot) bool { return b.Owner == owner })
+}
+
+// botsWhere returns the bots match accepts, oldest first.
+func (t *tx) botsWhere(match func(port.Bot) bool) ([]port.Bot, error) {
 	d, err := t.live()
 	if err != nil {
 		return nil, err
@@ -93,7 +105,7 @@ func (t *tx) Bots(_ context.Context, owner port.AccountID) ([]port.Bot, error) {
 
 	var bots []port.Bot
 	for _, b := range d.bots {
-		if b.Owner == owner {
+		if match(b) {
 			bots = append(bots, b)
 		}
 	}
@@ -116,10 +128,71 @@ func (t *tx) UpdateBot(_ context.Context, b port.Bot) error {
 		return port.ErrNotFound
 	}
 
-	b.Owner, b.CreatedAt = stored.Owner, stored.CreatedAt
+	b.Owner, b.CreatedAt, b.Team, b.TeamBot, b.ReadOutside = stored.Owner, stored.CreatedAt, stored.Team, stored.TeamBot, stored.ReadOutside
+	if b.Status == port.BotArchived && b.Team != "" {
+		return fmt.Errorf("memrepo: bot %s is shared, so it cannot be archived", b.ID)
+	}
+
 	d.bots[b.ID] = b
 
 	return nil
+}
+
+// sharedWithOwnersTeam reports whether b's team, or that of the Team Bot it
+// is a chat with, holds b's owner, as dal's triggers require.
+func (d *data) sharedWithOwnersTeam(b port.Bot) bool {
+	switch {
+	case b.Team != "":
+		return d.inTeam(b.Team, b.Owner)
+	case b.TeamBot != "":
+		return d.inTeam(d.bots[b.TeamBot].Team, b.Owner)
+	default:
+		return true
+	}
+}
+
+// hasChat reports whether owner has a chat with teamBot.
+func (d *data) hasChat(teamBot port.BotID, owner port.AccountID) bool {
+	for _, b := range d.bots {
+		if b.TeamBot == teamBot && b.Owner == owner {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (t *tx) SetBotTeam(_ context.Context, id port.BotID, team port.TeamID) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	b, ok := d.bots[id]
+
+	switch {
+	case !ok:
+		return port.ErrNotFound
+	case team != "" && b.TeamBot != "":
+		return fmt.Errorf("memrepo: bot %s is a chat, which is never shared", id)
+	case team != "" && b.Status == port.BotArchived:
+		return fmt.Errorf("memrepo: bot %s is archived, which is shared with no team", id)
+	case team != "" && !d.inTeam(team, b.Owner):
+		return port.ErrConflict
+	default:
+		b.Team = team
+		d.bots[id] = b
+
+		return nil
+	}
+}
+
+func (t *tx) TeamBots(_ context.Context, team port.TeamID) ([]port.Bot, error) {
+	return t.botsWhere(func(b port.Bot) bool { return b.Team == team })
+}
+
+func (t *tx) TeamBotChats(_ context.Context, teamBot port.BotID) ([]port.Bot, error) {
+	return t.botsWhere(func(b port.Bot) bool { return b.TeamBot == teamBot })
 }
 
 func (t *tx) CreateTask(_ context.Context, rec port.TaskRecord) error {
@@ -226,14 +299,16 @@ func (t *tx) AppendMessages(_ context.Context, bot port.BotID, msgs ...port.Mess
 		return fmt.Errorf("memrepo: transcript of bot %s, which is not stored", bot)
 	}
 
-	encoded := make([][]byte, len(msgs))
+	appended := time.Now()
+	stored := make([]storedMessage, len(msgs))
 	for i, m := range msgs {
-		if encoded[i], err = json.Marshal(m); err != nil {
+		if stored[i].encoded, err = json.Marshal(m); err != nil {
 			return fmt.Errorf("memrepo: message %d for bot %s: %w", i, bot, err)
 		}
+		stored[i].appended = appended
 	}
 
-	d.messages[bot] = append(slices.Clip(d.messages[bot]), encoded...)
+	d.messages[bot] = append(slices.Clip(d.messages[bot]), stored...)
 
 	return nil
 }
@@ -250,7 +325,7 @@ func (t *tx) Transcript(_ context.Context, bot port.BotID) ([]port.Message, erro
 
 	msgs := make([]port.Message, len(d.messages[bot]))
 	for i, stored := range d.messages[bot] {
-		if err := json.Unmarshal(stored, &msgs[i]); err != nil {
+		if err := json.Unmarshal(stored.encoded, &msgs[i]); err != nil {
 			return nil, fmt.Errorf("memrepo: message %d of bot %s: %w", i, bot, err)
 		}
 	}
@@ -289,7 +364,10 @@ func (t *tx) AppendHeld(_ context.Context, bot port.BotID) (int, error) {
 	}
 
 	held := d.held[bot]
-	d.messages[bot] = append(slices.Clip(d.messages[bot]), held...)
+	appended := time.Now()
+	for _, encoded := range held {
+		d.messages[bot] = append(slices.Clip(d.messages[bot]), storedMessage{encoded: encoded, appended: appended})
+	}
 	delete(d.held, bot)
 
 	return len(held), nil
@@ -516,7 +594,7 @@ func (t *tx) KeepImage(_ context.Context, account port.AccountID, ref port.BlobR
 	case !hasKey(d.accounts, account):
 		return fmt.Errorf("memrepo: image %s names account %s, which is not stored", ref, account)
 	default:
-		d.images[imageKey{account, ref}] = true
+		d.images[imageKey{account, ref}] = time.Now()
 
 		return nil
 	}
@@ -528,7 +606,7 @@ func (t *tx) HasImage(_ context.Context, account port.AccountID, ref port.BlobRe
 		return false, err
 	}
 
-	return d.images[imageKey{account, ref}], nil
+	return hasKey(d.images, imageKey{account, ref}), nil
 }
 
 func hasKey[K comparable, V any](m map[K]V, k K) bool {

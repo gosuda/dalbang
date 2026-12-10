@@ -366,6 +366,46 @@ func TestComputer_screenIsOutsideContent(t *testing.T) {
 	})
 }
 
+// TestComputer_aWaitingStepKeepsItsScreenshot: a call's screenshot is named
+// by the transcript only once every call of its step has ended, so while a
+// later call of the step waits on a card, 20 days at most, no stored record
+// names it. The blob sweep at the cutoff the retention uses must not take
+// it, and the task names it once the card is decided.
+func TestComputer_aWaitingStepKeepsItsScreenshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		b.wake(b.p)
+		b.model.Script(model.Calls(computerCall("call-0", look), sendToBob), model.Text("Sent."))
+
+		task := b.post("Look at the screen, then tell Bob")
+		time.Sleep(time.Minute)
+
+		if got := b.status(task).State; got != port.TaskWaiting {
+			t.Fatalf("the task is %s, want it waiting on the card of its second call", got)
+		}
+
+		time.Sleep(20 * 24 * time.Hour)
+
+		if n, err := b.repo.SweepBlobs(t.Context(), time.Now().Add(-24*time.Hour)); err != nil || n != 0 {
+			t.Fatalf("a sweep 20 days into the wait deleted %d blobs, %v; want none, since the waiting task holds its screenshot", n, err)
+		}
+
+		b.allow(b.cards()[0])
+		synctest.Wait()
+
+		res, _ := lastResult(b.transcript(), "call-0")
+		wantScreenshot(t, b, res)
+
+		for _, p := range res.Parts {
+			if img, ok := p.(port.ImagePart); ok {
+				if _, err := b.repo.BlobSize(t.Context(), img.PNG); err != nil {
+					t.Errorf("the screenshot the transcript names after the wait: %v", err)
+				}
+			}
+		}
+	})
+}
+
 // TestAvatar_onlyAnImageOfTheAccount: a bot's avatar may name an image only
 // its owner's tasks showed the model. Another account's image is refused,
 // and served to no one else, with the very answer a ref nothing names gets,

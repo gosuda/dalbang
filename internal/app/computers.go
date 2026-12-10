@@ -45,6 +45,9 @@ type computers struct {
 	// work tracks every goroutine that changes a computer or watches for
 	// its end, so a shutdown can wait for the last of them.
 	work sync.WaitGroup
+	// stopping is closed when the shutdown begins, which ends the
+	// retention pass's wait for its next run.
+	stopping chan struct{}
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -55,7 +58,10 @@ type computers struct {
 
 // newComputers returns the computers of c, whose Options are resolved.
 func newComputers(repo port.Repo, c Computers, keys keyring) *computers {
-	return &computers{repo: repo, host: c.Host, screens: c.Screens, opts: c.Options, keys: keys, lives: newLiveness(), machines: map[port.AccountID]*machine{}}
+	return &computers{
+		repo: repo, host: c.Host, screens: c.Screens, opts: c.Options, keys: keys, lives: newLiveness(),
+		stopping: make(chan struct{}), machines: map[port.AccountID]*machine{},
+	}
 }
 
 func (c *computers) machine(owner port.AccountID) *machine {
@@ -280,6 +286,9 @@ func (c *computers) RecoverComputer(ctx context.Context, p port.Principal) (port
 // waiting.
 func (c *computers) Shutdown(ctx context.Context) error {
 	c.mu.Lock()
+	if !c.closing {
+		close(c.stopping)
+	}
 	c.closing = true
 	machines := slices.Collect(maps.Values(c.machines))
 	c.mu.Unlock()
@@ -377,6 +386,9 @@ type transition struct {
 	cause      port.StateChangeCause
 	actor      string
 	also       []fact
+	// guard, when set, decides in move's transaction whether the change
+	// happens: its error stops it, and its facts are logged with it.
+	guard func(ctx context.Context, tx port.RepoTx) ([]fact, error)
 }
 
 func to(state port.ComputerState) port.ComputerStatus {
@@ -403,11 +415,22 @@ func (m *machine) move(ctx context.Context, rec port.ComputerRecord, tr transiti
 	}}
 
 	err := m.c.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		facts := append([]fact{changed}, tr.also...)
+
+		if tr.guard != nil {
+			guarded, err := tr.guard(ctx, tx)
+			if err != nil {
+				return err
+			}
+
+			facts = append(facts, guarded...)
+		}
+
 		if err := tx.PutComputer(ctx, next); err != nil {
 			return err
 		}
 
-		return appendEvents(ctx, tx, tr.actor, append([]fact{changed}, tr.also...)...)
+		return appendEvents(ctx, tx, tr.actor, facts...)
 	})
 	if err != nil {
 		return rec, fmt.Errorf("store the computer of %s as %s: %w", m.owner, next.Status.State, err)
@@ -516,13 +539,15 @@ func ended(comp port.Computer) bool {
 	}
 }
 
-// enterReady makes comp m's Ready computer, with its idle timer running and
-// a watch on its end. The screen connection takes password and no other.
-func (m *machine) enterReady(ctx context.Context, comp port.Computer, password string) {
+// enterReady makes comp m's Ready computer, started under policy, with its
+// idle timer running and a watch on its end. The screen connection takes
+// password and no other.
+func (m *machine) enterReady(ctx context.Context, comp port.Computer, password string, policy port.TeamPolicy) {
 	life, leave := context.WithCancel(ctx)
 	screens := m.c.screens
 	r := &running{
-		comp: comp,
+		comp:   comp,
+		policy: policy,
 		connect: func(ctx context.Context, onChange func(port.ScreenChange)) (port.Screen, error) {
 			return screens.DialScreen(ctx, comp, password, onChange)
 		},

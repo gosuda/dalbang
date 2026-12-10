@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -148,13 +147,24 @@ func (a *agent) UpdateBot(ctx context.Context, p port.Principal, id port.BotID, 
 			return err
 		}
 
-		if b.Status == port.BotArchived {
+		switch {
+		case b.Status == port.BotArchived:
 			return errArchived
+		case b.TeamBot != "":
+			return errChat
 		}
 
 		b.Name, b.Avatar, b.Model, b.Instructions = s.Name, s.Avatar, s.Model, s.Instructions
 
-		return tx.UpdateBot(ctx, b)
+		if err := tx.UpdateBot(ctx, b); err != nil {
+			return err
+		}
+
+		if b.Team == "" {
+			return nil
+		}
+
+		return followAll(ctx, tx, b)
 	})
 	if err != nil {
 		return port.Bot{}, fmt.Errorf("update bot: %w", err)
@@ -168,7 +178,7 @@ func (a *agent) UpdateBot(ctx context.Context, p port.Principal, id port.BotID, 
 func (a *agent) ArchiveBot(ctx context.Context, p port.Principal, id port.BotID) (port.Bot, error) {
 	var (
 		b    port.Bot
-		open port.TaskID
+		open []openTask
 	)
 
 	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
@@ -179,32 +189,23 @@ func (a *agent) ArchiveBot(ctx context.Context, p port.Principal, id port.BotID)
 			return err
 		}
 
-		b.Status = port.BotArchived
-		if err := tx.UpdateBot(ctx, b); err != nil {
-			return err
+		if b.Team != "" {
+			if open, err = unshare(ctx, tx, p, &b); err != nil {
+				return err
+			}
 		}
 
-		task, err := tx.OpenTask(ctx, id)
+		stop, err := archive(ctx, tx, &b)
+		open = append(open, stop...)
 
-		switch {
-		case errors.Is(err, port.ErrNotFound):
-			return nil
-		case err != nil:
-			return err
-		default:
-			open = task.ID
-
-			return nil
-		}
+		return err
 	})
 	if err != nil {
 		return port.Bot{}, fmt.Errorf("archive bot: %w", err)
 	}
 
-	if open != "" {
-		if err := a.stop(ctx, id, open, sessionStream(p.SessionID)); err != nil {
-			return port.Bot{}, fmt.Errorf("archive bot: %w", err)
-		}
+	if err := a.stopAll(ctx, open, sessionStream(p.SessionID)); err != nil {
+		return port.Bot{}, fmt.Errorf("archive bot: %w", err)
 	}
 
 	return b, nil

@@ -40,16 +40,22 @@ func (c config) computers(log *slog.Logger) (app.Computers, error) {
 		return app.Computers{}, nil
 	}
 
-	host, err := gvx.NewHost(gvx.HostConfig{
-		Platform:    gvx.Platform(c.Computers.Platform),
-		Image:       c.Computers.Image,
-		Dir:         filepath.Join(c.DataDir, "computers"),
-		MemoryBytes: computerMemory,
-		Log:         log,
-	})
+	host, err := gvx.NewHost(c.hostConfig(log))
 	if err != nil {
 		return app.Computers{}, fmt.Errorf("computers: %w", err)
 	}
 
 	return app.Computers{Host: host, Screens: rfb.Dialer{}}, nil
+}
+
+// hostConfig is the gvx host config of c's computers.
+func (c config) hostConfig(log *slog.Logger) gvx.HostConfig {
+	return gvx.HostConfig{
+		Platform:    gvx.Platform(c.Computers.Platform),
+		Image:       c.Computers.Image,
+		Dir:         filepath.Join(c.DataDir, "computers"),
+		MemoryBytes: computerMemory,
+		LAN:         c.Computers.lan,
+		Log:         log,
+	}
 }
