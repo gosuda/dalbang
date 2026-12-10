@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,15 +22,6 @@ import (
 // requestTimeout bounds one push, the connection included. A push service
 // answers at once, since it only queues the message.
 const requestTimeout = 30 * time.Second
-
-// The idle connections a Client keeps for its next pushes. Push services
-// are hosts that subscribers name, so without a bound each new host would
-// keep its connections, and their file descriptors, for as long as it
-// leaves them open.
-const (
-	maxIdleConns    = 32
-	idleConnTimeout = 90 * time.Second
-)
 
 // Client sends pushes signed as one server.
 type Client struct {
@@ -46,7 +36,11 @@ var _ port.Pusher = (*Client)(nil)
 
 // Transport returns the HTTP transport of a Client that reaches public
 // addresses only, through d, and never a proxy, whose connection the
-// address checks would not guard.
+// address checks would not guard. It keeps no connection after its push:
+// push services are hosts that subscribers name, so a kept connection, over
+// HTTP/1.1 or HTTP/2, would hold a file descriptor for as long as a host
+// leaves it open, for as many hosts as subscribers name. Pushes go out a
+// rung at a time, so a fresh connection costs little.
 func Transport(d egress.Dialer) *http.Transport {
 	return &http.Transport{
 		Proxy:                  nil,
@@ -54,8 +48,7 @@ func Transport(d egress.Dialer) *http.Transport {
 		ForceAttemptHTTP2:      true,
 		TLSHandshakeTimeout:    requestTimeout,
 		MaxResponseHeaderBytes: 64 << 10,
-		MaxIdleConns:           maxIdleConns,
-		IdleConnTimeout:        idleConnTimeout,
+		DisableKeepAlives:      true,
 	}
 }
 
@@ -95,9 +88,7 @@ func (c *Client) Push(ctx context.Context, key port.PushKey, sub port.PushSubscr
 		return fmt.Errorf("web push to subscription %s: %w: %w", sub.ID, port.ErrUnavailable, err)
 	}
 
-	// The answer's body says nothing the status does not; it is read only
-	// so the connection can serve the next push.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	// The answer's body says nothing the status does not.
 	_ = resp.Body.Close()
 
 	return answerError(sub.ID, resp.StatusCode)

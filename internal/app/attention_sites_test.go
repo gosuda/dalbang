@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -219,7 +220,38 @@ func TestAttention_routinePauseEndsWithThePause(t *testing.T) {
 		for _, r := range routines {
 			wantResolved(t, b, attentionOf[r.ID])
 		}
+
+		wantEndedBeforeChange(t, b, routines["Edited"].ID, attentionOf[routines["Edited"].ID])
 	})
+}
+
+// wantEndedBeforeChange checks that the end of attention, which the pause
+// of routine raised, is logged before the routine.pause_changed that ended
+// that pause, so a device dismisses the old pause's notice before it reads
+// the new pause.
+func wantEndedBeforeChange(t *testing.T, b *bots, routine port.RoutineID, attention port.AttentionID) {
+	t.Helper()
+
+	events := storedEvents(t, b.repo)
+	ended := eventIndex(events, port.KindAttentionEnded, func(p port.AttentionEnded) bool { return p.Attention == attention })
+	changed := eventIndex(events, port.KindRoutinePauseChanged, func(p port.RoutinePauseChanged) bool { return p.Routine == routine && p.Paused == "" })
+
+	if ended < 0 || changed < 0 || ended > changed {
+		t.Errorf("attention.ended at %d and routine.pause_changed at %d, want the end first", ended, changed)
+	}
+}
+
+// eventIndex is the index in events of the first of kind whose payload
+// match accepts, or -1.
+func eventIndex[T any](events []port.Event, kind port.EventKind, match func(T) bool) int {
+	for i, e := range events {
+		var p T
+		if e.Kind == kind && json.Unmarshal(e.Payload, &p) == nil && match(p) {
+			return i
+		}
+	}
+
+	return -1
 }
 
 // TestAttention_routineRunFailed: a run that fails, on its task or before

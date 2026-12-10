@@ -106,6 +106,8 @@ func newPushService(t *testing.T) *pushService {
 		default:
 		}
 	}
+	// Push services speak HTTP/2.
+	p.srv.EnableHTTP2 = true
 	p.srv.StartTLS()
 	t.Cleanup(p.srv.Close)
 
@@ -216,16 +218,15 @@ func TestPush_deliversWhatTheBrowserDecrypts(t *testing.T) {
 	}
 }
 
-// TestPush_keepsBoundedIdleConnections: pushes to more push service hosts
-// than a Client keeps idle connections for leave no more than that many
-// open, however long the hosts would keep them.
-func TestPush_keepsBoundedIdleConnections(t *testing.T) {
+// TestPush_keepsNoConnection: pushes to many push service hosts leave no
+// connection open, however long the hosts would keep them.
+func TestPush_keepsNoConnection(t *testing.T) {
 	p := newPushService(t)
 	b := newBrowser(t)
 	c := p.client(t, publicAddr)
 	key := newKey(t)
 
-	for port := range webpush.MaxIdleConns + 8 {
+	for port := range 40 {
 		sub := subscription(b)
 		sub.Endpoint = fmt.Sprintf("https://example.com:%d/push/%s", 1024+port, rand.Text())
 
@@ -235,12 +236,12 @@ func TestPush_keepsBoundedIdleConnections(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
-	for p.open.Load() > webpush.MaxIdleConns && time.Now().Before(deadline) {
+	for p.open.Load() > 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if open := p.open.Load(); open > webpush.MaxIdleConns {
-		t.Errorf("%d connections stay open after the pushes, want at most %d", open, webpush.MaxIdleConns)
+	if open := p.open.Load(); open > 0 {
+		t.Errorf("%d connections stay open after the pushes, want none", open)
 	}
 }
 

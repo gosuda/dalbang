@@ -483,6 +483,42 @@ func TestEscalation_slowEndpointsDelayNoOtherAccount(t *testing.T) {
 	})
 }
 
+// TestEscalation_queuedRungOfAnEndedAttentionSendsNothing: a rung that waits
+// behind its account's slow send goes out only if its attention is still
+// open when its turn comes.
+func TestEscalation_queuedRungOfAnEndedAttentionSendsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNoticed(t, app.Agent{})
+		release := n.pusher.stall(subscribe(t, n.app, n.p).ID)
+
+		n.model.Script(model.Text("The report is ready."))
+		n.post("Write the report")
+		synctest.Wait()
+		time.Sleep(time.Second)
+
+		_, card := raiseCard(t, n)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		if err := n.app.AcknowledgeAttention(t.Context(), n.p, card.ID); err != nil {
+			t.Fatalf("AcknowledgeAttention: %v", err)
+		}
+
+		release()
+		synctest.Wait()
+
+		for _, p := range n.pusher.pushes() {
+			if p.payload.Attention == card.ID {
+				t.Errorf("the card's push went out after it was acknowledged: %+v", p)
+			}
+		}
+
+		if len(n.pusher.pushes()) != 1 {
+			t.Errorf("pushes %+v, want the answer's alone", n.pusher.pushes())
+		}
+	})
+}
+
 // TestEscalation_pushesLiveSessionsOnly: a push skips and deletes the
 // subscriptions of a session that was revoked or is past its refresh
 // expiry, and deletes one its push service forgot.

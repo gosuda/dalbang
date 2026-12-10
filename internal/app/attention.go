@@ -236,12 +236,15 @@ func (r *runner) raiseMessage(ctx context.Context, tx port.RepoTx, text string) 
 // logPaused logs, as actor, routine.pause_changed of routine r, whose pause
 // has just changed, with the attention of row 22: it resolves the one an
 // earlier pause raised, since that pause ended, and raises one when a limit
-// paused r.
+// paused r. The end comes before the change, so a device that dismisses
+// the earlier pause's notice on it shows the new pause's after.
 func (a *agent) logPaused(ctx context.Context, tx port.RepoTx, actor string, r port.Routine) error {
 	facts, err := resolve(ctx, tx, about{bot: r.Bot, kind: port.AttentionRoutinePaused, subject: string(r.ID)})
 	if err != nil {
 		return err
 	}
+
+	facts = append(facts, pauseChanged(r))
 
 	if body, byLimit := pausedBodies[r.Paused]; byLimit {
 		raised, err := a.raise(ctx, tx, r.Bot, notice{
@@ -254,7 +257,7 @@ func (a *agent) logPaused(ctx context.Context, tx port.RepoTx, actor string, r p
 		facts = append(facts, raised)
 	}
 
-	return appendEvents(ctx, tx, actor, append([]fact{pauseChanged(r)}, facts...)...)
+	return appendEvents(ctx, tx, actor, facts...)
 }
 
 // routineEnded returns routine.run_finished for run of bot's, and for a

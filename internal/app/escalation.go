@@ -68,11 +68,11 @@ type notices struct {
 	senders sync.WaitGroup
 }
 
-// queuedRung is the delivery of a rung of attention id, taken and waiting
-// for its account's sender.
+// queuedRung is rung stage of attention id, taken and waiting for its
+// account's sender.
 type queuedRung struct {
-	id   port.AttentionID
-	send delivery
+	id    port.AttentionID
+	stage port.AttentionStage
 }
 
 func newNotices(n Notices) (*notices, error) {
@@ -254,28 +254,29 @@ func (a *agent) dueAttentions(ctx context.Context, at time.Time, limit int) ([]p
 }
 
 // climb takes at's next rung and logs attention.escalated in one
-// transaction, and sends the rung only once that commits, so a rung goes
-// out at most once: storage gives it to one taker, and a crash between the
-// commit and the send loses that send rather than repeating it. A rung
-// another taker took, or of an attention that ended, sends nothing.
+// transaction, and queues the rung's send only once that commits, so a
+// rung goes out at most once: storage gives it to one taker, and a crash
+// between the commit and the send loses that send rather than repeating it.
+// A rung another taker took, or of an attention that ended, sends nothing.
 func (a *agent) climb(ctx context.Context, at port.Attention) error {
 	to, ok := port.NextStage(at.Kind, at.Stage)
 	if !ok {
 		return nil
 	}
 
-	var send delivery
+	var owner port.AccountID
 
 	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		if err := tx.EscalateAttention(ctx, at.ID, to, a.notices.options.NextAt(at.Kind, to, at.RaisedAt)); err != nil {
 			return err
 		}
 
-		var err error
-		if send, err = a.delivery(ctx, tx, at, to); err != nil {
+		b, err := tx.Bot(ctx, at.Bot)
+		if err != nil {
 			return err
 		}
 
+		owner = b.Owner
 		escalated := fact{botStream(at.Bot), port.AttentionEscalated{Attention: at.ID, Stage: to}}
 
 		return appendEvents(ctx, tx, instanceStream, escalated)
@@ -288,15 +289,38 @@ func (a *agent) climb(ctx context.Context, at port.Attention) error {
 		return fmt.Errorf("escalate attention %s: %w", at.ID, err)
 	}
 
-	a.queueRung(ctx, at.ID, send)
+	if to == port.StagePushed && a.notices.pusher != nil || to == port.StageEmailed && a.notices.mailer != nil {
+		a.queueRung(ctx, owner, queuedRung{id: at.ID, stage: to})
+	}
 
 	return nil
+}
+
+// rungDelivery reads, when the sender reaches it, what rung sends: nothing
+// once its attention ended, since an acknowledgement or what it was about
+// ending stops every rung not yet sent. The subscriptions and words are read
+// then too, so a session that signed out or a value the vault took meanwhile
+// is left out.
+func (a *agent) rungDelivery(ctx context.Context, rung queuedRung) (delivery, error) {
+	var d delivery
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		at, err := tx.Attention(ctx, rung.id)
+		if err != nil || at.End != nil {
+			return err
+		}
+
+		d, err = a.delivery(ctx, tx, at, rung.stage)
+
+		return err
+	})
+
+	return d, err
 }
 
 // delivery is what one rung sends: a push to each subscription, or an
 // email.
 type delivery struct {
-	owner port.AccountID
 	key   port.PushKey
 	subs  []port.PushSubscription
 	push  port.PushMessage
@@ -343,7 +367,7 @@ func (a *agent) emailDelivery(ctx context.Context, tx port.RepoTx, at port.Atten
 		return delivery{}, err
 	}
 
-	return delivery{owner: owner, email: &port.NoticeEmail{To: account.Email, Subject: at.Title, Text: a.emailText(at)}}, nil
+	return delivery{email: &port.NoticeEmail{To: account.Email, Subject: at.Title, Text: a.emailText(at)}}, nil
 }
 
 // emailText is the text of at's email: first the server's own line, the
@@ -387,7 +411,7 @@ func (a *agent) pushDelivery(ctx context.Context, tx port.RepoTx, at port.Attent
 		urgency = port.PushUrgencyHigh
 	}
 
-	return delivery{owner: owner, key: key, subs: subs, push: port.PushMessage{Payload: payload, TTL: pushTTL, Urgency: urgency}}, nil
+	return delivery{key: key, subs: subs, push: port.PushMessage{Payload: payload, TTL: pushTTL, Urgency: urgency}}, nil
 }
 
 // liveSubscriptions returns owner's subscriptions whose session is live at
@@ -421,13 +445,9 @@ func liveSubscriptions(ctx context.Context, tx port.RepoTx, owner port.AccountID
 	return live, nil
 }
 
-// queueRung queues d, the rung of attention id, behind the earlier rungs of its
-// account, and starts the account's sender when none runs.
-func (a *agent) queueRung(ctx context.Context, id port.AttentionID, d delivery) {
-	if len(d.subs) == 0 && d.email == nil {
-		return
-	}
-
+// queueRung queues rung behind the earlier rungs of owner's, and starts
+// owner's sender when none runs.
+func (a *agent) queueRung(ctx context.Context, owner port.AccountID, rung queuedRung) {
 	n := a.notices
 
 	n.mu.Lock()
@@ -437,11 +457,11 @@ func (a *agent) queueRung(ctx context.Context, id port.AttentionID, d delivery) 
 		n.queued = map[port.AccountID][]queuedRung{}
 	}
 
-	q, running := n.queued[d.owner]
-	n.queued[d.owner] = append(q, queuedRung{id: id, send: d})
+	q, running := n.queued[owner]
+	n.queued[owner] = append(q, rung)
 
 	if !running {
-		n.senders.Go(func() { a.sendQueued(ctx, d.owner) })
+		n.senders.Go(func() { a.sendQueued(ctx, owner) })
 	}
 }
 
@@ -461,7 +481,14 @@ func (a *agent) sendQueued(ctx context.Context, owner port.AccountID) {
 			continue
 		}
 
-		a.sendRung(ctx, rung.id, rung.send)
+		d, err := a.rungDelivery(ctx, rung)
+		if err != nil {
+			slog.WarnContext(ctx, "a rung could not be read for its send", "attention", rung.id, "err", err)
+
+			continue
+		}
+
+		a.sendRung(ctx, rung.id, d)
 	}
 }
 

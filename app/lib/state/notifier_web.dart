@@ -50,6 +50,9 @@ final class _BrowserNotifier implements Notifier {
       return;
     }
     _shown.remove(notice.id)?.close();
+    if (webPush != null) {
+      unawaited(_closePushed(notice.id));
+    }
     final shown = web.Notification(
       notice.title,
       web.NotificationOptions(body: notice.body, tag: notice.id),

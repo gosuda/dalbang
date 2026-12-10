@@ -826,6 +826,36 @@ void main() {
     });
   }
 
+  testWidgets('22 a pause that moves from one limit to the other keeps its '
+      'notice, in the order the server logs it', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.routineList = {
+      'bot-1': [pausedBrief(PauseCause.runLimit)],
+    };
+    await h.open();
+    for (final event in [
+      RoutinePauseChanged(routineId: brief.id, pausedBy: PauseCause.budget),
+      AttentionRaised(
+        attentionId: 'att-p1',
+        kind: AttentionKind.routinePaused,
+        subjectId: brief.id,
+      ),
+      // The budget's pause ends, so its attention does, before the run
+      // limit's pause and its attention.
+      AttentionEnded(attentionId: 'att-p1', subjectId: brief.id),
+      RoutinePauseChanged(routineId: brief.id, pausedBy: PauseCause.runLimit),
+      AttentionRaised(
+        attentionId: 'att-p2',
+        kind: AttentionKind.routinePaused,
+        subjectId: brief.id,
+      ),
+    ]) {
+      await h.emit(event);
+    }
+    expect(notifier.texts, ['Scout: Morning brief is paused']);
+    await h.close();
+  });
+
   testWidgets('22 a routine its owner paused is no limit: no badge, banner '
       'or notice', (tester) async {
     final h = ShellHarness(tester, api, notifier);
