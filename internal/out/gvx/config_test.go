@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"gosuda.org/dalbang/internal/out/gvx"
+	"gosuda.org/dalbang/internal/port"
 )
 
 func validConfig() gvx.Config {
@@ -21,6 +22,7 @@ func validConfig() gvx.Config {
 		ControlSocket: "/run/dalbang/c1.sock",
 		MemoryBytes:   4 << 30,
 		VNCPassword:   rand.Text()[:8],
+		Network:       port.DefaultTeamPolicy.Network,
 	}
 }
 
@@ -52,6 +54,10 @@ func TestConfigValidate_rejects(t *testing.T) {
 		{"socket path too long", func(c *gvx.Config) { c.ControlSocket = "/run/" + strings.Repeat("s", 96) }},
 		{"no memory limit", func(c *gvx.Config) { c.MemoryBytes = 0 }},
 		{"memory below gvx minimum", func(c *gvx.Config) { c.MemoryBytes = 1 << 20 }},
+		{"no network policy", func(c *gvx.Config) { c.Network = port.NetworkPolicy{} }},
+		{"invalid network rule", func(c *gvx.Config) {
+			c.Network = port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{"10.0.0.1/8"}}
+		}},
 	}
 
 	for _, tt := range tests {

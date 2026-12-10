@@ -1,0 +1,269 @@
+//go:build linux
+
+package gvx_test
+
+import (
+	"context"
+	"crypto/rand"
+	"net"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"gosuda.org/dalbang/internal/out/gvx"
+	"gosuda.org/dalbang/internal/port"
+)
+
+// The public hosts the egress tests reach: allowedHost is the one a rule
+// names, blockedHost one no rule names.
+const (
+	allowedHost = "example.com"
+	blockedHost = "www.iana.org"
+)
+
+// curlProbe fetches $1 with the rest of the arguments, failing in 10 s, and
+// prints the HTTP status, so a refused connection prints 000 and exits
+// non-zero.
+const curlProbe = `url=$1; shift; exec curl -sS -o /dev/null -m 10 -w '%{http_code}' "$@" "$url"`
+
+// TestEgress_everyModeKeepsTheGuestInside: under each network mode the
+// guest reaches no non-public address and sends no UDP past gvx's resolver,
+// on real gvx; each mode then lets through, or stops, the public hosts its
+// rules say. allowlist_only also refuses an allowed name sent to another
+// host's address, in TLS and in HTTP.
+func TestEgress_everyModeKeepsTheGuestInside(t *testing.T) {
+	if os.Getenv("DALBANG_E2E") != "1" {
+		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
+	}
+
+	blockedAddr := hostAddr(t, blockedHost)
+
+	modes := []struct {
+		policy  port.NetworkPolicy
+		allowed []string
+		refused []string
+	}{
+		{port.NetworkPolicy{Mode: port.NetworkAllowAll}, []string{allowedHost, blockedHost}, nil},
+		{port.NetworkPolicy{Mode: port.NetworkDenyListed, Rules: []port.NetworkRule{allowedHost}}, []string{blockedHost}, []string{allowedHost}},
+		{port.NetworkPolicy{Mode: port.NetworkDefaultsAndAllowlist, Rules: []port.NetworkRule{allowedHost}}, []string{allowedHost, "pypi.org"}, []string{blockedHost}},
+		{port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{allowedHost}}, []string{allowedHost}, []string{blockedHost}},
+	}
+
+	h := e2eHost(t)
+
+	for _, m := range modes {
+		t.Run(string(m.policy.Mode), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+			defer cancel()
+
+			comp := bootUnder(ctx, t, h, m.policy)
+
+			noNonPublicAddress(ctx, t, comp)
+			udpStaysInside(ctx, t, comp, "under "+string(m.policy.Mode))
+
+			for _, host := range m.allowed {
+				if code, out := curl(ctx, t, comp, "https://"+host+"/"); code != 0 || out == "000" {
+					t.Errorf("https://%s/ = exit %d, status %s, want it reached", host, code, out)
+				}
+			}
+
+			for _, host := range m.refused {
+				refused(ctx, t, comp, "https://"+host+"/")
+				refused(ctx, t, comp, "http://"+host+"/")
+			}
+
+			if m.policy.Mode == port.NetworkAllowlistOnly {
+				// The guest sends the allowed name to the blocked host's
+				// address: the server's own lookup of the name must not
+				// give that address.
+				refused(ctx, t, comp, "https://"+allowedHost+"/", "--resolve", allowedHost+":443:"+blockedAddr)
+				refused(ctx, t, comp, "http://"+blockedAddr+"/", "-H", "Host: "+allowedHost)
+			}
+
+			endsCleanly(ctx, t, comp)
+		})
+	}
+}
+
+// bootUnder boots a computer of a fresh owner under policy.
+func bootUnder(ctx context.Context, t *testing.T, h *gvx.Host, policy port.NetworkPolicy) port.Computer {
+	t.Helper()
+
+	spec := port.ComputerSpec{
+		Owner:          port.AccountID("egress-" + rand.Text()[:8]),
+		ScreenPassword: rand.Text()[:8],
+		Checkpoints:    gvx.NewSealer(t),
+		Policy:         port.TeamPolicy{Network: policy},
+	}
+
+	comp, err := h.Boot(ctx, spec)
+	if err != nil {
+		t.Fatalf("Boot under %s: %v", policy.Mode, err)
+	}
+	t.Cleanup(func() { _ = comp.Stop(context.WithoutCancel(ctx)) })
+
+	return comp
+}
+
+// noNonPublicAddress asks, over plain HTTP, the ranges gvx's LAN isolation
+// lets through although they reach no public host; none may answer. The
+// host may dial them before the egress check refuses (gvx dials first), so
+// what the guest sees is a connection that closes or never opens.
+func noNonPublicAddress(ctx context.Context, t *testing.T, comp port.Computer) {
+	t.Helper()
+
+	for _, url := range []string{
+		"http://100.100.100.200/",    // shared address space: cloud metadata, tailnets
+		"http://198.18.0.1/",         // benchmarking: fake-IP proxies
+		"http://10.0.2.2/",           // gvx's host gateway
+		"http://169.254.169.254/",    // link-local cloud metadata
+		"http://[2002:a00:1::1]/",    // 10.0.0.1 through 6to4
+		"http://[64:ff9b::a00:1]/",   // 10.0.0.1 through NAT64
+		"http://[64:ff9b:1::a00:1]/", // 10.0.0.1 through local-use NAT64
+	} {
+		refused(ctx, t, comp, url)
+	}
+}
+
+// curl runs curlProbe in the guest on args, a URL and then curl's options,
+// and returns its exit status and output.
+func curl(ctx context.Context, t *testing.T, comp port.Computer, args ...string) (int, string) {
+	t.Helper()
+
+	var out strings.Builder
+
+	argv := append([]string{"bash", "-c", curlProbe, "bash"}, args...)
+
+	status, err := comp.Exec(ctx, port.ExecSpec{Argv: argv, Stdout: &out})
+	if err != nil {
+		t.Fatalf("curl %q: %v", args, err)
+	}
+
+	return status, strings.TrimSpace(out.String())
+}
+
+// refused fails t unless the guest got no HTTP answer to curl on args.
+func refused(ctx context.Context, t *testing.T, comp port.Computer, args ...string) {
+	t.Helper()
+
+	if code, out := curl(ctx, t, comp, args...); code == 0 || out != "000" {
+		t.Errorf("curl %q = exit %d, status %s, want no answer", args, code, out)
+	}
+}
+
+// hostAddr is an IPv4 address the host's own resolver gives for name.
+func hostAddr(t *testing.T, name string) string {
+	t.Helper()
+
+	addrs, err := net.DefaultResolver.LookupIP(t.Context(), "ip4", name)
+	if err != nil || len(addrs) == 0 {
+		t.Fatalf("look up %s on the host: %v", name, err)
+	}
+
+	return addrs[0].String()
+}
+
+// TestEgress_packageToolsUnderDefaults: under defaults_and_allowlist a bot
+// installs software and fetches code without a rule of its own: apt
+// installs git, pip, npm, Go and Cargo from Ubuntu's archive, and each tool
+// then fetches from its registry or code host. The one rule names the
+// image's own Chromium archive, which apt-get update reads too.
+func TestEgress_packageToolsUnderDefaults(t *testing.T) {
+	if os.Getenv("DALBANG_E2E") != "1" {
+		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+	defer cancel()
+
+	policy := port.NetworkPolicy{Mode: port.NetworkDefaultsAndAllowlist, Rules: []port.NetworkRule{"ppa.launchpadcontent.net"}}
+	comp := bootUnder(ctx, t, e2eHost(t), policy)
+
+	steps := []struct {
+		name, user, script string
+	}{
+		{"apt", "root", `apt-get -q update 2>&1 | tee /tmp/apt.log && ! grep -E '^(Err|W: Failed)' /tmp/apt.log && DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends git python3-pip npm golang-go cargo`},
+		{"pip", "", `pip3 download -q --no-deps -d /tmp/pip six==1.16.0 && ls /tmp/pip/six-1.16.0-py2.py3-none-any.whl`},
+		{"npm", "", `cd "$(mktemp -d)" && npm pack -q left-pad@1.3.0 && ls left-pad-1.3.0.tgz`},
+		{"go", "", `export GOPATH="$(mktemp -d)" && cd "$(mktemp -d)" && go mod download -json rsc.io/quote@v1.5.2 | grep -q '"Sum"'`},
+		{"cargo", "", `cd "$(mktemp -d)" && cargo -q new --vcs none fetchcheck && cd fetchcheck && echo 'itoa = "=1.0.11"' >> Cargo.toml && cargo fetch -q && ls "$HOME"/.cargo/registry/cache/*/itoa-1.0.11.crate`},
+		{"git", "", `git clone -q --depth 1 https://github.com/octocat/Hello-World "$(mktemp -d)/hw"`},
+	}
+
+	for _, s := range steps {
+		var out strings.Builder
+
+		status, err := comp.Exec(ctx, port.ExecSpec{Argv: []string{"bash", "-c", s.script}, User: s.user, Stdout: &out, Stderr: &out})
+		if err != nil || status != 0 {
+			t.Fatalf("%s under defaults_and_allowlist = %d, %v; output:\n%s", s.name, status, err, tail(out.String(), 4000))
+		}
+	}
+
+	refused(ctx, t, comp, "https://"+blockedHost+"/")
+
+	endsCleanly(ctx, t, comp)
+}
+
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+
+	return s[len(s)-n:]
+}
+
+// TestEgress_restoreKeepsTheCheck: a checkpoint records neither the stream
+// interceptor nor the UDP filter, so a restored computer must get both
+// again from its Config, under the policy it is restored with.
+func TestEgress_restoreKeepsTheCheck(t *testing.T) {
+	if os.Getenv("DALBANG_E2E") != "1" {
+		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+	defer cancel()
+
+	h := e2eHost(t)
+	spec := port.ComputerSpec{
+		Owner:          "egress-restore",
+		ScreenPassword: rand.Text()[:8],
+		Checkpoints:    gvx.NewSealer(t),
+		Policy:         port.TeamPolicy{Network: port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{allowedHost}}},
+	}
+
+	comp, err := h.Boot(ctx, spec)
+	if err != nil {
+		t.Fatalf("Boot: %v", err)
+	}
+	t.Cleanup(func() { _ = comp.Stop(context.WithoutCancel(ctx)) })
+
+	if err := awaitFrame(ctx, comp.(*gvx.Computer), spec.ScreenPassword); err != nil {
+		t.Fatalf("no frame from the booted desktop: %v", err)
+	}
+
+	ref, err := comp.Checkpoint(ctx)
+	if err != nil {
+		t.Fatalf("Checkpoint: %v", err)
+	}
+
+	endsCleanly(ctx, t, comp)
+
+	spec.ScreenPassword = rand.Text()[:8]
+
+	restored, err := h.Restore(ctx, spec, ref)
+	if err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	t.Cleanup(func() { _ = restored.Stop(context.WithoutCancel(ctx)) })
+
+	if code, out := curl(ctx, t, restored, "https://"+allowedHost+"/"); code != 0 || out == "000" {
+		t.Errorf("https://%s/ after the restore = exit %d, status %s, want it reached", allowedHost, code, out)
+	}
+
+	refused(ctx, t, restored, "https://"+blockedHost+"/")
+	noNonPublicAddress(ctx, t, restored)
+	udpStaysInside(ctx, t, restored, "after the restore")
+
+	endsCleanly(ctx, t, restored)
+}

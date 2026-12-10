@@ -30,9 +30,12 @@ const (
 // password the computer started with. life ends when the computer leaves
 // Ready.
 type running struct {
-	comp  port.Computer
-	life  context.Context
-	leave context.CancelFunc
+	comp port.Computer
+	// policy is the team policy comp started under, which binds it until
+	// it ends.
+	policy port.TeamPolicy
+	life   context.Context
+	leave  context.CancelFunc
 
 	// uses counts the guest commands of Files and MCP servers under way,
 	// which end with life; leaving Ready waits for them, as a checkpoint

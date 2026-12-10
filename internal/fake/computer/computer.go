@@ -36,6 +36,7 @@ const (
 	OpCheckpoint Op = "checkpoint"
 	OpStop       Op = "stop"
 	OpDiscard    Op = "discard"
+	OpDestroy    Op = "destroy"
 )
 
 // Exec answers a guest command in place of a shell.
@@ -53,6 +54,10 @@ type Host struct {
 	running map[port.AccountID]*Computer
 	// +checklocks:mu
 	checkpoints map[port.CheckpointRef]saved
+	// volumes holds the owners whose volumes exist: a start makes them, and
+	// DestroyVolumes deletes them.
+	// +checklocks:mu
+	volumes map[port.AccountID]bool
 	// +checklocks:mu
 	saves int
 	// +checklocks:mu
@@ -73,6 +78,7 @@ func NewHost(desktop *image.RGBA, exec Exec) *Host {
 		exec:        exec,
 		running:     map[port.AccountID]*Computer{},
 		checkpoints: map[port.CheckpointRef]saved{},
+		volumes:     map[port.AccountID]bool{},
 		failures:    map[Op][]error{},
 		delays:      map[Op][]time.Duration{},
 	}
@@ -224,8 +230,36 @@ func (h *Host) start(spec port.ComputerSpec, from port.CheckpointRef, memory []b
 	}
 
 	h.running[spec.Owner] = c
+	h.volumes[spec.Owner] = true
 
 	return c, nil
+}
+
+// DestroyVolumes deletes owner's volumes, and refuses while owner's
+// computer runs, as the port says.
+func (h *Host) DestroyVolumes(ctx context.Context, owner port.AccountID) error {
+	if err := h.step(ctx, OpDestroy); err != nil {
+		return err
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if _, busy := h.running[owner]; busy {
+		return fmt.Errorf("fake destroy volumes: the computer of %s is running", owner)
+	}
+
+	delete(h.volumes, owner)
+
+	return nil
+}
+
+// HasVolumes reports whether owner's volumes exist.
+func (h *Host) HasVolumes(owner port.AccountID) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.volumes[owner]
 }
 
 func (h *Host) DiscardCheckpoint(ctx context.Context, ref port.CheckpointRef) error {
@@ -262,10 +296,14 @@ func (h *Host) forget(c *Computer) {
 }
 
 // checkSpec holds the app to the spec the port describes: a screen
-// password, and a sealer for the checkpoints.
+// password, a sealer for the checkpoints and a valid policy.
 func checkSpec(spec port.ComputerSpec) error {
 	if spec.Checkpoints == nil {
 		return errors.New("fake start: no checkpoint sealer")
+	}
+
+	if err := spec.Policy.Validate(); err != nil {
+		return fmt.Errorf("fake start: policy: %w", err)
 	}
 
 	return checkPassword(spec.ScreenPassword)

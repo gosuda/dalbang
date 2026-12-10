@@ -11,7 +11,7 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-var spec = port.ComputerSpec{Owner: "acc-ada", ScreenPassword: "pa$w0rd", Checkpoints: plainSealer{}}
+var spec = port.ComputerSpec{Owner: "acc-ada", ScreenPassword: "pa$w0rd", Checkpoints: plainSealer{}, Policy: port.DefaultTeamPolicy}
 
 // plainSealer seals by prefixing an age header, which is enough for the
 // host to store and restore with.
@@ -131,5 +131,35 @@ func TestComputer_screenNeedsItsPassword(t *testing.T) {
 		if (err == nil) != tc.ok || (!tc.ok && !errors.Is(err, rfb.ErrAuth)) {
 			t.Errorf("connect with password %q: error %v, want success %t", tc.password, err, tc.ok)
 		}
+	}
+}
+
+// TestHost_destroyVolumesWaitsForTheEnd: the port refuses to delete the
+// volumes of a running computer, and a delete of volumes that are gone
+// succeeds.
+func TestHost_destroyVolumesWaitsForTheEnd(t *testing.T) {
+	h := computer.NewHost(image.NewRGBA(image.Rect(0, 0, 4, 4)), nil)
+
+	c, err := h.Boot(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.DestroyVolumes(t.Context(), spec.Owner); err == nil || !h.HasVolumes(spec.Owner) {
+		t.Errorf("DestroyVolumes of a running computer = %v; volumes kept %v", err, h.HasVolumes(spec.Owner))
+	}
+
+	if err := c.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if err := h.DestroyVolumes(t.Context(), spec.Owner); err != nil {
+			t.Fatalf("DestroyVolumes after the end = %v", err)
+		}
+	}
+
+	if h.HasVolumes(spec.Owner) {
+		t.Error("the volumes are still there")
 	}
 }

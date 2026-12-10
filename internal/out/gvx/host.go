@@ -87,7 +87,7 @@ func NewHost(cfg HostConfig) (*Host, error) {
 		running:     make(map[port.AccountID]bool),
 	}
 
-	if err := h.config(port.ComputerSpec{}, "").Validate(); err != nil {
+	if err := h.config(port.ComputerSpec{Policy: port.DefaultTeamPolicy}, "").Validate(); err != nil {
 		return nil, err
 	}
 
@@ -138,6 +138,7 @@ func (h *Host) config(spec port.ComputerSpec, restoreDir string) Config {
 	cfg.CheckpointDir = h.checkpointDir(spec.Owner)
 	cfg.ControlSocket = filepath.Join(h.sockets, rand.Text()[:12]+".sock")
 	cfg.VNCPassword = spec.ScreenPassword
+	cfg.Network = spec.Policy.Network
 	cfg.RestoreDir = restoreDir
 	cfg.Checkpoints = spec.Checkpoints
 	cfg.Log = h.log.With("owner", spec.Owner)
@@ -304,6 +305,35 @@ func (h *Host) DiscardCheckpoint(_ context.Context, ref port.CheckpointRef) erro
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("gvx: discard checkpoint: %w", err)
 		}
+	}
+
+	return nil
+}
+
+// DestroyVolumes deletes owner's volume directory, unless owner's computer
+// runs: its worker holds the volumes open until it exits. It holds owner's
+// slot while it deletes, so no computer of owner starts on half-deleted
+// volumes.
+func (h *Host) DestroyVolumes(_ context.Context, owner port.AccountID) error {
+	h.mu.Lock()
+	busy := h.running[owner]
+	if !busy {
+		h.running[owner] = true
+	}
+	h.mu.Unlock()
+
+	if busy {
+		return fmt.Errorf("gvx: destroy volumes: the computer of %s is running", owner)
+	}
+
+	defer func() {
+		h.mu.Lock()
+		delete(h.running, owner)
+		h.mu.Unlock()
+	}()
+
+	if err := os.RemoveAll(filepath.Join(h.volumes, ownerKey(owner))); err != nil {
+		return fmt.Errorf("gvx: destroy volumes: %w", err)
 	}
 
 	return nil

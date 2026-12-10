@@ -10,11 +10,12 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"gosuda.org/dalbang/internal/out/gvx"
-	"z.gfire.dev/gvx/pkg/netbackend"
+	"gosuda.org/dalbang/internal/port"
 )
 
 // workerConfig is a valid config whose files live under a fresh directory.
@@ -37,6 +38,7 @@ func workerConfig(t *testing.T) gvx.Config {
 		VolumeDir:     filepath.Join(dir, "volumes"),
 		ControlSocket: filepath.Join(sockDir, "c.sock"),
 		MemoryBytes:   1 << 30,
+		Network:       port.DefaultTeamPolicy.Network,
 	}
 }
 
@@ -129,7 +131,7 @@ func TestRunWorker_refusesASocketALiveWorkerServes(t *testing.T) {
 // too, so no guest process can send UDP past the host. DNS queries to gvx's
 // resolver never reach the filter.
 func TestSandboxConfig_dropsEveryGuestUDPFlow(t *testing.T) {
-	filter := gvx.SandboxConfig(workerConfig(t), nil, io.Discard).UDPEgressFilter
+	filter := gvx.SandboxConfig(workerConfig(t), nil, nil, io.Discard).UDPEgressFilter
 	if filter == nil {
 		t.Fatal("the sandbox config sets no UDP egress filter, so gvx relays guest UDP to any public address")
 	}
@@ -147,55 +149,28 @@ func TestSandboxConfig_dropsEveryGuestUDPFlow(t *testing.T) {
 	}
 }
 
-// TestSandboxConfig_refusesGuestTCPPastLANIsolation: gvx's LAN isolation
-// admits every address that netip does not call private, link-local or
-// multicast, so a guest could reach tailnets, cloud metadata and private
-// IPv4 hosts behind NAT64 or 6to4. The sandbox policy must refuse those, and
-// still admit public hosts, gvx's resolver and the RFB tunnel into the guest.
-func TestSandboxConfig_refusesGuestTCPPastLANIsolation(t *testing.T) {
-	cfg := gvx.SandboxConfig(workerConfig(t), nil, io.Discard).NetworkPolicy
-	if cfg == nil {
-		t.Fatal("the sandbox config sets no NAT policy, so guest TCP reaches every address LAN isolation admits")
+// TestSandboxConfig_routesGuestTCPThroughTheEgressCheck: gvx relays guest
+// TCP straight to its address without a stream interceptor, and lets no NAT
+// policy stand beside one, so the config must carry the interceptor and no
+// policy. The guest's DNS relay must ask the servers the egress check's
+// lookups ask, or a name could resolve differently for the two.
+func TestSandboxConfig_routesGuestTCPThroughTheEgressCheck(t *testing.T) {
+	dns := []netip.AddrPort{netip.MustParseAddrPort("127.0.0.53:53"), netip.MustParseAddrPort("192.0.2.53:53")}
+
+	cfg := gvx.SandboxConfig(workerConfig(t), dns, nil, io.Discard)
+	if cfg.StreamInterceptor == nil {
+		t.Error("the sandbox config sets no stream interceptor, so guest TCP reaches every address LAN isolation admits")
 	}
 
-	compiled, err := netbackend.CompileNATPolicy(cfg)
-	if err != nil {
-		t.Fatalf("CompileNATPolicy: %v", err)
+	if cfg.NetworkPolicy != nil {
+		t.Error("the sandbox config sets a NAT policy beside the interceptor, which gvx refuses")
 	}
 
-	policy := netbackend.NewNATPolicy(compiled, netip.AddrPort{})
-	guest := netip.MustParseAddr("10.0.2.15")
-
-	egress := func(proto uint8, dst string) netbackend.NATPolicyFlow {
-		ap := netip.MustParseAddrPort(dst)
-
-		return netbackend.NATPolicyFlow{Direction: netbackend.NATPolicyEgress, Protocol: proto, Guest: guest, Remote: ap.Addr(), Port: ap.Port(), PortKnown: true}
+	if !cfg.IsolateLAN {
+		t.Error("the sandbox config turns LAN isolation off, so the host dials private addresses before the egress check")
 	}
 
-	const tcp, udp = 6, 17
-
-	for _, dst := range []string{
-		"100.101.2.3:22",          // a tailnet host
-		"100.100.100.200:80",      // Alibaba Cloud metadata
-		"198.18.0.1:80",           // a fake-IP proxy address
-		"[64:ff9b::a00:1]:80",     // 10.0.0.1 through NAT64
-		"[64:ff9b:1::a00:1]:80",   // 10.0.0.1 through local-use NAT64
-		"[2002:a00:1::1]:80",      // 10.0.0.1 through 6to4
-		"[2002:6464:64c8::1]:443", // 100.100.100.200 through 6to4
-	} {
-		if policy.Allows(egress(tcp, dst)) {
-			t.Errorf("the policy admits guest TCP to %s", dst)
-		}
-	}
-
-	for _, flow := range []netbackend.NATPolicyFlow{
-		egress(tcp, "93.184.215.14:443"),
-		egress(tcp, "[2606:4700::6810:84e5]:443"),
-		egress(udp, "10.0.2.3:53"),
-		{Direction: netbackend.NATPolicyIngress, Protocol: tcp, Guest: netip.MustParseAddr("127.0.0.1"), Remote: netip.MustParseAddr("127.0.0.1"), Port: 5901, PortKnown: true},
-	} {
-		if !policy.Allows(flow) {
-			t.Errorf("the policy refuses %+v", flow)
-		}
+	if want := []string{"127.0.0.53:53", "192.0.2.53:53"}; !slices.Equal(cfg.HostDNSServers, want) {
+		t.Errorf("HostDNSServers = %q, want %q", cfg.HostDNSServers, want)
 	}
 }

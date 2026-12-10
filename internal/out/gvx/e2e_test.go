@@ -112,6 +112,7 @@ func newWave0(t *testing.T) *wave0 {
 			VolumeDir:     filepath.Join(tmp, "volumes"),
 			ControlSocket: filepath.Join(sockDir, "c.sock"),
 			MemoryBytes:   6 << 30,
+			Network:       port.DefaultTeamPolicy.Network,
 			VNCPassword:   rand.Text()[:8],
 			CheckpointDir: checkpoints,
 			Checkpoints:   gvx.NewSealer(t),

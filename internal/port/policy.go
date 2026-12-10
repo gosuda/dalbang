@@ -243,7 +243,9 @@ type RetentionPolicy struct {
 	// bots' streams, older than the period.
 	MessagesDays int `json:"messages_days"`
 	// ComputersDays destroys a member's computer and its files once no task
-	// of any of the member's bots has started for the period.
+	// of any of the member's bots has started, and the computer has not
+	// changed state, for the period, and never while a task of the member's
+	// is open. A member who never ran a task keeps a computer they use.
 	ComputersDays int `json:"computers_days"`
 }
 
