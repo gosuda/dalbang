@@ -248,10 +248,10 @@ func (h *handler) startXLink(w nethttp.ResponseWriter, r *nethttp.Request, p por
 // session: state names the link.
 func (h *handler) finishXLink(w nethttp.ResponseWriter, r *nethttp.Request) {
 	q := r.URL.Query()
-	failed := signInPageData{Title: "Link failed", Text: "Your X account was not linked. Start the link again from the app."}
+	failed := landingPage{Title: "Link failed", Text: "Your X account was not linked. Start the link again from the app."}
 
 	if q.Has("error") || q.Get("state") == "" || q.Get("code") == "" {
-		writeSignInPage(w, nethttp.StatusBadRequest, failed)
+		writeLanding(w, nethttp.StatusBadRequest, failed)
 
 		return
 	}
@@ -259,7 +259,7 @@ func (h *handler) finishXLink(w nethttp.ResponseWriter, r *nethttp.Request) {
 	c, err := h.app.FinishXLink(r.Context(), q.Get("state"), q.Get("code"))
 	if err != nil {
 		body := h.errorBody(r.Context(), err, w.Header().Get(requestIDHeader))
-		writeSignInPage(w, statusOf(body.Code), failed)
+		writeLanding(w, statusOf(body.Code), failed)
 
 		return
 	}
@@ -269,7 +269,7 @@ func (h *handler) finishXLink(w nethttp.ResponseWriter, r *nethttp.Request) {
 		username = "@" + x.Username + " "
 	}
 
-	writeSignInPage(w, nethttp.StatusOK, signInPageData{
+	writeLanding(w, nethttp.StatusOK, landingPage{
 		Title: "X account linked",
 		Text:  "Your X account " + username + "is linked: posts that mention this server's X account now reach your bot. You may close this window.",
 	})
