@@ -53,8 +53,8 @@ func TestNew_channelSpecOfOneKind(t *testing.T) {
 	r := newRequest(t, "PUT", "/v1/channels/channel-1", `{"spec":{"kind":"teams","app_id":"a","login_item":"item-1"}}`)
 	r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
-	if rec, got := serve(t, h, r); rec.Code != 400 || got["field"] != "spec" {
-		t.Errorf("a spec with a field of another kind answered %d %v, want invalid for spec", rec.Code, got)
+	if rec, got := serve(t, h, r); rec.Code != 400 || got["field"] != "spec.kind" {
+		t.Errorf("a spec with a field of another kind answered %d %v, want invalid for spec.kind", rec.Code, got)
 	}
 
 	r = newRequest(t, "PUT", "/v1/channels/channel-1", `{"spec":{"kind":"mailbox","login_item":"item-1","address":"bot@example.com",

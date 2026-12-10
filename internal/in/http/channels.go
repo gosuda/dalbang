@@ -94,7 +94,7 @@ func (b channelSpecBody) spec() (port.ChannelSpec, error) {
 	}
 
 	if specBodyOf(spec) != b {
-		return nil, &port.InvalidError{Field: "spec", Reason: "must hold only the fields of its kind"}
+		return nil, &port.InvalidError{Field: "spec.kind", Reason: "must be the kind of every field the spec holds"}
 	}
 
 	return spec, nil

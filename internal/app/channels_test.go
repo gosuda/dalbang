@@ -784,3 +784,132 @@ func wantTokensOut(t *testing.T, c *chans) {
 		t.Errorf("the reply sent is %q, want the token masked as the card showed it", posts[0].Text)
 	}
 }
+
+// TestMentions_backOffThenMoveOn: a read of the mentions that X fails is
+// tried again after a wait that doubles, from a minute, with the same
+// since_id; once X answers, the reads go on every minute after the newest
+// post read.
+func TestMentions_backOffThenMoveOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		c.x.Fail(port.ErrUnavailable)
+		c.startChannels()
+
+		at := func(d time.Duration) int {
+			time.Sleep(d)
+			synctest.Wait()
+
+			return len(c.x.Reads())
+		}
+
+		// Failures at 0 and 1 min; the next waits 2 min, to 3 min.
+		got := []int{at(59 * time.Second), at(2 * time.Second), at(118 * time.Second), at(2 * time.Second)}
+		if want := []int{1, 2, 2, 3}; !slices.Equal(got, want) {
+			t.Errorf("reads by 59s, 61s, 179s and 181s: %v, want %v", got, want)
+		}
+
+		c.x.Fail(nil)
+		at(4 * time.Minute)
+		post := c.x.Mention("999", "stranger", "@dalbang hello")
+		at(time.Minute)
+		at(time.Minute)
+
+		reads := c.x.Reads()
+		if last := reads[len(reads)-1]; last != post {
+			t.Errorf("the reads asked after %q, %q at last, want after the newest post %s", reads, last, post)
+		}
+
+		if slices.ContainsFunc(reads[:4], func(since string) bool { return since != "" }) {
+			t.Errorf("the failed reads asked after %q, want the first read's mark each time", reads[:4])
+		}
+	})
+}
+
+// TestMentions_dropWhatAFullChannelRefuses: a mention its channel refuses
+// for keeping MaxWaitingChannelMessages is dropped, and the cursor moves
+// past it, so the next read asks after the newest post.
+func TestMentions_dropWhatAFullChannelRefuses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		c.model.Script(model.Hold())
+		c.linkX(c.p, c.bot.ID)
+		c.startChannels()
+		synctest.Wait()
+
+		var newest string
+		for i := range port.MaxWaitingChannelMessages + 2 {
+			newest = c.x.Mention("4242", "ada_lovelace", fmt.Sprintf("@dalbang note %d", i))
+		}
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		if waiting := len(c.waiting()); waiting != port.MaxWaitingChannelMessages || len(c.tasksStarted()) != 1 {
+			t.Errorf("%d mentions wait and %d tasks started, want %d and 1", waiting, len(c.tasksStarted()), port.MaxWaitingChannelMessages)
+		}
+
+		var cursor string
+
+		c.read(func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+
+			cursor, err = tx.XMentionsCursor(ctx)
+
+			return err
+		})
+
+		if cursor != newest {
+			t.Errorf("the cursor is %s, want %s, past the mention dropped", cursor, newest)
+		}
+	})
+}
+
+// TestListener_stopsWithItsChannel: a mailbox's listener reads no more once
+// its channel is disabled, and one of another bot none once that bot is
+// archived.
+func TestListener_stopsWithItsChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		in := c.mailboxInput()
+		ch := c.create(in)
+		c.startChannels()
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+
+		// A check reads one message at most; a listener's read takes a batch.
+		listened := func() int {
+			return len(slices.DeleteFunc(c.mail.read(), func(q mailQuery) bool { return q.q.Max == 1 }))
+		}
+
+		reading := listened()
+
+		in.Enabled = false
+		if _, err := c.app.UpdateChannel(t.Context(), c.p, ch.ID, in); err != nil {
+			t.Fatalf("UpdateChannel: %v", err)
+		}
+
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+
+		disabled := listened()
+
+		in.Enabled = true
+		if _, err := c.app.UpdateChannel(t.Context(), c.p, ch.ID, in); err != nil {
+			t.Fatalf("UpdateChannel: %v", err)
+		}
+
+		if _, err := c.app.ArchiveBot(t.Context(), c.p, c.bot.ID); err != nil {
+			t.Fatalf("ArchiveBot: %v", err)
+		}
+
+		synctest.Wait()
+		archived := listened()
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+
+		if reading < 3 || disabled != reading || listened() != archived {
+			t.Errorf("listener reads: %d while enabled, %d after it was disabled, %d then %d after the bot was archived; want growth, then none",
+				reading, disabled, archived, listened())
+		}
+	})
+}

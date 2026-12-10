@@ -206,13 +206,8 @@ func (l *listeners) spawnLocked(ctx context.Context, rec port.ChannelRecord) {
 // update or a Test starts it again.
 func (a *agent) listenOn(ctx context.Context, id port.ChannelID) {
 	for failures := 0; ; {
-		rec, ok := a.stillListened(ctx, id)
-		if !ok {
-			return
-		}
-
 		var stop bool
-		if failures, stop = a.listenRound(ctx, rec, failures); stop {
+		if failures, stop = a.listenOnce(ctx, id, failures); stop {
 			return
 		}
 
@@ -254,9 +249,27 @@ func (a *agent) listenRound(ctx context.Context, rec port.ChannelRecord, failure
 	}
 }
 
-// stillListened returns channel id as stored while it is listened on and
-// its bot is not archived.
-func (a *agent) stillListened(ctx context.Context, id port.ChannelID) (port.ChannelRecord, bool) {
+// listenOnce runs a round on channel id as stored, unless it is no longer
+// listened on. A channel storage cannot read now counts as a failed round,
+// so the listener tries again after its backoff.
+func (a *agent) listenOnce(ctx context.Context, id port.ChannelID, failures int) (int, bool) {
+	rec, ok, err := a.stillListened(ctx, id)
+
+	switch {
+	case ctx.Err() != nil, err == nil && !ok:
+		return failures, true
+	case err != nil:
+		slog.WarnContext(ctx, "a channel's listener could not read its channel and tries again", "channel", id, "failures", failures+1, "err", err)
+
+		return failures + 1, false
+	default:
+		return a.listenRound(ctx, rec, failures)
+	}
+}
+
+// stillListened returns channel id as stored, and whether it is listened
+// on and its bot is not archived; a channel that is gone is not.
+func (a *agent) stillListened(ctx context.Context, id port.ChannelID) (port.ChannelRecord, bool, error) {
 	var (
 		rec port.ChannelRecord
 		b   port.Bot
@@ -273,11 +286,11 @@ func (a *agent) stillListened(ctx context.Context, id port.ChannelID) (port.Chan
 
 		return err
 	})
-	if err != nil && !errors.Is(err, port.ErrNotFound) && ctx.Err() == nil {
-		slog.WarnContext(ctx, "a channel's listener could not read its channel, and stops", "channel", id, "err", err)
+	if errors.Is(err, port.ErrNotFound) {
+		return rec, false, nil
 	}
 
-	return rec, err == nil && listened(rec.Channel) && b.Status != port.BotArchived
+	return rec, err == nil && listened(rec.Channel) && b.Status != port.BotArchived, err
 }
 
 // round listens on rec's channel once and returns the problem it found. A
