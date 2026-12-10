@@ -148,9 +148,14 @@ func (c *conversation) utterance(ctx context.Context, audio port.Audio, speaking
 }
 
 // followOpen follows the bot's open task, which a message from another
-// device may have started since the conversation opened.
+// device may have started since the conversation opened, and the card it
+// waits on, which it may have raised while the loop was busy with an
+// utterance and read no event. It reads both from storage, so the words
+// about to be classified meet the state of the bot as it is.
 func (c *conversation) followOpen(ctx context.Context) error {
 	return c.a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		c.card = nil
+
 		open, err := tx.OpenTask(ctx, c.bot.ID)
 
 		switch {
@@ -158,12 +163,44 @@ func (c *conversation) followOpen(ctx context.Context) error {
 			c.task, c.open = open.ID, true
 		case errors.Is(err, port.ErrNotFound):
 			c.open = false
+
+			return nil
 		default:
 			return err
 		}
 
-		return nil
+		c.card, err = waitingCard(ctx, tx, open.ID)
+
+		return err
 	})
+}
+
+// waitingCard returns the first card of task that waits for a decision, nil
+// for none: its call awaits approval and no decision is stored. The runner
+// moves the call on after it stores the decision, so the call alone does
+// not tell.
+func waitingCard(ctx context.Context, tx port.RepoTx, task port.TaskID) (*port.ApprovalCard, error) {
+	calls, err := tx.ToolCalls(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, call := range calls {
+		if call.Status != port.CallAwaitingApproval {
+			continue
+		}
+
+		rec, err := tx.Approval(ctx, call.Approval)
+		if err != nil {
+			return nil, err
+		}
+
+		if rec.Decision == nil {
+			return &rec.Card, nil
+		}
+	}
+
+	return nil, nil
 }
 
 // intent asks the bot's model whether words stop the task or deny the card
@@ -183,12 +220,11 @@ func (c *conversation) intent(ctx context.Context, words string) (voiceCommand, 
 		return nil, err
 	}
 
-	card, waits := c.waiting()
 	req := port.ModelRequest{
 		Model:           c.bot.Model,
 		Instructions:    voiceIntentInstructions,
 		Transcript:      []port.Message{userMessage(words)},
-		Tools:           commandSpecs(card, waits),
+		Tools:           commandSpecs(c.card),
 		MaxOutputTokens: maxIntentTokens,
 	}
 
@@ -201,7 +237,7 @@ func (c *conversation) intent(ctx context.Context, words string) (voiceCommand, 
 		return nil, err
 	}
 
-	return chosen(calls, waits), nil
+	return chosen(calls, c.card != nil), nil
 }
 
 // chosen returns the command of the first call that names one offered,

@@ -8,8 +8,8 @@ import '../voice/devices.dart';
 import 'act.dart';
 
 /// VoicePanel shows a voice conversation above the bot's chat, where its
-/// spoken lines and cards appear: what it is doing, Stop speaking while it
-/// speaks, Stop now while its task runs, Talk in pipeline mode, the
+/// spoken lines and cards appear: what it is doing, Stop speaking while a
+/// reply plays, Stop now while its task runs, Talk in pipeline mode, the
 /// realtime switch where the server has a realtime model, and why it
 /// ended, with Retry.
 class VoicePanel extends StatelessWidget {
@@ -93,7 +93,7 @@ class VoicePanel extends StatelessWidget {
                               session.pushing ? 'Done talking' : 'Talk',
                             ),
                           ),
-                        if (session.state == VoiceState.speaking)
+                        if (session.replying)
                           OutlinedButton(
                             onPressed: () => unawaited(session.stopSpeaking()),
                             child: const Text('Stop speaking'),

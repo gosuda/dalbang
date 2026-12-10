@@ -73,6 +73,10 @@ final class VoiceSession extends ChangeNotifier {
   /// Pcm.maxRecordingBytes, as a recording does.
   var _uttered = 0;
 
+  /// Whether a reply still plays, or waits to: the server may be done with
+  /// it while the device has yet to play it out.
+  bool get replying => _replies.isNotEmpty;
+
   /// Whether the socket is open: its first state frame came, and it has
   /// not ended.
   bool get open => state != null && ended == null && !closed;
@@ -89,8 +93,13 @@ final class VoiceSession extends ChangeNotifier {
   var _disposed = false;
 
   /// start opens the conversation. It is called from the person's tap,
-  /// which a browser asks before a page may play sound.
+  /// which a browser asks before a page may play sound. A disposed session
+  /// opens nothing: its dispose has closed what it held, and a retry that
+  /// waited for the old socket to close reaches start after it.
   Future<void> start() async {
+    if (_disposed) {
+      return;
+    }
     state = null;
     taskId = null;
     ended = null;
@@ -181,6 +190,7 @@ final class VoiceSession extends ChangeNotifier {
     for (final reply in replies) {
       reply.answered = true;
     }
+    _notify();
     await _stop(replies);
     for (final reply in replies) {
       link?.send(
@@ -300,6 +310,7 @@ final class VoiceSession extends ChangeNotifier {
     _replies.remove(reply);
     final played = reply.stopped ? reply.stoppedAt : reply.meter.receivedTime;
     link.send(PlayedReply(reply.meter.replyId, reply.meter.played(played)));
+    _notify();
   }
 
   void _fail(Object error) {

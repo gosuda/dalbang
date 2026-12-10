@@ -1411,8 +1411,8 @@ void main() {
     await h.close();
   });
 
-  testWidgets('31 voice conversation: the state, Stop speaking while it '
-      'speaks, Stop now while its task runs', (tester) async {
+  testWidgets('31 voice conversation: the state, Stop speaking while a '
+      'reply plays, Stop now while its task runs', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
     final link = await h.talk();
@@ -1425,14 +1425,11 @@ void main() {
     ]) {
       await h.say(link, {'type': 'state', 'state': state, 'task_id': 'task-1'});
       expect(find.text(text), findsOneWidget, reason: state);
-      expect(
-        find.text('Stop speaking'),
-        state == 'speaking' ? findsOneWidget : findsNothing,
-        reason: state,
-      );
+      expect(find.text('Stop speaking'), findsNothing, reason: state);
       expect(find.text('Stop now'), findsOneWidget, reason: state);
     }
     await h.say(link, {'type': 'reply', 'reply_id': 'r-1'});
+    expect(find.text('Stop speaking'), findsOneWidget);
     await tester.tap(find.text('Stop speaking'));
     await tester.pump();
     expect(link.sentTypes, ['barge_in']);

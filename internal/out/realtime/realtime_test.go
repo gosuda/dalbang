@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -211,6 +212,8 @@ func replySpoken(t *testing.T, s port.RealtimeSession, conn *realtimeserver.Conn
 	if out := recv(t, s); out != (port.RealtimeSpeechDone{Item: "msg_8", Transcript: "Done, it is booked."}) {
 		t.Errorf("after the audio: %+v, want the speech done with its transcript", out)
 	}
+
+	send(t, conn, `{"type":"response.done","response":{"id":"resp_1","status":"completed"}}`)
 }
 
 // toolCalled: a tool call comes out as sent, and its result goes back with
@@ -275,7 +278,7 @@ func lastEvents(t *testing.T, s port.RealtimeSession, conn *realtimeserver.Conn)
 		t.Errorf("after the person's transcript: %+v", out)
 	}
 
-	send(t, conn, `{"event_id":"event_3132","type":"response.done","response":{"id":"resp_1","object":"realtime.response","status":"cancelled"}}`)
+	send(t, conn, `{"event_id":"event_3132","type":"response.done","response":{"id":"resp_3","object":"realtime.response","status":"cancelled"}}`)
 	send(t, conn, `{"type":"response.done","response":{"id":"resp_2","status":"completed","usage":{"total_tokens":1700,"input_tokens":1500,"output_tokens":200,"input_token_details":{"cached_tokens":1024,"text_tokens":500,"audio_tokens":1000}}}}`)
 	if out := recv(t, s); out != (port.TokenUsage{Input: 1500, CachedInput: 1024, Output: 200}) {
 		t.Errorf("usage %+v, want 1500 in, 1024 of them cached, 200 out", out)
@@ -647,5 +650,257 @@ func TestConfig_Validate(t *testing.T) {
 		if err := (realtime.Config{Model: p.ref, APIKey: "k", TranscriptionModel: p.transcription}).Validate(); err != nil {
 			t.Errorf("%s with its defaults: %v", p.ref.Provider, err)
 		}
+	}
+}
+
+// Event types of a session's replies.
+const (
+	itemCreate     = "conversation.item.create"
+	responseCreate = "response.create"
+	replyBegan     = `{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`
+)
+
+func replyEnded(status string) string {
+	return fmt.Sprintf(`{"type":"response.done","response":{"id":"resp_1","status":%q}}`, status)
+}
+
+// replyRig plays the provider's part in the replies of a session, whose one
+// rule here is that a reply under way refuses a second response.create: the
+// test hands the session the provider's events and reads what it sent.
+type replyRig struct {
+	t    *testing.T
+	s    port.RealtimeSession
+	conn *realtimeserver.Conn
+}
+
+// hear has the session take the events the provider sends, then an event
+// that reports an output, so that Recv has handled them all when it returns.
+func (r replyRig) hear(events ...string) {
+	r.t.Helper()
+
+	for _, e := range events {
+		send(r.t, r.conn, "%s", e)
+	}
+
+	send(r.t, r.conn, `{"type":"input_audio_buffer.speech_started"}`)
+
+	for {
+		if out := recv(r.t, r.s); out == (port.RealtimeSpeechStarted{}) {
+			return
+		}
+	}
+}
+
+func (r replyRig) ask(in port.RealtimeInput) {
+	r.t.Helper()
+
+	if err := r.s.Send(r.t.Context(), in); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// sent returns the types of the events the session sent since the last
+// call, ended by an event of the test's own, so that none sent before it is
+// missed.
+func (r replyRig) sent() []string {
+	r.t.Helper()
+
+	r.ask(port.RealtimeAudio{Audio: []byte{0, 0}})
+
+	var types []string
+
+	for {
+		e := next(r.t, r.conn)
+		if e.Type == "input_audio_buffer.append" {
+			return types
+		}
+
+		types = append(types, e.Type)
+	}
+}
+
+func (r replyRig) want(when string, want ...string) {
+	r.t.Helper()
+
+	if got := r.sent(); !slices.Equal(got, want) {
+		r.t.Fatalf("%s: the session sent %v, want %v", when, got, want)
+	}
+}
+
+// TestSession_oneReplyAtATime: the provider refuses a response.create made
+// while a reply is under way, so the session asks for one only when none is.
+// A request made meanwhile waits for the reply to end, with every other, and
+// one response.create then serves them all. A reply the provider began on its
+// own counts as under way; one that ends cancelled takes the waiting request
+// with it; a provider that refuses a request leaves no reply under way.
+func TestSession_oneReplyAtATime(t *testing.T) {
+	note := port.RealtimeNote{Text: "The agent answered.", Respond: true}
+	result := port.RealtimeToolResult{Call: "call_1", Output: "{}"}
+
+	for _, p := range providers {
+		t.Run(string(p.ref.Provider), func(t *testing.T) {
+			s, conn := newRig(t, p, 0).dial(t, port.RealtimeSetup{})
+			r := replyRig{t: t, s: s, conn: conn}
+
+			// The agent's answer, then at once the card it raises: the reply
+			// to the first has not begun when the second asks.
+			r.ask(note)
+			r.ask(note)
+			r.want("two notes back to back", itemCreate, responseCreate, itemCreate)
+
+			r.hear(replyBegan)
+			r.ask(result)
+			r.want("a tool result while the reply speaks", itemCreate)
+
+			r.hear(replyEnded("completed"))
+			r.want("the end of the reply", responseCreate)
+
+			r.hear(replyBegan, replyEnded("completed"))
+			r.want("the reply that served them all")
+
+			r.hear(replyBegan)
+			r.ask(note)
+			r.want("a note while a reply the provider began speaks", itemCreate)
+
+			r.hear(replyEnded("completed"))
+			r.want("the end of the provider's reply", responseCreate)
+
+			r.hear(replyBegan)
+			r.ask(note)
+			r.hear(replyEnded("cancelled"))
+			r.want("a reply cancelled while a note waited", itemCreate)
+
+			r.ask(note)
+			r.want("a note when nothing is under way", itemCreate, responseCreate)
+
+			r.hear(`{"type":"error","error":{"type":"server_error","code":"overloaded","message":"try later"}}`)
+			r.ask(note)
+			r.want("a note after the provider refused a reply", itemCreate, responseCreate)
+		})
+	}
+}
+
+// replyModel is the provider's side of the property below: whether it has a
+// reply under way, which the session knows of once it is told, and how many
+// requests no response.create has followed.
+type replyModel struct {
+	replyRig
+
+	trace     []string
+	underway  bool
+	announced bool
+	unserved  int
+}
+
+// request makes the session a request that asks for a reply.
+func (m *replyModel) request(in port.RealtimeInput) {
+	m.t.Helper()
+
+	m.ask(in)
+
+	m.trace, m.unserved = append(m.trace, "ask"), m.unserved+1
+	m.observe()
+}
+
+// begin has the provider begin a reply of its own, or tell the session of
+// the one it accepted.
+func (m *replyModel) begin() {
+	m.t.Helper()
+
+	m.trace = append(m.trace, "begin")
+
+	if !m.underway {
+		m.hear(replyBegan)
+
+		m.underway, m.announced = true, true
+	}
+
+	m.announce()
+}
+
+func (m *replyModel) announce() {
+	m.t.Helper()
+
+	if m.underway && !m.announced {
+		m.hear(replyBegan)
+
+		m.announced = true
+	}
+}
+
+// finish has the provider end the reply under way, if any, as status says.
+func (m *replyModel) finish(status string) {
+	m.t.Helper()
+
+	if !m.underway {
+		return
+	}
+
+	m.trace = append(m.trace, status)
+	m.announce()
+	m.hear(replyEnded(status))
+
+	m.underway, m.announced = false, false
+	if status == "cancelled" {
+		m.unserved = 0
+	}
+
+	m.observe()
+}
+
+// observe reads what the session sent: a response.create while a reply is
+// under way breaks the provider's rule; one when none is begins a reply.
+func (m *replyModel) observe() {
+	m.t.Helper()
+
+	for _, typ := range m.sent() {
+		if typ != responseCreate {
+			continue
+		}
+
+		if m.underway {
+			m.t.Fatalf("response.create while a reply is under way, after %v", m.trace)
+		}
+
+		m.underway, m.announced, m.unserved = true, false, 0
+	}
+}
+
+// TestSession_repliesNeverOverlap: whatever order random requests and a
+// provider that begins and ends replies as it likes come in, the session
+// never asks for a reply while the provider has one under way, and each
+// request is answered by a reply asked for after it, except those that a
+// cancelled reply took.
+func TestSession_repliesNeverOverlap(t *testing.T) {
+	statuses := []string{"completed", "failed", "incomplete", "cancelled"}
+	requests := []port.RealtimeInput{
+		port.RealtimeNote{Text: "The agent answered.", Respond: true},
+		port.RealtimeToolResult{Call: "call_1", Output: "{}"},
+	}
+
+	for _, p := range providers {
+		t.Run(string(p.ref.Provider), func(t *testing.T) {
+			s, conn := newRig(t, p, 0).dial(t, port.RealtimeSetup{})
+			m := &replyModel{t: t, s: s, conn: conn}
+
+			for range 300 {
+				switch randInt(t, 4) {
+				case 0, 1:
+					m.request(requests[randInt(t, len(requests))])
+				case 2:
+					m.begin()
+				default:
+					m.finish(statuses[randInt(t, len(statuses))])
+				}
+			}
+
+			for m.underway {
+				m.finish("completed")
+			}
+
+			if m.unserved != 0 {
+				t.Fatalf("%d requests were never answered, after %v", m.unserved, m.trace)
+			}
+		})
 	}
 }

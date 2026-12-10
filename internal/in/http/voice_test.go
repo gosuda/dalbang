@@ -111,6 +111,43 @@ func TestNew_voiceRecordings(t *testing.T) {
 	})
 }
 
+// A recording is transcribed before its answer goes out, which on a local
+// CPU takes longer than the server's 30 s write timeout, up to the two
+// minutes the speech adapter waits. The answer must still arrive.
+func TestNew_voiceRecordingOutlastsWriteTimeout(t *testing.T) {
+	t.Parallel()
+
+	routes := map[string]int{"/v1/speech/transcriptions": nethttp.StatusOK, "/v1/bots/bot-1/voice-memos": nethttp.StatusCreated}
+	for path, status := range routes {
+		for _, transcribing := range []time.Duration{45 * time.Second, 2 * time.Minute} {
+			t.Run(fmt.Sprint(path, " ", transcribing), func(t *testing.T) {
+				t.Parallel()
+
+				synctest.Test(t, func(t *testing.T) {
+					f := newFakeApp()
+					f.fakeVoice.transcribing = transcribing
+
+					client, stop := serveOnPipes(newAgentHandler(t, f, discardLogs()))
+					defer stop()
+
+					r := audioRequest(t, f, "http://dalbang.test"+path, bytes.Repeat([]byte{1, 2}, 480))
+					r.RequestURI = ""
+
+					resp, err := client.Do(r)
+					if err != nil {
+						t.Fatalf("POST %s transcribed in %v: %v", path, transcribing, err)
+					}
+					defer func() { _ = resp.Body.Close() }()
+
+					if resp.StatusCode != status {
+						t.Errorf("status = %d after %v, want %d", resp.StatusCode, transcribing, status)
+					}
+				})
+			})
+		}
+	}
+}
+
 // dialVoice dials the voice socket of bot-1 with query from the public
 // origin and authenticates. Call it inside a synctest bubble.
 func dialVoice(t *testing.T, f *fakeApp, query string) (*websocket.Conn, func()) {

@@ -32,6 +32,8 @@ type Speech struct {
 	// +checklocks:mu
 	gate chan struct{}
 	// +checklocks:mu
+	transcribeGate chan struct{}
+	// +checklocks:mu
 	unvoiced string
 }
 
@@ -73,6 +75,18 @@ func (s *Speech) Gate() chan<- struct{} {
 	return s.gate
 }
 
+// GateTranscribe makes every later Transcribe wait for a value from the
+// channel it returns before it answers, so a test decides when the words of
+// each audio are heard.
+func (s *Speech) GateTranscribe() chan<- struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.transcribeGate = make(chan struct{})
+
+	return s.transcribeGate
+}
+
 // Unvoiced makes every later Speak of text yield no audio, as an endpoint
 // that answers a text it cannot voice with an empty body.
 func (s *Speech) Unvoiced(text string) {
@@ -101,11 +115,18 @@ func (s *Speech) Heard() []port.Audio {
 func (s *Speech) Transcribe(ctx context.Context, audio port.Audio) (string, error) {
 	s.mu.Lock()
 	s.heard = append(s.heard, slices.Clone(audio))
-	err := s.err
+	err, gate := s.err, s.transcribeGate
 	s.mu.Unlock()
 
 	if err != nil {
 		return "", err
+	}
+
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+		}
 	}
 
 	if ctx.Err() != nil {

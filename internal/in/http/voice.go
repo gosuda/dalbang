@@ -32,6 +32,11 @@ const (
 	maxVoiceBacklogFrames = 1 << 14
 	// audioType is the media type of a recording: Audio as it is.
 	audioType = "audio/pcm"
+	// recordingWait bounds how long a dictation or voice memo waits for its
+	// transcription, which outlasts the server's 30 s write timeout: the
+	// speech adapter waits 2 minutes for a local CPU to transcribe five
+	// minutes of speech, after the recording's upload.
+	recordingWait = 5 * time.Minute
 )
 
 // errTextFrameTooLong ends a voice socket whose client sent a text frame
@@ -86,6 +91,8 @@ func (h *handler) voiceRoutes() []route {
 }
 
 func (h *handler) dictate(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
+	waitLonger(w, recordingWait)
+
 	rec, err := readRecording(r)
 	if err != nil {
 		h.writeError(w, r, err)
@@ -104,6 +111,8 @@ func (h *handler) dictate(w nethttp.ResponseWriter, r *nethttp.Request, p port.P
 }
 
 func (h *handler) postVoiceMemo(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
+	waitLonger(w, recordingWait)
+
 	rec, err := readRecording(r)
 	if err != nil {
 		h.writeError(w, r, err)

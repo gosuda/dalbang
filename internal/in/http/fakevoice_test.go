@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -17,6 +18,9 @@ type fakeVoice struct {
 	memo port.VoiceMemo
 	// err fails every use case.
 	err error
+	// transcribing is how long Dictate and PostVoiceMemo take, as a
+	// transcription on a local CPU can.
+	transcribing time.Duration
 
 	outputs     []port.VoiceOutput
 	converseEnd chan error
@@ -77,12 +81,14 @@ func (f *fakeVoice) received() []port.VoiceInput {
 
 func (f *fakeVoice) Dictate(_ context.Context, p port.Principal, rec port.Recording) (string, error) {
 	f.record(dictateCall{p: p, rec: rec})
+	time.Sleep(f.transcribing)
 
 	return f.text, f.err
 }
 
 func (f *fakeVoice) PostVoiceMemo(_ context.Context, p port.Principal, bot port.BotID, rec port.Recording) (port.VoiceMemo, error) {
 	f.record(voiceMemoCall{p: p, bot: bot, rec: rec})
+	time.Sleep(f.transcribing)
 
 	return f.memo, f.err
 }
