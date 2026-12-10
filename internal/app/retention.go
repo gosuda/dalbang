@@ -101,7 +101,7 @@ func (r *Retention) Sweep(ctx context.Context, now time.Time) error {
 		swept = true
 		before := now.Add(-time.Duration(days) * 24 * time.Hour)
 
-		if err := r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error { return r.sweepTeam(ctx, tx, team.ID, before) }); err != nil {
+		if err := r.sweepTeam(ctx, team.ID, before); err != nil {
 			errs = append(errs, fmt.Errorf("sweep the messages of team %s: %w", team.ID, err))
 		}
 	}
@@ -121,22 +121,32 @@ type reach struct {
 }
 
 // sweepTeam sweeps every bot of every member of team, chats with Team Bots
-// included, and logs what it dropped on the team's stream.
-func (r *Retention) sweepTeam(ctx context.Context, tx port.RepoTx, team port.TeamID, before time.Time) error {
-	upTo, err := r.exportedUpTo(ctx, tx)
-	if err != nil {
-		return err
-	}
+// included, each in a transaction of its own, so the sweep holds storage no
+// longer than one bot's turn reads its transcript; then it logs what it
+// dropped on the team's stream.
+func (r *Retention) sweepTeam(ctx context.Context, team port.TeamID, before time.Time) error {
+	var (
+		members []port.Membership
+		in      = reach{before: before}
+	)
 
-	members, err := tx.Members(ctx, team)
-	if err != nil {
+	if err := r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+		if in.upTo, err = r.exportedUpTo(ctx, tx); err != nil {
+			return err
+		}
+
+		members, err = tx.Members(ctx, team)
+
+		return err
+	}); err != nil {
 		return err
 	}
 
 	var done port.RetentionSwept
 
 	for _, m := range members {
-		swept, err := sweepMember(ctx, tx, m.Account, reach{before: before, upTo: upTo})
+		swept, err := r.sweepMember(ctx, m.Account, in)
 		if err != nil {
 			return fmt.Errorf("member %s: %w", m.Account, err)
 		}
@@ -149,7 +159,9 @@ func (r *Retention) sweepTeam(ctx context.Context, tx port.RepoTx, team port.Tea
 		return nil
 	}
 
-	return appendEvents(ctx, tx, instanceStream, fact{port.TeamStream(team), done})
+	return r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		return appendEvents(ctx, tx, instanceStream, fact{port.TeamStream(team), done})
+	})
 }
 
 // exportedUpTo returns the Seq up to which events may go: the export
@@ -164,16 +176,32 @@ func (r *Retention) exportedUpTo(ctx context.Context, tx port.RepoTx) (int64, er
 
 // sweepMember sweeps each of account's bots, then forgets the images of
 // account's that only dropped messages named.
-func sweepMember(ctx context.Context, tx port.RepoTx, account port.AccountID, in reach) (port.RetentionSwept, error) {
-	var done port.RetentionSwept
+func (r *Retention) sweepMember(ctx context.Context, account port.AccountID, in reach) (port.RetentionSwept, error) {
+	var (
+		done port.RetentionSwept
+		bots []port.Bot
+	)
 
-	bots, err := tx.Bots(ctx, account)
-	if err != nil {
+	if err := r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		bots, err = tx.Bots(ctx, account)
+
+		return err
+	}); err != nil {
 		return done, err
 	}
 
 	for _, b := range bots {
-		messages, events, err := sweepBot(ctx, tx, b.ID, in)
+		var messages, events int
+
+		err := r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+
+			messages, events, err = sweepBot(ctx, tx, b.ID, in)
+
+			return err
+		})
 		if err != nil {
 			return done, fmt.Errorf("bot %s: %w", b.ID, err)
 		}
@@ -182,14 +210,20 @@ func sweepMember(ctx context.Context, tx port.RepoTx, account port.AccountID, in
 		done.Events += events
 	}
 
-	_, err = tx.DropOldImages(ctx, account, in.before)
+	err := r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		_, err := tx.DropOldImages(ctx, account, in.before)
+
+		return err
+	})
 
 	return done, err
 }
 
 // sweepBot drops what TranscriptCut allows of bot's transcript and bot's
 // events within in, and returns how many of each it dropped. It skips a bot
-// with an open task, whose runner reads the transcript.
+// with an open task, whose runner reads the transcript. A cut that
+// drops outside content keeps the bot tainted, since what it keeps may
+// repeat that content (Invariant 5).
 func sweepBot(ctx context.Context, tx port.RepoTx, bot port.BotID, in reach) (messages, events int, err error) {
 	switch _, err := tx.OpenTask(ctx, bot); {
 	case err == nil:
@@ -198,25 +232,41 @@ func sweepBot(ctx context.Context, tx port.RepoTx, bot port.BotID, in reach) (me
 		return 0, 0, err
 	}
 
-	transcript, err := tx.Transcript(ctx, bot)
-	if err != nil {
+	if messages, err = cutTranscript(ctx, tx, bot, in.before); err != nil {
 		return 0, 0, err
-	}
-
-	appended, err := tx.TranscriptAppendTimes(ctx, bot)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	if messages = port.TranscriptCut(transcript, appended, in.before); messages > 0 {
-		if err := tx.DropTranscriptPrefix(ctx, bot, messages); err != nil {
-			return 0, 0, err
-		}
 	}
 
 	events, err = tx.DropStreamEvents(ctx, botStream(bot), in.before, in.upTo)
 
 	return messages, events, err
+}
+
+// cutTranscript drops what TranscriptCut allows of bot's transcript, and
+// returns how many messages it dropped. It decodes the transcript only when
+// its first message was appended before before.
+func cutTranscript(ctx context.Context, tx port.RepoTx, bot port.BotID, before time.Time) (int, error) {
+	appended, err := tx.TranscriptAppendTimes(ctx, bot)
+	if err != nil || len(appended) == 0 || !appended[0].Before(before) {
+		return 0, err
+	}
+
+	transcript, err := tx.Transcript(ctx, bot)
+	if err != nil {
+		return 0, err
+	}
+
+	n := port.TranscriptCut(transcript, appended, before)
+	if n == 0 {
+		return 0, nil
+	}
+
+	if readsOutside(transcript[:n]) {
+		if err := tx.KeepTaint(ctx, bot); err != nil {
+			return 0, err
+		}
+	}
+
+	return n, tx.DropTranscriptPrefix(ctx, bot, n)
 }
 
 // sweepBlobs deletes the blobs nothing names that were put before blobGrace

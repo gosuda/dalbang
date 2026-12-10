@@ -333,7 +333,7 @@ func (r *runner) turn(ctx context.Context, b port.Bot, tools toolbox) (answer, e
 		return answer{}, err
 	}
 
-	r.tainted = r.tainted || readsOutside(transcript) || memory.untrusted || tools.outside() || runsOnOthersText(b)
+	r.tainted = r.tainted || b.ReadOutside || readsOutside(transcript) || memory.untrusted || tools.outside() || runsOnOthersText(b)
 
 	return r.ask(ctx, port.ModelRequest{
 		Model:           b.Model,

@@ -1254,8 +1254,10 @@ A **member** answer:
   and the bot's events older than the period. A bot with a task under way
   waits for the next day. A deletion ends just before a user message, so a
   conversation never opens with an answer or a tool result, and a few
-  messages past the period can stay until a later day. The images that only
-  deleted messages showed go with them. While any team deletes messages,
+  messages past the period can stay until a later day. A bot whose deleted
+  messages held outside content, such as a page or another member's skill,
+  stays tainted, since the messages it keeps may repeat that content. The
+  images that only deleted messages showed go with them. While any team deletes messages,
   the server also deletes, once a day, the stored images and files that
   nothing names any more, once they are a day old and older than every task
   under way. With the telemetry export on, no event goes before the export

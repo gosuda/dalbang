@@ -8,13 +8,12 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// namedBlobs selects every ref a stored record names. json_tree walks a
-// message at every depth, so it finds an image inside a tool result too;
-// only an image part has the key png. A NULL among the refs would make NOT
-// IN keep every blob, which errs on keeping.
+// namedBlobs selects every ref a stored record names. message_images holds
+// what json_tree finds in each message at every depth, an image inside a
+// tool result too, since only an image part has the key png. A NULL among
+// the refs would make NOT IN keep every blob, which errs on keeping.
 const namedBlobs = `
-	SELECT j.value FROM transcript_messages m, json_tree(m.message) j WHERE j.key = 'png'
-	UNION SELECT j.value FROM held_messages h, json_tree(h.message) j WHERE j.key = 'png'
+	SELECT ref FROM message_images
 	UNION SELECT avatar FROM bots
 	UNION SELECT json_extract(f.value, '$.blob') FROM skills s, json_each(s.files) f
 	UNION SELECT ref FROM account_images`
@@ -43,10 +42,7 @@ func (r *Repo) SweepBlobs(ctx context.Context, before time.Time) (int, error) {
 // imagesNamedBy selects every ref the bots of account ?1 name, as
 // namedBlobs reads them.
 const imagesNamedBy = `
-	SELECT j.value FROM transcript_messages m JOIN bots b ON b.id = m.bot, json_tree(m.message) j
-		WHERE b.owner = ?1 AND j.key = 'png'
-	UNION SELECT j.value FROM held_messages h JOIN bots b ON b.id = h.bot, json_tree(h.message) j
-		WHERE b.owner = ?1 AND j.key = 'png'
+	SELECT i.ref FROM message_images i JOIN bots b ON b.id = i.bot WHERE b.owner = ?1
 	UNION SELECT avatar FROM bots WHERE owner = ?1`
 
 func (t *tx) DropOldImages(ctx context.Context, account port.AccountID, before time.Time) (int, error) {

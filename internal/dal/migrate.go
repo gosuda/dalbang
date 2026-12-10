@@ -547,6 +547,43 @@ var schema = []step{
 		ALTER TABLE account_images ADD COLUMN kept_at INTEGER NOT NULL DEFAULT 0;
 		UPDATE blobs SET put_at = CAST(unixepoch('subsec') * 1000000000 AS INTEGER);
 		UPDATE account_images SET kept_at = CAST(unixepoch('subsec') * 1000000000 AS INTEGER)`},
+	// read_outside is port.Bot.ReadOutside, which the messages retention
+	// sweep sets when it drops outside content from a transcript.
+	{name: "add-bot-read-outside", sql: `
+		ALTER TABLE bots ADD COLUMN read_outside INTEGER NOT NULL DEFAULT 0 CHECK (read_outside IN (0, 1))`},
+	// message_images holds each image ref a stored or held message names,
+	// kept by triggers as messages come and go, so the blob and image
+	// sweeps read an index instead of walking every message's JSON. held
+	// tells held_messages' seqs from transcript_messages'.
+	{name: "index-message-images", sql: `
+		CREATE TABLE message_images (
+			held INTEGER NOT NULL CHECK (held IN (0, 1)),
+			seq INTEGER NOT NULL,
+			bot TEXT NOT NULL,
+			ref TEXT NOT NULL
+		) STRICT;
+		CREATE INDEX message_images_by_message ON message_images (held, seq);
+		CREATE INDEX message_images_by_bot ON message_images (bot);
+		CREATE TRIGGER transcript_messages_index_images AFTER INSERT ON transcript_messages BEGIN
+			INSERT INTO message_images SELECT 0, NEW.seq, NEW.bot, j.value FROM json_tree(NEW.message) j WHERE j.key = 'png';
+		END;
+		CREATE TRIGGER transcript_messages_unindex_images AFTER DELETE ON transcript_messages BEGIN
+			DELETE FROM message_images WHERE held = 0 AND seq = OLD.seq;
+		END;
+		CREATE TRIGGER held_messages_index_images AFTER INSERT ON held_messages BEGIN
+			INSERT INTO message_images SELECT 1, NEW.seq, NEW.bot, j.value FROM json_tree(NEW.message) j WHERE j.key = 'png';
+		END;
+		CREATE TRIGGER held_messages_unindex_images AFTER DELETE ON held_messages BEGIN
+			DELETE FROM message_images WHERE held = 1 AND seq = OLD.seq;
+		END;
+		CREATE TRIGGER transcript_messages_stay_as_written BEFORE UPDATE OF message, bot ON transcript_messages BEGIN
+			SELECT RAISE(ABORT, 'a stored message never changes');
+		END;
+		CREATE TRIGGER held_messages_stay_as_written BEFORE UPDATE OF message, bot ON held_messages BEGIN
+			SELECT RAISE(ABORT, 'a held message never changes');
+		END;
+		INSERT INTO message_images SELECT 0, m.seq, m.bot, j.value FROM transcript_messages m, json_tree(m.message) j WHERE j.key = 'png';
+		INSERT INTO message_images SELECT 1, h.seq, h.bot, j.value FROM held_messages h, json_tree(h.message) j WHERE j.key = 'png'`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

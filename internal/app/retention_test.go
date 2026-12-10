@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -471,6 +473,85 @@ func TestRetention_noTeamSweepsNothing(t *testing.T) {
 		}
 		if !w.stored(orphan) {
 			t.Error("a blob was deleted on a server where no team deletes messages")
+		}
+	})
+}
+
+// boundRepo counts, in each transaction the sweep opens, the bots whose
+// open task it checks, and the transcripts it decodes, by bot.
+type boundRepo struct {
+	*memrepo.Repo
+
+	mu sync.Mutex
+	// +checklocks:mu
+	botsPerTx []int
+	// +checklocks:mu
+	decoded []port.BotID
+}
+
+type boundTx struct {
+	port.RepoTx
+
+	repo *boundRepo
+	bots *int
+}
+
+func (r *boundRepo) Tx(ctx context.Context, fn func(ctx context.Context, tx port.RepoTx) error) error {
+	var bots int
+
+	err := r.Repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		return fn(ctx, boundTx{RepoTx: tx, repo: r, bots: &bots})
+	})
+
+	r.mu.Lock()
+	r.botsPerTx = append(r.botsPerTx, bots)
+	r.mu.Unlock()
+
+	return err
+}
+
+func (tx boundTx) OpenTask(ctx context.Context, bot port.BotID) (port.TaskRecord, error) {
+	*tx.bots++
+
+	return tx.RepoTx.OpenTask(ctx, bot)
+}
+
+func (tx boundTx) Transcript(ctx context.Context, bot port.BotID) ([]port.Message, error) {
+	tx.repo.mu.Lock()
+	tx.repo.decoded = append(tx.repo.decoded, bot)
+	tx.repo.mu.Unlock()
+
+	return tx.RepoTx.Transcript(ctx, bot)
+}
+
+// TestRetention_holdsStorageOneBotAtATime: storage serves one transaction
+// at a time, so the sweep takes each bot in a transaction of its own, and
+// decodes the transcript only of a bot whose first message is old enough
+// to go; it still sweeps as TestRetention_sweepsDaily says.
+func TestRetention_holdsStorageOneBotAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newRetentionWorld(t)
+		w.sayOldThenNew()
+		time.Sleep(11 * day)
+
+		repo := &boundRepo{Repo: w.repo}
+		mustDo(t, "Sweep", app.NewRetention(repo, false).Sweep(t.Context(), time.Now()))
+		w.checkSweptOnce()
+
+		mustDo(t, "Sweep", app.NewRetention(repo, false).Sweep(t.Context(), time.Now()))
+
+		repo.mu.Lock()
+		defer repo.mu.Unlock()
+
+		if most := slices.Max(repo.botsPerTx); most != 1 {
+			t.Errorf("a transaction of the sweep took %d bots, want one", most)
+		}
+
+		// ada-straddle keeps its old call, answered only in the new days,
+		// so each sweep reads it again; ada-busy's open task skips it.
+		want := []port.BotID{"ada-bot", "ada-straddle", "ada-straddle", "grace-chat"}
+		if got := slices.Sorted(slices.Values(repo.decoded)); !slices.Equal(got, want) {
+			t.Errorf("the sweeps decoded the transcripts of %v, want only those whose first message is old: %v", got, want)
 		}
 	})
 }

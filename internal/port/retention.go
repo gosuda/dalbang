@@ -38,14 +38,22 @@ type RetentionStore interface {
 	// ErrNotFound.
 	TranscriptAppendTimes(ctx context.Context, bot BotID) ([]time.Time, error)
 
+	// KeepTaint sets bot's ReadOutside, as a sweep that drops outside
+	// content from its transcript must. A missing bot fails with
+	// ErrNotFound.
+	KeepTaint(ctx context.Context, bot BotID) error
+
 	// DropTranscriptPrefix removes the first n messages of bot's transcript.
 	// An n past its length, or negative, is a storage failure and removes
 	// none.
 	DropTranscriptPrefix(ctx context.Context, bot BotID, n int) error
 
-	// DropStreamEvents removes stream's events whose Time is before before
-	// and whose Seq is at most upTo, and returns how many it removed. upTo
-	// lets the sweep keep what the telemetry export has not read yet.
+	// DropStreamEvents removes the leading run, in Seq order, of stream's
+	// events up to Seq upTo whose Time is before before, and returns how
+	// many it removed. An event appended after a clock step back can be
+	// older than one before it; it goes with a later sweep, so storage reads
+	// no more of a stream than the sweep drops. upTo lets the sweep keep
+	// what the telemetry export has not read yet.
 	DropStreamEvents(ctx context.Context, stream string, before time.Time, upTo int64) (int, error)
 
 	// LastTaskStart returns the latest CreatedAt of a task of any of owner's

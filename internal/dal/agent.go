@@ -73,12 +73,12 @@ func (r *Repo) Blob(ctx context.Context, ref port.BlobRef) ([]byte, error) {
 	}
 }
 
-const botColumns = `id, owner, name, avatar, model_provider, model_id, instructions, status, created_at, team, team_bot`
+const botColumns = `id, owner, name, avatar, model_provider, model_id, instructions, status, created_at, team, team_bot, read_outside`
 
 func (t *tx) CreateBot(ctx context.Context, b port.Bot) error {
-	_, err := t.exec(ctx, `INSERT INTO bots (`+botColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := t.exec(ctx, `INSERT INTO bots (`+botColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(b.ID), string(b.Owner), b.Name, string(b.Avatar), string(b.Model.Provider), b.Model.ID, b.Instructions,
-		string(b.Status), timeText(b.CreatedAt), nullable(b.Team), nullable(b.TeamBot))
+		string(b.Status), timeText(b.CreatedAt), nullable(b.Team), nullable(b.TeamBot), b.ReadOutside)
 	if err != nil {
 		return fmt.Errorf("create bot %s: %w", b.ID, err)
 	}
@@ -137,7 +137,7 @@ func scanBot(row scanner) (port.Bot, error) {
 		team, teamBot sql.NullString
 	)
 	err := row.Scan(&b.ID, &b.Owner, &b.Name, &b.Avatar, &b.Model.Provider, &b.Model.ID, &b.Instructions, &b.Status,
-		timeColumn(&b.CreatedAt), &team, &teamBot)
+		timeColumn(&b.CreatedAt), &team, &teamBot, &b.ReadOutside)
 	b.Team, b.TeamBot = port.TeamID(team.String), port.BotID(teamBot.String)
 
 	return b, err

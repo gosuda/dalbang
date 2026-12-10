@@ -145,6 +145,8 @@ type (
 		CreatedAt    time.Time      `json:"created_at"`
 		Team         port.TeamID    `json:"team_id,omitempty"`
 		TeamBot      port.BotID     `json:"team_bot_id,omitempty"`
+		// ReadOutside is the server's own taint state, which no answer shows.
+		ReadOutside bool `json:"-"`
 	}
 
 	botsBody struct {

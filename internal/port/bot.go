@@ -40,6 +40,12 @@ type Bot struct {
 	// memory is the Team Bot's, where what its turns propose waits for the
 	// Team Bot's owner. Empty for every other bot. A chat is never shared.
 	TeamBot BotID
+	// ReadOutside marks a bot whose transcript a retention sweep cut past
+	// outside content. A later message can repeat that content without
+	// carrying its mark, so every later turn of the bot is tainted as the
+	// dropped turn's were (Invariant 5). Only RetentionStore.KeepTaint sets
+	// it, and nothing clears it.
+	ReadOutside bool
 }
 
 // BotSettings are what a bot's owner sets: everything a new bot starts with,

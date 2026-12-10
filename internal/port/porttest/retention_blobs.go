@@ -26,6 +26,9 @@ var retentionChecks = []check{
 	{"DropOldImagesKeepsNamedAndRecent", checkDropOldImagesKeepsNamedAndRecent},
 	{"EventSeqsOutliveDroppedEvents", checkEventSeqsOutliveDroppedEvents},
 	{"TeamsOldestFirst", checkTeamsOldestFirst},
+	{"SweepTakesBlobOfDroppedMessage", checkSweepTakesBlobOfDroppedMessage},
+	{"DropStreamEventsStopsAtANewerEvent", checkDropStreamEventsStopsAtANewerEvent},
+	{"KeepTaintOutlivesUpdates", checkKeepTaintOutlivesUpdates},
 }
 
 // namer makes the stored records of acc-ada's bot-1 name ref.
@@ -243,4 +246,56 @@ func checkTeamsOldestFirst(t *testing.T, repo port.Repo) {
 	}
 	deepEqual(t, "teams", ids, []port.TeamID{"team-a", "team-c", "team-b"})
 	deepEqual(t, "a listed team's policy", teams[0].Policy, policy)
+}
+
+// checkSweepTakesBlobOfDroppedMessage: once the message that named a blob
+// is dropped, nothing names it, and a sweep takes it.
+func checkSweepTakesBlobOfDroppedMessage(t *testing.T, repo port.Repo) {
+	addBot(t, repo)
+	ref := putBlob(t, repo)
+	nameByUserMessage(t, repo, ref)
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.DropTranscriptPrefix(ctx, "bot-1", 1) })
+
+	if sweep(t, repo, time.Now().Add(time.Hour)); blobStored(t, repo, ref) {
+		t.Fatal("the sweep kept a blob only a dropped message named")
+	}
+}
+
+// checkDropStreamEventsStopsAtANewerEvent: the drop takes the leading run
+// of old events and keeps an old event that follows a newer one, and every
+// event of another stream.
+func checkDropStreamEventsStopsAtANewerEvent(t *testing.T, repo port.Repo) {
+	evs := newEvents(4)
+	evs[1].Time = created.Add(2 * time.Hour)
+	evs[3].Stream = "account/acc-bo"
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.AppendEvents(ctx, evs...) })
+
+	dropped := read(t, repo, func(ctx context.Context, tx port.RepoTx) (int, error) {
+		return tx.DropStreamEvents(ctx, "account/acc-ada", created.Add(time.Hour), math.MaxInt64)
+	})
+	equal(t, "events dropped", dropped, 1)
+
+	left := read(t, repo, events(0, 10))
+	if len(left) != 3 || left[0].ID != evs[1].ID || left[1].ID != evs[2].ID || left[2].ID != evs[3].ID {
+		t.Fatalf("events after the drop = %s, want %s, %s and %s", describe(left), evs[1].ID, evs[2].ID, evs[3].ID)
+	}
+}
+
+// checkKeepTaintOutlivesUpdates: KeepTaint marks the bot, an update of its
+// settings and status keeps the mark, and a missing bot is ErrNotFound.
+func checkKeepTaintOutlivesUpdates(t *testing.T, repo port.Repo) {
+	b := addBot(t, repo)
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.KeepTaint(ctx, b.ID) })
+
+	b.Name, b.Status = "Renamed", port.BotArchived
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.UpdateBot(ctx, b) })
+
+	if got := read(t, repo, botOf(b.ID)); !got.ReadOutside || got.Name != "Renamed" {
+		t.Fatalf("bot after KeepTaint and an update = %+v, want it read outside and renamed", got)
+	}
+
+	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error { return tx.KeepTaint(ctx, "bot-missing") })
+	if !errors.Is(err, port.ErrNotFound) {
+		t.Fatalf("KeepTaint of a missing bot = %v, want ErrNotFound", err)
+	}
 }

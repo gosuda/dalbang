@@ -128,7 +128,7 @@ func (t *tx) UpdateBot(_ context.Context, b port.Bot) error {
 		return port.ErrNotFound
 	}
 
-	b.Owner, b.CreatedAt, b.Team, b.TeamBot = stored.Owner, stored.CreatedAt, stored.Team, stored.TeamBot
+	b.Owner, b.CreatedAt, b.Team, b.TeamBot, b.ReadOutside = stored.Owner, stored.CreatedAt, stored.Team, stored.TeamBot, stored.ReadOutside
 	d.bots[b.ID] = b
 
 	return nil

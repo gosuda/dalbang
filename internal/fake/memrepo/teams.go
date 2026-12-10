@@ -413,6 +413,23 @@ func (t *tx) TranscriptAppendTimes(_ context.Context, bot port.BotID) ([]time.Ti
 	return times, nil
 }
 
+func (t *tx) KeepTaint(_ context.Context, bot port.BotID) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	b, ok := d.bots[bot]
+	if !ok {
+		return port.ErrNotFound
+	}
+
+	b.ReadOutside = true
+	d.bots[bot] = b
+
+	return nil
+}
+
 func (t *tx) DropTranscriptPrefix(_ context.Context, bot port.BotID, n int) error {
 	d, err := t.live()
 
@@ -434,11 +451,16 @@ func (t *tx) DropStreamEvents(_ context.Context, stream string, before time.Time
 		return 0, err
 	}
 
-	kept := d.events[:0:0]
+	kept, leading := d.events[:0:0], true
 	for _, e := range d.events {
-		if e.Stream != stream || e.Seq > upTo || !e.Time.Before(before) {
-			kept = append(kept, e)
+		if e.Stream == stream && e.Seq <= upTo {
+			leading = leading && e.Time.Before(before)
+			if leading {
+				continue
+			}
 		}
+
+		kept = append(kept, e)
 	}
 
 	dropped := len(d.events) - len(kept)

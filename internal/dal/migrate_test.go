@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -230,6 +231,32 @@ func TestRepo_Migrate_agesOldBlobsAndImagesFromTheirStep(t *testing.T) {
 	}
 	if n := dropImages(later); n != 1 {
 		t.Errorf("an aging after the migration dropped %d images, want the old one", n)
+	}
+}
+
+// TestRepo_Migrate_indexesTheImagesOfStoredMessages: an image that a
+// transcript or held message stored before the index existed stays named,
+// so no sweep after the migration takes it.
+func TestRepo_Migrate_indexesTheImagesOfStoredMessages(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	at := oldDecided.Format(time.RFC3339Nano)
+	stored, held := port.BlobRefOf([]byte("stored")), port.BlobRefOf([]byte("held"))
+	image := func(ref port.BlobRef) string {
+		return fmt.Sprintf(`{"role":"user","parts":[{"kind":"image","png":%q}]}`, ref)
+	}
+
+	fillBefore(t, path, "index-message-images",
+		query{`INSERT INTO accounts VALUES ('acc-1', 'ada@example.com', 'Ada', 'admin', 'hash', ?)`, []any{at}},
+		query{`INSERT INTO bots (id, owner, name, avatar, model_provider, model_id, instructions, status, created_at)
+			VALUES ('bot-1', 'acc-1', 'Scout', '', 'xai', 'grok-4.7', '', 'active', ?)`, []any{at}},
+		query{`INSERT INTO blobs (ref, data, put_at) VALUES (?, X'01', 0), (?, X'02', 0)`, []any{string(stored), string(held)}},
+		query{`INSERT INTO transcript_messages (bot, message) VALUES ('bot-1', ?)`, []any{image(stored)}},
+		query{`INSERT INTO held_messages (bot, message) VALUES ('bot-1', ?)`, []any{image(held)}})
+
+	repo := openRepo(t, path)
+
+	if n, err := repo.SweepBlobs(t.Context(), time.Now().Add(time.Hour)); err != nil || n != 0 {
+		t.Errorf("a sweep after the migration deleted %d blobs, %v; want none, since stored messages name both", n, err)
 	}
 }
 

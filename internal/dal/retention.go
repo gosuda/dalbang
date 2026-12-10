@@ -29,6 +29,18 @@ func (t *tx) TranscriptAppendTimes(ctx context.Context, bot port.BotID) ([]time.
 	return times, nil
 }
 
+func (t *tx) KeepTaint(ctx context.Context, bot port.BotID) error {
+	n, err := t.exec(ctx, `UPDATE bots SET read_outside = 1 WHERE id = ?`, string(bot))
+	if err != nil {
+		return fmt.Errorf("keep the taint of bot %s: %w", bot, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("keep the taint of bot %s: %w", bot, port.ErrNotFound)
+	}
+
+	return nil
+}
+
 func (t *tx) DropTranscriptPrefix(ctx context.Context, bot port.BotID, n int) error {
 	var count int
 	if err := t.sql.QueryRowContext(ctx, `SELECT count(*) FROM transcript_messages WHERE bot = ?`, string(bot)).Scan(&count); err != nil {
@@ -47,33 +59,13 @@ func (t *tx) DropTranscriptPrefix(ctx context.Context, bot port.BotID, n int) er
 }
 
 // DropStreamEvents compares times in Go, since the text of a time does not
-// sort as the time does.
+// sort as the time does. It reads the stream in Seq order through
+// events_by_stream and stops at the first event too new to go, so a daily
+// sweep reads what it drops and one row more, not the whole stream.
 func (t *tx) DropStreamEvents(ctx context.Context, stream string, before time.Time, upTo int64) (int, error) {
-	type stamped struct {
-		seq int64
-		at  time.Time
-	}
-
-	rows, err := t.sql.QueryContext(ctx, `SELECT seq, time FROM events WHERE stream = ? AND seq <= ?`, stream, upTo)
-	events, err := scanAll(rows, err, func(row scanner) (stamped, error) {
-		var e stamped
-		err := row.Scan(&e.seq, timeColumn(&e.at))
-
-		return e, err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("drop old events of %s: %w", stream, err)
-	}
-
-	var old []int64
-	for _, e := range events {
-		if e.at.Before(before) {
-			old = append(old, e.seq)
-		}
-	}
-
-	if len(old) == 0 {
-		return 0, nil
+	old, err := t.oldEvents(ctx, stream, before, upTo)
+	if err != nil || len(old) == 0 {
+		return 0, err
 	}
 
 	seqs, err := json.Marshal(old)
@@ -87,6 +79,39 @@ func (t *tx) DropStreamEvents(ctx context.Context, stream string, before time.Ti
 	}
 
 	return int(n), nil
+}
+
+// oldEvents returns the Seqs of the leading run of stream's events up to
+// upTo whose Time is before before.
+func (t *tx) oldEvents(ctx context.Context, stream string, before time.Time, upTo int64) ([]int64, error) {
+	rows, err := t.sql.QueryContext(ctx, `SELECT seq, time FROM events WHERE stream = ? AND seq <= ? ORDER BY seq`, stream, upTo)
+	if err != nil {
+		return nil, fmt.Errorf("old events of %s: %w", stream, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var old []int64
+	for rows.Next() {
+		var (
+			seq int64
+			at  time.Time
+		)
+		if err := rows.Scan(&seq, timeColumn(&at)); err != nil {
+			return nil, fmt.Errorf("old events of %s: %w", stream, err)
+		}
+
+		if !at.Before(before) {
+			break
+		}
+
+		old = append(old, seq)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("old events of %s: %w", stream, err)
+	}
+
+	return old, nil
 }
 
 func (t *tx) LastTaskStart(ctx context.Context, owner port.AccountID) (time.Time, error) {
