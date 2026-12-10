@@ -253,6 +253,10 @@ abstract interface class TeamsApi {
   /// Creates a team with ownerId as its owner, for the instance admin.
   Future<Team> createTeam(String name, String ownerId);
 
+  /// Every team, oldest first, for the instance admin: so that it finds the
+  /// team whose sign-in provider it sets, without being in the team.
+  Future<List<TeamSummary>> teams();
+
   /// Replaces the team's name and policy, for its owner.
   Future<Team> setPolicy(String teamId, String name, TeamPolicy policy);
 

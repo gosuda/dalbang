@@ -43,6 +43,9 @@ mixin FakeTeams implements TeamsApi {
 
   Account account = ada;
 
+  /// What GET /v1/teams lists, oldest first.
+  var teamList = <TeamSummary>[];
+
   /// What GET /v1/team answers; null answers not_found.
   TeamView? teamView;
   var memberList = <Member>[];
@@ -90,6 +93,21 @@ mixin FakeTeams implements TeamsApi {
         }
         return team;
       });
+
+  @override
+  Future<List<TeamSummary>> teams() => _change('teams', () => teamList);
+
+  /// Moves the listed team's flag, as the server's list shows after its
+  /// provider was set or removed.
+  void _provide(String teamId, {required bool has}) {
+    teamList = [
+      for (final t in teamList)
+        if (t.id == teamId)
+          TeamSummary(id: t.id, name: t.name, hasSsoProvider: has)
+        else
+          t,
+    ];
+  }
 
   @override
   Future<Team> setPolicy(String teamId, String name, TeamPolicy policy) =>
@@ -233,6 +251,7 @@ mixin FakeTeams implements TeamsApi {
   Future<SsoProvider> setSso(String teamId, SsoProviderInput input) =>
       _change('sso $teamId', () {
         ssoInputs.add(input);
+        _provide(teamId, has: true);
         return SsoProvider(
           teamId: teamId,
           issuer: input.issuer,
@@ -243,7 +262,7 @@ mixin FakeTeams implements TeamsApi {
 
   @override
   Future<void> removeSso(String teamId) =>
-      _change('sso removed $teamId', () {});
+      _change('sso removed $teamId', () => _provide(teamId, has: false));
 
   @override
   Future<Uri> linkSso(String challenge, SsoReturnTo returnTo) =>

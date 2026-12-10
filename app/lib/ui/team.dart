@@ -13,6 +13,7 @@ import 'policy.dart';
 import 'sso_provider.dart';
 import 'team_bots.dart';
 import 'team_library.dart';
+import 'team_list.dart';
 
 /// TeamScreen is the account's organisation: its team, members and roles,
 /// invites, and the ways to its Team Bots, policy and sign-in provider. An
@@ -43,6 +44,19 @@ class TeamScreen extends StatelessWidget {
           // in a team owns no second one, so then the owner is another's.
           if (workspace.account case Account(admin: true, :final id)) ...[
             const SizedBox(height: 32),
+            ListTile(
+              leading: const Icon(Icons.groups_outlined),
+              title: const Text('All teams'),
+              subtitle: const Text('Find a team to set its sign-in provider.'),
+              onTap: () => unawaited(
+                pushPage(
+                  context,
+                  workspace,
+                  TeamListScreen(workspace: workspace),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
             _CreateTeamForm(
               workspace: workspace,
               me: id,

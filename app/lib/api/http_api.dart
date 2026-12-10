@@ -468,6 +468,12 @@ final class HttpApi implements Api {
   );
 
   @override
+  Future<List<TeamSummary>> teams() async => [
+    for (final team in _object(await _call('GET', 'v1/teams')).objects('teams'))
+      TeamSummary.decode(team),
+  ];
+
+  @override
   Future<Team> setPolicy(String teamId, String name, TeamPolicy policy) async =>
       Team.decode(
         _object(

@@ -17,6 +17,7 @@ import 'package:dalbang/ui/sign_in.dart';
 import 'package:dalbang/ui/sso_provider.dart';
 import 'package:dalbang/ui/team.dart';
 import 'package:dalbang/ui/team_bots.dart';
+import 'package:dalbang/ui/team_list.dart';
 import 'package:dalbang/ui/vault.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -42,6 +43,10 @@ void main() {
     useMemoryPrefs();
     api = FakeApi()
       ..botList = [scout, other]
+      ..teamList = const [
+        TeamSummary(id: 'team-1', name: 'Research', hasSsoProvider: true),
+        TeamSummary(id: 'team-2', name: 'Lab', hasSsoProvider: false),
+      ]
       ..status = const ServerStatus(voice: false, diskNearlyFull: true)
       ..usageAnswer = Usage(
         from: DateTime.utc(2026, 12),
@@ -311,6 +316,16 @@ void main() {
           browser: FakeBrowser(),
         ),
         team: research,
+      ),
+    ),
+    (
+      'teams',
+      (api) => TeamListScreen(
+        workspace: Workspace(
+          api: api,
+          marks: memoryMarks(),
+          browser: FakeBrowser(),
+        ),
       ),
     ),
     (

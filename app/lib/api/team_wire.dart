@@ -171,6 +171,26 @@ final class Team {
   final DateTime createdAt;
 }
 
+/// A team as GET /v1/teams lists it for the instance admin: who it is and
+/// whether it has a sign-in provider, and nothing of its members or data.
+final class TeamSummary {
+  const TeamSummary({
+    required this.id,
+    required this.name,
+    required this.hasSsoProvider,
+  });
+
+  factory TeamSummary.decode(JsonObject o) => TeamSummary(
+    id: o.string('id'),
+    name: o.string('name'),
+    hasSsoProvider: o.flag('has_sso_provider'),
+  );
+
+  final String id;
+  final String name;
+  final bool hasSsoProvider;
+}
+
 final class Member {
   const Member({
     required this.accountId,

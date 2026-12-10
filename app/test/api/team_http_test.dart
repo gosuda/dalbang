@@ -236,6 +236,34 @@ void main() {
     },
   );
 
+  test('the admin lists the teams by id, name and provider, and no one else '
+      'may', () async {
+    final api = await signedIn(server);
+    server.routes['GET /v1/teams'] = (r, _) => answer(r, 200, {
+      'teams': [
+        {'id': 't/1', 'name': 'Research', 'has_sso_provider': true},
+        {'id': 't2', 'name': 'Lab', 'has_sso_provider': false},
+      ],
+    });
+
+    final teams = await api.teams();
+    expect(
+      [for (final t in teams) (t.id, t.name, t.hasSsoProvider)],
+      [('t/1', 'Research', true), ('t2', 'Lab', false)],
+    );
+
+    server.routes['GET /v1/teams'] = (r, _) => answer(r, 403, {
+      'code': 'forbidden',
+      'message': 'only the instance admin',
+    });
+    await expectLater(
+      api.teams(),
+      throwsA(
+        isA<ApiException>().having((e) => e.code, 'code', ErrorCode.forbidden),
+      ),
+    );
+  });
+
   test(
     'the provider form sends the secret, and reads no secret back',
     () async {

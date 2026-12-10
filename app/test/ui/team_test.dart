@@ -191,6 +191,7 @@ void main() {
       'offered to create a team', (tester) async {
     await openTeam(tester);
     expect(find.text('Create a team'), findsNothing);
+    expect(find.text('All teams'), findsNothing);
     await tester.enterText(
       find.widgetWithText(TextField, 'Invite code'),
       ' c-9 ',
@@ -219,6 +220,111 @@ void main() {
     expect(api.teamCalls, ['create Lab acc-1']);
     expect(find.text('Lab'), findsOneWidget);
     expect(find.text('Sign-in provider'), findsOneWidget);
+  });
+
+  group("the admin's list of teams", () {
+    const admin = Account(
+      id: 'acc-1',
+      email: 'ada@example.com',
+      name: 'Ada',
+      admin: true,
+    );
+    const unset = TeamSummary(
+      id: 'team-1',
+      name: 'Research',
+      hasSsoProvider: false,
+    );
+    const set = TeamSummary(id: 'team-2', name: 'Lab', hasSsoProvider: true);
+
+    Future<void> openList(WidgetTester tester) async {
+      api.account = admin;
+      await openTeam(tester);
+      await tester.tap(find.text('All teams'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('an admin in no team finds each team with its provider '
+        'state, and a team it is in is offered the list too', (tester) async {
+      api.teamList = const [unset, set];
+      await openList(tester);
+
+      expect(find.text('Research'), findsOneWidget);
+      expect(find.text('No sign-in provider.'), findsOneWidget);
+      expect(find.text('Lab'), findsOneWidget);
+      expect(find.text('Its members sign in at a provider.'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      inTeam(TeamRole.owner);
+      await openTeam(tester);
+      expect(find.text('All teams'), findsOneWidget);
+    });
+
+    testWidgets('a team is opened to set its provider, and the list shows '
+        'it once the admin is back', (tester) async {
+      api.teamList = const [unset, set];
+      await openList(tester);
+      await tester.tap(find.text('Research'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Issuer'),
+        'https://accounts.example.com',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Client ID'),
+        'cid',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Client secret'),
+        randomSecret(),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Email domain'),
+        'example.com',
+      );
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(api.teamCalls, ['teams', 'sso team-1']);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(api.teamCalls, ['teams', 'sso team-1', 'teams']);
+      expect(find.text('No sign-in provider.'), findsNothing);
+      expect(find.text('Its members sign in at a provider.'), findsNWidgets(2));
+    });
+
+    testWidgets('removing a provider shows once the admin is back', (
+      tester,
+    ) async {
+      api.teamList = const [unset, set];
+      await openList(tester);
+      await tester.tap(find.text('Lab'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove the provider'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(api.teamCalls, ['teams', 'sso removed team-2', 'teams']);
+      expect(find.text('Its members sign in at a provider.'), findsNothing);
+      expect(find.text('No sign-in provider.'), findsNWidgets(2));
+    });
+
+    testWidgets('a list that fails to read says why and reads again on '
+        'Retry; an empty one says so', (tester) async {
+      api.teamRefusal = const ApiException(
+        ErrorCode.unavailable,
+        'the server is busy',
+      );
+      await openList(tester);
+      expect(find.textContaining('the server is busy'), findsOneWidget);
+
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(find.text('No team exists yet.'), findsOneWidget);
+      expect(api.teamCalls, ['teams', 'teams']);
+    });
   });
 
   testWidgets('an admin in a team still creates teams, each for another '
