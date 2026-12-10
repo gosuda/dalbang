@@ -1203,7 +1203,9 @@ A **server** answer:
   tokens: sign in again) or `failed`, with `problem` saying how the last
   connection failed. Only an enabled, `ready` server's tools are offered to
   bots.
-- `tools` are what the last connection listed. A bot calls one as
+- `tools` are what the last connection listed, with the account's vault
+  values and sign-in secrets masked in each description and input schema;
+  a tool whose name holds one is left out. A bot calls one as
   `mcp_<server name>_<tool name>`; a tool whose name does not fit 64 bytes
   of letters, digits, `_` and `-` that way is not offered, nor is one
   whose input schema is not a JSON object schema.

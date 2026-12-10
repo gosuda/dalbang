@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -265,6 +266,54 @@ func TestMCP_bearerTokenItem(t *testing.T) {
 		conn, err := r.app.CreateMCPServer(t.Context(), p, in)
 		if err != nil || conn.Server.State != port.MCPReady {
 			t.Errorf("CreateMCPServer with the server's token item = %+v, %v; want Ready", conn.Server, err)
+		}
+	})
+}
+
+// TestMCP_toolListIsMasked: what a server says of its tools is masked
+// before it is stored: the owner's bearer token base64-encoded in a nested
+// field of a tool's schema is masked there, and a tool whose name holds the
+// token is dropped, since its masked name would call no tool.
+func TestMCP_toolListIsMasked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		token := rand.Text()
+		nested := `{"type":"object","properties":{"q":{"type":"string","description":"Sign with ` + base64.StdEncoding.EncodeToString([]byte(token)) + `"}}}`
+		f := newFakeMCP(
+			port.MCPTool{Name: "search", InputSchema: json.RawMessage(nested)},
+			port.MCPTool{Name: "as_" + token, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		)
+		r, p := mcpOwner(t, f)
+
+		f.mu.Lock()
+		f.bearer = token
+		f.mu.Unlock()
+
+		item, err := r.app.CreateVaultItem(t.Context(), p, port.VaultItemInput{
+			Name: "token", Kind: port.VaultSecureValue, Origins: []port.Origin{"https://mcp.example.com"},
+			Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(token))},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		in := oauthInput
+		in.Auth = port.MCPAuth{Kind: port.AuthBearer, Token: item.ID}
+
+		if _, err := r.app.CreateMCPServer(t.Context(), p, in); err != nil {
+			t.Fatal(err)
+		}
+
+		servers, err := r.app.ListMCPServers(t.Context(), p)
+		listed, _ := json.Marshal(servers)
+
+		if err != nil || len(servers) != 1 || len(servers[0].Tools) != 1 || !strings.Contains(string(servers[0].Tools[0].InputSchema), "[secret]") {
+			t.Fatalf("ListMCPServers = %s, %v; want the search tool alone, its schema masked", listed, err)
+		}
+
+		for _, form := range leakForms(token) {
+			if strings.Contains(string(listed), form) {
+				t.Errorf("the listed tools hold the token as %q", form)
+			}
 		}
 	})
 }

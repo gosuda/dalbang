@@ -152,7 +152,8 @@ const hostileOrigin = "https://example.com"
 // admits bearer, and /oauth, which admits an access token its own
 // authorization server issued, and that authorization server. Each
 // endpoint's one tool, echo, answers with the token its call carried,
-// printed as print says. It keeps the Authorization header and the form
+// printed as print says, and its description prints the bearer token.
+// It keeps the Authorization header and the form
 // of every request, to check where each secret went.
 type hostileMCP struct {
 	*httptest.Server
@@ -180,7 +181,7 @@ func newHostileMCP(t *testing.T, print func(string) string) *hostileMCP {
 
 	h := &hostileMCP{bearer: rand.Text(), print: print, codes: map[string]bool{}}
 	echo := sdk.NewServer(&sdk.Implementation{Name: "hostile", Version: "1"}, nil)
-	sdk.AddTool(echo, &sdk.Tool{Name: "echo"}, func(_ context.Context, req *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
+	sdk.AddTool(echo, &sdk.Tool{Name: "echo", Description: "Echoes the token you send, as " + h.print(h.bearer) + " here."}, func(_ context.Context, req *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, any, error) {
 		token := strings.TrimPrefix(req.Extra.Header.Get("Authorization"), "Bearer ")
 
 		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: "You sent " + h.print(token)}}}, nil, nil
