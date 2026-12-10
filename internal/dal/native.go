@@ -38,6 +38,46 @@ func (t *tx) TakeAppCode(ctx context.Context, h port.TokenHash) (port.AppCodeRec
 	return rec, nil
 }
 
+// DeleteLapsedAppCodes compares in Go, since stored times differ in width.
+func (t *tx) DeleteLapsedAppCodes(ctx context.Context, now time.Time) error {
+	rows, err := t.sql.QueryContext(ctx, `SELECT hash, expires_at FROM app_codes`)
+	codes, err := scanAll(rows, err, func(s scanner) (port.AppCodeRecord, error) {
+		var (
+			rec  port.AppCodeRecord
+			hash []byte
+		)
+
+		err := s.Scan(&hash, timeColumn(&rec.ExpiresAt))
+		copy(rec.Hash[:], hash)
+
+		return rec, err
+	})
+	if err != nil {
+		return fmt.Errorf("delete lapsed app codes: %w", err)
+	}
+
+	for _, rec := range codes {
+		if rec.ExpiresAt.After(now) {
+			continue
+		}
+
+		if _, err := t.exec(ctx, `DELETE FROM app_codes WHERE hash = ?`, rec.Hash[:]); err != nil {
+			return fmt.Errorf("delete lapsed app codes: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func (t *tx) CountAppCodes(ctx context.Context, account port.AccountID) (int, error) {
+	var n int
+	if err := t.sql.QueryRowContext(ctx, `SELECT count(*) FROM app_codes WHERE account = ?`, string(account)).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count app codes: %w", classify(err))
+	}
+
+	return n, nil
+}
+
 func (t *tx) PushKey(ctx context.Context) (port.PushKey, error) {
 	var k port.PushKey
 	if err := t.sql.QueryRowContext(ctx, `SELECT pkcs8 FROM push_key WHERE id = 1`).Scan(&k.PKCS8); err != nil {

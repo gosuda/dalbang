@@ -15,6 +15,7 @@ import (
 	"mime"
 	"mime/quotedprintable"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"net/textproto"
 	"strconv"
@@ -55,6 +56,9 @@ type Config struct {
 // Mailer sends notification emails through one relay.
 type Mailer struct {
 	cfg Config
+	// from is cfg.From parsed: its bare address goes to MAIL FROM and names
+	// the Message-ID's domain, and the whole of it to the From header.
+	from *mail.Address
 	// roots verify the relay's certificate; nil uses the host's.
 	roots *x509.CertPool
 	dial  func(ctx context.Context, address string) (net.Conn, error)
@@ -63,9 +67,10 @@ type Mailer struct {
 var _ port.NoticeMailer = (*Mailer)(nil)
 
 // New returns a Mailer for cfg on the host's network and roots. It refuses
-// a cfg without a host or sender, with a port out of range, an unknown TLS
-// mode, a username without a password or the other way round, or a line
-// break in a field that goes into the SMTP dialogue or a header.
+// a cfg without a host, with a From that is not one RFC 5322 address, bare
+// or with a display name, with a port out of range, an unknown TLS mode, a
+// username without a password or the other way round, or a line break in a
+// field that goes into the SMTP dialogue or a header.
 func New(cfg Config) (*Mailer, error) {
 	return newMailer(cfg, nil, (&net.Dialer{}).DialContext)
 }
@@ -79,8 +84,14 @@ func newMailer(cfg Config, roots *x509.CertPool, dial func(ctx context.Context, 
 		return nil, err
 	}
 
+	from, err := mail.ParseAddress(cfg.From)
+	if err != nil {
+		return nil, fmt.Errorf("mail: from %q is not an email address: %w", cfg.From, err)
+	}
+
 	return &Mailer{
 		cfg:   cfg,
+		from:  from,
 		roots: roots,
 		dial:  func(ctx context.Context, address string) (net.Conn, error) { return dial(ctx, "tcp", address) },
 	}, nil
@@ -199,7 +210,7 @@ func (m *Mailer) submit(c *smtp.Client, to string, msg []byte) error {
 		}
 	}
 
-	if err := c.Mail(m.cfg.From); err != nil {
+	if err := c.Mail(m.from.Address); err != nil {
 		return err
 	}
 
@@ -250,11 +261,11 @@ func (m *Mailer) message(n port.NoticeEmail, now time.Time) ([]byte, error) {
 		return nil, &port.InvalidError{Field: "email", Reason: "needs a recipient, and no line break in a header"}
 	}
 
-	domain := m.cfg.From[strings.LastIndexByte(m.cfg.From, '@')+1:]
+	domain := m.from.Address[strings.LastIndexByte(m.from.Address, '@')+1:]
 
 	var b bytes.Buffer
 	for _, h := range [][2]string{
-		{"From", m.cfg.From},
+		{"From", m.from.String()},
 		{"To", n.To},
 		{"Subject", mime.BEncoding.Encode("utf-8", n.Subject)},
 		{"Date", now.Format(time.RFC1123Z)},

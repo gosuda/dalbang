@@ -49,6 +49,8 @@ type relay struct {
 	auth []string
 	// +checklocks:mu
 	data []string
+	// +checklocks:mu
+	from []string
 
 	ln    net.Listener
 	conns sync.WaitGroup
@@ -105,6 +107,21 @@ func (r *relay) messages() []string {
 	defer r.mu.Unlock()
 
 	return append([]string(nil), r.data...)
+}
+
+func (r *relay) recordFrom(line string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.from = append(r.from, line)
+}
+
+// mailFrom is every MAIL command the relay received, as sent.
+func (r *relay) mailFrom() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return append([]string(nil), r.from...)
 }
 
 func (r *relay) signIns() []string {
@@ -191,7 +208,10 @@ func (s *relaySession) command(verb, line string) bool {
 		raw, _ := base64.StdEncoding.DecodeString(fields[len(fields)-1])
 		s.relay.signedIn(string(raw))
 		s.say("235 accepted")
-	case "MAIL", "RCPT":
+	case "MAIL":
+		s.relay.recordFrom(line)
+		s.say("250 ok")
+	case "RCPT":
 		s.say("250 ok")
 	case "DATA":
 		s.say("354 send it")
@@ -393,6 +413,57 @@ func wantSignedInOverTLS(t *testing.T, s setup) {
 	}
 }
 
+// TestSendNotice_fromWithADisplayName: a From with a display name sends its
+// bare address in MAIL FROM and names its domain in the Message-ID, and
+// shows the whole of it in the From header.
+func TestSendNotice_fromWithADisplayName(t *testing.T) {
+	cert, roots := testCA(t)
+	r := newRelay(t, cert, false, true)
+	address := r.ln.Addr().String()
+
+	m, err := noticemail.NewMailer(noticemail.Config{Host: relayHost, TLS: noticemail.StartTLS, From: "dalbang <dalbang@example.org>"}, roots,
+		func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		})
+	if err != nil {
+		t.Fatalf("NewMailer: %v", err)
+	}
+
+	if err := m.SendNotice(t.Context(), notice()); err != nil {
+		t.Fatalf("SendNotice: %v", err)
+	}
+
+	if got := r.mailFrom(); len(got) != 1 || !strings.HasPrefix(got[0], "MAIL FROM:<dalbang@example.org> ") {
+		t.Errorf("the relay saw %q, want the bare address", got)
+	}
+
+	wantFromHeaders(t, r.messages())
+}
+
+// wantFromHeaders checks the one message in msgs is from dalbang
+// <dalbang@example.org>, with a Message-ID on that address's domain.
+func wantFromHeaders(t *testing.T, msgs []string) {
+	t.Helper()
+
+	if len(msgs) != 1 {
+		t.Fatalf("the relay took %d messages, want 1", len(msgs))
+	}
+
+	msg, err := mail.ReadMessage(strings.NewReader(msgs[0]))
+	if err != nil {
+		t.Fatalf("parse the message: %v", err)
+	}
+
+	from, err := msg.Header.AddressList("From")
+	if err != nil || len(from) != 1 || from[0].Name != "dalbang" || from[0].Address != "dalbang@example.org" {
+		t.Errorf("the From header %q reads %+v (%v), want dalbang <dalbang@example.org>", msg.Header.Get("From"), from, err)
+	}
+
+	if id := msg.Header.Get("Message-ID"); !strings.HasSuffix(id, "@example.org>") || strings.Count(id, ">") != 1 {
+		t.Errorf("the Message-ID %q is not on the address's domain", id)
+	}
+}
+
 func TestSendNotice_noTLSNoSignIn(t *testing.T) {
 	cases := map[string]setup{
 		"relay without STARTTLS": newSetup(t, noticemail.StartTLS, false, true),
@@ -506,6 +577,8 @@ func TestNew_refusesABadRelay(t *testing.T) {
 		"username alone":       func(c *noticemail.Config) { c.Username = "dalbang" },
 		"line break in from":   func(c *noticemail.Config) { c.From = "a@b\r\nRCPT TO:<x@y>" },
 		"line break in a user": func(c *noticemail.Config) { c.Username, c.Password = "a\nb", "p" },
+		"from no address":      func(c *noticemail.Config) { c.From = "dalbang" },
+		"from two addresses":   func(c *noticemail.Config) { c.From = "a@example.org, b@example.org" },
 	} {
 		cfg := ok
 		change(&cfg)

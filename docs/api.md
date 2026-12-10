@@ -217,8 +217,10 @@ account.
   `code_challenge` is the 43-character unpadded base64url SHA-256 of the
   verifier.
 - 201: `{"code":"..."}`. The code carries at least 128 random bits, works
-  once, and lapses after 5 minutes. The server keeps only its hash.
-- Errors: `invalid`, field `redirect_uri` or `code_challenge`.
+  once, and lapses after 5 minutes. The server keeps only its hash, and
+  deletes it once it lapses.
+- Errors: `invalid`, field `redirect_uri` or `code_challenge`;
+  `rate_limited` when 10 codes of the account wait for their exchange.
 
 ### `POST /v1/app-sign-in/token`
 
@@ -236,9 +238,12 @@ format (RFC 6749 section 4.1.3), so AppAuth can call it, and needs no auth.
 - Errors use OAuth's body, `{"error":"<code>"}`, not the
   [error contract](#errors):
   - 400 `invalid_grant`: the code is unknown, spent, lapsed, or its
-    verifier or `redirect_uri` does not match. Any exchange spends the
-    code, so a wrong verifier cannot be retried.
-  - 400 `invalid_request`: a missing or malformed parameter.
+    verifier or `redirect_uri` does not match. Any exchange of a code
+    spends it, so a wrong verifier cannot be retried.
+  - 400 `invalid_request`: a missing or malformed parameter. A malformed
+    `code_verifier` or `redirect_uri` spends the code too. A request
+    refused for its `grant_type` or `client_id` exchanges nothing and
+    leaves the code.
   - 400 `unsupported_grant_type`: any other `grant_type`, such as
     `refresh_token`.
   - 401 `invalid_client`: a `client_id` other than `dalbang`.

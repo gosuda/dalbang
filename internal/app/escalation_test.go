@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -495,12 +496,14 @@ func TestEscalation_pushesLiveSessionsOnly(t *testing.T) {
 		phone := n.otherSession(n.p, "ses-phone")
 		signedOut := subscribe(t, n.app, phone)
 
+		lapsing := shortSession(t, n.rig, n.p.Account.ID)
+		lapsed := subscribe(t, n.app, lapsing)
+
+		// The phone signs out after the last subscribe, whose own pruning
+		// would otherwise delete its subscription before any push.
 		if err := n.app.SignOut(t.Context(), phone); err != nil {
 			t.Fatalf("SignOut: %v", err)
 		}
-
-		lapsing := shortSession(t, n.rig, n.p.Account.ID)
-		lapsed := subscribe(t, n.app, lapsing)
 
 		raiseCard(t, n)
 		time.Sleep(time.Minute)
@@ -793,6 +796,31 @@ func TestSubscribePush_capsAndReplaces(t *testing.T) {
 
 		if err := n.app.UnsubscribePush(t.Context(), n.p, again.ID); !errors.Is(err, port.ErrNotFound) {
 			t.Errorf("a second UnsubscribePush: %v, want not_found", err)
+		}
+	})
+}
+
+// TestSubscribePush_endedSessionsLeaveTheCap: subscriptions of sessions
+// that signed out or lapsed do not count against the cap, so an account
+// whose old devices all ended can subscribe again.
+func TestSubscribePush_endedSessionsLeaveTheCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNoticed(t, app.Agent{})
+
+		for i := range port.MaxPushSubscriptions - 1 {
+			old := n.otherSession(n.p, fmt.Sprintf("ses-old-%d", i))
+			subscribe(t, n.app, old)
+
+			if err := n.app.SignOut(t.Context(), old); err != nil {
+				t.Fatalf("SignOut: %v", err)
+			}
+		}
+
+		subscribe(t, n.app, shortSession(t, n.rig, n.p.Account.ID))
+		time.Sleep(time.Minute)
+
+		if _, err := n.app.SubscribePush(t.Context(), n.p, newSubscriptionInput(t)); err != nil {
+			t.Errorf("subscribing once every earlier session ended: %v", err)
 		}
 	})
 }

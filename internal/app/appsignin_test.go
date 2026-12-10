@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -109,6 +110,25 @@ func TestExchangeAppCode_anyAttemptSpendsTheCode(t *testing.T) {
 		})
 	}
 
+	for name, ex := range map[string]func(code, verifier string) port.AppCodeExchange{
+		"malformed verifier": func(code, _ string) port.AppCodeExchange {
+			return port.AppCodeExchange{Code: code, Verifier: "abc", Redirect: appRedirect}
+		},
+		"malformed redirect": func(code, verifier string) port.AppCodeExchange {
+			return port.AppCodeExchange{Code: code, Verifier: port.CodeVerifier(verifier), Redirect: "dalbang://x"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _, code, verifier := approved(t)
+
+			_, err := exchangeTo(t, a, ex(code, verifier))
+			wantCode(t, name, err, port.CodeInvalid)
+
+			_, err = exchange(t, a, code, verifier)
+			wantCode(t, "the right exchange after a "+name, err, port.CodeUnauthenticated)
+		})
+	}
+
 	a, _, code, verifier := approved(t)
 
 	_, err := exchange(t, a, rand.Text(), verifier)
@@ -120,6 +140,42 @@ func TestExchangeAppCode_anyAttemptSpendsTheCode(t *testing.T) {
 
 	_, err = exchange(t, a, code, verifier)
 	wantCode(t, "a spent code", err, port.CodeUnauthenticated)
+}
+
+// TestAuthorizeApp_capsTheCodesWaiting: an account gets at most
+// MaxAppCodes codes waiting for their exchange; once they lapse they are
+// deleted, and it gets new ones.
+func TestAuthorizeApp_capsTheCodesWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, repo, p, _, _ := approvedOn(t)
+		req := port.AppAuthorization{Redirect: appRedirect, Challenge: challengeOf(rand.Text() + rand.Text())}
+
+		for range port.MaxAppCodes - 1 {
+			if _, err := a.AuthorizeApp(t.Context(), p, req); err != nil {
+				t.Fatalf("AuthorizeApp: %v", err)
+			}
+		}
+
+		_, err := a.AuthorizeApp(t.Context(), p, req)
+		wantCode(t, "a code past the cap", err, port.CodeRateLimited)
+
+		time.Sleep(port.AppCodeLifetime)
+
+		if _, err := a.AuthorizeApp(t.Context(), p, req); err != nil {
+			t.Fatalf("AuthorizeApp once the codes lapsed: %v", err)
+		}
+
+		var stored int
+
+		err = repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			stored, err = tx.CountAppCodes(ctx, p.Account.ID)
+
+			return err
+		})
+		if err != nil || stored != 1 {
+			t.Errorf("storage keeps %d codes (%v), want the new one alone", stored, err)
+		}
+	})
 }
 
 // TestExchangeAppCode_lapses: a code lapses five minutes after it was

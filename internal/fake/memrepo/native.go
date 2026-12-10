@@ -48,6 +48,34 @@ func (t *tx) TakeAppCode(_ context.Context, h port.TokenHash) (port.AppCodeRecor
 	return rec, nil
 }
 
+func (t *tx) DeleteLapsedAppCodes(_ context.Context, now time.Time) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	maps.DeleteFunc(d.appCodes, func(_ port.TokenHash, rec port.AppCodeRecord) bool { return !rec.ExpiresAt.After(now) })
+
+	return nil
+}
+
+func (t *tx) CountAppCodes(_ context.Context, account port.AccountID) (int, error) {
+	d, err := t.live()
+	if err != nil {
+		return 0, err
+	}
+
+	n := 0
+
+	for _, rec := range d.appCodes {
+		if rec.Account == account {
+			n++
+		}
+	}
+
+	return n, nil
+}
+
 func (t *tx) PushKey(context.Context) (port.PushKey, error) {
 	d, err := t.live()
 

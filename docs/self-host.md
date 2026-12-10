@@ -182,7 +182,7 @@ password_env = "DALBANG_SMTP_PASSWORD"
 from = "dalbang@example.com"
 ```
 
-`tls = "implicit"`, the default, opens TLS on port 465 before any SMTP; `starttls` upgrades on port 587 and refuses a relay that does not offer STARTTLS. The server verifies the relay's certificate against the host's roots and signs in only over TLS. Each email goes to the account's own address, carries the notification's words with the account's vault values masked, and links to the bot's chat at `public_origin`. A relay that answers 4xx or cannot be reached loses that one email; the log says so, without quoting the relay.
+`from` is one address, bare or with a display name such as `"dalbang <dalbang@example.com>"`; the server refuses to start with anything else, and sends the bare address to the relay as the sender. `tls = "implicit"`, the default, opens TLS on port 465 before any SMTP; `starttls` upgrades on port 587 and refuses a relay that does not offer STARTTLS. The server verifies the relay's certificate against the host's roots and signs in only over TLS. Each email goes to the account's own address, carries the notification's words with the account's vault values masked, and links to the bot's chat at `public_origin`. A relay that answers 4xx or cannot be reached loses that one email; the log says so, without quoting the relay.
 
 `GET /v1/server/status` answers `"push"` and `"email"` as `available` or `unavailable`, so a client can say which rungs this server has.
 

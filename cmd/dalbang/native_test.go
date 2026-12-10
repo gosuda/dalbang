@@ -94,6 +94,10 @@ func TestNativeApp_signInPushAcknowledge(t *testing.T) {
 	s.expect(t, post("/v1/attentions/"+string(attention.Attention)+"/acknowledge", nil).as(native.AccessToken), nethttp.StatusNoContent)
 
 	ended := events.until(t, func(e eventFrame) bool { return e.Kind == port.KindAttentionEnded })
+	end := decodePayload[port.AttentionEnded](t, ended[len(ended)-1])
+	if want := (port.AttentionEnded{Attention: attention.Attention, Subject: attention.Subject, Outcome: port.AttentionAcknowledged}); end != want {
+		t.Errorf("attention.ended %+v, want the acknowledged %+v", end, want)
+	}
 	wire["attention_ended"] = ended[len(ended)-1]
 
 	time.Sleep(nativeEmailAfter + time.Second)

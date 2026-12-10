@@ -17,6 +17,7 @@ var nativeChecks = []check{
 	{"AppCodeTakenOnce", checkAppCodeTakenOnce},
 	{"AppCodeRefusesBadShapes", checkAppCodeRefusesBadShapes},
 	{"RaceToTakeAppCode", checkRaceToTakeAppCode},
+	{"LapsedAppCodesDeleted", checkLapsedAppCodesDeleted},
 	{"PushKeyOnceForGood", checkPushKeyOnceForGood},
 	{"PushSubscriptionRoundTrip", checkPushSubscriptionRoundTrip},
 	{"PushSubscriptionEndpointUnique", checkPushSubscriptionEndpointUnique},
@@ -80,6 +81,36 @@ func checkRaceToTakeAppCode(t *testing.T, repo port.Repo) {
 	commit(t, repo, createAppCode(rec))
 
 	oneWins(t, race(t, repo, func(int) txFunc { return onlyErr(takeAppCode(rec.Hash)) }), port.ErrNotFound)
+}
+
+// checkLapsedAppCodesDeleted: deleting the lapsed codes deletes those whose
+// expiry is not after the time given, at the instant included, and keeps
+// the rest; each account's codes are counted apart.
+func checkLapsedAppCodesDeleted(t *testing.T, repo port.Repo) {
+	ada := addAccount(t, repo, "acc-ada", "ada@example.com").ID
+	bob := addAccount(t, repo, "acc-bob", "bob@example.com").ID
+
+	lapsed, lapsing, live := newAppCode(ada), newAppCode(ada), newAppCode(bob)
+	lapsed.ExpiresAt = created.Add(-time.Second)
+	lapsing.ExpiresAt = created.Add(500 * time.Millisecond)
+	live.ExpiresAt = created.Add(time.Second + time.Nanosecond)
+
+	for _, rec := range []port.AppCodeRecord{lapsed, lapsing, live} {
+		commit(t, repo, createAppCode(rec))
+	}
+
+	deepEqual(t, "ada's codes", read(t, repo, countAppCodes(ada)), 2)
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		return tx.DeleteLapsedAppCodes(ctx, created.Add(500*time.Millisecond))
+	})
+
+	deepEqual(t, "ada's codes after the lapsed went", read(t, repo, countAppCodes(ada)), 0)
+	deepEqual(t, "bob's codes after the lapsed went", read(t, repo, countAppCodes(bob)), 1)
+	deepEqual(t, "the live code", read(t, repo, takeAppCode(live.Hash)), live)
+}
+
+func countAppCodes(account port.AccountID) func(ctx context.Context, tx port.RepoTx) (int, error) {
+	return func(ctx context.Context, tx port.RepoTx) (int, error) { return tx.CountAppCodes(ctx, account) }
 }
 
 func pushKey(ctx context.Context, tx port.RepoTx) (port.PushKey, error) { return tx.PushKey(ctx) }

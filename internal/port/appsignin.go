@@ -130,12 +130,17 @@ const maxAppCodeLen = 64
 
 // Validate reports every invalid field; Classify shows the first.
 func (e AppCodeExchange) Validate() error {
-	var errs []error
+	return errors.Join(e.CheckCode(), e.Verifier.Validate(), e.Redirect.Validate())
+}
+
+// CheckCode reports a code that cannot be one the server made, which no
+// exchange can take, whatever the other fields hold.
+func (e AppCodeExchange) CheckCode() error {
 	if e.Code == "" || len(e.Code) > maxAppCodeLen {
-		errs = append(errs, &InvalidError{Field: "code", Reason: "must be the code the redirect carried"})
+		return &InvalidError{Field: "code", Reason: "must be the code the redirect carried"}
 	}
 
-	return errors.Join(append(errs, e.Verifier.Validate(), e.Redirect.Validate())...)
+	return nil
 }
 
 // AppCodeLifetime is how long a sign-in code waits for its exchange. The app
@@ -153,6 +158,10 @@ type AppCodeRecord struct {
 	ExpiresAt time.Time
 }
 
+// MaxAppCodes caps the codes one account has waiting for their exchange,
+// which bounds what a signed-in client can make the server store.
+const MaxAppCodes = 10
+
 // AppCodeStore keeps the sign-in codes waiting for their exchange. Each
 // names a stored account, and CreateAppCode refuses a code of a missing
 // account, or one whose redirect or challenge fails Validate, with a storage
@@ -166,6 +175,13 @@ type AppCodeStore interface {
 	// or not, so one code is exchanged at most once, and a wrong verifier
 	// burns the code it guessed at.
 	TakeAppCode(ctx context.Context, h TokenHash) (AppCodeRecord, error)
+
+	// DeleteLapsedAppCodes deletes every code whose ExpiresAt is not after
+	// now: one that lapsed is never exchanged.
+	DeleteLapsedAppCodes(ctx context.Context, now time.Time) error
+
+	// CountAppCodes returns how many codes of account are stored.
+	CountAppCodes(ctx context.Context, account AccountID) (int, error)
 }
 
 // AppSignIn signs the native apps in through the system browser: the person
@@ -175,14 +191,16 @@ type AppSignIn interface {
 	// AuthorizeApp approves, for the account p is signed in to, the sign-in
 	// that req describes, and returns its one-time code: 128 random bits or
 	// more, which storage keeps only as its hash. The code lapses after
-	// AppCodeLifetime.
+	// AppCodeLifetime. An account with MaxAppCodes codes that have not
+	// lapsed fails with ErrRateLimited.
 	AuthorizeApp(ctx context.Context, p Principal, req AppAuthorization) (string, error)
 
 	// ExchangeAppCode takes the code ex names and, when ex's verifier
 	// matches its challenge and ex's redirect its redirect, starts a new
 	// session of the code's account and logs session.started. Whatever the
-	// outcome, the code is spent. An unknown or spent code, a verifier that
-	// does not match and a redirect that does not match fail with
-	// ErrUnauthenticated, alike; a lapsed code with ErrExpired.
+	// outcome, the code is spent, also by a verifier or redirect that fails
+	// Validate, which fails with an *InvalidError. An unknown or spent code,
+	// a verifier that does not match and a redirect that does not match fail
+	// with ErrUnauthenticated, alike; a lapsed code with ErrExpired.
 	ExchangeAppCode(ctx context.Context, ex AppCodeExchange) (Session, error)
 }
