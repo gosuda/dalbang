@@ -68,6 +68,8 @@ type Server struct {
 	revoked []string
 	// +checklocks:mu
 	requests []Request
+	// +checklocks:mu
+	keepRefresh bool
 }
 
 // Post is a post on the fake X.
@@ -183,6 +185,16 @@ func (s *Server) SignInAccount() string {
 	s.refresh[refresh] = s.AccountID
 
 	return refresh
+}
+
+// KeepRefreshTokens makes a refresh token work again after it is used,
+// with no new one given in its place, as a server that does not rotate
+// them answers (RFC 6749 6).
+func (s *Server) KeepRefreshTokens() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.keepRefresh = true
 }
 
 // Posts returns every post, oldest first.
@@ -403,7 +415,8 @@ func (s *Server) createPost(w http.ResponseWriter, r *http.Request) {
 // token is the OAuth 2.0 token endpoint of a confidential client: HTTP
 // Basic authentication with the app's client ID and secret, and the
 // authorization_code grant with PKCE or the refresh_token grant. A refresh
-// token works once: each refresh gives a new one.
+// token works once, and each refresh gives a new one, unless
+// KeepRefreshTokens was called.
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	if !s.appAuth(w, r) {
 		return
@@ -431,15 +444,11 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		old := r.PostFormValue("refresh_token")
 
 		var ok bool
-		if userID, ok = s.refresh[old]; !ok {
+		if userID, scope, ok = s.spendRefresh(old); !ok {
 			oauthError(w, http.StatusBadRequest, "invalid_request", "Value passed for the token was invalid: "+old)
 
 			return
 		}
-
-		delete(s.refresh, old)
-
-		scope = "tweet.read tweet.write users.read offline.access"
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "grant_type is not one this endpoint takes")
 
@@ -457,6 +466,25 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, answer)
+}
+
+// spendRefresh returns the user and scope of refresh token t, which no
+// longer works after unless KeepRefreshTokens was called; the scope then
+// lacks offline.access, so the answer carries no new refresh token.
+// +checklocks:s.mu
+func (s *Server) spendRefresh(t string) (string, string, bool) {
+	userID, ok := s.refresh[t]
+
+	switch {
+	case !ok:
+		return "", "", false
+	case s.keepRefresh:
+		return userID, "tweet.read tweet.write users.read", true
+	default:
+		delete(s.refresh, t)
+
+		return userID, "tweet.read tweet.write users.read offline.access", true
+	}
 }
 
 func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/fake/xapi"
 	"gosuda.org/dalbang/internal/out/x"
@@ -239,6 +240,60 @@ func TestXMentions_recordedPage(t *testing.T) {
 	if got.Newest != "1866400000000000002" || !slices.Equal(got.Posts, want) {
 		t.Errorf("the page = %+v; want %+v, newest 1866400000000000002", got, want)
 	}
+
+	checkStorable(t, got.Posts)
+}
+
+// checkStorable checks that each mention, as the message of an X channel,
+// passes the contract's ChannelMessage.Check.
+func checkStorable(t *testing.T, posts []port.XMention) {
+	t.Helper()
+
+	for _, p := range posts {
+		m := port.ChannelMessage{
+			ExternalID: p.PostID, From: p.Author, Text: p.Text, ReplyTo: port.ChannelAddress{Conversation: p.PostID}, ReceivedAt: p.At,
+		}
+		if err := m.Check(port.ChannelX); err != nil {
+			t.Errorf("mention %s is no storable channel message: %v", p.PostID, err)
+		}
+	}
+}
+
+// TestXMentions_cutsLongText: a post longer than the channel text cap
+// comes cut to it.
+func TestXMentions_cutsLongText(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada_l")
+	mark := api.Mention(ada, "mark")
+	api.Mention(ada, strings.Repeat("é", port.MaxChannelTextRunes+10))
+
+	got, err := newClient(api).XMentions(t.Context(), mark)
+	if err != nil || len(got.Posts) != 1 || utf8.RuneCountInString(string(got.Posts[0].Text)) != port.MaxChannelTextRunes {
+		t.Fatalf("a long post = %d posts, %v; want one cut to %d characters", len(got.Posts), err, port.MaxChannelTextRunes)
+	}
+
+	checkStorable(t, got.Posts)
+}
+
+// TestXMentions_emptyTimeline: a first read of a timeline with no mention
+// marks it, and the read after that mark returns the first mention made
+// since, asking X with no since_id.
+func TestXMentions_emptyTimeline(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada_l")
+	c := newClient(api)
+
+	first, err := c.XMentions(t.Context(), "")
+	if err != nil || first.Newest == "" {
+		t.Fatalf("a first read of an empty timeline = %+v, %v; want a mark", first, err)
+	}
+
+	made := api.Mention(ada, "first")
+
+	next, err := c.XMentions(t.Context(), first.Newest)
+	if err != nil || len(next.Posts) != 1 || next.Posts[0].PostID != made || mentionReads(api)[1].Has("since_id") {
+		t.Errorf("the read after the empty mark = %+v, %v, asking %v; want the first mention", next, err, mentionReads(api)[1])
+	}
 }
 
 // TestXMentions_malformedPage: a post without an ID fails the read.
@@ -410,6 +465,27 @@ func TestReplyX_postsWithARotatingToken(t *testing.T) {
 
 	if err := clientOf(api, stale).ReplyX(t.Context(), mention, port.XConfirmation); !errors.Is(err, port.ErrChannelCredentials) {
 		t.Errorf("a reply with the spent refresh token: %v, want ErrChannelCredentials", err)
+	}
+}
+
+// TestReplyX_keepsATokenXDoesNotReplace: when a trade gives no new
+// refresh token, the store keeps the one it holds, which works again.
+func TestReplyX_keepsATokenXDoesNotReplace(t *testing.T) {
+	api := xapi.Start(t)
+	api.KeepRefreshTokens()
+	mention := api.Mention(api.AddUser("ada_l"), "@dalbang_bot hi")
+	cfg, store := config(api)
+	first := store.token()
+	c := clientOf(api, cfg)
+
+	for range 2 {
+		if err := c.ReplyX(t.Context(), mention, port.XConfirmation); err != nil {
+			t.Fatalf("ReplyX: %v", err)
+		}
+	}
+
+	if !store.token().Equal(first) {
+		t.Error("the store holds another refresh token, want the one X kept")
 	}
 }
 

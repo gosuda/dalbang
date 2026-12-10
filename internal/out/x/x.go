@@ -7,11 +7,13 @@
 // a post needs a user token of the account. OAuth 1.0a user tokens are
 // disabled for new apps and retire on 2027-03-31, so the account posts with
 // an OAuth 2.0 user token, which lives two hours and comes from a refresh
-// token that X replaces on every use. The client trades the refresh token
-// for each reply and hands the new one to its TokenStore.
+// token. The client trades the refresh token for each reply, and hands any
+// new one X gives in its place to its TokenStore: X's documents do not say
+// whether it rotates them, and RFC 6749 6 allows both.
 package x
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,11 +53,14 @@ const (
 	// maxPostIDBytes is the length of X's post and user IDs, which its
 	// OpenAPI document gives as ^[0-9]{1,19}$.
 	maxPostIDBytes = 19
+	// emptyMark is the mark of a timeline that held no mention when it was
+	// read: no post has ID 0, so a read after it asks for every mention.
+	emptyMark = "0"
 )
 
 // TokenStore keeps the refresh token the deployment's account posts with,
-// sealed. X replaces it on every use, so the client stores the new one
-// before it posts.
+// sealed. When a trade gives a new one, the old one may no longer work, so
+// the client stores the new one before it posts.
 type TokenStore interface {
 	PostingRefreshToken(ctx context.Context) (port.Secret, error)
 	SetPostingRefreshToken(ctx context.Context, t port.Secret) error
@@ -127,7 +132,8 @@ type user struct {
 
 // XMentions reads the mentions timeline of the account after sinceID,
 // newest page first, and returns its posts oldest first. An empty sinceID
-// reads the smallest page X allows and keeps only its newest ID.
+// reads the smallest page X allows and keeps only its newest ID, or
+// emptyMark when the timeline holds no mention.
 func (c *Client) XMentions(ctx context.Context, sinceID string) (port.XMentions, error) {
 	switch {
 	case sinceID == "":
@@ -153,16 +159,23 @@ func (c *Client) mentionsPage(ctx context.Context, q url.Values) (timeline, erro
 // markMentions returns only the ID of the newest mention.
 func (c *Client) markMentions(ctx context.Context) (port.XMentions, error) {
 	page, err := c.mentionsPage(ctx, url.Values{"max_results": {strconv.Itoa(minPageSize)}})
+	if err != nil {
+		return port.XMentions{}, err
+	}
 
-	return port.XMentions{Newest: page.Meta.NewestID}, err
+	return port.XMentions{Newest: cmp.Or(page.Meta.NewestID, emptyMark)}, nil
 }
 
 // mentionsSince reads up to maxPages pages after sinceID.
 func (c *Client) mentionsSince(ctx context.Context, sinceID string) (port.XMentions, error) {
 	q := url.Values{
-		"since_id": {sinceID}, "max_results": {strconv.Itoa(pageSize)},
+		"max_results": {strconv.Itoa(pageSize)},
 		"post.fields": {"author_id,created_at"}, "expansions": {"author_id"}, "user.fields": {"username"},
 	}
+	if sinceID != emptyMark {
+		q.Set("since_id", sinceID)
+	}
+
 	got := port.XMentions{Newest: sinceID}
 
 	for range maxPages {
@@ -278,8 +291,10 @@ func (c *Client) postingToken(ctx context.Context) (port.Secret, error) {
 		return port.Secret{}, fmt.Errorf("%w: X refused the account's refresh token; the operator signs the account in again", port.ErrChannelCredentials)
 	case err != nil:
 		return port.Secret{}, apiError("renew the account's token", err)
-	case got.AccessToken.IsZero() || got.RefreshToken.IsZero():
-		return port.Secret{}, fmt.Errorf("%w: X renewed the account's token without an access and a refresh token", port.ErrUnavailable)
+	case got.AccessToken.IsZero():
+		return port.Secret{}, fmt.Errorf("%w: X renewed the account's token without an access token", port.ErrUnavailable)
+	case got.RefreshToken.IsZero():
+		return got.AccessToken, nil
 	}
 
 	if err := c.cfg.Tokens.SetPostingRefreshToken(ctx, got.RefreshToken); err != nil {
@@ -317,7 +332,9 @@ func (c *Client) XLinkedUser(ctx context.Context, code, verifier, redirectURI st
 	}
 
 	u, readErr := c.me(ctx, got.AccessToken)
-	if err := c.revokeToken(ctx, got.AccessToken); err != nil {
+	// The revoke runs even when ctx ended, so no token of the person stays
+	// live; call bounds it with its own timeout.
+	if err := c.revokeToken(context.WithoutCancel(ctx), got.AccessToken); err != nil {
 		return port.XUser{}, errors.Join(readErr, err)
 	}
 
@@ -408,17 +425,13 @@ func statusIs(err error, status int) bool {
 }
 
 // apiError says which step failed and how, in the port's terms: a refused
-// token is ErrChannelCredentials, a rate limit ErrRateLimited, anything else
-// ErrUnavailable.
+// token is ErrChannelCredentials, anything else ErrUnavailable.
 func apiError(step string, err error) error {
-	switch {
-	case statusIs(err, http.StatusUnauthorized):
+	if statusIs(err, http.StatusUnauthorized) {
 		return fmt.Errorf("%w: %s: %w", port.ErrChannelCredentials, step, err)
-	case statusIs(err, http.StatusTooManyRequests):
-		return fmt.Errorf("%w: %s: %w", port.ErrRateLimited, step, err)
-	default:
-		return fmt.Errorf("%w: %s: %w", port.ErrUnavailable, step, err)
 	}
+
+	return fmt.Errorf("%w: %s: %w", port.ErrUnavailable, step, err)
 }
 
 // call sends r once, within requestTimeout, and decodes a 2xx answer into
