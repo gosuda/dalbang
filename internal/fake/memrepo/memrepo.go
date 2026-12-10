@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sort"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +27,13 @@ var errTxDone = errors.New("memrepo: transaction used after it ended")
 type Repo struct {
 	turn  *semaphore.Weighted
 	data  data
-	blobs map[port.BlobRef][]byte
+	blobs map[port.BlobRef]storedBlob
+}
+
+// storedBlob is a blob's bytes with the time they were last put.
+type storedBlob struct {
+	data []byte
+	put  time.Time
 }
 
 var _ port.Repo = (*Repo)(nil)
@@ -49,7 +56,7 @@ func New() *Repo {
 		held:      map[port.BotID][][]byte{},
 		calls:     map[callKey]storedCall{},
 		approvals: map[port.ApprovalID]port.ApprovalRecord{},
-		images:    map[imageKey]bool{},
+		images:    map[imageKey]time.Time{},
 		rules:     map[port.RuleID]port.RuleRecord{},
 		vaultKeys: map[port.AccountID]port.AccountKeyRecord{},
 		vault:     map[port.VaultItemID]port.VaultRecord{},
@@ -68,7 +75,7 @@ func New() *Repo {
 		idents:    map[identityKey]port.SSOIdentity{},
 		flows:     map[port.TokenHash]port.SSOFlow{},
 		grants:    map[port.TokenHash]port.SSOGrant{},
-	}, blobs: map[port.BlobRef][]byte{}}
+	}, blobs: map[port.BlobRef]storedBlob{}}
 }
 
 // Tx runs fn on a copy of the data and keeps the copy only when fn returns
@@ -113,10 +120,13 @@ type data struct {
 	invites      map[port.InviteID]port.InviteRecord
 	codes        map[port.TokenHash]port.InviteID
 	computers    map[port.AccountID]port.ComputerRecord
-	events       []port.Event
-	eventIDs     map[port.EventID]bool
-	bots         map[port.BotID]port.Bot
-	tasks        map[port.TaskID]port.TaskRecord
+	// events holds the log in Seq order; retention may leave gaps in it,
+	// so lastSeq, the highest Seq ever given, hands out the next.
+	events   []port.Event
+	lastSeq  int64
+	eventIDs map[port.EventID]bool
+	bots     map[port.BotID]port.Bot
+	tasks    map[port.TaskID]port.TaskRecord
 	// messages holds each bot's transcript as MarshalJSON stored it, so a
 	// message is checked as dal checks it and no caller shares its parts.
 	messages map[port.BotID][]storedMessage
@@ -126,7 +136,8 @@ type data struct {
 	callsMade int
 	approvals map[port.ApprovalID]port.ApprovalRecord
 	usage     []usedTokens
-	images    map[imageKey]bool
+	// images holds when each image was last kept.
+	images    map[imageKey]time.Time
 	rules     map[port.RuleID]port.RuleRecord
 	vaultKeys map[port.AccountID]port.AccountKeyRecord
 	vault     map[port.VaultItemID]port.VaultRecord
@@ -568,7 +579,8 @@ func (t *tx) AppendEvents(_ context.Context, events ...port.Event) error {
 	}
 
 	for _, e := range events {
-		e.Seq = int64(len(d.events)) + 1
+		d.lastSeq++
+		e.Seq = d.lastSeq
 		e.Payload = bytes.Clone(e.Payload)
 		d.events = append(d.events, e)
 		d.eventIDs[e.ID] = true
@@ -577,15 +589,14 @@ func (t *tx) AppendEvents(_ context.Context, events ...port.Event) error {
 	return nil
 }
 
-// Events relies on Seq being the position in the log plus one.
 func (t *tx) Events(_ context.Context, after int64, limit int) ([]port.Event, error) {
 	d, err := t.live()
 	if err != nil {
 		return nil, err
 	}
 
-	start := int(min(max(after, 0), int64(len(d.events))))
-	page := d.events[start:min(start+max(limit, 0), len(d.events))]
+	later := d.eventsAfter(after)
+	page := later[:min(max(limit, 0), len(later))]
 
 	out := make([]port.Event, len(page))
 	for i, e := range page {
@@ -604,7 +615,7 @@ func (t *tx) StreamEvents(_ context.Context, stream string, after int64, limit i
 
 	var out []port.Event
 
-	for _, e := range d.events[min(max(after, 0), int64(len(d.events))):] {
+	for _, e := range d.eventsAfter(after) {
 		if len(out) >= limit {
 			break
 		}
@@ -616,6 +627,12 @@ func (t *tx) StreamEvents(_ context.Context, stream string, after int64, limit i
 	}
 
 	return out, nil
+}
+
+// eventsAfter returns the events whose Seq is greater than after, which
+// the log's Seq order lets a binary search find.
+func (d *data) eventsAfter(after int64) []port.Event {
+	return d.events[sort.Search(len(d.events), func(i int) bool { return d.events[i].Seq > after }):]
 }
 
 // asciiLower folds ASCII letters only, the way the port matches emails.

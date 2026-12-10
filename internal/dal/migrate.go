@@ -537,6 +537,16 @@ var schema = []step{
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			seq INTEGER NOT NULL CHECK (seq >= 0)
 		) STRICT`},
+	// A blob keeps when it was last put and a kept image when it was last
+	// kept, as Unix nanoseconds like usage.at, so the retention sweep
+	// compares them in the one statement that also reads which refs are
+	// named. Blobs and images stored before this step age from the time it
+	// ran.
+	{name: "add-blob-put-and-image-kept-times", sql: `
+		ALTER TABLE blobs ADD COLUMN put_at INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE account_images ADD COLUMN kept_at INTEGER NOT NULL DEFAULT 0;
+		UPDATE blobs SET put_at = CAST(unixepoch('subsec') * 1000000000 AS INTEGER);
+		UPDATE account_images SET kept_at = CAST(unixepoch('subsec') * 1000000000 AS INTEGER)`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

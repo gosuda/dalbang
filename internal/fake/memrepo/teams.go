@@ -77,6 +77,24 @@ func (t *tx) Team(_ context.Context, id port.TeamID) (port.Team, error) {
 	return ownTeam(team), err
 }
 
+func (t *tx) Teams(context.Context) ([]port.Team, error) {
+	d, err := t.live()
+	if err != nil {
+		return nil, err
+	}
+
+	teams := make([]port.Team, 0, len(d.teams))
+	for _, team := range d.teams {
+		teams = append(teams, ownTeam(team))
+	}
+
+	slices.SortFunc(teams, func(a, b port.Team) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+
+	return teams, nil
+}
+
 func (t *tx) UpdateTeam(_ context.Context, team port.Team) error {
 	d, err := t.live()
 	if err != nil {

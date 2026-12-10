@@ -67,6 +67,13 @@ type ComputerRecord struct {
 type Repo interface {
 	BlobStore
 
+	// SweepBlobs deletes, in one step, every blob put before before that no
+	// stored record names: no transcript or held message, at any depth of
+	// its parts, no bot's avatar, no skill's file and no kept image. It
+	// returns how many it deleted. It works outside transactions, as the
+	// BlobStore does, and fails with ErrUnavailable as Tx does.
+	SweepBlobs(ctx context.Context, before time.Time) (int, error)
+
 	// Tx runs fn exactly once, in one transaction with serializable
 	// isolation: concurrent transactions end as if they had run one at a
 	// time. The one-time setup claim and refresh-token reuse detection rely
@@ -256,13 +263,14 @@ type EventLog interface {
 // that stores its ref, and never calls the BlobStore from inside fn, as fn
 // never calls Tx: storage may need for the blob the one connection the
 // transaction holds, so the call would wait until ctx ends. A blob whose
-// ref no transaction kept stays; it names its own bytes, so it misleads no
-// one. Blob bytes belong to the store: neither a put's argument nor a
-// read's result is shared with it.
+// ref no stored record names stays until Repo.SweepBlobs deletes it. Blob bytes
+// belong to the store: neither a put's argument nor a read's result is
+// shared with it.
 type BlobStore interface {
-	// PutBlob stores data and returns BlobRefOf(data). Putting bytes that
-	// are stored already changes nothing and succeeds. It fails with
-	// ErrUnavailable as Tx does.
+	// PutBlob stores data and returns BlobRefOf(data), and makes now the
+	// blob's put time. Putting bytes that are stored already only moves
+	// their put time, so a sweep cannot take bytes a use case has just put
+	// and is about to name. It fails with ErrUnavailable as Tx does.
 	PutBlob(ctx context.Context, data []byte) (BlobRef, error)
 
 	// Blob returns the bytes ref names, and fails with ErrNotFound when the
@@ -288,12 +296,17 @@ func BlobRefOf(data []byte) BlobRef {
 // the accounts that may use it, as a bot's avatar. Each record names a stored
 // account, and KeepImage refuses a missing one with a storage failure.
 type ImageStore interface {
-	// KeepImage records ref as an image of account. Keeping it again changes
-	// nothing and succeeds.
+	// KeepImage records ref as an image of account, kept now. Keeping it
+	// again only moves its kept time to now.
 	KeepImage(ctx context.Context, account AccountID, ref BlobRef) error
 
 	// HasImage reports whether account keeps ref.
 	HasImage(ctx context.Context, account AccountID, ref BlobRef) (bool, error)
+
+	// DropOldImages forgets account's images kept before before that
+	// nothing of account's still names: no transcript or held message of
+	// any of its bots, and no avatar of one. It returns how many it forgot.
+	DropOldImages(ctx context.Context, account AccountID, before time.Time) (int, error)
 }
 
 // BotStore keeps bots. Each names a stored account as its owner, and

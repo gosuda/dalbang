@@ -179,6 +179,60 @@ func fillBefore(t *testing.T, path, before string, queries ...query) {
 	}
 }
 
+// TestRepo_Migrate_agesOldBlobsAndImagesFromTheirStep: blobs and kept
+// images an older dalbang stored age from the time the step that times them
+// ran, so no sweep with an earlier cutoff takes them, and one with a later
+// cutoff takes those nothing names.
+func TestRepo_Migrate_agesOldBlobsAndImagesFromTheirStep(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	at := oldDecided.Format(time.RFC3339Nano)
+	kept, orphan := port.BlobRefOf([]byte("kept")), port.BlobRefOf([]byte("orphan"))
+
+	fillBefore(t, path, "add-blob-put-and-image-kept-times",
+		query{`INSERT INTO accounts VALUES ('acc-1', 'ada@example.com', 'Ada', 'admin', 'hash', ?)`, []any{at}},
+		query{`INSERT INTO blobs (ref, data) VALUES (?, X'01'), (?, X'02')`, []any{string(kept), string(orphan)}},
+		query{`INSERT INTO account_images (account, ref) VALUES ('acc-1', ?)`, []any{string(kept)}})
+
+	migrating := time.Now().Truncate(time.Millisecond)
+	repo := openRepo(t, path)
+	later := time.Now().Add(time.Millisecond)
+
+	sweep := func(before time.Time) int {
+		n, err := repo.SweepBlobs(t.Context(), before)
+		if err != nil {
+			t.Fatalf("SweepBlobs: %v", err)
+		}
+
+		return n
+	}
+	dropImages := func(before time.Time) int {
+		var n int
+		if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+			n, err = tx.DropOldImages(ctx, "acc-1", before)
+
+			return err
+		}); err != nil {
+			t.Fatalf("DropOldImages: %v", err)
+		}
+
+		return n
+	}
+
+	if n := sweep(migrating); n != 0 {
+		t.Errorf("a sweep before the migration deleted %d blobs, want none", n)
+	}
+	if n := dropImages(migrating); n != 0 {
+		t.Errorf("an aging before the migration dropped %d images, want none", n)
+	}
+	if n := sweep(later); n != 1 {
+		t.Errorf("a sweep after the migration deleted %d blobs, want the orphan", n)
+	}
+	if n := dropImages(later); n != 1 {
+		t.Errorf("an aging after the migration dropped %d images, want the old one", n)
+	}
+}
+
 // TestRepo_Migrate_agesOldMessagesFromTheTeamsStep: messages an older
 // dalbang stored age from the time the teams step ran, never from before
 // it, so the first retention sweep cannot take them for old; the bots that
