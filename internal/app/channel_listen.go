@@ -409,16 +409,16 @@ func (a *agent) storeMail(ctx context.Context, id port.ChannelID, after port.Mai
 }
 
 // mailInbound is message m of a folder of UIDVALIDITY validity as a
-// channel message, cut and cleaned as port.ChannelInbound asks: its
-// sender's address is the conversation a reply goes to.
+// channel message, made as port.ChannelInbound asks: its sender's address
+// is the conversation a reply goes to.
 func mailInbound(validity uint32, m port.MailMessage) port.ChannelInbound {
 	from := strings.ToLower(strings.TrimSpace(string(m.From)))
 
 	return port.ChannelInbound{
 		ExternalID: fmt.Sprintf("%d.%d", validity, m.UID),
-		From:       port.UntrustedText(cleanLine(from, port.MaxChannelSenderRunes)),
-		Text:       port.UntrustedText(cleanText(string(m.Text), port.MaxChannelTextRunes)),
-		ReplyTo:    port.ChannelAddress{Conversation: from, Thread: m.MessageID, Subject: cleanLine(string(m.Subject), maxSubjectRunes)},
+		From:       port.ChannelSender(from),
+		Text:       port.ChannelText(string(m.Text)),
+		ReplyTo:    port.ChannelAddress{Conversation: from, Thread: m.MessageID, Subject: subjectLine(string(m.Subject))},
 		ReceivedAt: time.Now(),
 	}
 }
@@ -426,39 +426,17 @@ func mailInbound(validity uint32, m port.MailMessage) port.ChannelInbound {
 // maxSubjectRunes is RFC 5322's cap of a line, which a subject must keep.
 const maxSubjectRunes = 998
 
-// replacement stands for each byte of a text that is not UTF-8.
-var replacement = string(utf8.RuneError)
-
-// cleanLine returns s as one line of at most maxRunes characters: each
-// control character a space.
-func cleanLine(s string, maxRunes int) string {
-	s = strings.Map(func(r rune) rune {
+// subjectLine returns a mail's subject as one line of at most
+// maxSubjectRunes characters: each control character a space, as a reply's
+// Subject header must be.
+func subjectLine(s string) string {
+	return cutRunes(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
 		}
 
 		return r
-	}, strings.ToValidUTF8(s, replacement))
-
-	return cutRunes(s, maxRunes)
-}
-
-// cleanText returns s cut at maxRunes characters, with each CR LF and lone
-// CR a LF and each other control character but tab a space.
-func cleanText(s string, maxRunes int) string {
-	s = strings.ReplaceAll(strings.ToValidUTF8(s, replacement), "\r\n", "\n")
-	s = strings.Map(func(r rune) rune {
-		switch {
-		case r == '\r':
-			return '\n'
-		case r != '\n' && r != '\t' && unicode.IsControl(r):
-			return ' '
-		default:
-			return r
-		}
-	}, s)
-
-	return cutRunes(s, maxRunes)
+	}, strings.ToValidUTF8(s, string(utf8.RuneError))), maxSubjectRunes)
 }
 
 func cutRunes(s string, maxRunes int) string {
@@ -468,6 +446,10 @@ func cutRunes(s string, maxRunes int) string {
 
 	return string([]rune(s)[:maxRunes])
 }
+
+// errMentionsUnread is what the log says of a read of the mentions that X
+// failed.
+var errMentionsUnread = errors.New("X did not answer the read of the mentions")
 
 // readMentions reads the mentions of the deployment's X account every
 // mentionsEvery until ctx ends, backing off after reads that fail.
@@ -517,7 +499,9 @@ func (a *agent) mentions(ctx context.Context) error {
 
 	got, err := a.ch.X.XMentions(ctx, since)
 	if err != nil {
-		return err
+		// The log quotes no error of X's: an answer can echo what it was
+		// sent.
+		return errMentionsUnread
 	}
 
 	for _, post := range got.Posts {

@@ -123,7 +123,7 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		budget:      ag.Budget,
 		mcp:         mcpLink{MCP: ag.MCP},
 		ch:          ag.Channels,
-		keys:        keyring{server: ag.VaultIdentity},
+		keys:        keyring{server: ag.VaultIdentity, deployment: ag.Channels.Secrets},
 		digestKey:   []byte(rand.Text()),
 		bell:        newBell(),
 		runners:     map[port.BotID]*runner{},

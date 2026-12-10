@@ -417,6 +417,64 @@ func (x *X) Verifier(code string) string {
 	return x.verifiers[code]
 }
 
+// Folder is a port.Mail of one folder, which a test fills, and whose
+// UIDVALIDITY never changes. It keeps the password of each read.
+type Folder struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	messages []port.MailMessage
+	// +checklocks:mu
+	last uint32
+	// +checklocks:mu
+	passwords []string
+}
+
+var _ port.Mail = (*Folder)(nil)
+
+// mailValidity is the folder's UIDVALIDITY.
+const mailValidity = 7
+
+// Deliver adds a message to the folder.
+func (m *Folder) Deliver(msg port.MailMessage) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.last++
+	msg.UID = m.last
+	m.messages = append(m.messages, msg)
+}
+
+// Passwords returns the password of every read, in order.
+func (m *Folder) Passwords() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return slices.Clone(m.passwords)
+}
+
+// ReadMail answers as the port says: a zero or stale mark gets the
+// folder's mark and no message.
+func (m *Folder) ReadMail(_ context.Context, q port.MailQuery) (port.MailBatch, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.passwords = append(m.passwords, reveal(q.Password))
+
+	if q.After.Validity != mailValidity {
+		return port.MailBatch{Mark: port.MailMark{Validity: mailValidity, UID: m.last}}, nil
+	}
+
+	batch := port.MailBatch{Mark: q.After}
+	for _, msg := range m.messages {
+		if msg.UID > q.After.UID && len(batch.Messages) < q.Max {
+			batch.Messages = append(batch.Messages, msg)
+			batch.Mark.UID = msg.UID
+		}
+	}
+
+	return batch, nil
+}
+
 // Meetings is a port.MeetingDialer of one browser, which every meeting
 // lets in.
 type Meetings struct {

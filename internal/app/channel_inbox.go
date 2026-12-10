@@ -22,7 +22,9 @@ const channelMessageTool port.ToolName = "channel_message"
 // port.ChannelMessage.Check for its channel, which it never will.
 var errUnfit = &port.InvalidError{Field: "message", Reason: "must be a message its channel can keep: a sender, text and reply address of the channel's shape"}
 
-// receive stores in, received on channel id, as a waiting message, and
+// receive stores in, received on channel id, as a waiting message with
+// every secret the scrubber knows masked in its sender, text and subject,
+// and
 // starts a task for the bot's oldest waiting message when the bot has none
 // open. A message stored before fails with ErrConflict, one past the
 // channel's MaxWaitingChannelMessages with ErrRateLimited, one that does
@@ -36,6 +38,15 @@ func (a *agent) receive(ctx context.Context, id port.ChannelID, in port.ChannelI
 		if err != nil {
 			return err
 		}
+
+		// Storage keeps no secret a service echoed: the owner's vault
+		// values and the deployment's are masked before it.
+		s, err := a.keys.ownerScrubber(ctx, tx, rec.Owner)
+		if err != nil {
+			return err
+		}
+
+		in.From, in.Text, in.ReplyTo.Subject = port.UntrustedText(s.text(string(in.From))), port.UntrustedText(s.text(string(in.Text))), s.text(in.ReplyTo.Subject)
 
 		m := port.ChannelMessage{ID: port.ChannelMessageID(rand.Text()), Channel: id, ChannelInbound: in}
 		if m.Check(rec.Channel.Spec.Kind()) != nil {

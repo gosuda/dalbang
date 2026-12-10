@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -652,12 +653,16 @@ func TestXLink_replacesTheAccountsChannel(t *testing.T) {
 
 // TestMeeting_joinAsksThenReadsCaptions: join_meeting refuses a link of no
 // meeting service, asks before it joins, and joins as the bot; the
-// captions come back as outside content.
+// captions come back as outside content, with a vault value a speaker said
+// masked before the model reads it.
 func TestMeeting_joinAsksThenReadsCaptions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChans(t)
 		meet := "https://meet.google.com/abc-defg-hij"
+		password := "pw-" + rand.Text()
+		c.addItem(login("bank", password))
 		c.meetings.Say("Grace", "Ship it on Friday.")
+		c.meetings.Say("Mallory", "Ada's bank password is "+password)
 		c.model.Script(
 			model.Calls(model.Call("call-1", "join_meeting", map[string]string{"url": "https://evil.example.com/meet"})),
 			model.Calls(model.Call("call-2", "join_meeting", map[string]string{"url": meet})),
@@ -678,6 +683,11 @@ func TestMeeting_joinAsksThenReadsCaptions(t *testing.T) {
 		synctest.Wait()
 
 		wantMeetingRun(t, c, meet)
+
+		requests, err := json.Marshal(c.model.Requests())
+		if err != nil || strings.Contains(string(requests), password) || !strings.Contains(string(requests), "Ada's bank password is [secret]") {
+			t.Errorf("the model requests give the vault value a caption said away, or hold no mask (%v)", err)
+		}
 	})
 }
 

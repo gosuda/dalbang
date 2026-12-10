@@ -36,6 +36,11 @@ type Channels struct {
 	// the public origin's /v1/x/oauth/callback. Empty leaves out X links.
 	XRedirectURI string
 	Meetings     port.MeetingDialer
+	// Secrets are the deployment's own channel secrets, those of its X app
+	// and account, which no account's vault holds. The scrubber masks them
+	// for every account as it masks the account's vault values, so a
+	// service that echoes one hands it to no model.
+	Secrets []port.Secret
 }
 
 // channelCheckTimeout bounds one check of a channel's service.

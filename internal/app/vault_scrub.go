@@ -500,15 +500,16 @@ func (a *agent) scrubberOf(ctx context.Context, owner port.AccountID) (scrubber,
 }
 
 // ownerScrubber returns the scrubber of owner's secrets, as secretsOf finds
-// them. A server without a vault has nothing to scrub.
+// them, and of the deployment's own. A server without a vault has only the
+// deployment's to scrub.
 func (k keyring) ownerScrubber(ctx context.Context, tx port.RepoTx, owner port.AccountID) (scrubber, error) {
 	if k.server == nil {
-		return scrubber{}, nil
+		return newScrubber(k.deployment), nil
 	}
 
 	values, err := k.secretsOf(ctx, tx, owner)
 
-	return newScrubber(values), err
+	return newScrubber(append(values, k.deployment...)), err
 }
 
 // secretsOf returns owner's secrets: the values of every vault item of
