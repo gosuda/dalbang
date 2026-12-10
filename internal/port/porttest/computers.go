@@ -25,8 +25,8 @@ func putComputer(rec port.ComputerRecord) txFunc {
 	}
 }
 
-// failedComputer is a record with every field set: a failure, a detail and
-// a checkpoint, though the app never keeps a checkpoint beside a failure.
+// failedComputer is a record with every field set: a failure, a detail, a
+// checkpoint and held sites, one of them twice as two fills hold it.
 func failedComputer(owner port.AccountID) port.ComputerRecord {
 	return port.ComputerRecord{
 		Owner: owner,
@@ -37,6 +37,7 @@ func failedComputer(owner port.AccountID) port.ComputerRecord {
 			Failure: &port.ComputerFailure{Cause: port.FailedBooting, Fix: "recover it once the disk has room"},
 		},
 		Checkpoint: "ckpt-" + port.CheckpointRef(owner),
+		HeldSites:  []string{"pay.example.com", "shop.example.com", "pay.example.com"},
 	}
 }
 
@@ -45,8 +46,9 @@ func readyComputer(owner port.AccountID) port.ComputerRecord {
 }
 
 // checkComputerRoundTrip: a record comes back with every field it was put
-// with, a failure and its absence alike, and changing the failure that was
-// put or got afterwards changes nothing stored.
+// with, a failure and held sites and their absence alike, and changing the
+// failure or the sites that were put or got afterwards changes nothing
+// stored.
 func checkComputerRoundTrip(t *testing.T, repo port.Repo) {
 	failed := failedComputer(addAccount(t, repo, "acc-ada", "ada@example.com").ID)
 	ready := readyComputer(addAccount(t, repo, "acc-bob", "bob@example.com").ID)
@@ -55,8 +57,10 @@ func checkComputerRoundTrip(t *testing.T, repo port.Repo) {
 
 	want := failedComputer(failed.Owner)
 	failed.Status.Failure.Fix = "changed after the put"
+	failed.HeldSites[0] = "changed.example.com"
 	got := read(t, repo, computerOf(failed.Owner))
 	got.Status.Failure.Fix = "changed after the get"
+	got.HeldSites[0] = "changed.example.com"
 
 	equalComputer(t, "failed computer", read(t, repo, computerOf(failed.Owner)), want)
 	equalComputer(t, "ready computer", read(t, repo, computerOf(ready.Owner)), ready)
@@ -119,22 +123,26 @@ func checkComputersInOwnerOrder(t *testing.T, repo port.Repo) {
 	}
 }
 
-// equalComputer compares Since in UTC and the failure by value.
+// equalComputer compares Since in UTC and the failure and the held sites by
+// value.
 func equalComputer(t *testing.T, what string, got, want port.ComputerRecord) {
 	t.Helper()
 
 	type flat struct {
-		rec     port.ComputerRecord
-		failure port.ComputerFailure
-		failed  bool
+		owner      port.AccountID
+		status     port.ComputerStatus
+		checkpoint port.CheckpointRef
+		failure    port.ComputerFailure
+		failed     bool
+		sites      string
 	}
 	flatten := func(r port.ComputerRecord) flat {
-		f := flat{rec: r}
+		f := flat{owner: r.Owner, status: r.Status, checkpoint: r.Checkpoint, sites: fmt.Sprintf("%q", r.HeldSites)}
 		if r.Status.Failure != nil {
 			f.failure, f.failed = *r.Status.Failure, true
 		}
-		f.rec.Status.Failure = nil
-		f.rec.Status.Since = r.Status.Since.UTC()
+		f.status.Failure = nil
+		f.status.Since = r.Status.Since.UTC()
 
 		return f
 	}

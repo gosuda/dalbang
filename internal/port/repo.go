@@ -53,6 +53,10 @@ type ComputerRecord struct {
 	Owner      AccountID
 	Status     ComputerStatus
 	Checkpoint CheckpointRef
+	// HeldSites are the sites whose pages the checkpoint's browser may show
+	// a filled value too short to mask, once for each such fill, so the
+	// computer it restores holds them back as the saved one did.
+	HeldSites []string
 }
 
 // Repo is the persistence port, implemented by internal/dal. Raw tokens and
