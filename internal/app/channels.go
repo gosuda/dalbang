@@ -57,6 +57,20 @@ func (a *agent) channelsServed() bool {
 // serves reports whether the server connects channels of kind.
 func (a *agent) serves(kind port.ChannelKind) bool { return a.kindServed(kind) == nil }
 
+// errChatChannel refuses a channel, or an X link, for a chat with a Team Bot.
+var errChatChannel = fmt.Errorf("a chat with a Team Bot holds no channel: its team archives it and brings it back, and a channel would pass over what came meanwhile: %w", port.ErrConflict)
+
+// holdsChannel fails as changeableBot does for p's bot id, and with
+// errChatChannel for a chat with a Team Bot, which holds no channel.
+func holdsChannel(ctx context.Context, tx port.RepoTx, p port.Principal, id port.BotID) error {
+	b, err := changeableBot(ctx, tx, p, id)
+	if err == nil && b.TeamBot != "" {
+		err = errChatChannel
+	}
+
+	return err
+}
+
 // kindServed fails with ErrUnavailable for a kind of channel whose adapter
 // the server lacks, and for every kind on a server without its vault.
 func (a *agent) kindServed(kind port.ChannelKind) error {
@@ -118,7 +132,7 @@ func (a *agent) CreateChannel(ctx context.Context, p port.Principal, bot port.Bo
 	}}
 
 	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if _, err := changeableBot(ctx, tx, p, bot); err != nil {
+		if err := holdsChannel(ctx, tx, p, bot); err != nil {
 			return err
 		}
 

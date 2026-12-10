@@ -1886,8 +1886,8 @@ This adds a channel to the bot and checks it, as Test does.
 - Request: channel input.
 - 201: the channel. A check that fails is no error: the channel comes back
   `failed`.
-- Errors: `not_found`, `conflict` (the bot has a channel of the kind, or
-  is archived), `invalid`.
+- Errors: `not_found`, `conflict` (the bot has a channel of the kind, is
+  archived, or is a chat with a Team Bot, which holds none), `invalid`.
 
 ### `PUT /v1/channels/{id}` (auth)
 
@@ -1963,7 +1963,8 @@ On a server whose operator configured no X account, both routes answer
 This starts a link of the caller's X account to the bot, their main bot.
 
 - 200: `{"sign_in_url":"..."}`: open it in a browser.
-- Errors: `not_found`, `conflict` (the bot is archived).
+- Errors: `not_found`, `conflict` (the bot is archived, or is a chat with a
+  Team Bot, which holds no channel).
 
 ### `GET /v1/x/oauth/callback?state=<state>&code=<code>`
 
