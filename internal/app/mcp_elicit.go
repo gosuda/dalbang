@@ -189,7 +189,12 @@ func (env *taskEnv) elicit(ctx context.Context, server port.MCPServerName, deadl
 
 	closed := port.MCPElicitationClosed{ID: id, Task: env.r.task, Outcome: outcome}
 	err := a.tx(context.WithoutCancel(ctx), func(ctx context.Context, tx port.RepoTx) error {
-		return appendEvents(ctx, tx, botStream(env.r.bot), fact{botStream(env.r.bot), closed})
+		ended, err := resolve(ctx, tx, about{bot: env.r.bot, kind: port.AttentionMCPQuestion, subject: string(id)})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(env.r.bot), append([]fact{{botStream(env.r.bot), closed}}, ended...)...)
 	})
 	if err == nil && ctx.Err() == nil {
 		err = env.r.move(ctx, port.TaskStatus{State: port.TaskWorking}, botStream(env.r.bot))
@@ -209,7 +214,16 @@ func (env *taskEnv) awaitAnswer(ctx context.Context, requested port.MCPElicitati
 	cancelled := port.MCPElicitAnswer{Action: port.ElicitCancel}
 
 	err := env.r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		return appendEvents(ctx, tx, botStream(env.r.bot), fact{botStream(env.r.bot), requested})
+		raised, err := env.r.a.raise(ctx, tx, env.r.bot, notice{
+			kind: port.AttentionMCPQuestion, subject: string(requested.ID),
+			title: func(name string) string { return name + ": " + string(requested.Server) + " needs your answer" },
+			body:  string(requested.Server) + " asks: " + string(requested.Message),
+		})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(env.r.bot), fact{botStream(env.r.bot), requested}, raised)
 	})
 	if err == nil {
 		err = env.r.move(ctx, port.TaskStatus{State: port.TaskWaiting}, botStream(env.r.bot))

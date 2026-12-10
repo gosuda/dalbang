@@ -135,6 +135,16 @@ func (t *tx) SessionByAccess(ctx context.Context, h port.TokenHash) (port.Sessio
 	return s, nil
 }
 
+func (t *tx) Session(ctx context.Context, id port.SessionID) (port.SessionRecord, error) {
+	s, err := scanSession(t.sql.QueryRowContext(ctx, `
+		SELECT `+sessionColumns+` FROM sessions s WHERE s.id = ?`, string(id)))
+	if err != nil {
+		return port.SessionRecord{}, fmt.Errorf("session %s: %w", id, err)
+	}
+
+	return s, nil
+}
+
 func (t *tx) SessionByRefresh(ctx context.Context, h port.TokenHash) (port.SessionRecord, error) {
 	s, err := scanSession(t.sql.QueryRowContext(ctx, `
 		SELECT `+sessionColumns+`

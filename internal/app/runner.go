@@ -571,7 +571,12 @@ func (r *runner) keepAnswer(ctx context.Context, ans answer) error {
 		}
 
 		if text := ans.text(); text != "" {
-			facts = append(facts, posted(r.bot, r.task, port.MessageAssistant, text))
+			unread, err := r.raiseMessage(ctx, tx, text)
+			if err != nil {
+				return err
+			}
+
+			facts = append(append(facts, posted(r.bot, r.task, port.MessageAssistant, text)), unread...)
 		}
 
 		return appendEvents(ctx, tx, botStream(r.bot), facts...)
@@ -646,8 +651,18 @@ func (r *runner) store(ctx context.Context, tx port.RepoTx, c statusChange) erro
 	}
 
 	changed := port.TaskStateChanged{Task: r.task, From: c.from, To: c.to.State, Problem: c.to.Problem, Stopped: c.to.Stopped}
+	facts := []fact{{botStream(r.bot), changed}}
 
-	return appendEvents(ctx, tx, c.actor, fact{botStream(r.bot), changed})
+	if c.to.State == port.TaskFailed {
+		raised, err := r.raiseTaskFailed(ctx, tx, c.to.Problem)
+		if err != nil {
+			return err
+		}
+
+		facts = append(facts, raised)
+	}
+
+	return appendEvents(ctx, tx, c.actor, facts...)
 }
 
 // toThinking moves the task to Thinking, through Working from Waiting,

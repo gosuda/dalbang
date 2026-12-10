@@ -37,12 +37,47 @@ func (a *App) SetupClaimed(ctx context.Context) (bool, error) {
 }
 
 // ServerStatus reports voice unavailable on every deployment: this server
-// has no speech endpoint to configure, so it can take no voice.
-func (a *App) ServerStatus(context.Context, port.Principal) (port.ServerStatus, error) {
+// has no speech endpoint to configure, so it can take no voice. Push is
+// available once StartEscalation made the VAPID key of a server that
+// pushes.
+func (a *App) ServerStatus(ctx context.Context, _ port.Principal) (port.ServerStatus, error) {
 	space, err := a.disk.Space()
 	if err != nil {
 		return port.ServerStatus{}, fmt.Errorf("server status: %w", err)
 	}
 
-	return port.ServerStatus{Voice: port.Unavailable, Disk: space.State()}, nil
+	status := port.ServerStatus{Voice: port.Unavailable, Disk: space.State(), Push: port.Unavailable, Email: port.Unavailable}
+
+	if a.notices.mailer != nil {
+		status.Email = port.Available
+	}
+
+	if a.notices.pusher == nil {
+		return status, nil
+	}
+
+	var key port.PushKey
+
+	err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		key, err = tx.PushKey(ctx)
+
+		return err
+	})
+
+	switch {
+	case errors.Is(err, port.ErrNotFound):
+		return status, nil
+	case err != nil:
+		return port.ServerStatus{}, fmt.Errorf("server status: %w", err)
+	}
+
+	if status.PushKey, err = key.Public(); err != nil {
+		return port.ServerStatus{}, fmt.Errorf("server status: %w", err)
+	}
+
+	status.Push = port.Available
+
+	return status, nil
 }
