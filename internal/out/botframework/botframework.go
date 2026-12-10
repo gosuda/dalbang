@@ -273,28 +273,28 @@ func decodePart(part string, v any) error {
 
 // key returns the key kid of Bot Framework's set. The set is fetched when
 // the cached one is older than keysMaxAge or lacks kid, at most once in
-// refetchAfter, whether the fetch works or fails.
+// refetchAfter, whether the fetch works or fails. A refresh that fails
+// keeps the set the client had, so an outage of Bot Framework's metadata
+// does not refuse activities signed by a key it already knew.
 func (c *Client) key(ctx context.Context, kid string) (signingKey, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	now := time.Now()
-	fresh := c.keys != nil && now.Sub(c.fetchedAt) < keysMaxAge
 	k, found := c.keys[kid]
 
-	switch {
-	case fresh && found:
-		return k, nil
-	case now.Sub(c.triedAt) < refetchAfter && fresh:
-		return signingKey{}, unauthenticated("its key is not in Bot Framework's set")
-	case now.Sub(c.triedAt) < refetchAfter:
-		return signingKey{}, fmt.Errorf("bot framework key set: the last fetch failed: %w", port.ErrUnavailable)
+	if done, err := c.cachedLocked(now, found); done {
+		return k, err
 	}
 
 	c.triedAt = now
 
 	keys, err := c.fetchKeys(ctx)
-	if err != nil {
+
+	switch {
+	case err != nil && found:
+		return k, nil
+	case err != nil:
 		return signingKey{}, err
 	}
 
@@ -307,6 +307,27 @@ func (c *Client) key(ctx context.Context, kid string) (signingKey, error) {
 	return k, nil
 }
 
+// cachedLocked reports whether the cached set answers for a key it holds
+// or lacks (found) at now, without a fetch, and with what error; c.mu is
+// held.
+//
+// +checklocks:c.mu
+func (c *Client) cachedLocked(now time.Time, found bool) (bool, error) {
+	fresh := c.keys != nil && now.Sub(c.fetchedAt) < keysMaxAge
+	recent := now.Sub(c.triedAt) < refetchAfter
+
+	switch {
+	case found && (fresh || recent):
+		return true, nil
+	case recent && c.keys != nil:
+		return true, unauthenticated("its key is not in Bot Framework's set")
+	case recent:
+		return true, fmt.Errorf("bot framework key set: the last fetch failed: %w", port.ErrUnavailable)
+	default:
+		return false, nil
+	}
+}
+
 // fetchKeys reads Bot Framework's OpenID metadata and the key set it
 // names.
 func (c *Client) fetchKeys(ctx context.Context) (map[string]signingKey, error) {
@@ -316,7 +337,7 @@ func (c *Client) fetchKeys(ctx context.Context) (map[string]signingKey, error) {
 		Algs    []string `json:"id_token_signing_alg_values_supported"`
 	}
 
-	if err := c.getJSON(ctx, metadataURL, maxMetadataBytes, &meta); err != nil {
+	if err := c.getJSON(ctx, document{"metadata", metadataURL, maxMetadataBytes}, &meta); err != nil {
 		return nil, err
 	}
 
@@ -328,7 +349,7 @@ func (c *Client) fetchKeys(ctx context.Context) (map[string]signingKey, error) {
 		Keys []jwk `json:"keys"`
 	}
 
-	if err := c.getJSON(ctx, meta.JWKSURI, maxKeysBytes, &set); err != nil {
+	if err := c.getJSON(ctx, document{"key set", meta.JWKSURI, maxKeysBytes}, &set); err != nil {
 		return nil, err
 	}
 
@@ -377,35 +398,44 @@ func (k jwk) public() (*rsa.PublicKey, error) {
 	modulus, exponent := new(big.Int).SetBytes(n), new(big.Int).SetBytes(e)
 
 	if k.Kid == "" || errN != nil || errE != nil || modulus.BitLen() < minKeyBits || !exponent.IsInt64() || exponent.Int64() < 3 || exponent.Int64() > 1<<31-1 {
-		return nil, fmt.Errorf("bot framework key %q is not a usable RSA key: %w", k.Kid, port.ErrUnavailable)
+		return nil, fmt.Errorf("bot framework key set holds an RSA key that is not usable: %w", port.ErrUnavailable)
 	}
 
 	return &rsa.PublicKey{N: modulus, E: int(exponent.Int64())}, nil
 }
 
-// getJSON reads the JSON document at rawURL, at most limit bytes of it.
-func (c *Client) getJSON(ctx context.Context, rawURL string, limit int64, v any) error {
+// document is a JSON document of Bot Framework's: its URL, at most limit
+// bytes, named in errors by label, since the key set's URL is the
+// metadata's words.
+type document struct {
+	label string
+	url   string
+	limit int64
+}
+
+// getJSON reads d into v.
+func (c *Client) getJSON(ctx context.Context, d document, v any) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.url, http.NoBody)
 	if err != nil {
 		return fmt.Errorf("bot framework: %w", err)
 	}
 
 	resp, err := c.transport.RoundTrip(req)
 	if err != nil {
-		return fmt.Errorf("bot framework: read %s: %w: %w", rawURL, port.ErrUnavailable, err)
+		return fmt.Errorf("bot framework: read the %s: %w", d.label, port.ErrUnavailable)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bot framework: %s answered HTTP %d: %w", rawURL, resp.StatusCode, port.ErrUnavailable)
+		return fmt.Errorf("bot framework: the %s answered HTTP %d: %w", d.label, resp.StatusCode, port.ErrUnavailable)
 	}
 
-	if err := json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(v); err != nil {
-		return fmt.Errorf("bot framework: %s answered no JSON within %d bytes: %w", rawURL, limit, port.ErrUnavailable)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, d.limit)).Decode(v); err != nil {
+		return fmt.Errorf("bot framework: the %s is no JSON within %d bytes: %w", d.label, d.limit, port.ErrUnavailable)
 	}
 
 	return nil
