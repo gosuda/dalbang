@@ -75,7 +75,12 @@ void main() {
   };
 
   group('the three sizes on a phone', () {
-    for (final size in [portrait, sideways, const Size(320, 640)]) {
+    for (final size in [
+      portrait,
+      sideways,
+      const Size(320, 640),
+      const Size(640, 360),
+    ]) {
       testWidgets('waking, the approval strip and a failed computer show at '
           'every size, $size', (tester) async {
         api.computerStatus = ComputerStatus(
@@ -174,12 +179,13 @@ void main() {
     testWidgets(
       "with the keyboard up in the takeover, I'm done still answers",
       (tester) async {
-        await open(tester, sideways);
+        // A small phone sideways, with a keyboard over most of it.
+        await open(tester, const Size(640, 360));
         final link = await openFull(tester);
         await takeControl(tester, link);
         await tester.tap(find.byTooltip('Type text'));
         await tester.pump();
-        tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+        tester.view.viewInsets = const FakeViewPadding(bottom: 220);
         addTearDown(tester.view.resetViewInsets);
         await tester.pump();
 
@@ -337,8 +343,10 @@ void main() {
     await h.close();
   });
 
-  testWidgets('Return ends the composition, so a syllable still composing '
-      'goes out whole, once (P2)', (tester) async {
+  testWidgets('Return sends nothing while the input method composes, then '
+      'the committed text once; control characters stay behind (P2)', (
+    tester,
+  ) async {
     await open(tester, sideways);
     final link = await openFull(tester);
     await takeControl(tester, link);
@@ -356,10 +364,35 @@ void main() {
     await tester.pump();
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
+    expect(link.sent, isEmpty);
+
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '안녕하세요',
+        selection: TextSelection.collapsed(offset: 5),
+      ),
+    );
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
     expect(link.sent, [
-      {'type': 'text', 'text': '안녕하'},
+      {'type': 'text', 'text': '안녕하세요'},
+    ]);
+    link.sent.clear();
+
+    // A pasted CR LF and a bell: the one-line field drops the line feed,
+    // and the carriage return and the bell are control characters the
+    // server refuses.
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Type text into the computer'),
+      'a\r\nb\x07',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(link.sent, [
+      {'type': 'text', 'text': 'ab'},
     ]);
     await h.close();
   });

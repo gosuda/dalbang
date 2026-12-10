@@ -366,14 +366,29 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
               width: 144,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
+                // "I'm done" comes right under Back, so a keyboard that
+                // leaves the rail only two rows still shows it.
                 children: [
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: BackButton(),
+                  Row(
+                    children: [
+                      const BackButton(),
+                      const Spacer(),
+                      if (_screen.held)
+                        IconButton(
+                          tooltip: 'Type text',
+                          isSelected: _typing,
+                          icon: const Icon(Icons.keyboard_outlined),
+                          selectedIcon: const Icon(
+                            Icons.keyboard_hide_outlined,
+                          ),
+                          onPressed: () => setState(() => _typing = !_typing),
+                        ),
+                    ],
                   ),
+                  _control(),
                   Expanded(
                     child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      padding: const EdgeInsets.all(8),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -390,18 +405,6 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
                       ),
                     ),
                   ),
-                  if (_screen.held)
-                    IconButton(
-                      tooltip: 'Type text',
-                      isSelected: _typing,
-                      icon: const Icon(Icons.keyboard_outlined),
-                      selectedIcon: const Icon(Icons.keyboard_hide_outlined),
-                      onPressed: () => setState(() => _typing = !_typing),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _control(),
-                  ),
                 ],
               ),
             ),
@@ -414,7 +417,8 @@ class _LiveViewScreenState extends State<LiveViewScreen> {
 
 /// _TypeText types text into the computer. Return or the Type button sends
 /// what the field holds, but never while an input method is composing: a
-/// Korean syllable goes out once it is whole.
+/// Korean syllable goes out once it is whole. The field holds one line, so
+/// a pasted line break is dropped; Return is the send key.
 class _TypeText extends StatelessWidget {
   const _TypeText({
     required this.controller,
@@ -440,7 +444,10 @@ class _TypeText extends StatelessWidget {
               decoration: const InputDecoration(
                 labelText: 'Type text into the computer',
               ),
-              onSubmitted: (_) => type(),
+              // Given onEditingComplete, Return leaves the composing range
+              // in place, so a syllable still composing is not sent, and
+              // the keyboard stays up for the next phrase.
+              onEditingComplete: type,
             ),
           ),
           IconButton(
