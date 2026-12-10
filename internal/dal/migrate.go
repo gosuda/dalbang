@@ -426,6 +426,10 @@ var schema = []step{
 			updated_at TEXT NOT NULL
 		) STRICT;
 		CREATE INDEX pages_by_bot ON pages (bot)`},
+	// held_sites is the JSON array of port.ComputerRecord.HeldSites. A
+	// checkpoint saved before it was kept restores holding nothing.
+	{name: "add-computer-held-sites", sql: `
+		ALTER TABLE computers ADD COLUMN held_sites TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_sites) = 'array')`},
 	// A sign-in's redirect lands once and parks its sealed code, with the hash
 	// of the handoff secret that finishes it, in mcp_landings. The server is
 	// the key, so a server parks at most one landing, which bounds the table.
