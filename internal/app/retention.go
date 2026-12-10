@@ -1,0 +1,251 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"sync"
+	"time"
+
+	"gosuda.org/dalbang/internal/port"
+)
+
+const (
+	// sweepEvery is how often the retention sweep runs: the policy counts
+	// in days.
+	sweepEvery = 24 * time.Hour
+	// blobGrace is how long a blob nothing names outlives its put. Outside a
+	// task a use case names the blob it put within one request; a task's
+	// blobs are covered by its start, which bounds the cutoff too.
+	blobGrace = 24 * time.Hour
+)
+
+// Retention sweeps the messages retention of every team whose policy sets
+// one, once a day from Start until Stop.
+type Retention struct {
+	repo port.Repo
+	// exported is whether the telemetry export reads the event log, so no
+	// event goes before the export cursor has passed it.
+	exported bool
+	stop     context.CancelFunc
+	work     sync.WaitGroup
+}
+
+// NewRetention returns a sweep on repo. exported says whether the telemetry
+// export reads the event log.
+func NewRetention(repo port.Repo, exported bool) *Retention {
+	return &Retention{repo: repo, exported: exported}
+}
+
+// Start sweeps now and then every day until Stop. It keeps none of ctx's
+// cancellation, only its values, since the sweep lives until Stop.
+func (r *Retention) Start(ctx context.Context) {
+	ctx, r.stop = context.WithCancel(context.WithoutCancel(ctx))
+
+	r.work.Go(func() {
+		daily := time.NewTicker(sweepEvery)
+		defer daily.Stop()
+
+		for {
+			if err := r.Sweep(ctx, time.Now()); err != nil {
+				slog.ErrorContext(ctx, "the retention sweep failed; the next one tries again", "error", err)
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-daily.C:
+			}
+		}
+	})
+}
+
+// Stop ends the sweeps Start began and waits for one under way, so storage
+// can close after it. A server that failed before Start stops none.
+func (r *Retention) Stop() {
+	if r.stop == nil {
+		return
+	}
+
+	r.stop()
+	r.work.Wait()
+}
+
+// Sweep applies at now each team's messages retention, then sweeps the
+// blobs nothing names any more. A team whose sweep fails leaves the others
+// swept.
+func (r *Retention) Sweep(ctx context.Context, now time.Time) error {
+	var teams []port.Team
+
+	if err := r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		teams, err = tx.Teams(ctx)
+
+		return err
+	}); err != nil {
+		return fmt.Errorf("sweep retention: %w", err)
+	}
+
+	var errs []error
+	swept := false
+
+	for _, team := range teams {
+		days := team.Policy.Retention.MessagesDays
+		if days == 0 {
+			continue
+		}
+
+		swept = true
+		before := now.Add(-time.Duration(days) * 24 * time.Hour)
+
+		if err := r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error { return r.sweepTeam(ctx, tx, team.ID, before) }); err != nil {
+			errs = append(errs, fmt.Errorf("sweep the messages of team %s: %w", team.ID, err))
+		}
+	}
+
+	if swept {
+		errs = append(errs, r.sweepBlobs(ctx, now))
+	}
+
+	return errors.Join(errs...)
+}
+
+// reach is what one team's sweep may drop: what was appended or happened
+// before before, and of the events, only those up to Seq upTo.
+type reach struct {
+	before time.Time
+	upTo   int64
+}
+
+// sweepTeam sweeps every bot of every member of team, chats with Team Bots
+// included, and logs what it dropped on the team's stream.
+func (r *Retention) sweepTeam(ctx context.Context, tx port.RepoTx, team port.TeamID, before time.Time) error {
+	upTo, err := r.exportedUpTo(ctx, tx)
+	if err != nil {
+		return err
+	}
+
+	members, err := tx.Members(ctx, team)
+	if err != nil {
+		return err
+	}
+
+	var done port.RetentionSwept
+
+	for _, m := range members {
+		swept, err := sweepMember(ctx, tx, m.Account, reach{before: before, upTo: upTo})
+		if err != nil {
+			return fmt.Errorf("member %s: %w", m.Account, err)
+		}
+
+		done.Messages += swept.Messages
+		done.Events += swept.Events
+	}
+
+	if done.Messages == 0 && done.Events == 0 {
+		return nil
+	}
+
+	return appendEvents(ctx, tx, instanceStream, fact{port.TeamStream(team), done})
+}
+
+// exportedUpTo returns the Seq up to which events may go: the export
+// cursor when the export reads the log, and any otherwise.
+func (r *Retention) exportedUpTo(ctx context.Context, tx port.RepoTx) (int64, error) {
+	if !r.exported {
+		return math.MaxInt64, nil
+	}
+
+	return tx.ExportCursor(ctx)
+}
+
+// sweepMember sweeps each of account's bots, then forgets the images of
+// account's that only dropped messages named.
+func sweepMember(ctx context.Context, tx port.RepoTx, account port.AccountID, in reach) (port.RetentionSwept, error) {
+	var done port.RetentionSwept
+
+	bots, err := tx.Bots(ctx, account)
+	if err != nil {
+		return done, err
+	}
+
+	for _, b := range bots {
+		messages, events, err := sweepBot(ctx, tx, b.ID, in)
+		if err != nil {
+			return done, fmt.Errorf("bot %s: %w", b.ID, err)
+		}
+
+		done.Messages += messages
+		done.Events += events
+	}
+
+	_, err = tx.DropOldImages(ctx, account, in.before)
+
+	return done, err
+}
+
+// sweepBot drops what TranscriptCut allows of bot's transcript and bot's
+// events within in, and returns how many of each it dropped. It skips a bot
+// with an open task, whose runner reads the transcript.
+func sweepBot(ctx context.Context, tx port.RepoTx, bot port.BotID, in reach) (messages, events int, err error) {
+	switch _, err := tx.OpenTask(ctx, bot); {
+	case err == nil:
+		return 0, 0, nil
+	case !errors.Is(err, port.ErrNotFound):
+		return 0, 0, err
+	}
+
+	transcript, err := tx.Transcript(ctx, bot)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	appended, err := tx.TranscriptAppendTimes(ctx, bot)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	if messages = port.TranscriptCut(transcript, appended, in.before); messages > 0 {
+		if err := tx.DropTranscriptPrefix(ctx, bot, messages); err != nil {
+			return 0, 0, err
+		}
+	}
+
+	events, err = tx.DropStreamEvents(ctx, botStream(bot), in.before, in.upTo)
+
+	return messages, events, err
+}
+
+// sweepBlobs deletes the blobs nothing names that were put before blobGrace
+// ago and before the oldest open task started.
+func (r *Retention) sweepBlobs(ctx context.Context, now time.Time) error {
+	cutoff := now.Add(-blobGrace)
+
+	if err := r.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		open, err := tx.OpenTasks(ctx)
+		for _, task := range open {
+			cutoff = minTime(cutoff, task.CreatedAt)
+		}
+
+		return err
+	}); err != nil {
+		return fmt.Errorf("sweep blobs: %w", err)
+	}
+
+	if _, err := r.repo.SweepBlobs(ctx, cutoff); err != nil {
+		return fmt.Errorf("sweep blobs: %w", err)
+	}
+
+	return nil
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+
+	return a
+}
