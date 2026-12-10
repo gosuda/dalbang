@@ -53,6 +53,9 @@ English wording; the meaning, not the words, is what a test checks.
 | 26 | Webhook key shown once | `POST /v1/bots/{id}/routines` or `PUT /v1/routines/{id}` answers `webhook_keys` | - | A dialog over the routine editor: "Copy this key now. It is shown only once; requests to <endpoint> carry it as `Authorization: Bearer <key>`.", with Copy and Done; closing it drops the key from the client | - | - |
 | 27 | MCP server asks a question | `mcp.elicitation_requested` with no `mcp.elicitation_closed` for its `elicitation_id`, and no `tool.finished` of its `task_id` after it | Bot "Needs attention" | By `mode`: `form`: "<server> asks: <message>", the form of `fields`, with Submit and Decline; `url`: "<server> asks you to open <host of url>: <message>", with Open, which opens `url` in the browser, Done and Decline. The message reads as the server's words, not the bot's | - | "<bot>: <server> needs your answer" |
 | 28 | MCP question closed elsewhere | `mcp.elicitation_closed`, or the next `tool.finished` of its task, for a question this device did not answer | Clears "Needs attention" | The question shows "Answered on another device", "Declined", "Expired" or "Stopped", by `outcome` | - | Dismiss |
+| 29 | Channel failed | `GET /v1/channels` answers a channel with `state` `failed` and its `problem`; or `channel.state_changed` to `failed` | Bot "Channel failed" | "<bot>'s <service> channel stopped: <problem>. Fix: open the channel's settings, correct it and press Test.", with Open settings | - | "<bot>: the <service> channel stopped" |
+| 30 | Channel working again | `channel.state_changed` to `ready` for a channel this device showed failed | Clears "Channel failed" | The banner of row 29 goes | - | Dismiss |
+| 31 | Task from a channel | `channel.task_started` | - | Above the task: "This task answers a <service> message from <from>. Replies wait for you as drafts on a card." The sender reads as the service's words, not the bot's or the person's | - | "<bot>: new <service> message from <from>" |
 
 The cause words of row 17 are those of `failure.cause`: `provisioning`
 reads "being set up", `booting` "starting", `resetting` "resetting" and
@@ -66,3 +69,9 @@ the server", `source` "the watched page or mailbox could not be read" and
 `credentials` "the mailbox would not sign in". A memory entry can be
 proposed only by a member of a team that shares the bot, so row 25 is
 reached once teams exist; its client test feeds the signal all the same.
+
+The service words of rows 29 to 31 are those of `kind`: `slack` reads
+"Slack", `teams` "Teams", `mailbox` "mailbox" and `x` "X". The problem
+words of row 29 are those of `problem`: `credentials` reads "the service
+refused its credentials", `vault_item` "a vault item it uses is gone or
+changed" and `unreachable` "the service could not be reached".

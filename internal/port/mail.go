@@ -55,7 +55,11 @@ type MailMessage struct {
 	// From is the sender's address, as the message's From header names it.
 	From    UntrustedText
 	Subject UntrustedText
-	Date    time.Time
+	// MessageID is the Message-ID header as the sender wrote it, which a
+	// reply names in In-Reply-To; empty when the header is missing or is
+	// not one printable ASCII token.
+	MessageID string
+	Date      time.Time
 	// Text is the message's plain text, cut at a size cap.
 	Text UntrustedText
 }

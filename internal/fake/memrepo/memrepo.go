@@ -33,34 +33,37 @@ var _ port.Repo = (*Repo)(nil)
 // New returns an empty Repo.
 func New() *Repo {
 	return &Repo{turn: semaphore.NewWeighted(1), data: data{
-		accounts:  map[port.AccountID]storedAccount{},
-		emails:    map[string]port.AccountID{},
-		sessions:  map[port.SessionID]port.SessionRecord{},
-		access:    map[port.TokenHash]port.SessionID{},
-		refresh:   map[port.TokenHash]port.SessionID{},
-		invites:   map[port.InviteID]port.InviteRecord{},
-		codes:     map[port.TokenHash]port.InviteID{},
-		computers: map[port.AccountID]port.ComputerRecord{},
-		eventIDs:  map[port.EventID]bool{},
-		bots:      map[port.BotID]port.Bot{},
-		tasks:     map[port.TaskID]port.TaskRecord{},
-		messages:  map[port.BotID][][]byte{},
-		held:      map[port.BotID][][]byte{},
-		calls:     map[callKey]storedCall{},
-		approvals: map[port.ApprovalID]port.ApprovalRecord{},
-		images:    map[imageKey]bool{},
-		rules:     map[port.RuleID]port.RuleRecord{},
-		vaultKeys: map[port.AccountID]port.AccountKeyRecord{},
-		vault:     map[port.VaultItemID]port.VaultRecord{},
-		retired:   map[port.AccountID][]port.Sealed{},
-		forms:     map[port.SecureFormID]port.SecureFormRecord{},
-		memory:    map[port.MemoryEntryID]port.MemoryEntry{},
-		routines:  map[port.RoutineID]port.Routine{},
-		runs:      map[port.RoutineRunID]storedRun{},
-		skills:    map[port.SkillID]port.Skill{},
-		mcp:       map[port.MCPServerID]port.MCPServerRecord{},
-		signIns:   map[port.TokenHash]port.MCPSignIn{},
-		pages:     map[port.PageID]port.Page{},
+		accounts:        map[port.AccountID]storedAccount{},
+		emails:          map[string]port.AccountID{},
+		sessions:        map[port.SessionID]port.SessionRecord{},
+		access:          map[port.TokenHash]port.SessionID{},
+		refresh:         map[port.TokenHash]port.SessionID{},
+		invites:         map[port.InviteID]port.InviteRecord{},
+		codes:           map[port.TokenHash]port.InviteID{},
+		computers:       map[port.AccountID]port.ComputerRecord{},
+		eventIDs:        map[port.EventID]bool{},
+		bots:            map[port.BotID]port.Bot{},
+		tasks:           map[port.TaskID]port.TaskRecord{},
+		messages:        map[port.BotID][][]byte{},
+		held:            map[port.BotID][][]byte{},
+		calls:           map[callKey]storedCall{},
+		approvals:       map[port.ApprovalID]port.ApprovalRecord{},
+		images:          map[imageKey]bool{},
+		rules:           map[port.RuleID]port.RuleRecord{},
+		vaultKeys:       map[port.AccountID]port.AccountKeyRecord{},
+		vault:           map[port.VaultItemID]port.VaultRecord{},
+		retired:         map[port.AccountID][]port.Sealed{},
+		forms:           map[port.SecureFormID]port.SecureFormRecord{},
+		memory:          map[port.MemoryEntryID]port.MemoryEntry{},
+		routines:        map[port.RoutineID]port.Routine{},
+		runs:            map[port.RoutineRunID]storedRun{},
+		skills:          map[port.SkillID]port.Skill{},
+		mcp:             map[port.MCPServerID]port.MCPServerRecord{},
+		signIns:         map[port.TokenHash]port.MCPSignIn{},
+		pages:           map[port.PageID]port.Page{},
+		channels:        map[port.ChannelID]port.ChannelRecord{},
+		channelMessages: map[port.ChannelMessageID]port.ChannelMessage{},
+		xSignIns:        map[port.TokenHash]port.XSignIn{},
 	}, blobs: map[port.BlobRef][]byte{}}
 }
 
@@ -132,6 +135,13 @@ type data struct {
 	mcp       map[port.MCPServerID]port.MCPServerRecord
 	signIns   map[port.TokenHash]port.MCPSignIn
 	pages     map[port.PageID]port.Page
+	channels  map[port.ChannelID]port.ChannelRecord
+	// channelMessages holds every message channels received, taken up or
+	// waiting.
+	channelMessages map[port.ChannelMessageID]port.ChannelMessage
+	xSignIns        map[port.TokenHash]port.XSignIn
+	// xSince is the X mentions cursor, empty before the first.
+	xSince string
 }
 
 // imageKey is one image an account keeps.
@@ -142,7 +152,7 @@ type imageKey struct {
 
 // clone copies every map and list. Stored event payloads, computer
 // failures, messages, cards, decisions, vault records, closures, routines'
-// triggers, runs' failures, skills' files and MCP servers' slices are never
+// triggers, runs' failures, skills' files, MCP servers' slices and X sign-ins' verifiers are never
 // written to, so the copies share them; an append to a copied list goes through slices.Clip, so it never
 // writes into an array the original shares.
 func (d data) clone() data {
@@ -176,6 +186,9 @@ func (d data) clone() data {
 	d.mcp = maps.Clone(d.mcp)
 	d.signIns = maps.Clone(d.signIns)
 	d.pages = maps.Clone(d.pages)
+	d.channels = maps.Clone(d.channels)
+	d.channelMessages = maps.Clone(d.channelMessages)
+	d.xSignIns = maps.Clone(d.xSignIns)
 
 	return d
 }

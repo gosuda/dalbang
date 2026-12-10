@@ -49,6 +49,8 @@ const (
 	KindMemoryDecided           EventKind = "memory.decided"
 	KindMCPElicitationRequested EventKind = "mcp.elicitation_requested"
 	KindMCPElicitationClosed    EventKind = "mcp.elicitation_closed"
+	KindChannelStateChanged     EventKind = "channel.state_changed"
+	KindChannelTaskStarted      EventKind = "channel.task_started"
 )
 
 // Event is one entry of the append-only event log. Storage assigns Seq on
@@ -320,6 +322,28 @@ type MemoryDecided struct {
 	State MemoryState   `json:"state"`
 }
 
+// ChannelStateChanged is the payload of channel.state_changed, logged on
+// the stream of the channel's bot when a check or a connection moves the
+// channel to another state. Problem is that of the new state.
+type ChannelStateChanged struct {
+	Channel ChannelID      `json:"channel_id"`
+	Kind    ChannelKind    `json:"kind"`
+	State   ChannelState   `json:"state"`
+	Problem ChannelProblem `json:"problem,omitempty"`
+}
+
+// ChannelTaskStarted is the payload of channel.task_started, logged on the
+// stream of the channel's bot when a received message starts its task.
+// From is the sender as the service names them: outside content, shown as
+// such and never read as the person's words.
+type ChannelTaskStarted struct {
+	Channel ChannelID        `json:"channel_id"`
+	Kind    ChannelKind      `json:"kind"`
+	Message ChannelMessageID `json:"message_id"`
+	Task    TaskID           `json:"task_id"`
+	From    UntrustedText    `json:"from"`
+}
+
 func (ApprovalCard) kindVersion() (EventKind, int)            { return KindApprovalRequested, 2 }
 func (ApprovalDecided) kindVersion() (EventKind, int)         { return KindApprovalDecided, 2 }
 func (ReviewDenied) kindVersion() (EventKind, int)            { return KindReviewDenied, 1 }
@@ -333,3 +357,5 @@ func (MemoryProposed) kindVersion() (EventKind, int)          { return KindMemor
 func (MemoryDecided) kindVersion() (EventKind, int)           { return KindMemoryDecided, 1 }
 func (MCPElicitationRequested) kindVersion() (EventKind, int) { return KindMCPElicitationRequested, 1 }
 func (MCPElicitationClosed) kindVersion() (EventKind, int)    { return KindMCPElicitationClosed, 1 }
+func (ChannelStateChanged) kindVersion() (EventKind, int)     { return KindChannelStateChanged, 1 }
+func (ChannelTaskStarted) kindVersion() (EventKind, int)      { return KindChannelTaskStarted, 1 }
