@@ -161,7 +161,8 @@ func (VoiceBargeIn) voiceInput()     {}
 func (VoicePlayed) voiceInput()      {}
 
 // VoiceOutput is one thing a conversation sends the person's client:
-// VoiceStateChanged, VoiceSpeech, VoiceReplyEnd or VoiceSilence.
+// VoiceStateChanged, VoiceSpeech, VoiceReplyEnd, VoiceSilence or
+// VoiceDenied.
 type VoiceOutput interface{ voiceOutput() }
 
 // VoiceState is what a conversation is doing, for the client to show.
@@ -201,7 +202,15 @@ type VoiceSilence struct {
 	Reply VoiceReplyID
 }
 
+// VoiceDenied says the person denied the card Approval by voice in this
+// conversation, so its client shows the deny as theirs, while every other
+// device sees a person's deny made elsewhere.
+type VoiceDenied struct {
+	Approval ApprovalID
+}
+
 func (VoiceStateChanged) voiceOutput() {}
 func (VoiceSpeech) voiceOutput()       {}
 func (VoiceReplyEnd) voiceOutput()     {}
 func (VoiceSilence) voiceOutput()      {}
+func (VoiceDenied) voiceOutput()       {}

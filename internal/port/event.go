@@ -17,10 +17,11 @@ type EventID string
 // KindVersion together.
 type EventKind string
 
-// The event kinds, each at version 1 but approval.requested and
-// approval.decided, at version 2: cards gained their review, taint, vault
-// item and rule scope, and chat cards lost their expiry, and decisions
-// gained always_allow.
+// The event kinds, each at version 1 but approval.requested,
+// approval.decided and usage.recorded, at version 2: cards gained their
+// review, taint, vault item and rule scope, and chat cards lost their
+// expiry, decisions gained always_allow, and usage gained the realtime
+// conversation, in place of a task, as what spent it.
 const (
 	KindSetupClaimed            EventKind = "setup.claimed"
 	KindAccountCreated          EventKind = "account.created"
@@ -336,7 +337,7 @@ type VoiceTranscript struct {
 func (ApprovalCard) kindVersion() (EventKind, int)            { return KindApprovalRequested, 2 }
 func (ApprovalDecided) kindVersion() (EventKind, int)         { return KindApprovalDecided, 2 }
 func (ReviewDenied) kindVersion() (EventKind, int)            { return KindReviewDenied, 1 }
-func (UsageRecord) kindVersion() (EventKind, int)             { return KindUsageRecorded, 1 }
+func (UsageRecord) kindVersion() (EventKind, int)             { return KindUsageRecorded, 2 }
 func (SecureFormRequest) kindVersion() (EventKind, int)       { return KindSecureFormRequested, 1 }
 func (SecureFormClosure) kindVersion() (EventKind, int)       { return KindSecureFormClosed, 1 }
 func (RoutineRunStarted) kindVersion() (EventKind, int)       { return KindRoutineRunStarted, 1 }

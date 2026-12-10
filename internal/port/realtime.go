@@ -37,10 +37,12 @@ type RealtimeSession interface {
 	// Send sends in to the model.
 	Send(ctx context.Context, in RealtimeInput) error
 
-	// Recv returns the model's next output. A provider event no output can
-	// hold fails Recv rather than being skipped, since the conversation
-	// would then be out of step with what the provider made, and so does a
-	// malformed one. Once the session has ended, Recv fails with why.
+	// Recv returns the model's next output. An event the provider documents
+	// that reports nothing an output holds, such as a session's creation or
+	// a rate-limit update, is consumed without being returned. An unknown or
+	// malformed event fails Recv rather than being skipped, since the
+	// conversation would then be out of step with what the provider made.
+	// Once the session has ended, Recv fails with why.
 	Recv(ctx context.Context) (RealtimeOutput, error)
 
 	// Close ends the session.

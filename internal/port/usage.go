@@ -20,7 +20,10 @@ type TokenUsage struct {
 }
 
 // UsageRecord is the tokens of one model call, with the bot, the account and
-// the model they count against. It is the payload of usage.recorded.
+// the model they count against. It is the payload of usage.recorded. The
+// call is a turn of the bot's task Task or a reply of the realtime
+// conversation Session, which spends tokens before it hands any task over;
+// a record names exactly one of them.
 //
 // It holds no money. Spend is Tokens priced by a table keyed by Model, kept
 // apart from the record because prices change; the record keeps the model
@@ -29,11 +32,12 @@ type TokenUsage struct {
 // shortcut: Input includes Anthropic's cache writes, which cost more than
 // other input, so a price table that charges them apart needs a fourth count.
 type UsageRecord struct {
-	Bot     BotID      `json:"bot_id"`
-	Account AccountID  `json:"account_id"`
-	Task    TaskID     `json:"task_id"`
-	Model   ModelRef   `json:"model"`
-	Tokens  TokenUsage `json:"tokens"`
+	Bot     BotID          `json:"bot_id"`
+	Account AccountID      `json:"account_id"`
+	Task    TaskID         `json:"task_id,omitempty"`
+	Session VoiceSessionID `json:"session_id,omitempty"`
+	Model   ModelRef       `json:"model"`
+	Tokens  TokenUsage     `json:"tokens"`
 }
 
 // TokenBudget is the most tokens one account's bots may use in a calendar

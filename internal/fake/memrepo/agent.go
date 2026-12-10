@@ -464,8 +464,10 @@ func (t *tx) RecordUsage(_ context.Context, at time.Time, rec port.UsageRecord) 
 	switch {
 	case err != nil:
 		return err
-	case !hasKey(d.accounts, rec.Account), !hasKey(d.bots, rec.Bot), !hasKey(d.tasks, rec.Task):
+	case !hasKey(d.accounts, rec.Account), !hasKey(d.bots, rec.Bot), rec.Task != "" && !hasKey(d.tasks, rec.Task):
 		return fmt.Errorf("memrepo: usage names account %s, bot %s or task %s, which is not stored", rec.Account, rec.Bot, rec.Task)
+	case (rec.Task == "") == (rec.Session == ""):
+		return fmt.Errorf("memrepo: usage names task %q and conversation %q, not exactly one", rec.Task, rec.Session)
 	default:
 		d.usage = append(slices.Clip(d.usage), usedTokens{at: at, rec: rec})
 

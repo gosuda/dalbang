@@ -12,7 +12,7 @@ import (
 
 // TestEvent_setPayloadStampsKind: stored events are decoded by kind and kind
 // version, so each payload type must stamp its own kind at its version, 1
-// but for the cards and decisions at 2, carry
+// but for the cards, decisions and usage at 2, carry
 // its fields as JSON and leave the envelope alone.
 func TestEvent_setPayloadStampsKind(t *testing.T) {
 	var digest port.CallDigest
@@ -64,6 +64,11 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 			Model:  port.ModelRef{Provider: port.ProviderAnthropic, ID: "claude-opus-5-5"},
 			Tokens: port.TokenUsage{Input: 12045, CachedInput: 11000, Output: 812},
 		}, "usage.recorded"},
+		{port.UsageRecord{
+			Bot: "bot-1", Account: "acc-1", Session: "voc-1",
+			Model:  port.ModelRef{Provider: port.ProviderXAI, ID: "grok-voice-3.0"},
+			Tokens: port.TokenUsage{Input: 3000, Output: 450},
+		}, "usage.recorded"},
 		{port.RoutineRunStarted{Routine: "rtn-1", Run: "run-1", Trigger: "trg-1", Task: "task-2"}, "routine.run_started"},
 		{port.RoutineRunStarted{Routine: "rtn-1", Run: "run-2", Test: true, Task: "task-3"}, "routine.run_started"},
 		{port.RoutineRunFinished{
@@ -89,7 +94,7 @@ func TestEvent_setPayloadStampsKind(t *testing.T) {
 			t.Fatalf("SetPayload(%#v): %v", tc.payload, err)
 		}
 
-		version := cmp.Or(map[string]int{"approval.requested": 2, "approval.decided": 2}[tc.kind], 1)
+		version := cmp.Or(map[string]int{"approval.requested": 2, "approval.decided": 2, "usage.recorded": 2}[tc.kind], 1)
 
 		if string(e.Kind) != tc.kind || e.KindVersion != version || e.ID != "evt-1" || e.Stream != "account/acc-1" {
 			t.Errorf("SetPayload(%#v) gave kind %q version %d id %q stream %q, want kind %q version %d and the envelope kept",

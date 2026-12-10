@@ -1466,7 +1466,8 @@ of the screen socket.
   of the person's, and speaks the bot's answers. Each line it or the person
   speaks is logged as `voice.transcript`; a line the person interrupted is
   cut at what they heard. Its tokens are logged as `usage.recorded` with
-  the realtime model, and count toward the monthly budget.
+  the realtime model and the conversation's `session_id`, and count toward
+  the monthly budget.
 
 Either way the bot's own agent does the work, under every rule a typed
 message's task runs under.
@@ -1500,6 +1501,9 @@ code `invalid` and a close.
   sent. Answer `played` once it has played.
 - `{"type":"silence","reply_id":"..."}`: stop playing the reply now and
   drop what is held of it. Answer `played`.
+- `{"type":"denied","approval_id":"..."}`: the person denied that card by
+  voice in this conversation. The events socket carries its
+  `approval.decided` as for any person's deny.
 
 **Endings.** These are those of the events socket. A server without a speech
 endpoint, or without a realtime model for `realtime`, sends an error frame
@@ -1556,7 +1560,8 @@ kind or a version it does not know. No payload holds a tool call's arguments
 or result.
 
 The table lists the kinds that the server defines about a bot's work, each at
-version 1 but `approval.requested` and `approval.decided`, at version 2. The
+version 1 but `approval.requested`, `approval.decided` and
+`usage.recorded`, at version 2. The
 server decides which of them a bot's stream carries, so a
 client must not rely on any one kind arriving.
 
@@ -1571,7 +1576,7 @@ client must not rely on any one kind arriving.
 | `review.denied` | `{"task_id","call_id","tool","digest","action","target","reason"}`. See the table below. |
 | `secure_form.requested` | See [Secure Forms](#secure-forms). |
 | `secure_form.closed` | See [Secure Forms](#secure-forms). |
-| `usage.recorded` | `{"bot_id","account_id","task_id","model":{"provider","id"},"tokens":{"input","cached_input","output"}}`. `input` includes `cached_input`. |
+| `usage.recorded` | `{"bot_id","account_id","task_id"?,"session_id"?,"model":{"provider","id"},"tokens":{"input","cached_input","output"}}`. `input` includes `cached_input`. Exactly one of `task_id` and `session_id` is present: `session_id` names the `realtime` [voice](#voice) conversation that spent the tokens before it handed any task over, as `voice.transcript` names it. |
 | `routine.run_started` | `{"routine_id","run_id","trigger_id"?,"test"?,"task_id"}`: a run started its task. `trigger_id` is absent and `test` true for a Test. |
 | `routine.run_finished` | `{"routine_id","run_id","outcome","failure"?,"skip"?}`, once for each run, as the run answer of [Routines](#routines) has them. A skipped run, or one that failed before its task, has no `routine.run_started`. |
 | `routine.pause_changed` | `{"routine_id","paused_by"?}`: `paused_by` is `owner`, `run_limit` or `budget`, and absent when the routine runs again. |
