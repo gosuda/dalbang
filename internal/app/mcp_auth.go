@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -83,13 +84,14 @@ type signIn struct {
 }
 
 // takeSignIn takes p's sign-in of state from storage, so a redirect
-// completes it at most once, and opens it. One past its expiry is taken
-// too, and fails with ErrExpired.
+// completes it at most once, and opens it. One past its expiry, or of a
+// server that is not p's, is taken too, and fails as refusal says.
 func (a *agent) takeSignIn(ctx context.Context, p port.Principal, state string) (signIn, error) {
-	var (
-		in      signIn
-		expired bool
-	)
+	var in signIn
+
+	// refused is why a sign-in that was taken cannot complete; the take
+	// stands.
+	var refused error
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		s, err := tx.TakeMCPSignIn(ctx, hashToken(state))
@@ -101,17 +103,7 @@ func (a *agent) takeSignIn(ctx context.Context, p port.Principal, state string) 
 			return err
 		}
 
-		// Whoever opens a sign-in URL brings its code back, so only the
-		// owner's session completes it: another account's would bind its
-		// authorization to the owner's server. Failing undoes the take, and
-		// the sign-in stays the owner's to finish.
-		if in.rec.Owner != p.Account.ID {
-			return fmt.Errorf("the sign-in is another account's: %w", port.ErrNotFound)
-		}
-
-		if !time.Now().Before(s.ExpiresAt) {
-			expired = true
-
+		if refused = refusal(in.rec, s, p); refused != nil {
 			return nil
 		}
 
@@ -135,14 +127,27 @@ func (a *agent) takeSignIn(ctx context.Context, p port.Principal, state string) 
 
 		return err
 	})
-
-	switch {
-	case err != nil:
+	if err = cmp.Or(err, refused); err != nil {
 		return signIn{}, err
-	case expired:
-		return signIn{}, fmt.Errorf("the sign-in lapsed: %w", port.ErrExpired)
+	}
+
+	return in, nil
+}
+
+// refusal says why p cannot complete sign-in s to rec's server, or nil.
+// Whoever opens a sign-in URL brings its code back, so only the owner's
+// session completes it: another account's would bind its authorization to
+// the owner's server. That try spends the sign-in, so the code its browser
+// holds completes nothing later, even when passed on to the owner, and it
+// is told not found before expired, so it learns nothing of the sign-in.
+func refusal(rec port.MCPServerRecord, s port.MCPSignIn, p port.Principal) error {
+	switch {
+	case rec.Owner != p.Account.ID:
+		return fmt.Errorf("the sign-in is another account's: %w", port.ErrNotFound)
+	case !time.Now().Before(s.ExpiresAt):
+		return fmt.Errorf("the sign-in lapsed: %w", port.ErrExpired)
 	default:
-		return in, nil
+		return nil
 	}
 }
 

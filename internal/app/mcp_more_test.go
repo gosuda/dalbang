@@ -74,8 +74,9 @@ func TestMCP_anotherAccountsServerIsNotFound(t *testing.T) {
 // TestMCP_signInFinishesForItsOwnerAlone: the code of ada's sign-in,
 // brought back by bob's session, as when ada led bob to her sign-in URL so
 // that his authorization reaches her server, is not found: it is not
-// exchanged and leaves ada's server waiting for its sign-in, and the
-// sign-in stays ada's to finish.
+// exchanged and leaves ada's server waiting for its sign-in. The sign-in is
+// spent, so ada's own session cannot finish it with the code bob's browser
+// holds either; a new connection starts a new sign-in.
 func TestMCP_signInFinishesForItsOwnerAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFakeMCP(searchTool)
@@ -96,8 +97,11 @@ func TestMCP_signInFinishesForItsOwnerAlone(t *testing.T) {
 			t.Fatalf("ada's servers %+v, %v, %d tokens issued; want her server waiting for its sign-in and no exchange", servers, err, len(f.secrets()))
 		}
 
-		if server, err := r.app.FinishMCPSignIn(t.Context(), ada, state, code); err != nil || server.State != port.MCPReady {
-			t.Fatalf("ada finishing her sign-in after bob = %+v, %v; want a Ready server", server, err)
+		_, err = r.app.FinishMCPSignIn(t.Context(), ada, state, code)
+		wantCode(t, "ada finishing the sign-in bob brought back", err, port.CodeNotFound)
+
+		if conn, err = r.app.ConnectMCPServer(t.Context(), ada, conn.Server.ID); err != nil || conn.SignInURL == "" {
+			t.Fatalf("ConnectMCPServer after the spent sign-in = %+v, %v; want a new sign-in", conn, err)
 		}
 	})
 }

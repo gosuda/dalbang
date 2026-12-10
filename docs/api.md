@@ -1232,7 +1232,7 @@ web client's page `/mcp-sign-in` on this server's public origin, which is
 the redirect URI. The page has the person sign in to dalbang and posts the
 state and code it was opened with to
 [`POST /v1/mcp/oauth/finish`](#post-v1mcpoauthfinish-auth), so a sign-in
-completes only in a browser signed in as the account that started it. A
+completes only with a session of the account that started it. A
 server built without the web client cannot complete a sign-in. OAuth uses PKCE with S256 and resource indicators, and the server
 registers itself as a client by dynamic client registration when it has no
 client yet at the server's authorization server. Tokens and the client
@@ -1287,13 +1287,13 @@ when an OAuth server has no working tokens.
 This completes a sign-in with what its redirect brought back to
 `/mcp-sign-in`. Only a session of the account that started the sign-in
 completes it: whoever opens a sign-in URL brings its code back, and the
-check keeps the code of someone led to another account's sign-in URL off
-that account's server.
+check keeps the code that someone led to another account's sign-in URL
+posts with their own session off that account's server.
 
 - Request: `{"state":"...","code":"..."}`.
 - 200: `{"server": <server>}`, connected again with its tools listed.
 - Errors: `not_found` (an unknown or used `state`, or a sign-in of
-  another account's, which stays its own account's to complete),
+  another account's, which the post spends without exchanging the code),
   `expired` (more than 10 minutes after it started; a sign-in completes
   at most once either way), `forbidden` (the authorization server
   refused the code).
