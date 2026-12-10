@@ -311,7 +311,7 @@ func (h *handler) signOut(w nethttp.ResponseWriter, r *nethttp.Request, p port.P
 }
 
 func (h *handler) me(w nethttp.ResponseWriter, _ *nethttp.Request, p port.Principal) {
-	writeJSON(w, nethttp.StatusOK, accountBody(p.Account))
+	writeJSON(w, nethttp.StatusOK, accountBodyOf(p.Account))
 }
 
 func (h *handler) createInvite(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {

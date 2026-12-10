@@ -469,6 +469,19 @@ var schema = []step{
 			CHECK ((ended_by IS NOT NULL) = (outcome IS 'acknowledged'))
 		) STRICT;
 		CREATE INDEX attentions_open_by_bot ON attentions (bot) WHERE outcome IS NULL`},
+	// Notification email goes only to an address that someone else named: the
+	// operator who claimed the instance, or the invite that made the account.
+	// The log holds both facts for every account made before this step, so an
+	// upgrade keeps the email of those the rule allows and mails no other.
+	{name: "add-account-email-named", sql: `
+		ALTER TABLE accounts ADD COLUMN email_named INTEGER NOT NULL DEFAULT 0 CHECK (email_named IN (0, 1));
+		UPDATE accounts SET email_named = 1 WHERE id IN (
+			SELECT json_extract(payload, '$.account_id') FROM events WHERE kind = 'setup.claimed'
+			UNION
+			SELECT json_extract(e.payload, '$.account_id') FROM events e
+			JOIN invites i ON i.id = json_extract(e.payload, '$.invite_id')
+			WHERE e.kind = 'invite.accepted' AND i.email <> ''
+		)`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

@@ -20,9 +20,11 @@ The surfaces:
   desktop apps and from the web app while it is open. Its words go on by
   Web Push and then email as the server escalates the
   [attention](api.md#attention) the row raised, until a device
-  acknowledges it. A client with the bot's chat in front acknowledges at
-  once and notifies nothing. "Dismiss" removes a notification the row's
-  earlier state sent, as `attention.ended` does on every device.
+  acknowledges it. The email goes only to an address that the operator or
+  an invite named, so an account whose holder chose its address gets none.
+  A client with the bot's chat in front acknowledges at once and notifies
+  nothing. "Dismiss" removes a notification the row's earlier state sent,
+  as `attention.ended` does on every device.
 
 A dash means the surface shows nothing for the row. Text in quotes is the
 English wording; the meaning, not the words, is what a test checks.

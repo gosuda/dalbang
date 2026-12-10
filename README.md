@@ -148,7 +148,7 @@ curl -sS http://127.0.0.1:8080/v1/sessions -H 'Content-Type: application/json' -
 }'
 ```
 
-An admin then invites everyone else. An invite can be bound to one email address, and the invite code creates the account.
+An admin then invites everyone else. An invite can be bound to one email address, and the invite code creates the account. The server sends notification email only to an address that an invite names or that the operator gave with the setup token.
 
 ### The web client
 
@@ -236,7 +236,7 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
 | `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers, MCP servers and email triggers need it; without it the vault and MCP server routes answer 503, and a routine with an email trigger is refused. The config never holds the identity itself |
 | `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |
-| `mail.host` | none | The SMTP submission relay that sends notification email, the last rung of an escalation. Without it the server sends none |
+| `mail.host` | none | The SMTP submission relay that sends notification email, the last rung of an escalation, to an address that the operator or an invite named. Without it the server sends none |
 | `mail.port` | `465`, or `587` with `starttls` | The relay's port |
 | `mail.tls` | `implicit` | `implicit` TLS from the first byte, or `starttls`. Either way the relay's certificate is verified, and a relay that offers no STARTTLS is refused |
 | `mail.username` | none | The relay's sign-in, sent only over TLS |

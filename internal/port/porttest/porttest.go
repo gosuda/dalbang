@@ -23,6 +23,7 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"SetupTokenLatestPutWins", checkSetupTokenLatestPutWins},
 		{"SetupClaimOnce", checkSetupClaimOnce},
 		{"AccountsByIDAndEmail", checkAccountsByIDAndEmail},
+		{"AccountEmailNamed", checkAccountEmailNamed},
 		{"AccountConflicts", checkAccountConflicts},
 		{"AccountEmailFoldsASCIIOnly", checkAccountEmailFoldsASCIIOnly},
 		{"AccountNeedsPasswordHash", checkAccountNeedsPasswordHash},

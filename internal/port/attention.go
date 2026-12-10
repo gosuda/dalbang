@@ -43,7 +43,9 @@ const (
 	// StagePushed: sent by Web Push to every live subscription of the
 	// account.
 	StagePushed AttentionStage = "pushed"
-	// StageEmailed: emailed to the account's own address.
+	// StageEmailed: emailed to the account's own address. Like any rung, it
+	// is taken even when nothing can be sent: the server has no relay, or
+	// nobody but the account's holder named the address (Account.EmailNamed).
 	StageEmailed AttentionStage = "emailed"
 )
 

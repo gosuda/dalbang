@@ -49,6 +49,11 @@ type Account struct {
 	Name      string
 	Role      Role
 	CreatedAt time.Time
+	// EmailNamed is whether someone other than the account's holder named
+	// Email: the operator, who claimed the instance with the setup token, or
+	// the invite that made the account. Nothing confirms an address its
+	// holder chose, so the server mails only one that was named.
+	EmailNamed bool
 }
 
 // Principal is who an authenticated request acts for: the account and the

@@ -367,6 +367,42 @@ func TestApp_AcceptInvite(t *testing.T) {
 	}
 }
 
+// TestApp_accountsRecordWhoNamedTheirEmail: the address of the admin that
+// the setup claim made and of an account whose invite names it was named by
+// someone else, and one that the holder of an open invite typed was not.
+func TestApp_accountsRecordWhoNamedTheirEmail(t *testing.T) {
+	t.Parallel()
+
+	a, _ := newApp(t)
+	_, admin := setUp(t, a)
+
+	if !authenticate(t, a, admin.AccessToken).Account.EmailNamed {
+		t.Errorf("the admin of the setup claim has an address nobody named")
+	}
+
+	cases := []struct {
+		name  string
+		bound string
+		email string
+		named bool
+	}{
+		{"invite naming the address", "dave@example.com", "dave@example.com", true},
+		{"invite naming the address, typed in other case", "erin@example.com", "ERIN@example.com", true},
+		{"open invite", "", "frank@example.com", false},
+	}
+
+	for _, tc := range cases {
+		sess, err := a.AcceptInvite(t.Context(), acceptanceOf(invite(t, a, admin, tc.bound), tc.email))
+		if err != nil {
+			t.Fatalf("%s: AcceptInvite: %v", tc.name, err)
+		}
+
+		if got := authenticate(t, a, sess.AccessToken).Account.EmailNamed; got != tc.named {
+			t.Errorf("%s: the account's address is named: %v, want %v", tc.name, got, tc.named)
+		}
+	}
+}
+
 // TestApp_AcceptInvite_rejected: each refusal has its own code for the
 // client, and leaves the log and the invite as they were.
 func TestApp_AcceptInvite_rejected(t *testing.T) {

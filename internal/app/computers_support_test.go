@@ -73,12 +73,12 @@ func newRigWith(t *testing.T, exec computer.Exec, ag app.Agent) *rig {
 	return r
 }
 
-// person stores an account named id and returns a principal for its
-// session "ses-<id>".
+// person stores an account named id, whose address someone else named, and
+// returns a principal for its session "ses-<id>".
 func (r *rig) person(id string) port.Principal {
 	r.t.Helper()
 
-	acc := port.Account{ID: port.AccountID(id), Email: id + "@example.com", Name: id, Role: port.RoleMember, CreatedAt: time.Now()}
+	acc := port.Account{ID: port.AccountID(id), Email: id + "@example.com", Name: id, Role: port.RoleMember, CreatedAt: time.Now(), EmailNamed: true}
 	err := r.repo.Tx(r.t.Context(), func(ctx context.Context, tx port.RepoTx) error {
 		return tx.CreateAccount(ctx, acc, "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$c29tZWhhc2g")
 	})

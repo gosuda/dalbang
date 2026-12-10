@@ -82,6 +82,82 @@ func TestEscalation_climbsTheLadderOnce(t *testing.T) {
 	})
 }
 
+// TestEscalation_emailsOnlyAnAddressSomeoneElseNamed: of the accounts a
+// server makes, the email rung reaches the admin of the setup claim and the
+// account whose invite names its address, and never an account whose holder
+// chose its address with an open invite. Every account still gets its push,
+// and the last rung of the one that gets no email is that push.
+func TestEscalation_emailsOnlyAnAddressSomeoneElseNamed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNoticed(t, app.Agent{})
+		accounts := n.enroll(t)
+
+		for _, o := range accounts {
+			subscribe(t, n.app, o.p)
+
+			bot, err := n.app.CreateBot(t.Context(), o.p, port.BotSettings{Name: "Dal", Model: testModel})
+			if err != nil {
+				t.Fatalf("%s: CreateBot: %v", o.how, err)
+			}
+
+			n.model.Script(model.Calls(sendToBob))
+
+			if _, err := n.app.PostMessage(t.Context(), o.p, bot.ID, port.ChatMessage{Text: "Tell Bob"}); err != nil {
+				t.Fatalf("%s: PostMessage: %v", o.how, err)
+			}
+
+			synctest.Wait()
+		}
+
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+
+		var want, got []string
+
+		for _, o := range accounts {
+			if o.mailed {
+				want = append(want, o.p.Account.Email)
+			}
+		}
+
+		for _, e := range n.mailer.emails() {
+			got = append(got, e.To)
+		}
+
+		slices.Sort(want)
+		slices.Sort(got)
+
+		if !slices.Equal(got, want) {
+			t.Errorf("emailed %v, want the addresses someone else named: %v", got, want)
+		}
+
+		if p := n.pusher.pushes(); len(p) != len(accounts) {
+			t.Errorf("%d pushes, want one for each of the %d accounts", len(p), len(accounts))
+		}
+	})
+}
+
+// TestServerStatus_offersEmailOnlyToAnAddressSomeoneElseNamed: a server with
+// a relay says its email is available only to an account it would mail, so a
+// client that tells a person "the server emails you" says it truly.
+func TestServerStatus_offersEmailOnlyToAnAddressSomeoneElseNamed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNoticed(t, app.Agent{})
+
+		for _, o := range n.enroll(t) {
+			want := port.Unavailable
+			if o.mailed {
+				want = port.Available
+			}
+
+			status, err := n.app.ServerStatus(t.Context(), o.p)
+			if err != nil || status.Email != want {
+				t.Errorf("%s: email is %q (%v), want %q", o.how, status.Email, err, want)
+			}
+		}
+	})
+}
+
 // sleepTo sleeps until at and lets every goroutine of the bubble settle.
 func sleepTo(at time.Time) {
 	time.Sleep(time.Until(at))

@@ -129,6 +129,8 @@ curl -sS http://127.0.0.1:8080/v1/invites -H "Authorization: Bearer $ACCESS" \
 
 The invite lasts 7 days. Give the person the `code`; they accept it on the web client's sign-in screen, or with `POST /v1/invites/accept`, which takes `code`, `email`, `name` and `password` and answers with their session.
 
+Name the address when the person should get notification email. The server mails only an address that someone other than its holder named: the first admin's, and the one an invite names, which whoever accepts must type. An account made from an invite without an email chooses its own address, which nothing confirms, and gets no notification email: its notifications end at Web Push.
+
 ## TLS
 
 The server speaks plain HTTP only on loopback. It refuses any other address before it opens its data:
@@ -167,7 +169,7 @@ Binding ports below 1024 needs root or the `CAP_NET_BIND_SERVICE` capability. Wi
 
 ## Notifications
 
-Each thing a bot asks a person to notice, such as a card waiting for Allow or Deny, notifies the person's connected apps at once. When nobody acknowledges it, the server sends it on: by Web Push one minute after, and by email ten minutes after for the kinds that wait on a person. [Attention](api.md#attention) in the API lists the kinds and their rungs. A server without one of the two channels skips that rung.
+Each thing a bot asks a person to notice, such as a card waiting for Allow or Deny, notifies the person's connected apps at once. When nobody acknowledges it, the server sends it on: by Web Push one minute after, and by email ten minutes after for the kinds that wait on a person, to an address that someone other than its holder named. [Attention](api.md#attention) in the API lists the kinds and their rungs. A server without one of the two channels skips that rung, and so does the email rung of an account whose address nobody else named.
 
 **Web Push** is on when `listen.public_origin` is an `https` origin, as with a reverse proxy or acme mode, since browsers offer Web Push only to secure origins. There is nothing else to set: on its first start the server makes its VAPID key, keeps it in the database, and names it to browsers. Keep the key with the database: a new one would orphan every subscription. The server reaches push services at public addresses only, outbound on port 443.
 
@@ -182,9 +184,9 @@ password_env = "DALBANG_SMTP_PASSWORD"
 from = "dalbang@example.com"
 ```
 
-`from` is one address, bare or with a display name such as `"dalbang <dalbang@example.com>"`; the server refuses to start with anything else, and sends the bare address to the relay as the sender. `tls = "implicit"`, the default, opens TLS on port 465 before any SMTP; `starttls` upgrades on port 587 and refuses a relay that does not offer STARTTLS. The server verifies the relay's certificate against the host's roots and signs in only over TLS. Each email goes to the account's own address, carries the notification's words with the account's vault values masked, and links to the bot's chat at `public_origin`. A relay that answers 4xx or cannot be reached loses that one email; the log says so, without quoting the relay.
+`from` is one address, bare or with a display name such as `"dalbang <dalbang@example.com>"`; the server refuses to start with anything else, and sends the bare address to the relay as the sender. `tls = "implicit"`, the default, opens TLS on port 465 before any SMTP; `starttls` upgrades on port 587 and refuses a relay that does not offer STARTTLS. The server verifies the relay's certificate against the host's roots and signs in only over TLS. Each email goes to the account's own address, carries the notification's words with the account's vault values masked, and links to the bot's chat at `public_origin`. A server that upgrades from a version that mailed every account mails an existing account only if its event log shows that the setup claim or an invite named its address; the upgrade makes that mark from the log, after the backup it takes first (see [Upgrades](#upgrades)). A relay that answers 4xx or cannot be reached loses that one email; the log says so, without quoting the relay.
 
-`GET /v1/server/status` answers `"push"` and `"email"` as `available` or `unavailable`, so a client can say which rungs this server has.
+`GET /v1/server/status` answers `"push"` and `"email"` as `available` or `unavailable`, so a client can say which rungs this server has. `"email"` is `available` only to an account the server mails.
 
 ## Upgrades
 

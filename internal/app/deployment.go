@@ -39,8 +39,9 @@ func (a *App) SetupClaimed(ctx context.Context) (bool, error) {
 // ServerStatus reports voice unavailable on every deployment: this server
 // has no speech endpoint to configure, so it can take no voice. Push is
 // available once StartEscalation made the VAPID key of a server that
-// pushes.
-func (a *App) ServerStatus(ctx context.Context, _ port.Principal) (port.ServerStatus, error) {
+// pushes. Email is available to p when the server has a relay and mails p's
+// address, which it does only when someone else named it.
+func (a *App) ServerStatus(ctx context.Context, p port.Principal) (port.ServerStatus, error) {
 	space, err := a.disk.Space()
 	if err != nil {
 		return port.ServerStatus{}, fmt.Errorf("server status: %w", err)
@@ -48,7 +49,7 @@ func (a *App) ServerStatus(ctx context.Context, _ port.Principal) (port.ServerSt
 
 	status := port.ServerStatus{Voice: port.Unavailable, Disk: space.State(), Push: port.Unavailable, Email: port.Unavailable}
 
-	if a.notices.mailer != nil {
+	if a.notices.mailer != nil && p.Account.EmailNamed {
 		status.Email = port.Available
 	}
 

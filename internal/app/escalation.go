@@ -21,7 +21,8 @@ type Notices struct {
 	// Pusher sends the push rung; nil skips it. It needs an https Origin,
 	// since browsers offer Web Push only to secure origins.
 	Pusher port.Pusher
-	// Mailer sends the email rung; nil skips it.
+	// Mailer sends the email rung; nil skips it. An account whose address
+	// nobody but its holder named is skipped too.
 	Mailer port.NoticeMailer
 	// Escalation is the ladder's delays; zero fields take the defaults.
 	Escalation port.EscalationOptions
@@ -360,11 +361,18 @@ func (a *agent) delivery(ctx context.Context, tx port.RepoTx, at port.Attention,
 }
 
 // emailDelivery is the email rung of at to owner's own address, linking to
-// the bot's chat when the server has an origin.
+// the bot's chat when the server has an origin. It is the one place that
+// addresses a notification email, and it sends nothing when nobody but the
+// owner named the address: nothing confirms such an address, so the mail
+// could reach anyone, from the operator's relay and under its name.
 func (a *agent) emailDelivery(ctx context.Context, tx port.RepoTx, at port.Attention, owner port.AccountID) (delivery, error) {
 	account, err := tx.Account(ctx, owner)
-	if err != nil {
+
+	switch {
+	case err != nil:
 		return delivery{}, err
+	case !account.EmailNamed:
+		return delivery{}, nil
 	}
 
 	return delivery{email: &port.NoticeEmail{To: account.Email, Subject: at.Title, Text: a.emailText(at)}}, nil

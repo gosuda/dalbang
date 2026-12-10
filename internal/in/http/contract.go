@@ -188,6 +188,12 @@ type (
 	}
 )
 
+// accountBodyOf is the wire form of a, without a.EmailNamed: GET
+// /v1/server/status tells each client whether the server emails it.
+func accountBodyOf(a port.Account) accountBody {
+	return accountBody{ID: a.ID, Email: a.Email, Name: a.Name, Role: a.Role, CreatedAt: a.CreatedAt}
+}
+
 // writeError answers with the error contract.
 func (h *handler) writeError(w nethttp.ResponseWriter, r *nethttp.Request, err error) {
 	body := h.errorBody(r.Context(), err, w.Header().Get(requestIDHeader))

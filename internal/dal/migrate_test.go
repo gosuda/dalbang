@@ -107,6 +107,124 @@ func writeOldApproval(t *testing.T, path string) {
 	}
 }
 
+// TestRepo_Migrate_marksTheEmailsSomeoneNamed: the step that records whether
+// an account's email was named reads the log of a database an older dalbang
+// filled. The admin of the setup claim and the account of an invite that
+// named an email come out named, so an upgrade keeps their email. The account
+// of an open invite does not, nor one the log does not explain.
+func TestRepo_Migrate_marksTheEmailsSomeoneNamed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	writeOldAccounts(t, path)
+
+	repo := openRepo(t, path)
+
+	backups, err := filepath.Glob(path + ".*.before-add-account-email-named.bak")
+	if err != nil || len(backups) != 1 {
+		t.Errorf("backups before the step: %v, %v; want one", backups, err)
+	}
+
+	for id, want := range map[port.AccountID]bool{"acc-admin": true, "acc-named": true, "acc-open": false, "acc-unlogged": false} {
+		var got port.Account
+		if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+
+			got, err = tx.Account(ctx, id)
+
+			return err
+		}); err != nil {
+			t.Fatalf("read %s after the migration: %v", id, err)
+		}
+
+		if got.EmailNamed != want {
+			t.Errorf("after the migration %s has a named email: %v, want %v", id, got.EmailNamed, want)
+		}
+	}
+}
+
+// writeOldAccounts migrates path to the steps before the one that records
+// who named an email, and stores what the dalbang released before it would
+// have: an admin who claimed the instance, an account whose invite named its
+// email, one whose invite did not, and one no event explains.
+func writeOldAccounts(t *testing.T, path string) {
+	t.Helper()
+
+	old, err := dal.OpenBefore(path, "add-account-email-named")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, a := range []port.Account{
+		{ID: "acc-admin", Email: "ada@example.com", Name: "Ada", Role: port.RoleAdmin, CreatedAt: oldDecided},
+		{ID: "acc-named", Email: "bob@example.com", Name: "Bob", Role: port.RoleMember, CreatedAt: oldDecided},
+		{ID: "acc-open", Email: "cy@example.com", Name: "Cy", Role: port.RoleMember, CreatedAt: oldDecided},
+		{ID: "acc-unlogged", Email: "di@example.com", Name: "Di", Role: port.RoleMember, CreatedAt: oldDecided},
+	} {
+		addOldAccount(t, path, a)
+	}
+
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	at := oldDecided.Format(time.RFC3339Nano)
+	expires := oldExpiry.Format(time.RFC3339Nano)
+
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO invites VALUES ('inv-named', X'01', 'bob@example.com', 'member', ?, 'acc-admin', 1)`, []any{expires}},
+		{`INSERT INTO invites VALUES ('inv-open', X'02', '', 'member', ?, 'acc-admin', 1)`, []any{expires}},
+		{
+			`INSERT INTO events (id, stream, kind, kind_version, time, actor, payload)
+			VALUES ('evt-1', 'instance', 'setup.claimed', 1, ?, '', '{"account_id":"acc-admin"}')`,
+			[]any{at},
+		},
+		{
+			`INSERT INTO events (id, stream, kind, kind_version, time, actor, payload)
+			VALUES ('evt-2', 'invite/inv-named', 'invite.accepted', 1, ?, '', '{"invite_id":"inv-named","account_id":"acc-named"}')`,
+			[]any{at},
+		},
+		{
+			`INSERT INTO events (id, stream, kind, kind_version, time, actor, payload)
+			VALUES ('evt-3', 'invite/inv-open', 'invite.accepted', 1, ?, '', '{"invite_id":"inv-open","account_id":"acc-open"}')`,
+			[]any{at},
+		},
+	} {
+		if _, err := db.ExecContext(t.Context(), q.sql, q.args...); err != nil {
+			t.Fatalf("%s: %v", q.sql, err)
+		}
+	}
+}
+
+// addOldAccount stores a in the database at path as a dalbang before the step
+// add-account-email-named would have. That step adds a column, so
+// CreateAccount cannot write an account into a database that lacks it.
+func addOldAccount(t *testing.T, path string, a port.Account) {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO accounts VALUES (?, ?, ?, ?, 'hash', ?)`,
+		string(a.ID), a.Email, a.Name, string(a.Role), a.CreatedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("store account %s in the older database: %v", a.ID, err)
+	}
+}
+
 // TestRepo_Migrate_addsNativeAttentionToAFilledDatabase: the step of the
 // native apps lands on a database an older dalbang filled, after a backup,
 // and its tables take records of the sessions and bots that were there.
@@ -130,8 +248,10 @@ func TestRepo_Migrate_addsNativeAttentionToAFilledDatabase(t *testing.T) {
 	session := port.SessionRecord{ID: "ses-1", AccountID: account.ID, Current: port.SessionHashes{
 		AccessHash: port.TokenHash{1}, AccessExpiresAt: oldExpiry, RefreshHash: port.TokenHash{2}, RefreshExpiresAt: oldExpiry,
 	}}
+	addOldAccount(t, path, account)
+
 	if err := old.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
-		return errors.Join(tx.CreateAccount(ctx, account, "hash"), tx.CreateBot(ctx, bot), tx.CreateSession(ctx, session))
+		return errors.Join(tx.CreateBot(ctx, bot), tx.CreateSession(ctx, session))
 	}); err != nil {
 		t.Fatalf("fill the older database: %v", err)
 	}
@@ -181,10 +301,10 @@ func TestRepo_Migrate_addsAutomationToAFilledDatabase(t *testing.T) {
 		ID: "bot-1", Owner: "acc-1", Name: "Scout", Model: port.ModelRef{Provider: port.ProviderXAI, ID: "grok-4.7"},
 		Status: port.BotActive, CreatedAt: oldDecided,
 	}
-	if err := old.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
-		account := port.Account{ID: "acc-1", Email: "ada@example.com", Name: "Ada", Role: port.RoleAdmin, CreatedAt: oldDecided}
+	addOldAccount(t, path, port.Account{ID: "acc-1", Email: "ada@example.com", Name: "Ada", Role: port.RoleAdmin, CreatedAt: oldDecided})
 
-		return errors.Join(tx.CreateAccount(ctx, account, "hash"), tx.CreateBot(ctx, bot))
+	if err := old.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return tx.CreateBot(ctx, bot)
 	}); err != nil {
 		t.Fatalf("fill the older database: %v", err)
 	}

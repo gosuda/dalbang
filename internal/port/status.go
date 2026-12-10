@@ -20,7 +20,8 @@ type ServerStatus struct {
 	// exactly when Push is Available.
 	PushKey string
 	// Email says whether the operator configured an SMTP relay for
-	// notification email.
+	// notification email and the server mails the address of the account the
+	// status is for (Account.EmailNamed).
 	Email Availability
 }
 

@@ -159,6 +159,44 @@ func (n *noticed) notices() app.Notices {
 	return app.Notices{Pusher: n.pusher, Mailer: n.mailer, Origin: testOrigin}
 }
 
+// origin is an account the server made one way, and whether the rule lets
+// the server mail its address: it does when someone else named the address.
+type origin struct {
+	how    string
+	p      port.Principal
+	mailed bool
+}
+
+// enroll makes accounts as the server makes them: the admin of the setup
+// claim, an account whose invite names its address, and one whose holder of
+// an open invite chose it.
+func (n *noticed) enroll(t *testing.T) []origin {
+	t.Helper()
+
+	claim := claimWith(issue(t, n.app))
+	claim.Email = "root@example.com"
+
+	admin, err := n.app.Setup(t.Context(), claim)
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	join := func(bound, email string) port.Principal {
+		sess, err := n.app.AcceptInvite(t.Context(), acceptanceOf(invite(t, n.app, admin, bound), email))
+		if err != nil {
+			t.Fatalf("AcceptInvite: %v", err)
+		}
+
+		return authenticate(t, n.app, sess.AccessToken)
+	}
+
+	return []origin{
+		{"setup claim", authenticate(t, n.app, admin.AccessToken), true},
+		{"invite naming the address", join("named@example.com", "named@example.com"), true},
+		{"open invite", join("", "chosen@example.com"), false},
+	}
+}
+
 // subscribe subscribes p's session to Web Push with fresh browser keys.
 func subscribe(t *testing.T, a *app.App, p port.Principal) port.PushSubscription {
 	t.Helper()

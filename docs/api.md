@@ -108,7 +108,8 @@ This claims a new instance and creates its first admin. The setup token comes
 from the operator log.
 
 - Request: `{"token":"...","email":"...","name":"...","password":"..."}`
-- 201: a session.
+- 201: a session. The server counts the admin's address as named by the
+  operator, who holds the token, so it mails it (see [Attention](#attention)).
 - Errors: `unauthenticated` for a wrong token, `setup_claimed`, `invalid`.
 
 ### `POST /v1/sessions`
@@ -148,6 +149,9 @@ This invites one person.
 
 - Request: `{"email":"bo@example.com","role":"member"}`. `email` is
   optional. An empty or absent email lets whoever holds the code accept.
+  The email also decides notification email: the server mails the address
+  an invite names, and none to an account whose holder chose its own address
+  with an invite that names none (see [Attention](#attention)).
 - 201:
   `{"id":"...","code":"...","email":"bo@example.com","role":"member","expires_at":"...","created_by":"<account id>"}`.
   `email` is absent when none was given. The invite lasts 7 days. `code`
@@ -858,7 +862,8 @@ in.
     base64url, to pass to `PushManager.subscribe` as
     `applicationServerKey`. Each server makes its own once and keeps it.
   - `email` is `available` when the operator configured an SMTP relay
-    for notification email, and `unavailable` otherwise.
+    for notification email and the server mails the caller's address (see
+    [Attention](#attention)), and `unavailable` otherwise.
 
 ## Images
 
@@ -1524,10 +1529,23 @@ the clients that are connected notify of it.
   the account whose session is still live (see [Web Push](#web-push)). A
   subscription of a revoked or lapsed session is deleted and gets nothing.
 - **emailed**: 10 minutes after the raise, an email to the account's own
-  address, for the kinds that wait on a person. A card a background task
-  raised lapses after 30 minutes, so the email leaves 20 to act. The email
-  opens with the server's link to the bot's chat; the body, whose words a
-  bot or an MCP server may have chosen, follows as one quoted line.
+  address, for the kinds that wait on a person, when someone other than the
+  account's holder named that address. A card a background task raised
+  lapses after 30 minutes, so the email leaves 20 to act. The email opens
+  with the server's link to the bot's chat; the body, whose words a bot or
+  an MCP server may have chosen, follows as one quoted line.
+
+**Whose address.** The server mails only an address that someone other than
+the account's holder named: the first admin's, which the operator gave with
+the setup token, or the address of an invite that names one, which whoever
+accepts must type, in any letter case. The holder of an invite that names
+none chooses an address that nothing confirms, which could be anyone's, so
+the server mails it nothing: for that account the ladder ends at `pushed`.
+The server still takes the `emailed` rung and logs it, as it does without a
+relay, and sends nothing, and `GET /v1/server/status` answers that account
+`"email":"unavailable"`. An account that a server made before it kept this
+mark is mailed only if the event log shows that the operator or an invite
+named its address.
 
 Each rung is taken once, logged as `attention.escalated` before the push or
 email goes out: a server that stops between the two loses that one send
@@ -1597,7 +1615,9 @@ chat is in front. A notification offers no action that decides anything.
 
 Web Push reaches browsers only. A desktop or mobile app that is not running
 gets no push rung: on a phone, the email rung is what reaches it while the
-native push decision is open.
+native push decision is open, when the account's address was named (see
+[Attention](#attention)). Otherwise the account is told only while an app
+runs, or in a browser that subscribed.
 
 The server sends pushes only to push services whose every address is
 public. One that answers 404 or 410 has forgotten the subscription, which
