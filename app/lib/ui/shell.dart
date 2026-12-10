@@ -8,6 +8,7 @@ import '../state/browser.dart';
 import '../state/notifier.dart';
 import '../state/device_marks.dart';
 import '../state/workspace.dart';
+import '../voice/devices.dart';
 import 'chat.dart';
 import 'files.dart';
 import 'live_view.dart';
@@ -35,6 +36,7 @@ class Shell extends StatefulWidget {
     required this.notifier,
     required this.local,
     required this.browser,
+    required this.voice,
     required this.signOut,
   });
 
@@ -43,6 +45,7 @@ class Shell extends StatefulWidget {
   final Notifier? notifier;
   final LocalFiles local;
   final Browser browser;
+  final VoiceDevices voice;
   final Future<void> Function() signOut;
 
   @override
@@ -200,6 +203,7 @@ class _ShellState extends State<Shell> {
                           key: ValueKey(feed.bot.id),
                           workspace: _workspace,
                           feed: feed,
+                          voice: widget.voice,
                         ),
                 ),
                 if (wide && _panel) ...[

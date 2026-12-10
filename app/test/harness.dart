@@ -28,6 +28,7 @@ final class ShellHarness {
   final FakeNotifier notifier;
   final local = FakeLocalFiles();
   final browser = FakeBrowser();
+  final voice = FakeVoice();
 
   /// open shows the shell at width, with Other's chat in front when Other
   /// is a bot, so Scout's events notify.
@@ -43,6 +44,7 @@ final class ShellHarness {
           notifier: notifier,
           local: local,
           browser: browser,
+          voice: voice.devices,
           signOut: () async {},
         ),
       ),
@@ -59,6 +61,21 @@ final class ShellHarness {
 
   Future<void> select(String bot) async {
     await tester.tap(find.widgetWithText(ListTile, bot));
+    await tester.pump();
+  }
+
+  /// talk opens bot's chat and a voice conversation in it, and answers
+  /// its socket.
+  Future<FakeVoiceLink> talk({String bot = 'Scout'}) async {
+    await select(bot);
+    await tester.tap(find.byTooltip('Talk with $bot'));
+    await tester.pump();
+    return api.voiceLinks.last;
+  }
+
+  /// say sends message on link as its server, a JSON object or audio.
+  Future<void> say(FakeVoiceLink link, Object message) async {
+    link.say(message);
     await tester.pump();
   }
 
