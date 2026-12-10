@@ -254,6 +254,21 @@ func (n *noticed) raiseCard(t *testing.T, o origin) port.BotID {
 	return bot.ID
 }
 
+// confirmAddress has o ask for the link and follow it.
+func (n *noticed) confirmAddress(t *testing.T, o origin) {
+	t.Helper()
+
+	if err := n.app.SendEmailConfirmation(t.Context(), o.p); err != nil {
+		t.Fatalf("%s: SendEmailConfirmation: %v", o.how, err)
+	}
+
+	sent := n.mailer.emails()
+
+	if _, err := n.app.ConfirmEmail(t.Context(), tokenOf(t, sent[len(sent)-1])); err != nil {
+		t.Fatalf("%s: ConfirmEmail: %v", o.how, err)
+	}
+}
+
 // ladderOf returns the rungs the attention of bot took.
 func (n *noticed) ladderOf(t *testing.T, bot port.BotID) []port.AttentionStage {
 	t.Helper()

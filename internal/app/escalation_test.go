@@ -130,15 +130,7 @@ func TestEscalation_emailFollowsTheConfirmationOfTheAddress(t *testing.T) {
 		climbed := []port.AttentionStage{port.StagePushed, port.StageEmailed}
 
 		n.wantLadder(t, holder, stopped, 0)
-
-		if err := n.app.SendEmailConfirmation(t.Context(), holder.p); err != nil {
-			t.Fatalf("SendEmailConfirmation: %v", err)
-		}
-
-		if _, err := n.app.ConfirmEmail(t.Context(), tokenOf(t, n.mailer.emails()[0])); err != nil {
-			t.Fatalf("ConfirmEmail: %v", err)
-		}
-
+		n.confirmAddress(t, holder)
 		n.wantLadder(t, holder, climbed, 2)
 
 		if sent := n.mailer.emails(); sent[1].To != holder.p.Account.Email {
@@ -150,6 +142,36 @@ func TestEscalation_emailFollowsTheConfirmationOfTheAddress(t *testing.T) {
 		}
 
 		n.wantLadder(t, holder, stopped, 2)
+	})
+}
+
+// TestEscalation_aChangeOfAddressStopsTheMailThatWaitsForIt: a card raised
+// for a confirmed address has its email rung due after its push, and when the
+// holder moves to another address between the two, that address gets no
+// notification: nobody confirmed it. Only the push and the link's own email
+// went out.
+func TestEscalation_aChangeOfAddressStopsTheMailThatWaitsForIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newNoticed(t, app.Agent{})
+		holder := n.enroll(t)[2]
+		subscribe(t, n.app, holder.p)
+		n.confirmAddress(t, holder)
+
+		n.raiseCard(t, holder)
+
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		if _, err := n.app.ChangeEmail(t.Context(), holder.p, port.EmailChange{Email: "chosen2@example.com", Password: holder.password}); err != nil {
+			t.Fatalf("ChangeEmail: %v", err)
+		}
+
+		time.Sleep(24 * time.Hour)
+		synctest.Wait()
+
+		if pushes, emails := len(n.pusher.pushes()), n.mailer.emails(); pushes != 1 || len(emails) != 1 {
+			t.Errorf("%d pushes and %d emails, want the one push and only the confirmation link: %+v", pushes, len(emails), emails)
+		}
 	})
 }
 
