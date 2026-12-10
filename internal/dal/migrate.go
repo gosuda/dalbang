@@ -426,6 +426,10 @@ var schema = []step{
 			updated_at TEXT NOT NULL
 		) STRICT;
 		CREATE INDEX pages_by_bot ON pages (bot)`},
+	// held_sites is the JSON array of port.ComputerRecord.HeldSites. A
+	// checkpoint saved before it was kept restores holding nothing.
+	{name: "add-computer-held-sites", sql: `
+		ALTER TABLE computers ADD COLUMN held_sites TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_sites) = 'array')`},
 	// A subscription has no account column: its session names the account,
 	// so the two cannot disagree. An attention's end is its three columns,
 	// all NULL while it is open; next_at is NULL on the ladder's last rung.
