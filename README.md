@@ -2,9 +2,9 @@
 
 An open-source, self-hosted alternative to Grok Bot, written in Go. Unofficial; not affiliated with xAI.
 
-> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, memory, routines, skills, MCP servers and published pages, but egress control, voice, channels and the rest of the plan are still to come.
+> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, memory, routines, skills, MCP servers, published pages and voice, but egress control, channels and the rest of the plan are still to come.
 
-dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view; Wave 4: approval rules with Auto Review, the credentials vault with Secure Forms, sealed checkpoints, and the client screens for them; and Wave 5: each bot's memory, routines that run on schedules, webhooks, page watches and email, a skill library, MCP servers, published pages, and the client screens for them.
+dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view; Wave 4: approval rules with Auto Review, the credentials vault with Secure Forms, sealed checkpoints, and the client screens for them; and Wave 5: each bot's memory, routines that run on schedules, webhooks, page watches and email, a skill library, MCP servers, published pages, and the client screens for them; and Wave 6 on the server: dictation, voice memos and spoken conversations with any bot.
 
 - **Owned screen protocol client:** `internal/out/rfb` speaks RFB (RFC 6143, the VNC protocol) over any stream. It decodes Raw, CopyRect and ZRLE, follows DesktopSize, ExtendedDesktopSize and cursor updates, and authenticates with VNC Authentication. Its tests run against `internal/fake/rfbserver`, which is written from the RFC rather than from the client, except for VNC Authentication: the fake server checks the response with the client's own `vncauth` package, whose tests hold it to published DES vectors.
 - **Screenshots after the screen settles:** `Client.Settle` returns the frame once updates stop, within a time limit, so a screenshot shows the screen after an action and not during it.
@@ -89,6 +89,7 @@ What works now:
 | MCP servers over Streamable HTTP, SSE or stdio on the account's computer, with a vault bearer token or OAuth; their tools go through approvals, and their questions go to the person | `internal/app`, `internal/out/mcp` ([API](docs/api.md#mcp-servers)) |
 | Pages: Markdown or HTML a bot publishes, private, to the server's accounts or by link, served at `/p/<id>` in a sandbox that runs no script | `internal/app`, `internal/in/http` ([API](docs/api.md#pages)) |
 | The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers and pages; only the web build is checked | [`app/`](app) |
+| Voice: dictation, voice memos and spoken conversations with any bot, through a speech endpoint (`speech.base_url`) or, as an opt-in, a realtime model (`speech.realtime_model`); a conversation may deny a card or stop a task, never allow | `internal/app`, `internal/in/http` ([API](docs/api.md#voice)) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
@@ -96,7 +97,6 @@ What does not exist yet:
 - Egress control for the computers.
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Answering an MCP server's questions in the client; the API takes the answers.
-- Voice.
 - Channels: Slack, Teams, X and mail.
 - Teams and enterprise features.
 - Release binaries and a published desktop image. The image has been built for linux/amd64 only.
@@ -203,6 +203,8 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `/v1/pages` | bearer | | The pages of the caller's bots; see [`docs/api.md`](docs/api.md#pages) |
 | `GET /p/{id}` | none, or bearer | none | A published page, for whoever its access lets read it |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
+| `POST /v1/speech/transcriptions`, `POST /v1/bots/{id}/voice-memos` | bearer | `audio/pcm`, at most 5 minutes | Dictation, and a voice memo posted to a bot; see [`docs/api.md`](docs/api.md#voice) |
+| `GET /v1/bots/{id}/voice?mode=` | in the first message | WebSocket | A spoken conversation with a bot, `pipeline` or `realtime`; see [`docs/api.md`](docs/api.md#voice) |
 | `GET /v1/usage` | bearer | none | 200 and the caller's tokens this calendar month in UTC, with the monthly budget and whether it is reached |
 | `GET /v1/server` | none | none | 200 and `setup_claimed`, so a client shows the first-run screen on an unclaimed instance |
 | `GET /v1/server/status` | bearer | none | 200, with `voice` (`available` when the config names a speech endpoint, else `unavailable`), `realtime` (`available` when it names a realtime model too) and `disk` (`nearly_full` below 10 GiB or a tenth of the disk free under `data_dir`, else `ok`) |
