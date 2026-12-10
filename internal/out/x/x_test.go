@@ -285,6 +285,31 @@ func TestXMentions_cutsLongText(t *testing.T) {
 	checkStorable(t, got.Posts)
 }
 
+// TestXMentions_controlCharactersBecomeSpaces: a post's text and its author's
+// name are made by port.ChannelText and port.ChannelSender, as every channel
+// adapter's are, so a C1 control character such as U+0085 becomes a space like
+// an ASCII one and the mention passes ChannelMessage.Check. Kept, a U+0085
+// fails it, and the app drops the mention for good.
+func TestXMentions_controlCharactersBecomeSpaces(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada\u0085l")
+	mark := api.Mention(ada, "mark")
+	api.Mention(ada, "one\u0085two\u009bthree\r\nfour\u001b[31m\tfive")
+
+	got, err := newClient(api).XMentions(t.Context(), mark)
+	if err != nil || len(got.Posts) != 1 {
+		t.Fatalf("the read = %d posts, %v; want one", len(got.Posts), err)
+	}
+
+	const author, text = "ada l", "one two three\nfour [31m\tfive"
+
+	if p := got.Posts[0]; p.Author != author || p.Text != text {
+		t.Errorf("the mention = author %q, text %q; want %q, %q", p.Author, p.Text, author, text)
+	}
+
+	checkStorable(t, got.Posts)
+}
+
 // TestXMentions_emptyTimeline: a first read of a timeline with no mention
 // marks it, and the read after that mark returns the first mention made
 // since, asking X with no since_id.
