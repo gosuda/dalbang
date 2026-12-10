@@ -499,6 +499,100 @@ func TestFillForm_heldPageKeepsAShortValue(t *testing.T) {
 	})
 }
 
+// TestFillForm_heldPageOutlivesARestart: a server that stops saves the
+// computer with the page a fill wrote a value too short to mask into, so
+// the next server holds that page back as the first did: no page text or
+// address, a page of the fill's site included, until navigate opens a page
+// at another site.
+func TestFillForm_heldPageOutlivesARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser := &paymentPage{fillingBrowser: &fillingBrowser{}}
+		b, restart := newRestartingBots(t, browser)
+		code, expiry := "980", "12/30"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Paid."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+		decided := len(b.cards())
+
+		restart()
+
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		receipt := model.Call("call-receipt", "browser", map[string]string{"action": "navigate", "url": "https://pay.example.com/receipt"})
+		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
+		again := model.Call("call-again", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(read, receipt), model.Calls(away), model.Calls(again), model.Text("Done."))
+
+		b.post("Show me the receipt")
+		b.allowAsAskedAfter(decided)
+
+		for _, id := range []port.ToolCallID{read.ID, receipt.ID} {
+			if res, _ := lastResult(b.transcript(), id); !res.Failed {
+				t.Errorf("call %s after the restart answered %q, want it refused while the fill's page may show the code", id, resultText(res))
+			}
+		}
+
+		wantResult(t, b, away.ID, "URL: https://example.org/")
+		wantResult(t, b, again.ID, "Another site")
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// TestFillForm_liftedHoldStaysLiftedAfterARestart: a hold that navigate
+// ended before the server stopped does not come back with the restored
+// computer, so its pages read as before.
+func TestFillForm_liftedHoldStaysLiftedAfterARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, restart := newRestartingBots(t, &paymentPage{fillingBrowser: &fillingBrowser{}})
+		b.addItem(visa("4417", "07/31"))
+
+		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Calls(away), model.Text("Paid."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+		decided := len(b.cards())
+
+		restart()
+
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(read), model.Text("Done."))
+		b.post("What is on the page?")
+		b.allowAsAskedAfter(decided)
+
+		wantResult(t, b, read.ID, "Another site")
+	})
+}
+
+// newRestartingBots returns bots whose browser is browser, and a restart
+// that shuts their server down, which saves the computer, and puts a new
+// server on the same storage, computer host and vault identity in its
+// place, whose wake must restore the saved computer.
+func newRestartingBots(t *testing.T, browser port.BrowserDialer) (*bots, func()) {
+	t.Helper()
+
+	ag := app.Agent{Browsers: browser, VaultIdentity: newVaultIdentity(t)}
+	b := newBotsOn(t, nil, port.ComputerFunctions, ag)
+	ag.Model = b.reviewer
+
+	return b, func() {
+		t.Helper()
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		b.app = appWith(t, b.store, app.Computers{
+			Host: b.host, Screens: b.screens, Options: port.ComputerOptions{IdleTimeout: idleTimeout, LeaseTimeout: leaseTimeout},
+		}, ag)
+
+		if s := b.wake(b.p); s.State != port.StateReady || s.Detail != "" {
+			t.Fatalf("the wake after the restart = %+v, want Ready from the saved computer", s)
+		}
+	}
+}
+
 // wantModelNeverSaw fails the test when a model request holds secret in a
 // form a leak would take.
 func wantModelNeverSaw(t *testing.T, b *bots, secret string) {
@@ -1058,7 +1152,13 @@ func TestToolCuts_showNoPartOfAValue(t *testing.T) {
 // allowAsAsked allows each card the task raises until it raises no more:
 // a task that read a page asks before what an allow rule covers.
 func (b *bots) allowAsAsked() {
-	for allowed := 0; ; {
+	b.allowAsAskedAfter(0)
+}
+
+// allowAsAskedAfter is allowAsAsked for a task that started once the first
+// decided cards had been decided.
+func (b *bots) allowAsAskedAfter(decided int) {
+	for allowed := decided; ; {
 		synctest.Wait()
 
 		cards := b.cards()
