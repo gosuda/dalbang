@@ -239,7 +239,8 @@ type Channel struct {
 	// Spec is what the channel connects to; its Kind is the channel's.
 	Spec ChannelSpec
 	// Enabled: the server listens on the channel. A disabled channel
-	// receives nothing, and its messages that wait are still answered.
+	// receives nothing, and its messages that wait are still answered. An X
+	// channel is always enabled: its owner unlinks it by deleting it.
 	Enabled bool
 	State   ChannelState
 	// Problem is set exactly when State is ChannelFailed.
@@ -249,11 +250,14 @@ type Channel struct {
 }
 
 // Check reports whether c is a channel storage may keep: a spec that passes
-// Validate, a known state, and a known problem exactly for a failure.
+// Validate, an X channel enabled, a known state, and a known problem exactly
+// for a failure.
 func (c Channel) Check() error {
 	switch {
 	case c.Spec == nil || c.Spec.Validate() != nil:
 		return fmt.Errorf("channel %s has no spec, or one that fails Validate", c.ID)
+	case c.Spec.Kind() == ChannelX && !c.Enabled:
+		return fmt.Errorf("X channel %s is disabled; an X channel is unlinked by deleting it", c.ID)
 	case !slices.Contains([]ChannelState{ChannelReady, ChannelFailed}, c.State):
 		return fmt.Errorf("unknown channel state %q", c.State)
 	case (c.State == ChannelFailed) != (c.Problem != ""):
@@ -275,7 +279,7 @@ type ChannelRecord struct {
 }
 
 // ChannelInput is what a bot's owner sets. An X channel comes only from
-// linking an account, so its spec is refused here.
+// linking an account and goes by deleting it, so its spec is refused here.
 type ChannelInput struct {
 	Spec    ChannelSpec
 	Enabled bool
@@ -379,10 +383,18 @@ func checkLine(field, s string, maxRunes int) error {
 
 const (
 	// RFC 5322 caps a line at 998 characters.
-	maxSubjectRunes     = 998
-	maxSenderRunes      = 200
-	maxChannelIDBytes   = 512
-	maxChannelTextRunes = maxChatRunes
+	maxSubjectRunes   = 998
+	maxChannelIDBytes = 512
+)
+
+// The caps of what a received message carries. An adapter cuts the sender
+// and the text to them, puts a space for each control character of the
+// sender, and turns each CR LF and lone CR of the text into LF and each
+// other control character but tab into a space, so a message it hands over
+// passes ChannelMessage.Check.
+const (
+	MaxChannelSenderRunes = 200
+	MaxChannelTextRunes   = maxChatRunes
 )
 
 // MaxWaitingChannelMessages caps the messages one channel keeps that no task
@@ -396,7 +408,7 @@ type ChannelInbound struct {
 	// service delivers twice is stored once.
 	ExternalID string
 	From       UntrustedText
-	// Text is the message's text, cut at maxChannelTextRunes.
+	// Text is the message's text, cut at MaxChannelTextRunes.
 	Text       UntrustedText
 	ReplyTo    ChannelAddress
 	ReceivedAt time.Time
@@ -422,9 +434,9 @@ func (m ChannelMessage) Check(kind ChannelKind) error {
 	switch {
 	case !wireToken(m.ExternalID) || len(m.ExternalID) > maxChannelIDBytes:
 		return fmt.Errorf("channel message %s has no external ID, or one that is not a token", m.ID)
-	case checkLine("from", string(m.From), maxSenderRunes) != nil:
+	case checkLine("from", string(m.From), MaxChannelSenderRunes) != nil:
 		return fmt.Errorf("channel message %s has a sender that is not one short line", m.ID)
-	case checkText("text", string(m.Text), maxChannelTextRunes) != nil:
+	case checkText("text", string(m.Text), MaxChannelTextRunes) != nil:
 		return fmt.Errorf("channel message %s has text past the cap or with control characters", m.ID)
 	case m.ReceivedAt.IsZero():
 		return fmt.Errorf("channel message %s has no receive time", m.ID)
@@ -530,7 +542,11 @@ type XLinkStore interface {
 	TakeXSignIn(ctx context.Context, h TokenHash) (XSignIn, error)
 
 	// XMentionsCursor returns the ID of the newest mention read, and fails
-	// with ErrNotFound before the first SetXMentionsCursor.
+	// with ErrNotFound before the first SetXMentionsCursor. The cursor is the
+	// deployment's, not a channel's: a mention its author's channel refuses
+	// because MaxWaitingChannelMessages wait there is dropped and the cursor
+	// moves past it, so one account's full queue never holds the posts of
+	// every other account.
 	XMentionsCursor(ctx context.Context) (string, error)
 
 	// SetXMentionsCursor makes postID the newest mention read. It refuses

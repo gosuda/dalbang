@@ -175,9 +175,9 @@ func (t *tx) DeleteChannel(_ context.Context, id port.ChannelID) error {
 	default:
 		delete(d.channels, id)
 
-		for mid, m := range d.channelMessages {
+		for mid, m := range d.inbox {
 			if m.Channel == id {
-				delete(d.channelMessages, mid)
+				delete(d.inbox, mid)
 			}
 		}
 
@@ -206,7 +206,7 @@ func (t *tx) ReceiveChannelMessage(_ context.Context, m port.ChannelMessage) err
 		return err
 	}
 
-	d.channelMessages[m.ID] = m
+	d.inbox[m.ID] = m
 
 	return nil
 }
@@ -215,7 +215,7 @@ func (t *tx) ReceiveChannelMessage(_ context.Context, m port.ChannelMessage) err
 func (d *data) admitChannelMessage(m port.ChannelMessage) error {
 	waiting := 0
 
-	for id, other := range d.channelMessages {
+	for id, other := range d.inbox {
 		if id == m.ID || other.Channel == m.Channel && other.ExternalID == m.ExternalID {
 			return port.ErrConflict
 		}
@@ -239,7 +239,7 @@ func (t *tx) WaitingChannelMessages(_ context.Context, bot port.BotID) ([]port.C
 	}
 
 	var msgs []port.ChannelMessage
-	for _, m := range d.channelMessages {
+	for _, m := range d.inbox {
 		if m.Task == "" && d.channels[m.Channel].Channel.Bot == bot {
 			msgs = append(msgs, m)
 		}
@@ -258,7 +258,7 @@ func (t *tx) TakeUpChannelMessage(_ context.Context, id port.ChannelMessageID, t
 		return err
 	}
 
-	m, ok := d.channelMessages[id]
+	m, ok := d.inbox[id]
 	if !ok {
 		return port.ErrNotFound
 	}
@@ -272,14 +272,14 @@ func (t *tx) TakeUpChannelMessage(_ context.Context, id port.ChannelMessageID, t
 	}
 
 	m.Task = task
-	d.channelMessages[id] = m
+	d.inbox[id] = m
 
 	return nil
 }
 
 // answers reports whether task took up a message.
 func (d *data) answers(task port.TaskID) bool {
-	for _, m := range d.channelMessages {
+	for _, m := range d.inbox {
 		if m.Task == task {
 			return true
 		}
@@ -290,7 +290,7 @@ func (d *data) answers(task port.TaskID) bool {
 
 func (t *tx) ChannelMessageOfTask(_ context.Context, task port.TaskID) (port.ChannelMessage, error) {
 	return lookup(t, func(d *data) (port.ChannelMessage, bool) {
-		for _, m := range d.channelMessages {
+		for _, m := range d.inbox {
 			if task != "" && m.Task == task {
 				return m, true
 			}

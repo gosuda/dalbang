@@ -128,7 +128,12 @@ func TestChannel_Check(t *testing.T) {
 		"ready with problem": func() port.Channel { c := ok; c.Problem = port.ProblemChannelItem; return c }(),
 		"failed without one": func() port.Channel { c := failed; c.Problem = ""; return c }(),
 		"unknown problem":    func() port.Channel { c := failed; c.Problem = "the server said no"; return c }(),
-		"unknown state":      func() port.Channel { c := ok; c.State = "connecting"; return c }(),
+		"disabled X": func() port.Channel {
+			c := ok
+			c.Spec, c.Enabled = port.XChannel{UserID: "12", Username: "ada"}, false
+			return c
+		}(),
+		"unknown state": func() port.Channel { c := ok; c.State = "connecting"; return c }(),
 	} {
 		if c.Check() == nil {
 			t.Errorf("%s: Check() = nil", name)

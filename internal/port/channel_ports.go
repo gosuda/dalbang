@@ -25,8 +25,8 @@ type Channels interface {
 
 	// UpdateChannel replaces the spec and Enabled of p's channel and checks
 	// it again. A spec of another kind fails with an *InvalidError for
-	// spec.kind; an X channel takes only Enabled, and a spec for it fails
-	// as ChannelInput.Validate says.
+	// spec.kind, and so does every update of an X channel, which changes
+	// only by linking again and goes by DeleteChannel.
 	UpdateChannel(ctx context.Context, p Principal, id ChannelID, in ChannelInput) (Channel, error)
 
 	// DeleteChannel deletes p's channel with the messages it received. A
@@ -191,7 +191,8 @@ type X interface {
 	// XMentions returns the mentions of the deployment's account after
 	// sinceID. An empty sinceID asks for none: the result only marks where
 	// the timeline stands, so posts made before the server read it start
-	// nothing.
+	// nothing. X keeps no mention for a reader that moved past it, so a
+	// mention the server cannot store is lost, as XLinkStore says.
 	XMentions(ctx context.Context, sinceID string) (XMentions, error)
 
 	// ReplyX posts text as a reply to post postID.

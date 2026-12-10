@@ -1414,8 +1414,11 @@ the task is tainted from its first turn: every call in it that can reach
 the network, write to the bot's memory or speak for the person asks first.
 A message that arrives while the bot works waits, and starts its own task
 when the bot is free, oldest first. A channel keeps at most 50 waiting
-messages; the service's next delivery of a message past that is refused,
-so it comes again.
+messages. A message past that is refused: Slack delivers it again, since
+it stays unacknowledged; Teams gets `rate_limited`; a mailbox reads it
+again on its next check. An X mention past that is dropped, since the
+mentions are read for the whole deployment at once and one account's full
+queue must not hold everyone else's posts.
 
 A reply is a draft. The bot writes it with `reply_message`, or on X with
 `confirm_post`, and both are `gated`: each raises a card whose action
@@ -1473,7 +1476,8 @@ A **channel** answer:
   or `unreachable` (the service could not be reached, or broke its
   protocol). The server never quotes the service's own words.
 - A disabled channel receives nothing. Its waiting messages are still
-  answered.
+  answered. An X channel is always enabled; deleting it unlinks the X
+  account.
 
 **Channel input** is the request body of create and update:
 `{"spec":{...},"enabled":true}`. Every input error is `invalid`, and its
@@ -1502,7 +1506,8 @@ This adds a channel to the bot and checks it, as Test does.
 ### `PUT /v1/channels/{id}` (auth)
 
 This replaces the spec and `enabled` and checks the channel again. An X
-channel takes `{"enabled":...}` alone.
+channel changes only by linking again, so every update of one is
+`invalid` for `spec.kind`.
 
 - Request: channel input, of the channel's own kind.
 - 200: the channel.
