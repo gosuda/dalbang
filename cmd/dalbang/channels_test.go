@@ -240,8 +240,10 @@ func TestChannels_mailboxEndToEnd(t *testing.T) {
 		r.answerOnce(port.ChannelMailbox)
 
 		sent := mail.Sent()
-		if len(sent) != 1 || !slices.Equal(sent[0].To, []string{"ticket-42@example.com"}) {
-			t.Fatalf("SMTP accepted %+v, want one reply to ticket-42@example.com, the Reply-To", sent)
+		// The local part keeps its case, which its host may tell apart (RFC
+		// 5321 2.4); only the domain is lowercased.
+		if len(sent) != 1 || !slices.Equal(sent[0].To, []string{"Ticket-42@example.com"}) {
+			t.Fatalf("SMTP accepted %+v, want one reply to Ticket-42@example.com, the Reply-To", sent)
 		}
 
 		msg, err := netmail.ReadMessage(strings.NewReader(sent[0].Data))

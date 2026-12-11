@@ -347,8 +347,8 @@ func (a ChannelAddress) Validate(kind ChannelKind) error {
 		errs = append(errs, CheckHTTPSURL("reply_to.service_url", a.ServiceURL))
 		unused("reply_to.subject", a.Subject)
 	case ChannelMailbox:
-		if (CallTarget{Kind: TargetRecipient, Value: a.Conversation}).Validate() != nil || a.Conversation == "" {
-			errs = append(errs, &InvalidError{Field: "reply_to.conversation", Reason: "must be a lowercase address"})
+		if !replyAddress(a.Conversation) {
+			errs = append(errs, &InvalidError{Field: "reply_to.conversation", Reason: "must be an address whose domain is lowercase"})
 		}
 
 		token("reply_to.thread", a.Thread, false)
@@ -364,6 +364,15 @@ func (a ChannelAddress) Validate(kind ChannelKind) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// replyAddress reports whether s is an address a reply can go to: a
+// canonical recipient but for the case of its local part, which RFC 5321
+// 2.4 leaves to the mailbox's host.
+func replyAddress(s string) bool {
+	local, domain, ok := strings.Cut(s, "@")
+
+	return ok && (CallTarget{Kind: TargetRecipient, Value: strings.ToLower(local) + "@" + domain}).Validate() == nil
 }
 
 // wireToken reports whether s is 1 to maxWireTokenBytes printable ASCII

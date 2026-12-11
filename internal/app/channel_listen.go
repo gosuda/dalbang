@@ -446,7 +446,8 @@ func mailCursorOf(cursor, source string) (mailCursor, error) {
 // only marks where the folder stands, so the mail already there starts
 // nothing, as does a folder whose UIDVALIDITY changed or a channel moved to
 // another folder, server or login. A message that can
-// never be stored, as one whose sender is no address, is passed over; one
+// never be stored, as one whose sender is no address, is passed over, and
+// the log says so; one
 // that cannot be stored now, as when the channel keeps
 // MaxWaitingChannelMessages, holds the cursor before it, so the next read
 // gets it again. A read that stored what it could then signs in to the
@@ -507,6 +508,13 @@ func (a *agent) storeMail(ctx context.Context, id port.ChannelID, after mailCurs
 
 	for _, m := range batch.Messages {
 		err := a.receive(ctx, id, mailInbound(after.Source, batch.Mark.Validity, m))
+		if errors.Is(err, errUnfit) {
+			// The log quotes nothing of the mail: a server can echo a
+			// secret into any part of it.
+			slog.WarnContext(ctx, "a mail was passed over: no reply can go to its sender or reply address, or name its Message-ID",
+				"channel", id, "uid", m.UID)
+		}
+
 		if err != nil && !errors.Is(err, port.ErrConflict) && !passedOver(err) {
 			return mark, err
 		}
@@ -539,10 +547,18 @@ func mailInbound(source string, validity uint32, m port.MailMessage) port.Channe
 	}
 }
 
-// mailAddress is address in the canonical form approval rules match a
-// recipient in.
+// mailAddress is address as a reply goes to it: its domain, whose case
+// means nothing, in lowercase, and its local part as written, since RFC 5321
+// 2.4 lets the mailbox's host tell its case apart.
 func mailAddress(address port.UntrustedText) string {
-	return strings.ToLower(strings.TrimSpace(string(address)))
+	s := strings.TrimSpace(string(address))
+
+	at := strings.LastIndexByte(s, '@')
+	if at < 0 {
+		return s
+	}
+
+	return s[:at] + strings.ToLower(s[at:])
 }
 
 // maxSubjectRunes is RFC 5322's cap of a line, which a subject must keep.
