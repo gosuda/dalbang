@@ -101,6 +101,10 @@ func (c *Client) Done() <-chan struct{} { return c.done }
 
 // Err is why the Client stopped: a stream error, ErrProtocol or ErrAuth
 // wrapped, the cause of the context, or ErrClosed. It is nil while running.
+// The stream error is the first one the reader meets: io.EOF when the server
+// hangs up while the Client waits for it, and the error of the write when the
+// server is gone before the Client has sent its request for the next update.
+// The write of Key, Pointer or ClientCutText fails only its caller.
 func (c *Client) Err() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

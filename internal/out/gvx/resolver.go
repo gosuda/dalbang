@@ -93,8 +93,9 @@ func readNameservers(root fs.FS, name string) ([]netip.AddrPort, error) {
 // resolver asks the host's DNS servers for a name's A and AAAA records
 // itself: once gvx has locked the worker down, Go's resolver can no longer
 // read the host's resolver files. gvx answers the guest's own queries
-// through its relay, which an embedder cannot hook
-// (gfire-sigs/gvx#486), so the two can only ask the same servers.
+// through its relay, which the worker does not hook with gvx's
+// Config.LookupHost (gfire-sigs/gvx#486), so the two can only ask the same
+// servers.
 type resolver struct {
 	servers []netip.AddrPort
 	dial    func(ctx context.Context, network, address string) (net.Conn, error)

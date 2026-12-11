@@ -99,10 +99,9 @@ func TestHost_restoredBrowserKeepsItsTabs(t *testing.T) {
 	first := port.ComputerSpec{Owner: "e2e-tabs", ScreenPassword: rand.Text()[:8], Checkpoints: gvx.NewSealer(t), Policy: port.DefaultTeamPolicy}
 
 	comp := bootDesktop(ctx, t, h, first)
-	launchQuietBrowser(ctx, t, comp)
+	launchBrowser(ctx, t, comp)
 
 	before := browserTabs(ctx, t, comp, true)
-	awaitNoNATConnection(ctx, t, comp)
 
 	ref, err := comp.Checkpoint(ctx)
 	if err != nil {
@@ -151,72 +150,16 @@ func bootDesktop(ctx context.Context, t *testing.T, h *gvx.Host, spec port.Compu
 	return comp.(*gvx.Computer)
 }
 
-// launchQuietBrowser starts the guest's browser as the app does, but with no
-// network, so it holds no connection through the NAT, which a checkpoint
-// cannot save (awaitNoNATConnection). The restore under test does not depend
-// on what the browser loads. This works around gfire-sigs/gvx#487, which
-// gfire-sigs/gvx#488 fixed in 86ac3bae. go.mod still pins gvx 04efe8fd, which
-// lacks the fix, so delete it once a gvx release with the fix is pinned.
-func launchQuietBrowser(ctx context.Context, t *testing.T, comp *gvx.Computer) {
+// launchBrowser starts the guest's browser as the app does.
+func launchBrowser(ctx context.Context, t *testing.T, comp *gvx.Computer) {
 	t.Helper()
 
 	launch := port.ExecSpec{Argv: []string{
-		"sh", "-c", `setsid -f "$@" </dev/null >/dev/null 2>&1`, "sh", port.GuestBrowserCommand,
-		"--proxy-server=127.0.0.1:1", "--disable-background-networking",
+		"sh", "-c", `setsid -f "$@" </dev/null >/dev/null 2>&1`, "sh", port.GuestBrowserCommand, "about:blank",
 	}}
 	if status, err := comp.Exec(ctx, launch); err != nil || status != 0 {
 		t.Fatalf("launch the browser: status %d, %v", status, err)
 	}
-}
-
-// awaitNoNATConnection waits until the guest has held no established TCP
-// connection beyond its loopback for two seconds. gvx cannot save one in a
-// checkpoint (type "stack.NATRelayOwner" is not registered), and Chromium's
-// own background traffic opens one now and then, which fails the checkpoint
-// at random. This is the other half of the workaround for gfire-sigs/gvx#487,
-// which gfire-sigs/gvx#488 fixed in 86ac3bae: delete it, and
-// launchQuietBrowser's, once a gvx release with the fix is pinned.
-func awaitNoNATConnection(ctx context.Context, t *testing.T, comp *gvx.Computer) {
-	t.Helper()
-
-	var quietSince time.Time
-
-	err := pollUntil(ctx, func() bool {
-		var table strings.Builder
-
-		status, err := comp.Exec(ctx, port.ExecSpec{Argv: []string{"cat", "/proc/net/tcp", "/proc/net/tcp6"}, Stdout: &table})
-		if err != nil || status != 0 || establishedBeyondLoopback(table.String()) {
-			quietSince = time.Time{}
-
-			return false
-		}
-
-		if quietSince.IsZero() {
-			quietSince = time.Now()
-		}
-
-		return time.Since(quietSince) >= 2*time.Second
-	})
-	if err != nil {
-		t.Fatalf("the guest kept a connection through its NAT open: %v", err)
-	}
-}
-
-// establishedBeyondLoopback reports whether table, /proc/net/tcp or tcp6 of
-// the guest, lists an established connection to an address but loopback.
-func establishedBeyondLoopback(table string) bool {
-	for line := range strings.SplitSeq(table, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 4 || fields[3] != "01" { // 01 is ESTABLISHED
-			continue
-		}
-
-		if remote, _, _ := strings.Cut(fields[2], ":"); remote != "0100007F" && remote != "00000000000000000000000001000000" {
-			return true
-		}
-	}
-
-	return false
 }
 
 // tabsOfBrowser is the tabs a browser had open, by ID, and the one in front.

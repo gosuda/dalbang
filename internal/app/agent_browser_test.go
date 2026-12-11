@@ -32,10 +32,13 @@ type guestBrowser struct {
 	serving bool
 	// +checklocks:mu
 	launches []time.Time
+	// +checklocks:mu
+	pages [][]string
 }
 
 func (g *guestBrowser) exec(_ context.Context, spec port.ExecSpec) (int, error) {
-	if spec.User != "" || !slices.Contains(spec.Argv, port.GuestBrowserCommand) {
+	wrapper := slices.Index(spec.Argv, port.GuestBrowserCommand)
+	if spec.User != "" || wrapper < 0 {
 		return 1, nil
 	}
 
@@ -43,6 +46,7 @@ func (g *guestBrowser) exec(_ context.Context, spec port.ExecSpec) (int, error) 
 	defer g.mu.Unlock()
 
 	g.launches = append(g.launches, time.Now())
+	g.pages = append(g.pages, spec.Argv[wrapper+1:])
 
 	return 0, nil
 }
@@ -64,6 +68,14 @@ func (g *guestBrowser) launched() []time.Time {
 	defer g.mu.Unlock()
 
 	return slices.Clone(g.launches)
+}
+
+// opened is what each launch asked the browser to show.
+func (g *guestBrowser) opened() [][]string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return slices.Clone(g.pages)
 }
 
 // frontTab is a browser showing one page, which holds no form to fill.
@@ -112,7 +124,9 @@ func browse(t *testing.T, g *guestBrowser) (port.ToolResultPart, time.Duration) 
 }
 
 // TestBrowserTool_opensTheBrowser: nothing opens the browser at boot, so
-// the tool opens it once, as the desktop user, and uses it once it serves.
+// the tool opens it once, as the desktop user, on a blank page, and uses it
+// once it serves. The browser's own first page swaps its document a few
+// seconds into the start, under the tool's first call.
 func TestBrowserTool_opensTheBrowser(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := &guestBrowser{startsIn: 3 * time.Second}
@@ -124,6 +138,10 @@ func TestBrowserTool_opensTheBrowser(t *testing.T) {
 
 		if n := len(g.launched()); n != 1 {
 			t.Errorf("the browser was launched %d times, want once", n)
+		}
+
+		if got, want := g.opened(), [][]string{{"about:blank"}}; !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("the browser was opened on %q, want %q", got, want)
 		}
 	})
 }

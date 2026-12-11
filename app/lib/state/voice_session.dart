@@ -128,10 +128,11 @@ final class VoiceSession extends ChangeNotifier {
     await start();
   }
 
-  /// Whether the client sends what the microphone hears: always in
-  /// realtime, which finds where the person stops itself, and between a
-  /// press and its release in pipeline.
-  bool get _sending => mode == VoiceMode.realtime || pushing;
+  /// Whether the client sends what the microphone hears: once the socket is
+  /// open, always in realtime, which finds where the person stops itself, and
+  /// between a press and its release in pipeline. The socket drops what is
+  /// sent before it opens, which would cut the start off an utterance.
+  bool get _sending => open && (mode == VoiceMode.realtime || pushing);
 
   void _heard(Uint8List chunk) {
     for (final frame in _framer.add(chunk)) {
@@ -165,8 +166,12 @@ final class VoiceSession extends ChangeNotifier {
   }
 
   /// press starts the person's utterance in pipeline mode; a reply playing
-  /// stops, since the person talks over it.
+  /// stops, since the person talks over it. Before the socket opens it starts
+  /// nothing: the utterance would reach the server with its start cut off.
   Future<void> press() async {
+    if (!open) {
+      return;
+    }
     pushing = true;
     _uttered = 0;
     _notify();

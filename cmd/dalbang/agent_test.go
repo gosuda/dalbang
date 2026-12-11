@@ -11,6 +11,7 @@ import (
 	nethttp "net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -412,9 +413,19 @@ func (s *inProcess) post(t *testing.T, session sessionBody, bot port.BotID, text
 	return decodeAnswer[postedBody](t, s.expect(t, post("/v1/bots/"+string(bot)+"/messages", msg).as(session.AccessToken), nethttp.StatusCreated)).Task
 }
 
-// botEvents is a client's events socket on one bot.
+// botEvents is a client's events socket on one bot. A goroutine reads the
+// socket for as long as the test runs, so that it answers the server's pings
+// between the reads of a test: the server drops a client that does not, and a
+// test that hibernates and wakes a real computer between two tasks is silent
+// for longer than the server waits.
 type botEvents struct {
-	conn *websocket.Conn
+	frames chan frameRead
+}
+
+// frameRead is what one read of the socket returned.
+type frameRead struct {
+	data []byte
+	err  error
 }
 
 func watchBot(t *testing.T, s *inProcess, bot port.BotID, session sessionBody) *botEvents {
@@ -424,7 +435,14 @@ func watchBot(t *testing.T, s *inProcess, bot port.BotID, session sessionBody) *
 	if err != nil {
 		t.Fatalf("dial the bot's events: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.CloseNow() })
+
+	var reader sync.WaitGroup
+
+	t.Cleanup(func() {
+		_ = conn.CloseNow()
+
+		reader.Wait()
+	})
 
 	auth, err := json.Marshal(map[string]string{"type": "auth", "access_token": session.AccessToken})
 	if err != nil {
@@ -435,7 +453,52 @@ func watchBot(t *testing.T, s *inProcess, bot port.BotID, session sessionBody) *
 		t.Fatalf("authenticate the bot's events: %v", err)
 	}
 
-	return &botEvents{conn: conn}
+	// A test reads far fewer frames than this holds; a full queue would block
+	// the reader, and with it the pongs.
+	frames := make(chan frameRead, 1<<12)
+
+	reader.Go(func() {
+		for {
+			_, data, err := conn.Read(t.Context())
+
+			select {
+			case frames <- frameRead{data: data, err: err}:
+			case <-t.Context().Done():
+				return
+			}
+
+			if err != nil {
+				return
+			}
+		}
+	})
+
+	return &botEvents{frames: frames}
+}
+
+// next returns the next event of the socket, after the count the test has
+// read, and ends the test when the socket or ctx does.
+func (b *botEvents) next(ctx context.Context, t *testing.T, count int) eventFrame {
+	t.Helper()
+
+	var read frameRead
+
+	select {
+	case read = <-b.frames:
+	case <-ctx.Done():
+		t.Fatalf("read the bot's events after %d: %v", count, context.Cause(ctx))
+	}
+
+	if read.err != nil {
+		t.Fatalf("read the bot's events after %d: %v", count, read.err)
+	}
+
+	var e eventFrame
+	if err := json.Unmarshal(read.data, &e); err != nil || e.Type != "event" {
+		t.Fatalf("frame %s, want an event", read.data)
+	}
+
+	return e
 }
 
 // until reads events until done holds for one, and returns every event
@@ -449,15 +512,7 @@ func (b *botEvents) until(t *testing.T, done func(eventFrame) bool) []eventFrame
 	var seen []eventFrame
 
 	for {
-		_, data, err := b.conn.Read(ctx)
-		if err != nil {
-			t.Fatalf("read the bot's events after %d: %v", len(seen), err)
-		}
-
-		var e eventFrame
-		if err := json.Unmarshal(data, &e); err != nil || e.Type != "event" {
-			t.Fatalf("frame %s, want an event", data)
-		}
+		e := b.next(ctx, t, len(seen))
 
 		if len(seen) > 0 && e.Seq <= seen[len(seen)-1].Seq {
 			t.Fatalf("event seq %d after %d", e.Seq, seen[len(seen)-1].Seq)
