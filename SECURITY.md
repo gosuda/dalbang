@@ -50,7 +50,14 @@ The two package rows close the path that the others leave open. A workflow file 
 
 ## CI on Depot runners
 
-Workflow jobs run on Depot runners, with two exceptions that run on GitHub's own runners. A pull request from a fork runs there, so code nobody here has reviewed never reaches Depot. The publish job runs there too, so the registry credential never leaves GitHub. Depot presets `GOCACHEPROG` on those runners to a Go build cache that every branch of the repository shares, so a pull request could leave compiler output that a later run on `main` reuses. Each step that runs `go` unsets the variable and fails unless `go env GOCACHEPROG` is empty, and setup-go keeps no cache. A pull request from a branch of this repository can edit those steps, but only someone with write access can push such a branch. To block the cache for those runs too, turn off "Allow Actions jobs to automatically connect to Depot Cache" in the Depot organization's settings. The Depot GitHub app also needs access to this repository, and the organization's runner group must allow public repositories.
+Workflow jobs run on Depot runners, with two exceptions that the workflow files route to GitHub's own runners: a pull request from a fork, and the publish job, so the registry credential never leaves GitHub. The routing of fork pull requests is not a security boundary. A `pull_request` run uses the workflow files of the pull request's merge commit, so a fork can edit `runs-on` back to a Depot label, or edit any step. Depot presets `GOCACHEPROG` on its runners to a Go build cache that every branch of the repository shares, so a run that reaches Depot could leave compiler output that a later run on `main` reuses. Each step that runs `go` unsets the variable and fails unless `go env GOCACHEPROG` is empty, and setup-go keeps no cache, but an edited workflow can drop those steps too. Two settings outside this repository make the boundary, and both are required:
+
+| Where | Setting |
+|---|---|
+| Depot organization settings | "Allow Actions jobs to automatically connect to Depot Cache" is off, so no job, from a fork or from a branch of this repository, reaches the shared cache |
+| Repository: Actions, fork pull request workflows | "Require approval for all external contributors", so no fork run starts before a maintainer has read its changes to `.github/workflows` |
+
+The Depot GitHub app also needs access to this repository, and the organization's runner group must allow public repositories.
 
 ## Known residual risks
 
