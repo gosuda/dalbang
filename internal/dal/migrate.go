@@ -467,6 +467,21 @@ var schema = []step{
 			id INTEGER PRIMARY KEY CHECK (id = 1),
 			since_id TEXT NOT NULL CHECK (since_id <> '')
 		) STRICT`},
+	// An X link's redirect lands once and parks the X account it traded the
+	// code for, with the hash of the handoff secret that finishes it, in
+	// x_landings. The account is the key, so an account parks at most one
+	// landing, which bounds the table.
+	{name: "park-x-link-landings", sql: `
+		ALTER TABLE x_sign_ins ADD COLUMN return_to TEXT NOT NULL DEFAULT 'web' CHECK (return_to IN ('web', 'app'));
+		CREATE TABLE x_landings (
+			account TEXT PRIMARY KEY REFERENCES accounts (id),
+			state_hash BLOB NOT NULL UNIQUE CHECK (length(state_hash) = 32),
+			bot TEXT NOT NULL REFERENCES bots (id),
+			user_id TEXT NOT NULL,
+			username TEXT NOT NULL,
+			handoff_hash BLOB NOT NULL CHECK (length(handoff_hash) = 32),
+			expires_at TEXT NOT NULL
+		) STRICT, WITHOUT ROWID`},
 	// Teams, Team Bots, SSO, retention and the telemetry export. An account
 	// is in at most one team: team_members is keyed by account. Triggers keep
 	// an owner in every team, keep a member who shares a bot or skill in the

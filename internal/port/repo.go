@@ -147,6 +147,7 @@ type RepoTx interface {
 	ChannelWatchStore
 	ChannelMessageStore
 	XLinkStore
+	XMentionStore
 	TeamStore
 	MemberStore
 	SharingStore

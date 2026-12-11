@@ -69,8 +69,8 @@ class DalbangApp extends StatelessWidget {
   /// Where sign-ins and link pages open.
   final Browser browser;
 
-  /// The returns of MCP sign-ins that reach this device, or null where the
-  /// platform hears none.
+  /// The returns of MCP sign-ins and X links that reach this device, or null
+  /// where the platform hears none.
   final Stream<McpReturn>? returns;
 
   /// How an organisation's sign-in comes back, and the return the client

@@ -594,7 +594,7 @@ func (a *agent) readMentions(ctx context.Context) {
 // moves the cursor past all of them. A post its channel refuses, for being
 // full or for any reason it would refuse again, is dropped: X keeps no
 // mention for a reader that moved past it, and one account's full queue
-// must not hold everyone else's posts (XLinkStore.XMentionsCursor). A
+// must not hold everyone else's posts (XMentionStore.XMentionsCursor). A
 // storage failure holds the cursor, so the next read gets the posts again.
 func (a *agent) mentions(ctx context.Context) error {
 	var since string

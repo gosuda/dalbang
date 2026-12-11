@@ -2022,36 +2022,84 @@ account start nothing. When the server first reads the mentions, those
 already there start nothing.
 
 The link uses OAuth 2.0 with PKCE (S256) against X. The verifier is sealed
-to the account's vault key, the state is kept as its hash, completes one
-link and lapses after 10 minutes, and the token X gives is used once to
-read who signed in, then revoked. An account has one link under way: a
-new one replaces the account's unfinished one, whose state then completes
-nothing.
+to the account's vault key, the state is kept as its hash, lands one link
+and lapses after 10 minutes, and the token X gives is used once to read who
+signed in, then revoked. An account has one link under way: a new one
+replaces the account's unfinished one, landed or not, whose state and
+handoff then complete nothing.
 
-On a server whose operator configured no X account, both routes answer
-`unavailable`.
+A link returns as an MCP sign-in does, in two steps, so that only a client
+of the account that started it finishes it:
+
+1. The client opens `sign_in_url` and keeps its `state` parameter as a
+   link it started.
+2. The person signs in at X, which sends the browser to the callback with
+   `state` and `code`. That browser holds no session. The callback takes
+   the link, trades the code at once, since X's code lapses within
+   seconds, parks the X account it names on the server, and answers with a
+   page that holds the *handoff*: the state and a one-time secret that no
+   header, log, event or other answer carries.
+3. The page hands the handoff to a client of the same device. For `web` it
+   posts the text `{"state":"...","handoff":"..."}` on the BroadcastChannel
+   `dalbang-x-link`, which every page of the server's origin shares. For
+   `app` it links the native app at
+   `dalbang://x-link#state=<state>&handoff=<secret>` and runs no script.
+4. The client that started the link takes the return up, and only when its
+   state is one that client started, and posts the handoff to
+   [`POST /v1/x/oauth/finish`](#post-v1xoauthfinish-auth) with its session.
+
+The state alone links nothing, since whoever started a link knows it: the
+server makes the channel only with the secret, for the account that started
+the link. The callback's address lands at most once, so a second load of it
+gets no handoff, and any finish of a landing takes it.
+
+On a server whose operator configured no X account, every route of a link
+answers `unavailable`.
 
 ### `POST /v1/bots/{id}/x-link` (auth)
 
 This starts a link of the caller's X account to the bot, their main bot.
+The query parameter `return_to`, `web` by default or `app`, says how
+the callback hands the link back, as an MCP sign-in's does; any other
+value, or a second `return_to`, is `invalid` with `field` `return_to`.
 
 - 200: `{"sign_in_url":"..."}`: open it in a browser.
 - Errors: `not_found`, `conflict` (the bot is archived, or is a chat with a
-  Team Bot, which holds no channel).
+  Team Bot, which holds no channel), `invalid`.
 
-### `GET /v1/x/oauth/callback?state=<state>&code=<code>`
+### `GET /v1/x/oauth/callback` (no auth)
 
-X sends the person's browser here after the sign-in. It needs no session:
-`state` names the link.
+X sends the person's browser here after the sign-in. It needs no session,
+and it links nothing. Only GET lands a link: HEAD and every other method
+answer `invalid` and land nothing.
 
-- 200: a short HTML page that says the X account is linked, and the person
-  may close the window. The account's X channel now names the bot, in
-  place of any earlier one.
-- An unknown or used `state`, an expired link, a refused code, an X
-  account another account linked, or an `error` parameter from X answers
-  4xx with an HTML page that says the link failed and to start it again
-  from the app.
-- Every answer carries the headers of the MCP callback.
+- Query: `state` and `code`, each given once, the code at most 4 KiB.
+  `error` is X's refusal.
+- 200: an HTML page that hands the handoff over as the link's `return_to`
+  says, under the policy of the MCP callback's page.
+- Errors, as an HTML page that says the link failed and holds no handoff:
+  400 (`error`, or a missing, repeated, empty or too long parameter), 404
+  (an unknown state, or one that already landed), 410 (more than 10 minutes
+  after the link started), 403 (X refused the code) and 503 (X could not be
+  reached, or the server links no X accounts).
+- Every page it answers with carries the headers of the MCP callback's.
+
+### `POST /v1/x/oauth/finish` (auth)
+
+This finishes a landed link with its handoff. Only a session of the account
+that started the link does, and only with the secret the callback's page
+gave the browser. Any finish of a landing takes it, whether it succeeds or
+not, so a try with another account's session or another secret spends the
+link.
+
+- Request: `{"state":"...","handoff":"..."}`.
+- 200: the X channel, on the bot the link named, in place of the account's
+  earlier one.
+- Errors: `not_found` (a state that has not landed or was taken, a link of
+  another account's, a missing or wrong `handoff`, or a bot that is gone),
+  `expired` (a landed link finished more than 10 minutes after it started),
+  `conflict` (the bot is archived, or another account linked the X
+  account).
 
 ### Meetings
 

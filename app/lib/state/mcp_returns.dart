@@ -4,9 +4,9 @@ import 'mcp_returns_native.dart'
     if (dart.library.js_interop) 'mcp_returns_web.dart'
     as platform;
 
-/// What the page that an MCP sign-in's redirect reached hands over: the
-/// sign-in's state and the one-time secret that finishes it, posted with the
-/// session of the account that started the sign-in.
+/// What the page that the redirect of an MCP sign-in or an X link reached
+/// hands over: its state and the one-time secret that finishes it, posted
+/// with the session of the account that started it.
 final class McpReturn {
   const McpReturn(this.state, this.handoff);
 
@@ -34,8 +34,9 @@ McpReturn? readMcpReturn(String message) {
   return null;
 }
 
-/// The returns that reach this instance of the client, or null where the
-/// platform hears none: the web's arrive over the BroadcastChannel that
-/// every page of the server's origin shares, so every tab of the client sees
-/// each return, and only the tab that started the sign-in may take it up.
+/// The returns of MCP sign-ins and X links that reach this instance of the
+/// client, or null where the platform hears none: the web's arrive over the
+/// BroadcastChannels that every page of the server's origin shares, so every
+/// tab of the client sees each return, and only the tab that started the
+/// sign-in or link may take it up.
 Stream<McpReturn>? platformMcpReturns() => platform.mcpReturns();

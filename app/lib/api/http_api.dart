@@ -485,6 +485,17 @@ final class HttpApi implements Api {
   );
 
   @override
+  Future<Channel> finishXLink(String state, String handoff) async =>
+      Channel.decode(
+        _object(
+          await _call('POST', 'v1/x/oauth/finish', {
+            'state': state,
+            'handoff': handoff,
+          }),
+        ),
+      );
+
+  @override
   Uri teamsEndpoint(String channelId) =>
       _server.resolve('v1/channels/${_segment(channelId)}/teams/activities');
 

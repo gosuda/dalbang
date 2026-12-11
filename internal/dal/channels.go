@@ -385,31 +385,44 @@ func (t *tx) CreateXSignIn(ctx context.Context, s port.XSignIn) error {
 		return fmt.Errorf("create X sign-in of %s: the verifier is not sealed", s.Account)
 	}
 
-	var owner port.AccountID
-
-	err := t.sql.QueryRowContext(ctx, `SELECT owner FROM bots WHERE id = ?`, string(s.Bot)).Scan(&owner)
-
-	switch {
-	case err != nil:
-		return fmt.Errorf("create X sign-in of %s: bot %s: %w", s.Account, s.Bot, err)
-	case owner != s.Account:
-		return fmt.Errorf("create X sign-in of %s: bot %s is %s's", s.Account, s.Bot, owner)
+	if s.Return.Validate() != nil {
+		return fmt.Errorf("create X sign-in of %s: the return %q is neither web nor app", s.Account, s.Return)
 	}
 
-	if _, err := t.exec(ctx, `INSERT INTO x_sign_ins (state_hash, account, bot, verifier, redirect_uri, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		s.StateHash[:], string(s.Account), string(s.Bot), []byte(s.Verifier), s.RedirectURI, timeText(s.ExpiresAt)); err != nil {
+	if err := t.botOf(ctx, s.Account, s.Bot); err != nil {
+		return fmt.Errorf("create X sign-in of %s: %w", s.Account, err)
+	}
+
+	if _, err := t.exec(ctx, `INSERT INTO x_sign_ins (state_hash, account, bot, verifier, redirect_uri, return_to, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		s.StateHash[:], string(s.Account), string(s.Bot), []byte(s.Verifier), s.RedirectURI, string(s.Return), timeText(s.ExpiresAt)); err != nil {
 		return fmt.Errorf("create X sign-in of %s: %w", s.Account, err)
 	}
 
 	return nil
 }
 
+// botOf fails unless bot is a stored bot of account's.
+func (t *tx) botOf(ctx context.Context, account port.AccountID, bot port.BotID) error {
+	var owner port.AccountID
+
+	err := t.sql.QueryRowContext(ctx, `SELECT owner FROM bots WHERE id = ?`, string(bot)).Scan(&owner)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("bot %s: %w", bot, err)
+	case owner != account:
+		return fmt.Errorf("bot %s is %s's", bot, owner)
+	default:
+		return nil
+	}
+}
+
 func (t *tx) TakeXSignIn(ctx context.Context, h port.TokenHash) (port.XSignIn, error) {
 	s := port.XSignIn{StateHash: h}
 
 	err := t.sql.QueryRowContext(ctx, `
-		DELETE FROM x_sign_ins WHERE state_hash = ? RETURNING account, bot, verifier, redirect_uri, expires_at`, h[:]).
-		Scan(&s.Account, &s.Bot, &s.Verifier, &s.RedirectURI, timeColumn(&s.ExpiresAt))
+		DELETE FROM x_sign_ins WHERE state_hash = ? RETURNING account, bot, verifier, redirect_uri, return_to, expires_at`, h[:]).
+		Scan(&s.Account, &s.Bot, &s.Verifier, &s.RedirectURI, &s.Return, timeColumn(&s.ExpiresAt))
 	if err != nil {
 		return port.XSignIn{}, fmt.Errorf("take X sign-in: %w", classify(err))
 	}
@@ -417,31 +430,90 @@ func (t *tx) TakeXSignIn(ctx context.Context, h port.TokenHash) (port.XSignIn, e
 	return s, nil
 }
 
-func (t *tx) DropXSignIns(ctx context.Context, account port.AccountID, now time.Time) error {
-	lapsed, err := t.lapsedXSignIns(ctx, now)
+func (t *tx) ParkXLanding(ctx context.Context, l port.XLanding) error {
+	if err := t.botOf(ctx, l.Account, l.Bot); err != nil {
+		return fmt.Errorf("park X landing of %s: %w", l.Account, err)
+	}
+
+	// The account's landing goes first, so the insert conflicts only with
+	// another account's state hash, never replaces that landing.
+	if _, err := t.exec(ctx, `DELETE FROM x_landings WHERE account = ?`, string(l.Account)); err != nil {
+		return fmt.Errorf("park X landing of %s: %w", l.Account, err)
+	}
+
+	if _, err := t.exec(ctx, `
+		INSERT INTO x_landings (account, state_hash, bot, user_id, username, handoff_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		string(l.Account), l.StateHash[:], string(l.Bot), l.User.ID, l.User.Username, l.Handoff[:], timeText(l.ExpiresAt)); err != nil {
+		return fmt.Errorf("park X landing of %s: %w", l.Account, err)
+	}
+
+	return nil
+}
+
+func (t *tx) TakeXLanding(ctx context.Context, h port.TokenHash) (port.XLanding, error) {
+	l := port.XLanding{StateHash: h}
+
+	var handoff []byte
+
+	err := t.sql.QueryRowContext(ctx, `
+		DELETE FROM x_landings WHERE state_hash = ? RETURNING account, bot, user_id, username, handoff_hash, expires_at`, h[:]).
+		Scan(&l.Account, &l.Bot, &l.User.ID, &l.User.Username, &handoff, timeColumn(&l.ExpiresAt))
 	if err != nil {
-		return fmt.Errorf("drop X sign-ins of %s: %w", account, err)
+		return port.XLanding{}, fmt.Errorf("take X landing: %w", classify(err))
 	}
 
-	if _, err := t.exec(ctx, `DELETE FROM x_sign_ins WHERE account = ?`, string(account)); err != nil {
-		return fmt.Errorf("drop X sign-ins of %s: %w", account, err)
-	}
+	copy(l.Handoff[:], handoff)
 
-	for _, h := range lapsed {
-		if _, err := t.exec(ctx, `DELETE FROM x_sign_ins WHERE state_hash = ?`, h); err != nil {
-			return fmt.Errorf("drop a lapsed X sign-in: %w", err)
+	return l, nil
+}
+
+func (t *tx) DropXSignIns(ctx context.Context, account port.AccountID, now time.Time) error {
+	for _, q := range []xLinkQueries{
+		{"SELECT state_hash, expires_at FROM x_sign_ins", "DELETE FROM x_sign_ins WHERE account = ?", "DELETE FROM x_sign_ins WHERE state_hash = ?"},
+		{"SELECT state_hash, expires_at FROM x_landings", "DELETE FROM x_landings WHERE account = ?", "DELETE FROM x_landings WHERE state_hash = ?"},
+	} {
+		if err := t.dropXLinks(ctx, q, account, now); err != nil {
+			return fmt.Errorf("drop X links of %s: %w", account, err)
 		}
 	}
 
 	return nil
 }
 
-// lapsedXSignIns returns the state hashes of the sign-ins that expired by
-// now. The times are compared here, not in SQL: the text timeText writes
-// does not sort as the times do, and SQLite's date functions keep less
-// than a nanosecond.
-func (t *tx) lapsedXSignIns(ctx context.Context, now time.Time) ([][]byte, error) {
-	rows, err := t.sql.QueryContext(ctx, `SELECT state_hash, expires_at FROM x_sign_ins`)
+// xLinkQueries read and delete the rows of one table of X links,
+// x_sign_ins or x_landings: all of them, an account's, and one by its state
+// hash.
+type xLinkQueries struct {
+	all, ofAccount, ofState string
+}
+
+// dropXLinks deletes account's rows of q's table and every one that expired
+// by now.
+func (t *tx) dropXLinks(ctx context.Context, q xLinkQueries, account port.AccountID, now time.Time) error {
+	lapsed, err := t.lapsedXLinks(ctx, q.all, now)
+	if err != nil {
+		return err
+	}
+
+	if _, err := t.exec(ctx, q.ofAccount, string(account)); err != nil {
+		return err
+	}
+
+	for _, h := range lapsed {
+		if _, err := t.exec(ctx, q.ofState, h); err != nil {
+			return fmt.Errorf("drop a lapsed X link: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// lapsedXLinks returns the state hashes of the rows that query all reads
+// that expired by now. The times are compared here, not in SQL: the text
+// timeText writes does not sort as the times do, and SQLite's date
+// functions keep less than a nanosecond.
+func (t *tx) lapsedXLinks(ctx context.Context, all string, now time.Time) ([][]byte, error) {
+	rows, err := t.sql.QueryContext(ctx, all)
 	if err != nil {
 		return nil, err
 	}

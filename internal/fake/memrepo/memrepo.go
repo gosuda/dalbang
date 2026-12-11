@@ -74,6 +74,7 @@ func New() *Repo {
 		channels:  map[port.ChannelID]port.ChannelRecord{},
 		inbox:     map[port.ChannelMessageID]port.ChannelMessage{},
 		xSignIns:  map[port.TokenHash]port.XSignIn{},
+		xLandings: map[port.AccountID]port.XLanding{},
 		teams:     map[port.TeamID]port.Team{},
 		members:   map[port.AccountID]port.Membership{},
 		providers: map[port.TeamID]port.SSOProvider{},
@@ -163,6 +164,8 @@ type data struct {
 	// inbox holds every message channels received, taken up or waiting.
 	inbox    map[port.ChannelMessageID]port.ChannelMessage
 	xSignIns map[port.TokenHash]port.XSignIn
+	// xLandings is keyed by account, which parks at most one.
+	xLandings map[port.AccountID]port.XLanding
 	// xSince is the X mentions cursor, empty before the first.
 	xSince    string
 	teams     map[port.TeamID]port.Team
@@ -228,6 +231,7 @@ func (d data) clone() data {
 	d.channels = maps.Clone(d.channels)
 	d.inbox = maps.Clone(d.inbox)
 	d.xSignIns = maps.Clone(d.xSignIns)
+	d.xLandings = maps.Clone(d.xLandings)
 	d.teams = maps.Clone(d.teams)
 	d.members = maps.Clone(d.members)
 	d.providers = maps.Clone(d.providers)

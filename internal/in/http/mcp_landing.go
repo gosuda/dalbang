@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"html/template"
@@ -9,18 +10,37 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// mcpChannel is the BroadcastChannel that the landing page of a web sign-in
-// posts its handoff on, and that the web client's pages of this origin listen
-// on.
-const mcpChannel = "dalbang-mcp-sign-in"
+// landingRoute is how the landing route of one kind of sign-in answers:
+// where its page hands the handoff to the client that started the sign-in,
+// the BroadcastChannel that a web page posts it on, which the web client's
+// pages of this origin listen on, and the host of the dalbang:// link that a
+// native page opens, and the page that says the sign-in failed.
+type landingRoute struct {
+	channel, link string
+	failed        landingPage
+}
 
-// landMCPSignIn answers the authorization server's redirect, which carries no
-// session: it lands the sign-in, once, and gives the browser the handoff in
-// the body of the page alone, to hand to a signed-in client of the same
-// device. It finishes nothing, and a second load of the same address finds no
-// sign-in to land, so it gives no handoff. A HEAD request lands nothing: it
-// would use the sign-in up for a page that no one reads.
+// landMCPSignIn answers the authorization server's redirect of an MCP
+// sign-in, as landRedirect says.
 func (h *handler) landMCPSignIn(w nethttp.ResponseWriter, r *nethttp.Request) {
+	h.landRedirect(w, r, mcpLanding, func(ctx context.Context, state string, code port.Secret) (port.Secret, bool, error) {
+		handoff, ret, err := h.app.LandMCPSignIn(ctx, state, code)
+
+		return handoff.Secret, ret == port.MCPReturnApp, err
+	})
+}
+
+// landRedirect answers an OAuth redirect of a sign-in of route's kind,
+// which carries no session. land lands the sign-in, once, and answers the
+// handoff secret and whether the sign-in returns to the app; the page gives
+// the browser the handoff in its body alone, for a signed-in client of the
+// same device to take over. It finishes nothing, and a second load of the
+// same address finds nothing to land, so it gives no handoff; route's
+// failed page answers every refusal. A HEAD request lands nothing: it would
+// use the sign-in up for a page that no one reads.
+func (h *handler) landRedirect(w nethttp.ResponseWriter, r *nethttp.Request, route landingRoute,
+	land func(ctx context.Context, state string, code port.Secret) (port.Secret, bool, error),
+) {
 	if r.Method != nethttp.MethodGet {
 		h.wrongMethod([]string{nethttp.MethodGet})(w, r)
 
@@ -30,19 +50,19 @@ func (h *handler) landMCPSignIn(w nethttp.ResponseWriter, r *nethttp.Request) {
 	// RFC 6749, section 3.1: no parameter of a redirect comes twice.
 	q := r.URL.Query()
 	if q.Has("error") || len(q["state"]) != 1 || len(q["code"]) != 1 {
-		writeLanding(w, nethttp.StatusBadRequest, failedLanding)
+		writeLanding(w, nethttp.StatusBadRequest, route.failed)
 
 		return
 	}
 
-	handoff, ret, err := h.app.LandMCPSignIn(r.Context(), q.Get("state"), port.NewSecret([]byte(q.Get("code"))))
+	secret, app, err := land(r.Context(), q.Get("state"), port.NewSecret([]byte(q.Get("code"))))
 	if err != nil {
-		writeLanding(w, statusOf(h.errorBody(r.Context(), err, w.Header().Get(requestIDHeader)).Code), failedLanding)
+		writeLanding(w, statusOf(h.errorBody(r.Context(), err, w.Header().Get(requestIDHeader)).Code), route.failed)
 
 		return
 	}
 
-	writeLanding(w, nethttp.StatusOK, handedOver(handoff, ret))
+	writeLanding(w, nethttp.StatusOK, handedOver(route, q.Get("state"), secret, app))
 }
 
 // landingPage is a page of the landing route, which runs no script but the
@@ -52,30 +72,40 @@ type landingPage struct {
 	// Channel and Message are the BroadcastChannel and what the page posts
 	// on it: the state and secret of a web handoff, as JSON text.
 	Channel, Message string
-	// State and Secret are a native handoff's, which the page links the app
-	// with.
-	State, Secret string
-	Nonce         string
+	// Link, State and Secret are a native handoff's: the host of the
+	// dalbang:// link the page opens the app with, and what the link holds.
+	Link, State, Secret string
+	Nonce               string
 }
 
-var failedLanding = landingPage{Title: "Sign-in failed", Text: "The sign-in did not complete. Start it again from dalbang."}
+var (
+	mcpLanding = landingRoute{
+		channel: "dalbang-mcp-sign-in", link: "mcp-sign-in",
+		failed: landingPage{Title: "Sign-in failed", Text: "The sign-in did not complete. Start it again from dalbang."},
+	}
+	xLanding = landingRoute{
+		channel: "dalbang-x-link", link: "x-link",
+		failed: landingPage{Title: "Link failed", Text: "Your X account was not linked. Start the link again from dalbang."},
+	}
+)
 
-// handedOver is the page that hands handoff over as ret says.
-func handedOver(handoff port.MCPHandoff, ret port.MCPReturn) landingPage {
+// handedOver is the page of route that hands over the handoff of state,
+// with secret: to the native app when app says so, else to the web client.
+func handedOver(route landingRoute, state string, secret port.Secret, app bool) landingPage {
 	page := landingPage{Title: "Return to dalbang"}
 
-	_ = handoff.Secret.Use(func(secret []byte) error {
-		if ret == port.MCPReturnApp {
+	_ = secret.Use(func(secret []byte) error {
+		if app {
 			page.Text = "Open the dalbang app to finish the sign-in."
-			page.State, page.Secret = handoff.State, string(secret)
+			page.Link, page.State, page.Secret = route.link, state, string(secret)
 
 			return nil
 		}
 
 		// A marshal of two strings does not fail.
-		message, _ := json.Marshal(map[string]string{"state": handoff.State, "handoff": string(secret)})
+		message, _ := json.Marshal(map[string]string{"state": state, "handoff": string(secret)})
 		page.Text = "dalbang finishes the sign-in in the window where you started it. You may close this window. If that window is closed, start the sign-in again."
-		page.Channel, page.Message, page.Nonce = mcpChannel, string(message), rand.Text()
+		page.Channel, page.Message, page.Nonce = route.channel, string(message), rand.Text()
 
 		return nil
 	})
@@ -91,7 +121,7 @@ var landingTemplate = template.Must(template.New("landing").Parse(`<!doctype htm
 <h1>{{.Title}}</h1>
 <p>{{.Text}}</p>
 {{- if .Secret}}
-<p><a href="dalbang://mcp-sign-in#state={{.State}}&amp;handoff={{.Secret}}">Open dalbang</a></p>
+<p><a href="dalbang://{{.Link}}#state={{.State}}&amp;handoff={{.Secret}}">Open dalbang</a></p>
 {{- end}}
 {{- if .Message}}
 <script nonce="{{.Nonce}}">new BroadcastChannel({{.Channel}}).postMessage({{.Message}})</script>

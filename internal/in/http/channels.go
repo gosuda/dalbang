@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"errors"
 	"io"
 	nethttp "net/http"
@@ -57,6 +58,13 @@ type (
 	xLinkBody struct {
 		SignInURL string `json:"sign_in_url"`
 	}
+
+	// xHandoffBody is port.XHandoff: the secret is the one the landing page
+	// gave the browser.
+	xHandoffBody struct {
+		State  string      `json:"state"`
+		Secret port.Secret `json:"handoff"`
+	}
 )
 
 func (h *handler) channelRoutes() []route {
@@ -68,7 +76,8 @@ func (h *handler) channelRoutes() []route {
 		{nethttp.MethodPost, "/v1/channels/{id}/test", h.authenticated(h.testChannel)},
 		{nethttp.MethodPost, "/v1/channels/{id}/teams/activities", h.receiveTeamsActivity},
 		{nethttp.MethodPost, "/v1/bots/{id}/x-link", h.authenticated(h.startXLink)},
-		{nethttp.MethodGet, "/v1/x/oauth/callback", h.finishXLink},
+		{nethttp.MethodGet, "/v1/x/oauth/callback", h.landXLink},
+		{nethttp.MethodPost, "/v1/x/oauth/finish", h.authenticated(h.finishXLink)},
 	}
 }
 
@@ -233,8 +242,17 @@ func (h *handler) receiveTeamsActivity(w nethttp.ResponseWriter, r *nethttp.Requ
 	w.WriteHeader(nethttp.StatusOK)
 }
 
+// startXLink starts a link, whose return_to query parameter says how its
+// redirect hands it back.
 func (h *handler) startXLink(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
-	signIn, err := h.app.StartXLink(r.Context(), p, port.BotID(r.PathValue("id")))
+	ret, err := returnParam(r, port.XReturnWeb)
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	signIn, err := h.app.StartXLink(r.Context(), p, port.BotID(r.PathValue("id")), ret)
 	if err != nil {
 		h.writeError(w, r, err)
 
@@ -244,33 +262,33 @@ func (h *handler) startXLink(w nethttp.ResponseWriter, r *nethttp.Request, p por
 	writeJSON(w, nethttp.StatusOK, xLinkBody{SignInURL: signIn})
 }
 
-// finishXLink completes an X link from X's redirect, which carries no
-// session: state names the link.
-func (h *handler) finishXLink(w nethttp.ResponseWriter, r *nethttp.Request) {
-	q := r.URL.Query()
-	failed := landingPage{Title: "Link failed", Text: "Your X account was not linked. Start the link again from the app."}
+// landXLink answers X's redirect of an X link, as landRedirect says: it
+// links nothing.
+func (h *handler) landXLink(w nethttp.ResponseWriter, r *nethttp.Request) {
+	h.landRedirect(w, r, xLanding, func(ctx context.Context, state string, code port.Secret) (port.Secret, bool, error) {
+		handoff, ret, err := h.app.LandXLink(ctx, state, code)
 
-	if q.Has("error") || q.Get("state") == "" || q.Get("code") == "" {
-		writeLanding(w, nethttp.StatusBadRequest, failed)
-
-		return
-	}
-
-	c, err := h.app.FinishXLink(r.Context(), q.Get("state"), q.Get("code"))
-	if err != nil {
-		body := h.errorBody(r.Context(), err, w.Header().Get(requestIDHeader))
-		writeLanding(w, statusOf(body.Code), failed)
-
-		return
-	}
-
-	username := ""
-	if x, ok := c.Spec.(port.XChannel); ok {
-		username = "@" + x.Username + " "
-	}
-
-	writeLanding(w, nethttp.StatusOK, landingPage{
-		Title: "X account linked",
-		Text:  "Your X account " + username + "is linked: posts that mention this server's X account now reach your bot. You may close this window.",
+		return handoff.Secret, ret == port.XReturnApp, err
 	})
+}
+
+// finishXLink completes a landed link with the handoff that the landing
+// page gave the browser, which a signed-in client of the same device took
+// over.
+func (h *handler) finishXLink(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
+	var in xHandoffBody
+	if err := readJSON(w, r, &in); err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	c, err := h.app.FinishXLink(r.Context(), p, port.XHandoff(in))
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	writeJSON(w, nethttp.StatusOK, channelOf(c))
 }

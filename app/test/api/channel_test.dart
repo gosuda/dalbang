@@ -179,7 +179,11 @@ void main() {
         )
         ..['POST /v1/bots/b%2F1/x-link'] = reply(200, {
           'sign_in_url': 'https://x.com/i/oauth2/authorize?state=s',
-        });
+        })
+        ..['POST /v1/x/oauth/finish'] = reply(
+          200,
+          channel(spec: {'kind': 'x', 'user_id': '42', 'username': 'ada'}),
+        );
       const input = ChannelInput(
         SlackSettings(appTokenItem: 'item-app', botTokenItem: 'item-bot'),
         enabled: true,
@@ -197,6 +201,12 @@ void main() {
         await api.linkX('b/1'),
         Uri.parse('https://x.com/i/oauth2/authorize?state=s'),
       );
+      expect(
+        (await api.finishXLink('s', 'h')).spec,
+        isA<XAccount>()
+            .having((x) => x.userId, 'userId', '42')
+            .having((x) => x.username, 'username', 'ada'),
+      );
       expect(bodies, {
         'GET /v1/channels': null,
         'POST /v1/bots/b%2F1/channels': input.toJson(),
@@ -204,6 +214,7 @@ void main() {
         'DELETE /v1/channels/ch-1': null,
         'POST /v1/channels/ch-1/test': null,
         'POST /v1/bots/b%2F1/x-link': null,
+        'POST /v1/x/oauth/finish': {'state': 's', 'handoff': 'h'},
       });
       expect(
         api.teamsEndpoint('ch-1').toString(),

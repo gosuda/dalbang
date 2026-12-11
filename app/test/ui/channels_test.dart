@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/state/mcp_returns.dart';
 import 'package:dalbang/state/workspace.dart';
 import 'package:dalbang/ui/channels.dart';
 import 'package:flutter/services.dart';
@@ -30,16 +33,26 @@ const ada = XAccount(userId: '2244994945', username: 'ada');
 void main() {
   late FakeApi api;
   late FakeBrowser browser;
+  late StreamController<McpReturn> returns;
   late Workspace workspace;
 
   setUp(() {
     useMemoryPrefs();
     api = FakeApi()..botList = [scout, other];
     browser = FakeBrowser();
-    workspace = Workspace(api: api, marks: memoryMarks(), browser: browser);
+    returns = StreamController.broadcast();
+    workspace = Workspace(
+      api: api,
+      marks: memoryMarks(),
+      browser: browser,
+      returns: returns.stream,
+    );
   });
 
-  tearDown(() => workspace.dispose());
+  tearDown(() async {
+    workspace.dispose();
+    await returns.close();
+  });
 
   Future<void> open(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1000, 2400);
@@ -286,22 +299,44 @@ void main() {
     });
   });
 
-  testWidgets('Link X account opens X sign-in in the browser', (tester) async {
+  testWidgets('Link X account opens X sign-in in the browser, and its return '
+      'finishes the link here', (tester) async {
     final signIn = Uri.parse('https://x.com/i/oauth2/authorize?state=s');
     api.xSignIn = signIn;
     await open(tester);
+    // start listens for returns; its polls run on real timers, which the
+    // tear-down cancels.
+    await tester.runAsync(workspace.start);
     await tester.tap(find.text('Link X account'));
     await tester.pumpAndSettle();
     expect(api.channelCalls, ['linkX bot-1']);
     expect(browser.shown, [signIn]);
     expect(browser.windows.single.closed, isFalse);
 
-    // The link finishes in the browser; coming back reads the channels.
+    // The callback's page hands the link back; this tab started it, so it
+    // finishes it with its session and reads the channels again.
     api.channelList = [channelOf(ada, id: 'ch-x')];
-    workspace.foreground = false;
-    workspace.foreground = true;
+    returns
+      ..add(const McpReturn('other', 'h0'))
+      ..add(const McpReturn('s', 'h1'));
+    await tester.runAsync(pumpEventQueue);
     await tester.pumpAndSettle();
+    expect(api.channelCalls, ['linkX bot-1', 'finishX s h1']);
     expect(find.text('Linked as @ada'), findsOneWidget);
+  });
+
+  testWidgets('an X link on a platform that hears no return opens nothing', (
+    tester,
+  ) async {
+    workspace.dispose();
+    workspace = Workspace(api: api, marks: memoryMarks(), browser: browser);
+    api.xSignIn = Uri.parse('https://x.com/i/oauth2/authorize?state=s');
+    await open(tester);
+    await tester.tap(find.text('Link X account'));
+    await tester.pumpAndSettle();
+    expect(browser.shown, isEmpty);
+    expect(browser.windows.single.closed, isTrue);
+    expect(find.textContaining('cannot finish an X link'), findsOneWidget);
   });
 
   testWidgets('a refused X link closes the window it opened', (tester) async {

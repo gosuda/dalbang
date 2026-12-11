@@ -643,7 +643,7 @@ func TestXLink_pkceChallengeOfRFC7636(t *testing.T) {
 func (c *chans) startLink(p port.Principal, bot port.BotID) string {
 	c.t.Helper()
 
-	signIn, err := c.app.StartXLink(c.t.Context(), p, bot)
+	signIn, err := c.app.StartXLink(c.t.Context(), p, bot, port.XReturnWeb)
 	if err != nil {
 		c.t.Fatalf("StartXLink: %v", err)
 	}
@@ -652,64 +652,129 @@ func (c *chans) startLink(p port.Principal, bot port.BotID) string {
 }
 
 // TestXLink_completesOnce: a link sends X the challenge of the verifier it
-// trades the code with, makes the X channel on the bot, and its state
-// completes no second link.
+// trades the code with, lands once with the return it started with, and
+// makes the X channel on the bot once its handoff finishes it; neither the
+// state nor the handoff does anything a second time.
 func TestXLink_completesOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChans(t)
 
-		signIn, err := c.app.StartXLink(t.Context(), c.p, c.bot.ID)
+		signIn, err := c.app.StartXLink(t.Context(), c.p, c.bot.ID, port.XReturnApp)
 		if err != nil {
 			t.Fatalf("StartXLink: %v", err)
 		}
 
-		c.x.SignIn("code-1", port.XUser{ID: "4242", Username: "ada_lovelace"})
+		c.x.SignIn("code-1", adaOnX)
 
-		ch, err := c.app.FinishXLink(t.Context(), linkState(t, signIn), "code-1")
-		if err != nil || ch.Spec != (port.XChannel{UserID: "4242", Username: "ada_lovelace"}) || ch.Bot != c.bot.ID {
-			t.Fatalf("FinishXLink gives %+v, %v, want the X channel of user 4242 on the bot", ch, err)
+		h, ret, err := c.app.LandXLink(t.Context(), linkState(t, signIn), port.NewSecret([]byte("code-1")))
+		if err != nil || ret != port.XReturnApp || h.State != linkState(t, signIn) {
+			t.Fatalf("LandXLink gives %+v, %q, %v; want the handoff of the link's state, for the app", h, ret, err)
 		}
 
 		if !strings.Contains(signIn, "code_challenge="+app.PKCEChallenge(c.x.Verifier("code-1"))) {
 			t.Errorf("sign-in URL %s does not carry the challenge of the verifier %s", signIn, c.x.Verifier("code-1"))
 		}
 
-		_, err = c.app.FinishXLink(t.Context(), linkState(t, signIn), "code-1")
+		ch, err := c.app.FinishXLink(t.Context(), c.p, h)
+		if err != nil || ch.Spec != (port.XChannel{UserID: "4242", Username: "ada_lovelace"}) || ch.Bot != c.bot.ID {
+			t.Fatalf("FinishXLink gives %+v, %v, want the X channel of user 4242 on the bot", ch, err)
+		}
+
+		_, err = c.app.FinishXLink(t.Context(), c.p, h)
+		wantCode(t, "a used handoff", err, port.CodeNotFound)
+
+		c.x.SignIn("code-2", adaOnX)
+		_, _, err = c.app.LandXLink(t.Context(), linkState(t, signIn), port.NewSecret([]byte("code-2")))
 		wantCode(t, "a used state", err, port.CodeNotFound)
 	})
 }
 
+// TestXLink_finishesOnlyForItsStarterWithItsSecret: a landed link finishes
+// only with the session of the account that started it and the handoff
+// secret its page gave; the state alone, another account's session or a
+// wrong secret is not found and spends the landing, so the right finish
+// afterwards links nothing either.
+func TestXLink_finishesOnlyForItsStarterWithItsSecret(t *testing.T) {
+	cases := map[string]func(c *chans, h port.XHandoff) (port.Principal, port.XHandoff){
+		"another account's session": func(c *chans, h port.XHandoff) (port.Principal, port.XHandoff) { return c.person("eve"), h },
+		"the state alone": func(c *chans, h port.XHandoff) (port.Principal, port.XHandoff) {
+			return c.p, port.XHandoff{State: h.State}
+		},
+		"a wrong secret": func(c *chans, h port.XHandoff) (port.Principal, port.XHandoff) {
+			return c.p, port.XHandoff{State: h.State, Secret: port.NewSecret([]byte(rand.Text()))}
+		},
+	}
+
+	for name, try := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newChans(t)
+				h := c.landX(c.p, c.bot.ID, port.XUser{ID: "666", Username: "vic_tim"})
+
+				p, tried := try(c, h)
+				_, err := c.app.FinishXLink(t.Context(), p, tried)
+				wantCode(t, name, err, port.CodeNotFound)
+
+				_, err = c.app.FinishXLink(t.Context(), c.p, h)
+				wantCode(t, "the starter's finish after "+name, err, port.CodeNotFound)
+
+				if listed, err := c.app.ListChannels(t.Context(), c.p); err != nil || len(listed) != 0 {
+					t.Errorf("after %s the account's channels are %+v, %v; want none", name, listed, err)
+				}
+			})
+		})
+	}
+}
+
 // TestXLink_aNewLinkReplacesTheUnfinishedOne: an account keeps one link
-// under way, so starting links again and again stores no more of them:
-// the earlier state completes nothing, and the latest one links.
+// under way, so starting links again and again stores no more of them: the
+// earlier state lands nothing, a handoff landed before the latest start
+// finishes nothing, and the latest one links.
 func TestXLink_aNewLinkReplacesTheUnfinishedOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChans(t)
+		landed := c.landX(c.p, c.bot.ID, adaOnX)
 		first := c.startLink(c.p, c.bot.ID)
 		latest := c.startLink(c.p, c.bot.ID)
-		c.x.SignIn("code-1", port.XUser{ID: "4242", Username: "ada_lovelace"})
+		c.x.SignIn("code-1", adaOnX)
 
-		_, err := c.app.FinishXLink(t.Context(), first, "code-1")
+		_, err := c.app.FinishXLink(t.Context(), c.p, landed)
+		wantCode(t, "a landing parked before a new start", err, port.CodeNotFound)
+
+		_, _, err = c.app.LandXLink(t.Context(), first, port.NewSecret([]byte("code-1")))
 		wantCode(t, "the state of a replaced link", err, port.CodeNotFound)
 
-		if _, err := c.app.FinishXLink(t.Context(), latest, "code-1"); err != nil {
+		h, _, err := c.app.LandXLink(t.Context(), latest, port.NewSecret([]byte("code-1")))
+		if err != nil {
+			t.Fatalf("LandXLink of the latest link: %v", err)
+		}
+
+		if _, err := c.app.FinishXLink(t.Context(), c.p, h); err != nil {
 			t.Errorf("FinishXLink of the latest link: %v", err)
 		}
 	})
 }
 
-// TestXLink_refusals: a link lapses after XSignInLifetime, a code X refuses
-// is forbidden, and an X user another account linked is a conflict.
+// TestXLink_refusals: a link lapses after XSignInLifetime, landed or not, a
+// code X refuses is forbidden, and an X user another account linked is a
+// conflict.
 func TestXLink_refusals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChans(t)
 		late := c.startLink(c.p, c.bot.ID)
 		time.Sleep(port.XSignInLifetime)
 
-		_, err := c.app.FinishXLink(t.Context(), late, "code-1")
+		c.x.SignIn("code-1", adaOnX)
+		_, _, err := c.app.LandXLink(t.Context(), late, port.NewSecret([]byte("code-1")))
 		wantCode(t, "a lapsed link", err, port.CodeExpired)
 
-		_, err = c.app.FinishXLink(t.Context(), c.startLink(c.p, c.bot.ID), "unknown")
+		landed := c.landX(c.p, c.bot.ID, adaOnX)
+		time.Sleep(port.XSignInLifetime)
+
+		_, err = c.app.FinishXLink(t.Context(), c.p, landed)
+		wantCode(t, "a lapsed landing", err, port.CodeExpired)
+
+		_, _, err = c.app.LandXLink(t.Context(), c.startLink(c.p, c.bot.ID), port.NewSecret([]byte("unknown")))
 		wantCode(t, "a refused code", err, port.CodeForbidden)
 
 		c.linkX(c.p, c.bot.ID)
@@ -720,8 +785,7 @@ func TestXLink_refusals(t *testing.T) {
 			t.Fatalf("CreateBot: %v", err)
 		}
 
-		c.x.SignIn("code-2", port.XUser{ID: "4242", Username: "ada_lovelace"})
-		_, err = c.app.FinishXLink(t.Context(), c.startLink(eve, eveBot.ID), "code-2")
+		_, err = c.app.FinishXLink(t.Context(), eve, c.landX(eve, eveBot.ID, adaOnX))
 		wantCode(t, "an X user another account linked", err, port.CodeConflict)
 	})
 }

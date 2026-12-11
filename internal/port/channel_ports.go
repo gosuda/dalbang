@@ -42,20 +42,32 @@ type Channels interface {
 
 // XLinks links a person's X account to one of their bots, their main bot,
 // by OAuth 2.0 with PKCE against the deployment's X app. The link keeps
-// only the X user's ID and username: no X token of the person is kept. On a
-// server whose operator configured no X app, both fail with ErrUnavailable.
+// only the X user's ID and username: no X token of the person is kept. It
+// returns in two steps, each a one-time take from storage: X's redirect
+// lands the link, and a client of the account that started it finishes it
+// with the handoff. On a server whose operator configured no X app, each
+// fails with ErrUnavailable.
 type XLinks interface {
 	// StartXLink starts a link of p's X account to p's bot and returns the
 	// URL of X's sign-in page. The state it sends lapses after
-	// XSignInLifetime.
-	StartXLink(ctx context.Context, p Principal, bot BotID) (string, error)
+	// XSignInLifetime, and ret says how its redirect hands it back.
+	StartXLink(ctx context.Context, p Principal, bot BotID, ret XReturn) (string, error)
 
-	// FinishXLink completes the link whose state parameter is state with
-	// the authorization code the redirect carried, and makes the account's
-	// X channel, replacing any it had. An unknown or used state fails with
-	// ErrNotFound, an expired one with ErrExpired, a code X refuses with
-	// ErrForbidden, and an X user another account linked with ErrConflict.
-	FinishXLink(ctx context.Context, state, code string) (Channel, error)
+	// LandXLink lands the link whose state parameter is state, the one time
+	// its redirect can: it trades code, the authorization code the redirect
+	// carried, for the X account the person signed in to, and parks that
+	// with the hash of a new handoff secret, which it returns with the
+	// link's return. The redirect carries no session, so this links
+	// nothing. An unknown or used state fails with ErrNotFound, an expired
+	// one with ErrExpired, and a code X refuses with ErrForbidden.
+	LandXLink(ctx context.Context, state string, code Secret) (XHandoff, XReturn, error)
+
+	// FinishXLink completes p's landed link with h, and makes the account's
+	// X channel, replacing any it had. A landing of another account's, or a
+	// secret that is not the landing's, fails with ErrNotFound, one past
+	// XSignInLifetime with ErrExpired, and an X user another account linked
+	// with ErrConflict. Each try spends the landing.
+	FinishXLink(ctx context.Context, p Principal, h XHandoff) (Channel, error)
 }
 
 // XSignInLifetime is how long a started X link waits for its redirect.
@@ -198,7 +210,7 @@ type X interface {
 	// sinceID. An empty sinceID asks for none: the result only marks where
 	// the timeline stands, so posts made before the server read it start
 	// nothing. X keeps no mention for a reader that moved past it, so a
-	// mention the server cannot store is lost, as XLinkStore says.
+	// mention the server cannot store is lost, as XMentionStore says.
 	XMentions(ctx context.Context, sinceID string) (XMentions, error)
 
 	// ReplyX posts text as a reply to post postID.

@@ -127,20 +127,31 @@ func (c *chans) postTeams(id port.ChannelID, body []byte) error {
 func (c *chans) linkX(p port.Principal, bot port.BotID) port.Channel {
 	c.t.Helper()
 
-	signIn, err := c.app.StartXLink(c.t.Context(), p, bot)
-	if err != nil {
-		c.t.Fatalf("StartXLink: %v", err)
-	}
-
-	code := rand.Text()
-	c.x.SignIn(code, port.XUser{ID: "4242", Username: "ada_lovelace"})
-
-	ch, err := c.app.FinishXLink(c.t.Context(), linkState(c.t, signIn), code)
+	ch, err := c.app.FinishXLink(c.t.Context(), p, c.landX(p, bot, adaOnX))
 	if err != nil {
 		c.t.Fatalf("FinishXLink: %v", err)
 	}
 
 	return ch
+}
+
+// adaOnX is the X account the X links of the tests sign in to.
+var adaOnX = port.XUser{ID: "4242", Username: "ada_lovelace"}
+
+// landX starts a link of p's X account to bot, has the person sign in to X
+// as user, and lands X's redirect, returning the handoff its page gives.
+func (c *chans) landX(p port.Principal, bot port.BotID, user port.XUser) port.XHandoff {
+	c.t.Helper()
+
+	code := rand.Text()
+	c.x.SignIn(code, user)
+
+	h, ret, err := c.app.LandXLink(c.t.Context(), c.startLink(p, bot), port.NewSecret([]byte(code)))
+	if err != nil || ret != port.XReturnWeb {
+		c.t.Fatalf("LandXLink: return %q, %v; want a landing for the web", ret, err)
+	}
+
+	return h
 }
 
 func linkState(t *testing.T, signIn string) string {

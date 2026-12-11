@@ -114,6 +114,7 @@ var routeAccess = map[string]access{
 	"POST /v1/channels/{id}/teams/activities":    {who: keyHolder},
 	"POST /v1/bots/{id}/x-link":                  {who: ownAccount},
 	"GET /v1/x/oauth/callback":                   {who: anyone},
+	"POST /v1/x/oauth/finish":                    {who: ownAccount},
 	"POST /v1/teams":                             {who: instanceAdmin},
 	"GET /v1/teams":                              {who: instanceAdmin},
 	"GET /v1/team":                               {who: teamRole},

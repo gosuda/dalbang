@@ -51,7 +51,7 @@ class Shell extends StatefulWidget {
   final LocalFiles local;
   final Browser browser;
 
-  /// The returns of MCP sign-ins that reach this device; see
+  /// The returns of MCP sign-ins and X links that reach this device; see
   /// [Workspace.returns].
   final Stream<McpReturn>? returns;
 

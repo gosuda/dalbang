@@ -43,8 +43,8 @@ final class Workspace extends ChangeNotifier {
   final Browser browser;
   final Notifier? notifier;
 
-  /// The returns of MCP sign-ins that reach this device, or null where the
-  /// platform hears none, so a sign-in cannot finish here.
+  /// The returns of MCP sign-ins and X links that reach this device, or null
+  /// where the platform hears none, so neither can finish here.
   final Stream<McpReturn>? returns;
   final ScreenSession screen;
 
@@ -116,11 +116,15 @@ final class Workspace extends ChangeNotifier {
   /// nothing here, and posts nothing that the server would refuse and spend.
   final _started = <String>{};
 
+  /// The state of each X link this client started and has not taken the
+  /// return of, kept as [_started] keeps the MCP sign-ins'.
+  final _startedX = <String>{};
+
   StreamSubscription<McpReturn>? _returnSubscription;
   final _signInNotices = StreamController<String>.broadcast();
 
-  /// What became of each sign-in this client took the return of, for the
-  /// person to read.
+  /// What became of each sign-in and X link this client took the return of,
+  /// for the person to read.
   Stream<String> get mcpSignInNotices => _signInNotices.stream;
 
   /// start loads the bots and begins following the computer and server.
@@ -605,11 +609,19 @@ final class Workspace extends ChangeNotifier {
 
   /// linkX starts a link of the person's X account to bot id and opens X's
   /// sign-in in the browser. The window opens inside the person's tap, as
-  /// connectMcp's does.
+  /// connectMcp's does. The link's return finishes it here, in the tab that
+  /// started it, so a link on a platform that hears no return opens nothing.
   Future<void> linkX(String botId) async {
     final window = browser.open();
     try {
-      await window.show(await api.linkX(botId));
+      await window.show(
+        _remember(
+          await api.linkX(botId),
+          _startedX,
+          'This app cannot finish an X link. Open dalbang in a web browser '
+          'to link your X account.',
+        ),
+      );
     } on Object {
       window.close();
       rethrow;
@@ -638,7 +650,14 @@ final class Workspace extends ChangeNotifier {
       if (url == null) {
         window?.close();
       } else {
-        await (window ?? browser.open()).show(_remember(url));
+        await (window ?? browser.open()).show(
+          _remember(
+            url,
+            _started,
+            'This app cannot finish an MCP sign-in. Open dalbang in a web '
+            'browser to sign in.',
+          ),
+        );
       }
     } on Object {
       window?.close();
@@ -648,30 +667,34 @@ final class Workspace extends ChangeNotifier {
     }
   }
 
-  /// _remember remembers the sign-in at url as this client's, and returns
-  /// url. It throws when the sign-in cannot return here: the platform hears
-  /// no return, or the address has no state to recognize it by.
-  Uri _remember(Uri url) {
+  /// _remember remembers the sign-in or link at url as this client's, in
+  /// started, and returns url. It throws when it cannot return here: with
+  /// refusal when the platform hears no return, and when the address has no
+  /// state to recognize it by.
+  Uri _remember(Uri url, Set<String> started, String refusal) {
     final state = url.queryParameters['state'];
     if (returns == null) {
-      throw Exception(
-        'This app cannot finish an MCP sign-in. Open dalbang in a web '
-        'browser to sign in.',
-      );
+      throw Exception(refusal);
     }
     if (state == null) {
       throw const ProtocolException('sign_in_url has no state');
     }
-    _started.add(state);
+    started.add(state);
     return url;
   }
 
-  /// _takeUp finishes the sign-in that r returned, when this client started
-  /// it, with the session this client holds, and says what came of it.
+  /// _takeUp finishes the MCP sign-in or the X link that r returned, when
+  /// this client started it, with the session this client holds, and says
+  /// what came of it. A return of anything else finishes nothing.
   Future<void> _takeUp(McpReturn r) async {
-    if (!_started.remove(r.state)) {
-      return;
+    if (_started.remove(r.state)) {
+      await _finishMcp(r);
+    } else if (_startedX.remove(r.state)) {
+      await _finishX(r);
     }
+  }
+
+  Future<void> _finishMcp(McpReturn r) async {
     try {
       final server = await api.finishMcpSignIn(r.state, r.handoff);
       _say('${server.name} is signed in, and your bots can use its tools.');
@@ -686,6 +709,32 @@ final class Workspace extends ChangeNotifier {
       });
     }
     await readMcpServers();
+  }
+
+  Future<void> _finishX(McpReturn r) async {
+    try {
+      final channel = await api.finishXLink(r.state, r.handoff);
+      final account = switch (channel.spec) {
+        XAccount(:final username) => '@$username ',
+        _ => '',
+      };
+      _say(
+        'Your X account ${account}is linked: posts that mention this '
+        "server's X account now reach your bot.",
+      );
+    } on Exception catch (e) {
+      _say(switch (e) {
+        ApiException(code: ErrorCode.notFound) =>
+          'The X link was used already, or it is not one this account '
+              'started. Link your X account again.',
+        ApiException(code: ErrorCode.expired) =>
+          'The X link took more than ten minutes. Link your X account again.',
+        ApiException(code: ErrorCode.conflict) =>
+          'Another account linked this X account, or the bot is archived.',
+        _ => 'The X link did not finish: $e',
+      });
+    }
+    await readChannels();
   }
 
   void _say(String text) {

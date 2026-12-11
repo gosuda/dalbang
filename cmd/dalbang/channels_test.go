@@ -321,8 +321,9 @@ func TestChannels_xEndToEnd(t *testing.T) {
 }
 
 // linkX links ada's X account, ada_lovelace on api, to the rig's bot
-// through X's consent and the callback, wants the link's token revoked,
-// and returns the account's X user ID.
+// through X's consent, the callback and her client's finish with the
+// handoff the callback's page gave, wants the link's token revoked, and
+// returns the account's X user ID.
 func (r *channelRig) linkX(api *xapi.Server) string {
 	t := r.api.t
 	t.Helper()
@@ -341,8 +342,18 @@ func (r *channelRig) linkX(api *xapi.Server) string {
 	code := api.Consent(user, q.Get("code_challenge"), q.Get("redirect_uri"), q.Get("scope"))
 	page := r.api.send(get("/v1/x/oauth/callback?state="+url.QueryEscape(q.Get("state"))+"&code="+url.QueryEscape(code)), nethttp.StatusOK)
 
-	if !strings.Contains(string(page), "@ada_lovelace") || len(api.Revoked()) != 1 || len(api.LiveAccessTokens()) != 0 {
-		t.Fatalf("the callback page %s does not name the linked account, or the link kept a token (%d revoked)", page, len(api.Revoked()))
+	state, handoff, ok := handoffIn(string(page))
+	if !ok || len(api.Revoked()) != 1 || len(api.LiveAccessTokens()) != 0 {
+		t.Fatalf("the callback page %s gives no handoff, or the link kept a token (%d revoked)", page, len(api.Revoked()))
+	}
+
+	linked := decodeAnswer[struct {
+		Spec struct {
+			Username string `json:"username"`
+		} `json:"spec"`
+	}](t, r.api.send(post("/v1/x/oauth/finish", map[string]string{"state": state, "handoff": handoff}).as(r.ada.AccessToken), nethttp.StatusOK))
+	if linked.Spec.Username != "ada_lovelace" {
+		t.Fatalf("the finish linked %+v, want ada_lovelace", linked)
 	}
 
 	return user
