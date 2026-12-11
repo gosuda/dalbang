@@ -222,8 +222,10 @@ const (
 	// ProblemChannelCredentials: the service refused the channel's tokens,
 	// secret or sign-in.
 	ProblemChannelCredentials ChannelProblem = "credentials"
-	// ProblemChannelItem: a vault item the channel names is gone, or is no
-	// longer of the kind or origins the channel needs.
+	// ProblemChannelItem: a vault item the channel names is gone, is no
+	// longer of the kind or origins the channel needs, or holds a value
+	// shorter than MinMaskedBytes; or another listened Slack channel opens
+	// the channel's Slack app.
 	ProblemChannelItem ChannelProblem = "vault_item"
 	// ProblemChannelUnreachable: the service could not be reached, or broke
 	// its protocol.
@@ -306,9 +308,9 @@ func (in ChannelInput) Validate() error {
 //   - Teams: Conversation is the conversation, Thread the activity
 //     replied to, ServiceURL the https URL the activity came from;
 //   - mailbox: Conversation is the address the message's Reply-To names,
-//     or its sender's when it names none, in canonical form, which approval
-//     rules match as a recipient, Thread the message's Message-ID and
-//     Subject its subject;
+//     or its sender's when it names none, as written, which approval rules
+//     match as a recipient only when it is all lowercase, Thread the
+//     message's Message-ID and Subject its subject;
 //   - X: Conversation is the post replied to.
 //
 // Every part is one line, so none can add a header or a field to the reply.
@@ -368,11 +370,21 @@ func (a ChannelAddress) Validate(kind ChannelKind) error {
 }
 
 // replyAddress reports whether s is an address a reply can go to: a
-// canonical recipient in all but case, which RFC 5321 2.4 leaves to the
-// mailbox's host in its local part and which means nothing in its domain.
-// A reply goes to s as written; rules see it only when it is canonical.
+// canonical recipient in all but the case of its ASCII letters, which RFC
+// 5321 2.4 leaves to the mailbox's host in its local part and which means
+// nothing in its domain. Only ASCII is folded, so no other character passes
+// as the letter it lowercases to. A reply goes to s as written; rules see
+// it only when it is canonical.
 func replyAddress(s string) bool {
-	return (CallTarget{Kind: TargetRecipient, Value: strings.ToLower(s)}).Validate() == nil
+	folded := strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+
+		return r
+	}, s)
+
+	return (CallTarget{Kind: TargetRecipient, Value: folded}).Validate() == nil
 }
 
 // wireToken reports whether s is 1 to maxWireTokenBytes printable ASCII
@@ -416,10 +428,13 @@ type ChannelInbound struct {
 	// service delivers twice is stored once.
 	ExternalID string
 	// From is the message's sender as ChannelSender makes it, and Text its
-	// text as ChannelText makes it, both whole: the server masks the
-	// secrets in them before it cuts them to their caps.
+	// text as ChannelText makes it, both whole but where Cut says the
+	// service cut Text: the server masks the secrets in them before it cuts
+	// them to their caps, and keeps no part of Text that a value split by
+	// the service's cut could reach.
 	From       UntrustedText
 	Text       UntrustedText
+	Cut        bool
 	ReplyTo    ChannelAddress
 	ReceivedAt time.Time
 }

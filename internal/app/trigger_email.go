@@ -199,6 +199,10 @@ func mailInput(s port.EmailTrigger, msgs []port.MailMessage) string {
 		}
 
 		fmt.Fprintf(&b, "\n---\nFrom: %s\nSubject: %s\nDate: %s\n\n%s\n", m.From, m.Subject, m.Date.UTC().Format(time.RFC3339), m.Text)
+
+		if m.Cut {
+			b.WriteString("[the rest of the message was cut]\n")
+		}
 	}
 
 	return b.String()

@@ -544,6 +544,7 @@ func mailInbound(source string, validity uint32, m port.MailMessage) port.Channe
 		ExternalID: fmt.Sprintf("%s.%d.%d", source, validity, m.UID),
 		From:       port.ChannelSender(from),
 		Text:       port.ChannelText(string(m.Text)),
+		Cut:        m.Cut,
 		ReplyTo:    port.ChannelAddress{Conversation: to, Thread: m.MessageID, Subject: subjectLine(string(m.Subject))},
 		ReceivedAt: time.Now(),
 	}

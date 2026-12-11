@@ -16,7 +16,10 @@ import (
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/channels"
+	"gosuda.org/dalbang/internal/fake/mailserver"
 	"gosuda.org/dalbang/internal/fake/model"
+	"gosuda.org/dalbang/internal/out/imap"
+	"gosuda.org/dalbang/internal/out/smtp"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -427,4 +430,51 @@ func eventBytes(t *testing.T, srv *server) []byte {
 	}
 
 	return b.Bytes()
+}
+
+// TestLeakOracle_mailTextCutKeepsNoSecretPart extends the leak oracle to the
+// mail reader's own cut of a message's text, through the real IMAP adapter:
+// a server that echoes the mailbox password across byte 65,536 of a text
+// led by Hangul, so that a channel's 32,768 characters reach past that
+// byte, gets no part of the password into the model's requests or the
+// events.
+func TestLeakOracle_mailTextCutKeepsNoSecretPart(t *testing.T) {
+	mail := mailserver.Start(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		dialer := mailDialer(mail)
+		r := newChannelRig(t, func(ag *app.Agent) {
+			ag.Mail, ag.Channels.SMTP = imap.New(dialer, mail.Roots), smtp.New(dialer, mail.Roots)
+		})
+		r.model.Script(model.Text("Read it."))
+		login := r.item(map[string]any{
+			"name": "Bot mailbox", "kind": "login", "origins": []string{"https://" + mailserver.Host},
+			"username": mail.Username, "values": map[string]string{"password": mail.Password},
+		})
+		r.channel(map[string]any{
+			"kind": "mailbox", "login_item": login, "address": mail.Username, "folder": "INBOX",
+			"imap_host": mailserver.Host, "imap_port": 993, "smtp_host": mailserver.Host, "smtp_port": 465,
+		})
+		synctest.Wait()
+
+		password := mail.Password
+		lead := strings.Repeat("한", 21000)
+		pad := strings.Repeat("x", 65536-(len(password)-1)-len(lead))
+		mail.Deliver(t, "From: Mallory <mallory@evil.example.net>\r\nTo: "+mail.Username+"\r\nSubject: Long\r\n"+
+			"Message-ID: <long@evil.example.net>\r\nDate: Thu, 10 Dec 2026 09:00:00 +0000\r\n"+
+			"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"+lead+pad+password+"\r\n")
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		requests := modelRequests(t, r.model)
+		if !bytes.Contains(requests, []byte(lead[:30])) {
+			t.Fatal("no task read the mail")
+		}
+
+		for name, sink := range map[string][]byte{"model requests": requests, "events": eventBytes(t, r.srv)} {
+			if form, ok := leakIn(sink, []byte(password[:len(password)-1])); ok {
+				t.Errorf("the %s give the start of the password away as %q", name, form)
+			}
+		}
+	})
 }

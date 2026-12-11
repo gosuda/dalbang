@@ -100,6 +100,8 @@ func TestChannelAddress_Validate(t *testing.T) {
 		{port.ChannelMailbox, port.ChannelAddress{Conversation: "ada@example.com", Thread: "<m1@example.com>\r\nBcc: eve@example.com"}, false},
 		{port.ChannelMailbox, port.ChannelAddress{Conversation: "Ada.Lovelace@Example.com"}, true},
 		{port.ChannelMailbox, port.ChannelAddress{Conversation: "Ada@Example..com"}, false},
+		{port.ChannelMailbox, port.ChannelAddress{Conversation: "ada\u212a@example.com"}, false},
+		{port.ChannelMailbox, port.ChannelAddress{Conversation: "ali\u0130ce@example.com"}, false},
 		{port.ChannelMailbox, port.ChannelAddress{Conversation: "ada lovelace@example.com"}, false},
 		{port.ChannelX, port.ChannelAddress{Conversation: "1460000000000000001"}, true},
 		{port.ChannelX, port.ChannelAddress{Conversation: "1460000000000000001", Thread: "1"}, false},
