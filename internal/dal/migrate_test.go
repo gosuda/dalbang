@@ -419,7 +419,7 @@ func TestRepo_Migrate_keepsUsage(t *testing.T) {
 
 	used := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	writeOld(t, path,
-		oldRow{`INSERT INTO accounts VALUES ('acc-1', 'ada@example.com', 'Ada', 'member', 'hash', ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
+		oldRow{`INSERT INTO accounts (id, email, name, role, password_hash, created_at) VALUES ('acc-1', 'ada@example.com', 'Ada', 'member', 'hash', ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
 		oldRow{`INSERT INTO bots (id, owner, name, avatar, model_provider, model_id, instructions, status, created_at) VALUES ('bot-1', 'acc-1', 'Scout', '', 'xai', 'grok-4.7', '', 'active', ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
 		oldRow{`INSERT INTO tasks (id, bot, state, problem, stopped, created_at) VALUES ('task-1', 'bot-1', 'done', '', 0, ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
 		oldRow{`INSERT INTO usage VALUES ('acc-1', 'bot-1', 'task-1', 'xai', 'grok-4.7', 120, 100, 30, ?)`, []any{used.UnixNano()}},

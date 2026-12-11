@@ -1,8 +1,7 @@
 package dal
 
 // channelSteps are the steps of the channels wave: the channels and X link
-// landings, and the tabs of a computer's browser that a fill held. They follow
-// every step of voiceSteps in schema.
+// landings. They follow every step of voiceSteps in schema.
 var channelSteps = []step{
 	// A channel's owner is its bot's, which dal checks on write; the partial
 	// index keeps one X channel per account, and x_user_id one account per
@@ -67,10 +66,4 @@ var channelSteps = []step{
 			handoff_hash BLOB NOT NULL CHECK (length(handoff_hash) = 32),
 			expires_at TEXT NOT NULL
 		) STRICT, WITHOUT ROWID`},
-	// held_tabs is the JSON array of port.ComputerRecord.HeldTabs: the tabs of
-	// the checkpoint's browser that a fill held. A checkpoint saved before it
-	// was kept names its sites in held_sites and no tab, and restores holding
-	// every tab.
-	{name: "add-computer-held-tabs", sql: `
-		ALTER TABLE computers ADD COLUMN held_tabs TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_tabs) = 'array')`},
 }

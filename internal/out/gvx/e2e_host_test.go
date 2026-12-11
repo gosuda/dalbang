@@ -170,7 +170,7 @@ type tabsOfBrowser struct {
 
 // browserTabs waits for the guest's browser to serve, opens a second tab
 // when more asks for one, and returns its tabs. It closes its connection
-// before it returns.
+// before it returns, since an open one blocks a checkpoint.
 func browserTabs(ctx context.Context, t *testing.T, comp *gvx.Computer, more bool) tabsOfBrowser {
 	t.Helper()
 

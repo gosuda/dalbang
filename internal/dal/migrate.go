@@ -21,12 +21,14 @@ type step struct {
 }
 
 // Times are stored as RFC 3339 text in UTC, which keeps every nanosecond of
-// every time.Time and reads in a database shell. A wave's steps come after
-// those of main, in the order the waves were merged: the voice steps, the
-// channel steps, and the steps of the native apps.
-var schema = slices.Concat(coreSteps, voiceSteps, channelSteps, nativeSteps)
+// every time.Time and reads in a database shell. The steps come in the order
+// their waves merged: the core steps, those of the native apps, then each wave
+// that has not shipped, appended in turn: the voice steps and the channel
+// steps.
+var schema = slices.Concat(coreSteps, nativeSteps, voiceSteps, channelSteps)
 
-// coreSteps are the steps main has. A step that has shipped is never edited.
+// coreSteps are every step but those of the waves that follow them in schema.
+// A step that has shipped is never edited.
 var coreSteps = []step{
 	{name: "create-setup", sql: `
 		CREATE TABLE setup (
@@ -643,6 +645,12 @@ var coreSteps = []step{
 			handoff_hash BLOB NOT NULL CHECK (length(handoff_hash) = 32),
 			expires_at TEXT NOT NULL
 		) STRICT, WITHOUT ROWID`},
+	// held_tabs is the JSON array of port.ComputerRecord.HeldTabs: the tabs of
+	// the checkpoint's browser that a fill held. A checkpoint saved before it
+	// was kept names its sites in held_sites and no tab, and restores holding
+	// every tab.
+	{name: "add-computer-held-tabs", sql: `
+		ALTER TABLE computers ADD COLUMN held_tabs TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_tabs) = 'array')`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

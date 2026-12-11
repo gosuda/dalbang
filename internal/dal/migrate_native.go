@@ -1,7 +1,8 @@
 package dal
 
-// nativeSteps are the steps of the native apps wave, which follow every step
-// of channelSteps.
+// nativeSteps are the steps of the native apps: the app sign-in codes, Web
+// Push, the escalation of attentions and the confirmation of an email
+// address. They follow every step of coreSteps in schema.
 var nativeSteps = []step{
 	// A subscription has no account column: its session names the account,
 	// so the two cannot disagree. An attention's end is its three columns,
