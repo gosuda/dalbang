@@ -1,7 +1,8 @@
 package dal
 
-// channelSteps are the steps of the bots' channels. They follow every step of
-// voiceSteps in schema.
+// channelSteps are the steps of the bots' channels, and any step added after
+// them. They follow every step of voiceSteps in schema, so a new step goes at
+// the end of this list and every step main ships stays an exact prefix.
 var channelSteps = []step{
 	// A channel's owner is its bot's, which dal checks on write; the partial
 	// index keeps one X channel per account, and x_user_id one account per
@@ -66,4 +67,15 @@ var channelSteps = []step{
 			handoff_hash BLOB NOT NULL CHECK (length(handoff_hash) = 32),
 			expires_at TEXT NOT NULL
 		) STRICT, WITHOUT ROWID`},
+	// sso_created is port.Account.SSOCreated: a sign-in created the account, so
+	// its password is one no one knows. Nothing recorded that before this step.
+	// A sign-in stamped the identity it linked with the account's creation time,
+	// and a link from a session came after the account, so the step reads that
+	// once, for the accounts already stored. Nothing else reads it: from here
+	// on the column says it.
+	{name: "add-account-sso-created", sql: `
+		ALTER TABLE accounts ADD COLUMN sso_created INTEGER NOT NULL DEFAULT 0 CHECK (sso_created IN (0, 1));
+		UPDATE accounts SET sso_created = 1 WHERE EXISTS (
+			SELECT 1 FROM sso_identities i WHERE i.account = accounts.id AND i.created_at = accounts.created_at
+		)`},
 }

@@ -304,6 +304,48 @@ func addOldAccount(t *testing.T, path string, a port.Account) {
 	}
 }
 
+// TestRepo_Migrate_marksTheAccountsSingleSignOnCreated: the step that records
+// which accounts a single sign-on sign-in created reads what an older dalbang
+// stored. An identity stamped with its account's creation time marks it. One
+// linked from a session after the account, and an account with no identity,
+// are not marked.
+func TestRepo_Migrate_marksTheAccountsSingleSignOnCreated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	at := oldDecided.Format(time.RFC3339Nano)
+	later := oldDecided.Add(time.Hour).Format(time.RFC3339Nano)
+
+	const account = `INSERT INTO accounts (id, email, name, role, password_hash, created_at, email_confirmed) VALUES (?, ?, 'Name', 'member', 'hash', ?, 0)`
+
+	const identity = `INSERT INTO sso_identities (issuer, subject, account, created_at) VALUES ('https://idp.example.com', ?, ?, ?)`
+
+	fillBefore(t, path, "add-account-sso-created",
+		query{account, []any{"acc-signed-in", "bo@example.com", at}},
+		query{account, []any{"acc-linked", "ada@example.com", at}},
+		query{account, []any{"acc-plain", "cy@example.com", at}},
+		query{identity, []any{"bo-1", "acc-signed-in", at}},
+		query{identity, []any{"ada-1", "acc-linked", later}},
+	)
+
+	repo := openRepo(t, path)
+
+	for id, want := range map[port.AccountID]bool{"acc-signed-in": true, "acc-linked": false, "acc-plain": false} {
+		var got port.Account
+		if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+
+			got, err = tx.Account(ctx, id)
+
+			return err
+		}); err != nil {
+			t.Fatalf("read %s after the migration: %v", id, err)
+		}
+
+		if got.SSOCreated != want {
+			t.Errorf("after the migration %s is created by single sign-on: %v, want %v", id, got.SSOCreated, want)
+		}
+	}
+}
+
 // TestRepo_Migrate_addsNativeAttentionToAFilledDatabase: the step of the
 // native apps lands on a database an older dalbang filled, after a backup,
 // and its tables take records of the sessions and bots that were there.

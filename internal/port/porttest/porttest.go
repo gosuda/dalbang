@@ -24,6 +24,7 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"SetupClaimOnce", checkSetupClaimOnce},
 		{"AccountsByIDAndEmail", checkAccountsByIDAndEmail},
 		{"AccountEmailConfirmed", checkAccountEmailConfirmed},
+		{"AccountSSOCreated", checkAccountSSOCreated},
 		{"AccountConflicts", checkAccountConflicts},
 		{"AccountEmailFoldsASCIIOnly", checkAccountEmailFoldsASCIIOnly},
 		{"AccountNeedsPasswordHash", checkAccountNeedsPasswordHash},

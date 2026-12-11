@@ -87,6 +87,7 @@ func TestNew_emailRefusals(t *testing.T) {
 		{"change with a wrong password", "PUT", "/v1/me/email", change, true, &port.InvalidError{Field: "password", Reason: "is not this account's password"}, 400, "invalid"},
 		{"change to a taken address", "PUT", "/v1/me/email", change, true, port.ErrConflict, 409, "conflict"},
 		{"change too often", "PUT", "/v1/me/email", change, true, port.ErrRateLimited, 429, "rate_limited"},
+		{"change to an address a single sign-on owns", "PUT", "/v1/me/email", change, true, &port.SSODomainError{Issuer: "https://idp.example"}, 409, "sso_domain"},
 		{"change with a field of its own", "PUT", "/v1/me/email", `{"email":"a@b.example","password":"x","confirmed":true}`, true, nil, 400, "invalid"},
 		{"send for a confirmed address", "POST", "/v1/email-confirmations", "", true, port.ErrConflict, 409, "conflict"},
 		{"send too often", "POST", "/v1/email-confirmations", "", true, port.ErrRateLimited, 429, "rate_limited"},

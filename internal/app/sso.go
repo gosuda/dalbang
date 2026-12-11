@@ -528,7 +528,7 @@ func (a *App) signInAs(ctx context.Context, taken takenFlow, claims port.OIDCCla
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
-		code, err = grantToLinked(ctx, tx, claims, taken.flow.ClientChallenge)
+		code, err = taken.grantToLinked(ctx, tx, claims)
 
 		return err
 	})
@@ -542,7 +542,7 @@ func (a *App) signInAs(ctx context.Context, taken takenFlow, claims port.OIDCCla
 	}
 
 	err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		code, err = grantToLinked(ctx, tx, claims, taken.flow.ClientChallenge)
+		code, err = taken.grantToLinked(ctx, tx, claims)
 		if !errors.Is(err, errNoIdentity) {
 			return err
 		}
@@ -560,9 +560,9 @@ func (a *App) signInAs(ctx context.Context, taken takenFlow, claims port.OIDCCla
 	return code, err
 }
 
-// grantToLinked issues a grant to the account claims' identity names, and
-// fails with errNoIdentity when it names none.
-func grantToLinked(ctx context.Context, tx port.RepoTx, claims port.OIDCClaims, challenge string) (string, error) {
+// grantToLinked issues a grant to the account claims' identity names, after
+// followProvider, and fails with errNoIdentity when it names none.
+func (t takenFlow) grantToLinked(ctx context.Context, tx port.RepoTx, claims port.OIDCClaims) (string, error) {
 	id, err := tx.SSOIdentity(ctx, claims.Issuer, claims.Subject)
 
 	switch {
@@ -572,7 +572,48 @@ func grantToLinked(ctx context.Context, tx port.RepoTx, claims port.OIDCClaims, 
 		return "", err
 	}
 
-	return issueGrant(ctx, tx, id.Account, challenge)
+	if err := t.followProvider(ctx, tx, claims, id.Account); err != nil {
+		return "", err
+	}
+
+	return issueGrant(ctx, tx, id.Account, t.flow.ClientChallenge)
+}
+
+// followProvider moves the account id, when single sign-on created it, to
+// the email claims say, so that its address is the provider's and never
+// another account's: the provider must vouch for the email, and no account
+// may hold it, this one included in another letter case. Any other claims
+// leave the address, and the sign-in goes on. The new address keeps the
+// confirmation, since the provider verified it.
+func (t takenFlow) followProvider(ctx context.Context, tx port.RepoTx, claims port.OIDCClaims, id port.AccountID) error {
+	account, err := tx.Account(ctx, id)
+	if err != nil || !account.SSOCreated || !vouches(t.prov, claims) {
+		return err
+	}
+
+	switch _, _, err := tx.AccountByEmail(ctx, claims.Email); {
+	case err == nil:
+		// A sign-in does not fail for what the provider cannot give.
+		return nil
+	case !errors.Is(err, port.ErrNotFound):
+		return err
+	}
+
+	if _, err := changeAddress(ctx, tx, account, claims.Email); err != nil {
+		return err
+	}
+
+	if account.EmailConfirmed {
+		return tx.ConfirmAccountEmail(ctx, id)
+	}
+
+	return nil
+}
+
+// vouches is whether prov vouches for the email of claims: the token is its
+// own, and says the email is verified and in the domain it serves.
+func vouches(prov port.SSOProvider, claims port.OIDCClaims) bool {
+	return claims.EmailVerified && claims.Issuer == prov.Issuer && emailDomain(claims.Email) == prov.EmailDomain
 }
 
 // newcomer is a person whose identity is linked to no account, signing in
@@ -597,7 +638,7 @@ func (n newcomer) admitted(ctx context.Context, tx port.RepoTx) error {
 		return refused
 	case err != nil:
 		return err
-	case !n.claims.EmailVerified || prov.Issuer != n.claims.Issuer || emailDomain(n.claims.Email) != prov.EmailDomain:
+	case !vouches(prov, n.claims):
 		return refused
 	}
 
@@ -622,6 +663,7 @@ func (n newcomer) create(ctx context.Context, tx port.RepoTx) (port.AccountID, e
 
 	localPart, _, _ := strings.Cut(n.claims.Email, "@")
 	account := newAccount(n.claims.Email, localPart, port.RoleMember, false)
+	account.SSOCreated = true
 
 	if err := tx.CreateAccount(ctx, account, n.password); err != nil {
 		return "", err

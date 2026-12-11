@@ -143,6 +143,11 @@ void main() {
         const ApiException(ErrorCode.rateLimited, 'no'),
         'Too many wrong passwords. Try again in a while.',
       ),
+      (
+        const ApiException(ErrorCode.ssoDomain, 'no'),
+        "This address signs in with your organisation's single sign-on. Sign "
+            'in with it instead.',
+      ),
     ]) {
       api.changeFailure = refusal;
       await tester.tap(find.text('Change address'));

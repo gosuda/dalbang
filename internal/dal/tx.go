@@ -75,8 +75,8 @@ func (t *tx) ClaimSetup(ctx context.Context) error {
 
 func (t *tx) CreateAccount(ctx context.Context, a port.Account, h port.PasswordHash) error {
 	_, err := t.exec(ctx, `
-		INSERT INTO accounts (id, email, name, role, password_hash, created_at, email_confirmed) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		string(a.ID), a.Email, a.Name, string(a.Role), string(h), timeText(a.CreatedAt), a.EmailConfirmed)
+		INSERT INTO accounts (id, email, name, role, password_hash, created_at, email_confirmed, sso_created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(a.ID), a.Email, a.Name, string(a.Role), string(h), timeText(a.CreatedAt), a.EmailConfirmed, a.SSOCreated)
 	if err != nil {
 		return fmt.Errorf("create account %s: %w", a.ID, err)
 	}
@@ -86,8 +86,8 @@ func (t *tx) CreateAccount(ctx context.Context, a port.Account, h port.PasswordH
 
 func (t *tx) Account(ctx context.Context, id port.AccountID) (port.Account, error) {
 	var a port.Account
-	err := t.sql.QueryRowContext(ctx, `SELECT id, email, name, role, created_at, email_confirmed FROM accounts WHERE id = ?`, string(id)).
-		Scan(&a.ID, &a.Email, &a.Name, &a.Role, timeColumn(&a.CreatedAt), &a.EmailConfirmed)
+	err := t.sql.QueryRowContext(ctx, `SELECT id, email, name, role, created_at, email_confirmed, sso_created FROM accounts WHERE id = ?`, string(id)).
+		Scan(&a.ID, &a.Email, &a.Name, &a.Role, timeColumn(&a.CreatedAt), &a.EmailConfirmed, &a.SSOCreated)
 	if err != nil {
 		return port.Account{}, fmt.Errorf("account %s: %w", id, classify(err))
 	}
@@ -99,8 +99,8 @@ func (t *tx) AccountByEmail(ctx context.Context, email string) (port.Account, po
 	var a port.Account
 	var h port.PasswordHash
 	err := t.sql.QueryRowContext(ctx, `
-		SELECT id, email, name, role, created_at, email_confirmed, password_hash FROM accounts WHERE email = ?`, email).
-		Scan(&a.ID, &a.Email, &a.Name, &a.Role, timeColumn(&a.CreatedAt), &a.EmailConfirmed, &h)
+		SELECT id, email, name, role, created_at, email_confirmed, sso_created, password_hash FROM accounts WHERE email = ?`, email).
+		Scan(&a.ID, &a.Email, &a.Name, &a.Role, timeColumn(&a.CreatedAt), &a.EmailConfirmed, &a.SSOCreated, &h)
 	if err != nil {
 		return port.Account{}, "", fmt.Errorf("account by email: %w", classify(err))
 	}

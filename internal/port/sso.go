@@ -263,7 +263,12 @@ type SSOProviders interface {
 // the token's email is verified, in the provider's domain and names no
 // account, it creates an instance member in the provider's team and links
 // it. Any other sign-in fails with ErrUnauthenticated, so the answer does not
-// tell which emails have accounts.
+// tell which emails have accounts. An account a sign-in created
+// (Account.SSOCreated) follows the provider: a later sign-in whose token
+// verifies another email, in the provider's domain and of no account, moves
+// the account's address there, keeps its confirmation and logs
+// account.email_changed. Any other token leaves the address, and the sign-in
+// goes on.
 type SSOSignIn interface {
 	// StartSSO starts a sign-in for the provider of start.Email's domain and
 	// returns the provider's URL to open. A domain no provider has fails with

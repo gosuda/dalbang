@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -127,6 +128,8 @@ type ssoWorld struct {
 	repo  *memrepo.Repo
 	idp   *fakeIdP
 	admin port.Principal
+	// password is the admin's.
+	password string
 }
 
 func newSSOWorld(t *testing.T) ssoWorld {
@@ -135,7 +138,7 @@ func newSSOWorld(t *testing.T) ssoWorld {
 	idp := newFakeIdP()
 	repo := memrepo.New()
 	a := appWith(t, repo, app.Computers{}, app.Agent{SSO: app.SSO{OIDC: idp, RedirectURI: redirectTo, WebReturn: webReturn}})
-	_, sess := setUp(t, a)
+	claim, sess := setUp(t, a)
 	admin := authenticate(t, a, sess.AccessToken)
 
 	err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
@@ -150,7 +153,7 @@ func newSSOWorld(t *testing.T) ssoWorld {
 		t.Fatalf("SetSSOProvider: %v", err)
 	}
 
-	return ssoWorld{a: a, repo: repo, idp: idp, admin: admin}
+	return ssoWorld{a: a, repo: repo, idp: idp, admin: admin, password: claim.Password}
 }
 
 // client is a client's side of one sign-in: its verifier and challenge.
@@ -324,6 +327,170 @@ func (w ssoWorld) wantNewMember(t *testing.T, account port.Account) {
 	added := decode[port.TeamMemberAdded](t, storedEvents(t, w.repo), port.KindTeamMemberAdded)
 	if added.Account != account.ID || added.Role != port.TeamMember || added.Invite != "" {
 		t.Errorf("team.member_added %+v, want bo as a member with no invite", added)
+	}
+}
+
+// TestSSO_noAccountTakesAnAddressOfTheProvidersDomain: an account may not
+// change its address to one in the domain of a team's single sign-on, in
+// any letter case, so the holder of that address still gets an account at
+// their first sign-in there; an address of another domain changes as ever.
+func TestSSO_noAccountTakesAnAddressOfTheProvidersDomain(t *testing.T) {
+	w := newSSOWorld(t)
+
+	for _, email := range []string{"bo@example.com", "Bo@EXAMPLE.com"} {
+		_, err := w.a.ChangeEmail(t.Context(), w.admin, port.EmailChange{Email: email, Password: w.password})
+		wantCode(t, "ChangeEmail to "+email, err, port.CodeSSODomain)
+	}
+
+	sess, err := w.signIn(t, "bo@example.com", port.OIDCClaims{Subject: "bo-1", Email: "bo@example.com", EmailVerified: true})
+	if err != nil {
+		t.Fatalf("bo's first sign-in after the refused changes: %v", err)
+	}
+
+	w.wantNewMember(t, authenticate(t, w.a, sess.AccessToken).Account)
+
+	if moved, err := w.a.ChangeEmail(t.Context(), w.admin, port.EmailChange{Email: "ada@lovelace.example", Password: w.password}); err != nil || moved.Email != "ada@lovelace.example" {
+		t.Errorf("ChangeEmail to an address of another domain = %+v, %v; want it changed", moved, err)
+	}
+}
+
+// signedUp signs in the person whose subject at the provider is subject, with
+// the verified email email, and returns the principal of the account that
+// single sign-on created for them.
+func (w ssoWorld) signedUp(t *testing.T, subject, email string) port.Principal {
+	t.Helper()
+
+	sess, err := w.signIn(t, email, port.OIDCClaims{Subject: subject, Email: email, EmailVerified: true})
+	if err != nil {
+		t.Fatalf("the first sign-in of %s: %v", email, err)
+	}
+
+	return authenticate(t, w.a, sess.AccessToken)
+}
+
+// TestSSO_anAccountItCreatedTakesTheAddressTheProviderVerifies: the account a
+// sign-in created follows its provider. A later sign-in whose token verifies
+// another address in the provider's domain, that no account holds, moves the
+// account there in the provider's spelling, keeps its confirmation and logs
+// the change as ChangeEmail does.
+func TestSSO_anAccountItCreatedTakesTheAddressTheProviderVerifies(t *testing.T) {
+	w := newSSOWorld(t)
+	bo := w.signedUp(t, "bo-1", "bo@example.com")
+
+	err := w.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return tx.ConfirmAccountEmail(ctx, bo.Account.ID)
+	})
+	if err != nil {
+		t.Fatalf("confirm bo's address: %v", err)
+	}
+
+	sess, err := w.signIn(t, "bo@example.com", port.OIDCClaims{Subject: "bo-1", Email: "Robert@Example.com", EmailVerified: true})
+	if err != nil {
+		t.Fatalf("a sign-in whose token verifies another address: %v", err)
+	}
+
+	want := bo.Account
+	want.Email, want.EmailConfirmed = "Robert@Example.com", true
+
+	if got := authenticate(t, w.a, sess.AccessToken).Account; got != want {
+		t.Errorf("after the sign-in the account is %+v, want %+v", got, want)
+	}
+
+	changed := decode[port.AccountEmailChanged](t, storedEvents(t, w.repo), port.KindAccountEmailChanged)
+	if changed != (port.AccountEmailChanged{AccountID: bo.Account.ID, Email: "Robert@Example.com"}) {
+		t.Errorf("account.email_changed payload %+v, want bo and Robert@Example.com", changed)
+	}
+}
+
+// TestSSO_theAddressStaysWhenTheProviderCannotGiveIt: a sign-in whose token
+// verifies no address of the provider's domain that differs from the
+// account's and that no account holds leaves the account as it is and signs
+// it in all the same.
+func TestSSO_theAddressStaysWhenTheProviderCannotGiveIt(t *testing.T) {
+	w := newSSOWorld(t)
+	bo := w.signedUp(t, "bo-1", "bo@example.com")
+	w.signedUp(t, "cy-1", "cy@example.com")
+
+	for i, tc := range []struct {
+		name   string
+		claims port.OIDCClaims
+	}{
+		{"an address of another account single sign-on created", port.OIDCClaims{Email: "cy@example.com", EmailVerified: true}},
+		{"that address in other letter case", port.OIDCClaims{Email: "CY@Example.com", EmailVerified: true}},
+		{"the address of an account with a password", port.OIDCClaims{Email: adminEmail, EmailVerified: true}},
+		{"an unverified address", port.OIDCClaims{Email: "robert@example.com"}},
+		{"an address of another domain", port.OIDCClaims{Email: "robert@evil.example", EmailVerified: true}},
+		{"its own address in other letter case", port.OIDCClaims{Email: "BO@Example.com", EmailVerified: true}},
+	} {
+		tc.claims.Subject = "bo-1"
+
+		// Each start names the provider by its domain, and one address may
+		// start only so many in a window.
+		sess, err := w.signIn(t, fmt.Sprintf("try-%d@example.com", i), tc.claims)
+		if err != nil {
+			t.Errorf("%s: the sign-in failed: %v", tc.name, err)
+
+			continue
+		}
+
+		if got := authenticate(t, w.a, sess.AccessToken).Account; got != bo.Account {
+			t.Errorf("%s: the account is %+v, want it kept as %+v", tc.name, got, bo.Account)
+		}
+	}
+
+	if slices.Contains(kinds(storedEvents(t, w.repo)), port.KindAccountEmailChanged) {
+		t.Errorf("an address that stayed logged account.email_changed")
+	}
+}
+
+// TestSSO_anAccountItCreatedCannotChangeItsAddress: ChangeEmail refuses it
+// before the password, which no one knows, is checked, so no try counts as a
+// failed sign-in however many it makes, and the answer says its address
+// follows the provider.
+func TestSSO_anAccountItCreatedCannotChangeItsAddress(t *testing.T) {
+	w := newSSOWorld(t)
+	bo := w.signedUp(t, "bo-1", "bo@example.com")
+
+	for range 6 {
+		_, err := w.a.ChangeEmail(t.Context(), bo, port.EmailChange{Email: "robert@lovelace.example", Password: rand.Text()})
+		wantCode(t, "ChangeEmail of an account single sign-on created", err, port.CodeSSODomain)
+
+		if !errors.Is(err, port.ErrSSOAddress) {
+			t.Fatalf("ChangeEmail of an account single sign-on created: %v, want the refusal that says its address follows the provider", err)
+		}
+	}
+}
+
+// TestSSO_anAccountThatLinkedLaterHasAPasswordOfItsOwn: linking single
+// sign-on from a session does not make an account one that single sign-on
+// created. Its address stays when the provider verifies another, and it still
+// changes the address with its password.
+func TestSSO_anAccountThatLinkedLaterHasAPasswordOfItsOwn(t *testing.T) {
+	w := newSSOWorld(t)
+
+	c := newClient("", port.SSOReturnApp)
+
+	authURL, err := w.a.StartSSOLink(t.Context(), w.admin, c.start)
+	if err != nil {
+		t.Fatalf("StartSSOLink: %v", err)
+	}
+
+	if _, err := w.finish(t, authURL, port.OIDCClaims{Subject: "ada-1", Email: adminEmail, EmailVerified: true}); err != nil {
+		t.Fatalf("the link: %v", err)
+	}
+
+	sess, err := w.signIn(t, adminEmail, port.OIDCClaims{Subject: "ada-1", Email: "ada.lovelace@example.com", EmailVerified: true})
+	if err != nil {
+		t.Fatalf("a sign-in after the link: %v", err)
+	}
+
+	if got := authenticate(t, w.a, sess.AccessToken).Account; got != w.admin.Account {
+		t.Errorf("after a sign-in that verifies another address the account is %+v, want it kept as %+v", got, w.admin.Account)
+	}
+
+	moved, err := w.a.ChangeEmail(t.Context(), w.admin, port.EmailChange{Email: "ada@lovelace.example", Password: w.password})
+	if err != nil || moved.Email != "ada@lovelace.example" {
+		t.Errorf("ChangeEmail with the password of an account that linked later = %+v, %v; want it changed", moved, err)
 	}
 }
 

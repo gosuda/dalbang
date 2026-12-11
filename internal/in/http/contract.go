@@ -240,7 +240,7 @@ func statusOf(code port.Code) int {
 	switch code {
 	case port.CodeNotFound:
 		return nethttp.StatusNotFound
-	case port.CodeConflict, port.CodeSetupClaimed:
+	case port.CodeConflict, port.CodeSetupClaimed, port.CodeSSODomain:
 		return nethttp.StatusConflict
 	case port.CodeUnauthenticated:
 		return nethttp.StatusUnauthorized
