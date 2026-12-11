@@ -228,7 +228,7 @@ func refusal(rec port.MCPServerRecord, l port.MCPLanding, p port.Principal, h po
 	switch {
 	case rec.Owner != p.Account.ID:
 		return fmt.Errorf("the sign-in is another account's: %w", port.ErrNotFound)
-	case !holdsSecret(h, l.Handoff):
+	case !holdsSecret(h.Secret, l.Handoff):
 		return fmt.Errorf("the handoff secret is not the sign-in's: %w", port.ErrNotFound)
 	case !time.Now().Before(l.ExpiresAt):
 		return fmt.Errorf("the sign-in lapsed: %w", port.ErrExpired)
@@ -239,12 +239,12 @@ func refusal(rec port.MCPServerRecord, l port.MCPLanding, p port.Principal, h po
 	}
 }
 
-// holdsSecret reports whether h's secret is the one whose hash is want, in
-// time that does not depend on where they differ.
-func holdsSecret(h port.MCPHandoff, want port.TokenHash) bool {
+// holdsSecret reports whether secret is the one whose hash is want, in time
+// that does not depend on where they differ.
+func holdsSecret(secret port.Secret, want port.TokenHash) bool {
 	var held bool
 
-	_ = h.Secret.Use(func(v []byte) error {
+	_ = secret.Use(func(v []byte) error {
 		held = sameHash(hashToken(string(v)), want)
 
 		return nil

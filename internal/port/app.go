@@ -46,6 +46,9 @@ type App interface {
 	MCPConnections
 	MCPElicitations
 	Voice
+	Channels
+	XLinks
+	TeamsActivities
 	SSOProviders
 	SSOSignIn
 	AppSignIn

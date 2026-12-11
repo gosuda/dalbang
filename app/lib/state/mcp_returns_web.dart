@@ -5,15 +5,15 @@ import 'package:web/web.dart' as web;
 
 import 'mcp_returns.dart';
 
-/// The name of the channel that the landing page of a web sign-in posts its
-/// handoff on, which docs/api.md names.
-const _channelName = 'dalbang-mcp-sign-in';
+/// The names of the channels that the landing pages of a web MCP sign-in and
+/// a web X link post their handoffs on, which docs/api.md names.
+const _channelNames = ['dalbang-mcp-sign-in', 'dalbang-x-link'];
 
-/// The returns the landing page posts, while the stream has a listener. A
+/// The returns the landing pages post, while the stream has a listener. A
 /// shell listens again after a sign-out on the same stream, so the stream is
-/// a broadcast one, which opens the channel again for each first listener.
+/// a broadcast one, which opens the channels again for each first listener.
 Stream<McpReturn>? mcpReturns() {
-  web.BroadcastChannel? channel;
+  var channels = <web.BroadcastChannel>[];
   late final StreamController<McpReturn> out;
   final listener = ((web.MessageEvent event) {
     final data = event.data;
@@ -24,10 +24,15 @@ Stream<McpReturn>? mcpReturns() {
     }
   }).toJS;
   out = StreamController.broadcast(
-    onListen: () =>
-        channel = web.BroadcastChannel(_channelName)
-          ..addEventListener('message', listener),
-    onCancel: () => channel?.close(),
+    onListen: () => channels = [
+      for (final name in _channelNames)
+        web.BroadcastChannel(name)..addEventListener('message', listener),
+    ],
+    onCancel: () {
+      for (final channel in channels) {
+        channel.close();
+      }
+    },
   );
   return out.stream;
 }

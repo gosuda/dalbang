@@ -22,6 +22,7 @@ type fakeApp struct {
 	*fakeLibrary
 	*fakeMCP
 	*fakeVoice
+	*fakeChannels
 	*fakeSSO
 	*fakeTeams
 	*fakeNotices
@@ -78,6 +79,7 @@ func newFakeApp() *fakeApp {
 		fakeFiles:    newFakeFiles(),
 		fakeLibrary:  newFakeLibrary(),
 		fakeMCP:      newFakeMCP(),
+		fakeChannels: newFakeChannels(),
 		fakeSSO:      newFakeSSO(),
 		fakeMemory:   newFakeMemory(),
 		fakeRoutines: newFakeRoutines(),

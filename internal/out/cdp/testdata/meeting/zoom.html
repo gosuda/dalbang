@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Zoom meeting on web</title>
+<!-- A reproduction of the Zoom web client's join for the meeting tests,
+built from the markers in meeting_platforms.go; README.md says which a
+recorded page confirms. -->
+<div id="prejoin">
+	<button class="preview-video__control-button" id="preview-audio-control-button"></button>
+	<button class="preview-video__control-button" id="preview-video-control-button"></button>
+	<input id="input-for-name" type="text" maxlength="128">
+	<button type="button" class="zm-btn preview-join-button">Join</button>
+	<button type="button" class="zm-btn preview-join-button preview-join-app-button">Join from Zoom Workplace App</button>
+</div>
+<div id="lobby" hidden>Waiting for the host to start the meeting</div>
+<div id="preview-bot-blocked-info" hidden>Automated bots aren't allowed to join this meeting.</div>
+<div id="call" hidden>
+	<div class="footer__leave-btn-container"><button>Leave</button></div>
+	<div role="button" tabindex="0" aria-label="More meeting control ">More</div>
+	<a id="captions-menu" role="menuitem" tabindex="0" aria-label="Captions" hidden>Captions</a>
+	<a id="show-captions" role="menuitem" tabindex="0" aria-label="Your caption settings grouping Show Captions" hidden>Show Captions</a>
+</div>
+<script>
+const $ = (selector) => document.querySelector(selector);
+// A denied camera and microphone read "Video" and "Audio", as on the
+// recorded page; the labels a device that is on shows are this page's own.
+const labels = {"preview-audio-control-button": ["Mute", "Audio"], "preview-video-control-button": ["Stop Video", "Video"]};
+window.platform = {
+	startsOn: false,
+	devices: {camera: $("#preview-video-control-button"), microphone: $("#preview-audio-control-button")},
+	isOn: (el) => el.getAttribute("aria-label") === labels[el.id][0],
+	setDevice: (el, on) => el.setAttribute("aria-label", labels[el.id][on ? 0 : 1]),
+	name: $("#input-for-name"),
+	join: $(".preview-join-button"),
+	showLobby: () => { $("#prejoin").hidden = true; $("#lobby").hidden = false; },
+	showRefused: () => { $("#lobby").hidden = true; $("#preview-bot-blocked-info").hidden = false; },
+	showCall: () => { $("#lobby").hidden = true; $("#call").hidden = false; },
+	wireCaptions: (play) => {
+		$('[aria-label="More meeting control "]').addEventListener("click", () => { $("#captions-menu").hidden = false; }, {once: true});
+		$("#captions-menu").addEventListener("click", () => { $("#show-captions").hidden = false; }, {once: true});
+		$("#show-captions").addEventListener("click", () => {
+			const box = document.createElement("div");
+			box.className = "live-transcription-subtitle__box";
+			$("#call").append(box);
+			play();
+		}, {once: true});
+	},
+	addEntry: (speaker, text) => {
+		const item = document.createElement("div");
+		item.className = "live-transcription-subtitle__item";
+		item.textContent = text;
+		$(".live-transcription-subtitle__box").append(item);
+		return {say: (t) => { item.textContent = t; }, remove: () => item.remove()};
+	},
+};
+</script>
+<script src="/stage.js"></script>

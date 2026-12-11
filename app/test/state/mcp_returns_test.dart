@@ -173,6 +173,52 @@ void main() {
     }
   });
 
+  test(
+    'the return of an X link this tab started finishes it, and an MCP '
+    "sign-in's return never finishes a link, nor a link's a sign-in",
+    () async {
+      final first = await tab();
+      first.api.xSignIn = Uri.parse(
+        'https://x.com/i/oauth2/authorize?state=x1',
+      );
+      await first.workspace.linkX('bot-1');
+      await first.startSignIn('s1');
+
+      channel
+        ..add(const McpReturn('x1', 'h1'))
+        ..add(const McpReturn('x1', 'h1'))
+        ..add(const McpReturn('s1', 'h2'));
+      await pumpEventQueue();
+
+      expect(first.api.channelCalls, ['linkX bot-1', 'finishX x1 h1']);
+      expect(first.finishes, ['finish s1 h2']);
+      expect(first.notices, [
+        "Your X account @ada is linked: posts that mention this server's X "
+            'account now reach your bot.',
+        'github is signed in, and your bots can use its tools.',
+      ]);
+    },
+  );
+
+  test('an X link the server refuses says why', () async {
+    for (final (failure, said) in [
+      (notServed, 'not one this account started'),
+      (const ApiException(ErrorCode.expired, 'gone'), 'more than ten minutes'),
+      (const ApiException(ErrorCode.conflict, 'taken'), 'Another account'),
+    ]) {
+      final first = await tab();
+      first.api
+        ..xSignIn = Uri.parse('https://x.com/i/oauth2/authorize?state=x1')
+        ..xLinkFailure = failure;
+      await first.workspace.linkX('bot-1');
+
+      channel.add(const McpReturn('x1', 'h1'));
+      await pumpEventQueue();
+
+      expect(first.notices.single, contains(said));
+    }
+  });
+
   test('a platform that hears no return opens no sign-in', () async {
     final deaf = _Tab(null);
     await deaf.workspace.start();

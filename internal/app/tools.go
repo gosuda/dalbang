@@ -249,14 +249,14 @@ func (tb toolbox) specs() []port.ToolSpec {
 	return specs
 }
 
-// toolsFor returns the tools a task of b's on a model with caps gets:
+// toolsFor returns the tools task, of b's, on a model with caps gets:
 // those whose backend the server has, the computer only for a model that
 // can see the screen, the shell that runs commands as root only when
 // b's owner's team allows them, the team's skills for a member of a team,
-// and those of b's owner's MCP servers. A chat with a Team Bot only
-// proposes to the Team Bot's memory, so it gets remember alone of the
-// memory tools.
-func (a *agent) toolsFor(ctx context.Context, b port.Bot, caps port.ModelCapabilities) (toolbox, error) {
+// the reply tool of a task that answers a channel message, and those of
+// b's owner's MCP servers. A chat with a Team Bot only proposes to the Team
+// Bot's memory, so it gets remember alone of the memory tools.
+func (a *agent) toolsFor(ctx context.Context, b port.Bot, task port.TaskID, caps port.ModelCapabilities) (toolbox, error) {
 	tb := toolbox{tools: map[port.ToolName]tool{}}
 
 	if a.computers.backend() == nil {
@@ -268,6 +268,29 @@ func (a *agent) toolsFor(ctx context.Context, b port.Bot, caps port.ModelCapabil
 		a.addComputerTools(&tb, caps, policy.RootCommands)
 	}
 
+	a.addStaticTools(&tb, b)
+
+	if err := a.addSkillTools(ctx, &tb, b.Owner); err != nil {
+		return toolbox{}, err
+	}
+	tb.add(publishPageTool)
+	a.mu.Lock()
+	for _, t := range a.extra {
+		tb.add(t)
+	}
+	a.mu.Unlock()
+
+	if err := a.addChannelTools(ctx, &tb, task); err != nil {
+		return toolbox{}, err
+	}
+
+	return tb, a.addMCPTools(ctx, &tb, b.Owner)
+}
+
+// addStaticTools adds the tools that take no lookup: fetch when the server
+// has a web backend, the memory tools, which a chat with a Team Bot gets only
+// as remember, and the vault's when it has a vault.
+func (a *agent) addStaticTools(tb *toolbox, b port.Bot) {
 	if a.web != nil {
 		tb.add(fetchTool)
 	}
@@ -284,19 +307,6 @@ func (a *agent) toolsFor(ctx context.Context, b port.Bot, caps port.ModelCapabil
 		tb.add(vaultItemsTool)
 		tb.add(secureFormTool)
 	}
-
-	if err := a.addSkillTools(ctx, &tb, b.Owner); err != nil {
-		return toolbox{}, err
-	}
-
-	tb.add(publishPageTool)
-	a.mu.Lock()
-	for _, t := range a.extra {
-		tb.add(t)
-	}
-	a.mu.Unlock()
-
-	return tb, a.addMCPTools(ctx, &tb, b.Owner)
 }
 
 // addSkillTools adds the tools of owner's skills, and of its team's when
@@ -338,6 +348,8 @@ func (a *agent) addComputerTools(tb *toolbox, caps port.ModelCapabilities, rootC
 	if a.browsers != nil && a.keys.server != nil {
 		tb.add(fillFormTool)
 	}
+
+	a.addMeetingTools(tb)
 
 	if a.media != nil {
 		for _, t := range mediaTools {

@@ -29,11 +29,15 @@ class ChatView extends StatefulWidget {
     super.key,
     required this.workspace,
     required this.feed,
+    required this.openChannels,
     required this.voice,
   });
 
   final Workspace workspace;
   final BotFeed feed;
+
+  /// Opens the bot's channel settings, for a failed channel's banner.
+  final VoidCallback openChannels;
   final VoiceDevices voice;
 
   @override
@@ -268,6 +272,7 @@ class _ChatViewState extends State<ChatView> {
           ?taskBanner(task),
           ...routineBanners(feed),
           ...memoryBanners(feed, name: workspace.personName),
+          ...channelBanners(feed),
         ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -348,6 +353,7 @@ class _ChatViewState extends State<ChatView> {
           ),
         ),
       ],
+      OpenChannels() => [('Open settings', widget.openChannels)],
       DecideMemory(:final entry) => [
         for (final (label, verdict) in [
           ('Approve', MemoryVerdict.approve),
@@ -480,6 +486,7 @@ class _ChatViewState extends State<ChatView> {
     ),
     TranscriptEntry(:final line) => _transcriptView(line),
     final DeniedEntry entry => _deniedView(entry.denied),
+    ChannelTaskEntry(:final started) => _channelTaskView(started),
     final FormEntry form => SecureFormPrompt(
       key: ValueKey(form.request.formId),
       botName: widget.feed.bot.name,
@@ -495,6 +502,29 @@ class _ChatViewState extends State<ChatView> {
       browser: widget.workspace.browser,
     ),
   };
+
+  /// _channelTaskView stands above a task a channel's message started. The
+  /// sender's name is the service's words, so it shows as neither the
+  /// person's message nor the bot's.
+  Widget _channelTaskView(ChannelTaskStarted started) {
+    final theme = Theme.of(context);
+    final service = serviceWords(started.kind);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(channelTaskText(started)),
+            Text(
+              "The sender's name is $service's words, not your bot's or yours.",
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   /// _transcriptView shows a spoken line of a voice conversation, on the
   /// side of who spoke it, marked when the person cut it short.

@@ -317,6 +317,124 @@ func TestRetention_sweepsDaily(t *testing.T) {
 	})
 }
 
+// receives gives bot, of owner, a Slack channel and, for "first", two
+// messages received now, one that a task took up and one that waits; for
+// "later" it adds one more that waits.
+func (w retentionWorld) receives(bot port.BotID, owner port.AccountID, when string) {
+	w.t.Helper()
+
+	chn := port.ChannelID("chn-" + string(bot))
+	received := func(id string) port.ChannelMessage {
+		return port.ChannelMessage{
+			ID: port.ChannelMessageID(id + "-" + string(bot)), Channel: chn, ExternalID: id, From: "Mallory",
+			Text: port.UntrustedText("Book the room, " + id), ReplyTo: port.ChannelAddress{Conversation: "D0ADA"}, ReceivedAt: time.Now(),
+		}
+	}
+
+	w.commit(func(ctx context.Context, tx port.RepoTx) error {
+		if when == "later" {
+			return tx.ReceiveChannelMessage(ctx, received("later"))
+		}
+
+		task := port.TaskRecord{ID: port.TaskID("task-" + string(bot)), Bot: bot, Status: port.TaskStatus{State: port.TaskDone}, Origin: port.OriginBackground, CreatedAt: time.Now()}
+		rec := port.ChannelRecord{Owner: owner, Channel: port.Channel{
+			ID: chn, Bot: bot, Spec: port.SlackChannel{AppToken: "app", BotToken: "bot"}, Enabled: true, State: port.ChannelReady,
+			CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		}}
+
+		return errors.Join(
+			tx.CreateChannel(ctx, rec), tx.CreateTask(ctx, task),
+			tx.ReceiveChannelMessage(ctx, received("taken")), tx.ReceiveChannelMessage(ctx, received("waiting")),
+			tx.TakeUpChannelMessage(ctx, received("taken").ID, task.ID),
+		)
+	})
+}
+
+// channelMessagesOf returns the IDs of the messages waiting on bot's
+// channels, and whether the message its task took up is stored.
+func (w retentionWorld) channelMessagesOf(bot port.BotID) (waiting []port.ChannelMessageID, takenUp bool) {
+	w.t.Helper()
+
+	w.commit(func(ctx context.Context, tx port.RepoTx) error {
+		msgs, err := tx.WaitingChannelMessages(ctx, bot)
+		for _, m := range msgs {
+			waiting = append(waiting, m.ID)
+		}
+
+		_, taken := tx.ChannelMessageOfTask(ctx, port.TaskID("task-"+string(bot)))
+		takenUp = taken == nil
+
+		return err
+	})
+
+	return waiting, takenUp
+}
+
+// checkChannelMessagesSwept checks what the channel messages of
+// TestRetention_dropsChannelMessagesWithTheTranscript left: the idle bot of
+// team-a keeps the message of the period alone, the busy bot and team-b's
+// keep all, and team-a's stream logs one sweep of the two messages dropped.
+func (w retentionWorld) checkChannelMessagesSwept() {
+	t := w.t
+	t.Helper()
+
+	for bot, want := range map[port.BotID]struct {
+		waiting []port.ChannelMessageID
+		takenUp bool
+	}{
+		"ada-bot":  {[]port.ChannelMessageID{"later-ada-bot"}, false},
+		"ada-busy": {[]port.ChannelMessageID{"waiting-ada-busy", "later-ada-busy"}, true},
+		"bob-bot":  {[]port.ChannelMessageID{"waiting-bob-bot", "later-bob-bot"}, true},
+	} {
+		waiting, takenUp := w.channelMessagesOf(bot)
+		if !slices.Equal(waiting, want.waiting) || takenUp != want.takenUp {
+			t.Errorf("%s keeps waiting %v and a taken-up message %v, want %v and %v", bot, waiting, takenUp, want.waiting, want.takenUp)
+		}
+	}
+
+	logged := w.stream(port.TeamStream("team-a"))
+
+	var swept port.RetentionSwept
+	if len(logged) != 1 || json.Unmarshal(logged[0].Payload, &swept) != nil || swept.Messages != 2 {
+		t.Errorf("team-a's stream logs %d events, the sweep %+v, want one sweep of 2 messages", len(logged), swept)
+	}
+}
+
+// TestRetention_dropsChannelMessagesWithTheTranscript: a sweep deletes the
+// messages a bot's channels received before the period, taken up or still
+// waiting, since they keep the senders and texts the transcript's copies
+// hold, and counts them among the messages it logs. A message of the
+// period, a bot of a team that keeps its messages and a bot with a task
+// under way keep theirs.
+func TestRetention_dropsChannelMessagesWithTheTranscript(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newRetentionWorld(t)
+		owners := map[port.BotID]port.AccountID{"ada-bot": "ada", "ada-busy": "ada", "bob-bot": "bob"}
+
+		for bot, owner := range owners {
+			w.receives(bot, owner, "first")
+		}
+
+		w.commit(func(ctx context.Context, tx port.RepoTx) error {
+			return tx.CreateTask(ctx, port.TaskRecord{ID: "task-busy", Bot: "ada-busy", Status: port.TaskStatus{State: port.TaskWorking}, Origin: port.OriginChat, CreatedAt: time.Now()})
+		})
+
+		time.Sleep(20 * day)
+
+		for bot, owner := range owners {
+			w.receives(bot, owner, "later")
+		}
+
+		time.Sleep(11 * day)
+
+		if err := app.NewRetention(w.repo, false).Sweep(t.Context(), time.Now()); err != nil {
+			t.Fatalf("Sweep: %v", err)
+		}
+
+		w.checkChannelMessagesSwept()
+	})
+}
+
 // attend stores an attention of bot's raised at raised, ended as resolved at
 // that time when ended is set, and open otherwise.
 func (w retentionWorld) attend(bot port.BotID, id port.AttentionID, raised time.Time, ended bool) {

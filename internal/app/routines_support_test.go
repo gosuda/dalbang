@@ -25,15 +25,16 @@ func newScheduler(t *testing.T) gocron.Scheduler {
 	return s
 }
 
-// fakeMail is a port.Mail whose folder a test fills. It keeps each query,
-// with the password it carried, and answers as the port says: a zero or
-// stale mark gets the folder's mark and no message.
+// fakeMail is a port.Mail whose folders, all of one UIDVALIDITY, a test
+// fills. It keeps each query, with the password it carried, and answers as
+// the port says: a zero or stale mark gets the folder's mark and no
+// message.
 type fakeMail struct {
 	mu sync.Mutex
 	// +checklocks:mu
 	validity uint32
 	// +checklocks:mu
-	messages []port.MailMessage
+	folders map[string][]port.MailMessage
 	// +checklocks:mu
 	err error
 	// +checklocks:mu
@@ -46,15 +47,32 @@ type mailQuery struct {
 	at       time.Time
 }
 
-func newFakeMail() *fakeMail { return &fakeMail{validity: 7} }
+func newFakeMail() *fakeMail { return &fakeMail{validity: 7, folders: map[string][]port.MailMessage{}} }
 
-// deliver adds a message to the folder.
+// deliver adds a message to INBOX.
 func (m *fakeMail) deliver(from, subject, text string) {
+	m.deliverTo("INBOX", from, subject, text)
+}
+
+// deliverTo adds a message to folder.
+func (m *fakeMail) deliverTo(folder, from, subject, text string) {
+	m.add(folder, port.MailMessage{From: port.UntrustedText(from), Subject: port.UntrustedText(subject), Date: time.Now(), Text: port.UntrustedText(text)})
+}
+
+// deliverWithID adds a message with a Message-ID header to INBOX.
+func (m *fakeMail) deliverWithID(from, subject, messageID, text string) {
+	m.add("INBOX", port.MailMessage{
+		From: port.UntrustedText(from), Subject: port.UntrustedText(subject), MessageID: messageID, Date: time.Now(), Text: port.UntrustedText(text),
+	})
+}
+
+// add gives msg the next UID of folder and adds it there.
+func (m *fakeMail) add(folder string, msg port.MailMessage) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	uid := uint32(len(m.messages) + 1)
-	m.messages = append(m.messages, port.MailMessage{UID: uid, From: port.UntrustedText(from), Subject: port.UntrustedText(subject), Date: time.Now(), Text: port.UntrustedText(text)})
+	msg.UID = uint32(len(m.folders[folder]) + 1)
+	m.folders[folder] = append(m.folders[folder], msg)
 }
 
 // fail makes every read fail with err; nil lets them through again.
@@ -89,13 +107,15 @@ func (m *fakeMail) ReadMail(_ context.Context, q port.MailQuery) (port.MailBatch
 		return port.MailBatch{}, m.err
 	}
 
-	top := port.MailMark{Validity: m.validity, UID: uint32(len(m.messages))}
+	messages := m.folders[q.Folder]
+
+	top := port.MailMark{Validity: m.validity, UID: uint32(len(messages))}
 	if q.After.Validity != m.validity {
 		return port.MailBatch{Mark: top}, nil
 	}
 
 	batch := port.MailBatch{Mark: q.After}
-	for _, msg := range m.messages {
+	for _, msg := range messages {
 		if msg.UID > q.After.UID && len(batch.Messages) < q.Max {
 			batch.Messages = append(batch.Messages, msg)
 			batch.Mark.UID = msg.UID

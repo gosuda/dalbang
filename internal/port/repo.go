@@ -144,6 +144,11 @@ type RepoTx interface {
 	MCPServerStore
 	MCPSignInStore
 	PageStore
+	ChannelStore
+	ChannelWatchStore
+	ChannelMessageStore
+	XLinkStore
+	XMentionStore
 	TeamStore
 	MemberStore
 	SharingStore

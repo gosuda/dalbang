@@ -231,6 +231,28 @@ public_origin = "https://dalbang.example.com"
 
 Binding ports below 1024 needs root or the `CAP_NET_BIND_SERVICE` capability. Without it the start fails with `listen.acme_http_addr (DALBANG_LISTEN_ACME_HTTP_ADDR): listen tcp :80: bind: permission denied`. On the reference host, acme mode started on loopback test ports and redirected HTTP to HTTPS. No certificate was issued, since that host has no public name.
 
+## Channels
+
+Bots answer messages from Slack, Microsoft Teams, a mailbox of their own, and posts on X that mention the deployment's account. Each person connects their bots in the app's channel settings, with tokens, secrets and passwords saved as items of their own vault, so the server needs the vault identity for every channel. Every reply waits as a draft on a card for its person's allow. [docs/api.md](api.md#channels) describes each kind.
+
+- **Slack** needs nothing of the operator. Each bot uses a Slack app of its own in Socket Mode, which connects out to Slack, so the server needs no public address for it.
+- **Microsoft Teams** needs `listen.public_origin` to be a public HTTPS origin. Each bot's Bot Framework registration posts its activities to `https://<public origin>/v1/channels/<channel id>/teams/activities`, and Bot Framework posts only to HTTPS.
+- **Mailboxes** need nothing of the operator. The server reads each one over IMAP and sends over SMTP, both with implicit TLS, at public addresses only.
+- **X** needs the deployment's own X account and X app, which are the operator's, as the provider keys are. Without `x.account_id` the server reads no X and the link routes answer 503. With it, the server needs the vault identity and `listen.public_origin`, where X sends a person back after they link their account. Register `https://<public origin>/v1/x/oauth/callback` as the app's callback URL. The config names the environment variables of the three secrets and never holds them:
+
+```toml
+[x]
+account_id = "1234567890"
+client_id = "..."
+client_secret_env = "X_CLIENT_SECRET"
+bearer_token_env = "X_BEARER_TOKEN"
+refresh_token_env = "X_REFRESH_TOKEN"
+```
+
+`account_id` is the X user ID of the deployment's account, and `client_id` the app's OAuth 2.0 client ID. The bearer token is the app's, which reads the account's mentions. The refresh token is that of the account's own OAuth 2.0 sign-in to the app, with the `tweet.read`, `tweet.write`, `users.read` and `offline.access` scopes, which posts the replies. X replaces the refresh token on every reply, so the server keeps the newest in `<data_dir>/x-refresh-token.age`, sealed to the vault identity, and uses the configured one only until that file exists. To sign the account in again, set the new refresh token and delete that file before the start. Each of the three secrets is at least 8 bytes, and so is each token X gives: the scrubber masks a secret so that an X that echoes it hands it to no model, and a mask on a shorter value would tell it. The server refuses to start on a shorter secret, on a token file that the vault identity does not open and on one that holds fewer than 8 bytes, and a reply or a link that gets a shorter token from X fails. The server reads the mentions once a minute, after the newest it read; X bills each read.
+
+Each of these is an `[x]` key with its `DALBANG_X_` environment variable, as the other keys have.
+
 ## Notifications
 
 Each thing a bot asks a person to notice, such as a card waiting for Allow or Deny, notifies the person's connected apps at once. When nobody acknowledges it, the server sends it on: by Web Push one minute after, and by email ten minutes after for the kinds that wait on a person, to a confirmed address. [Attention](api.md#attention) in the API lists the kinds and their rungs. A server without one of the two channels skips that rung. An account whose address is unconfirmed has no email rung: its notifications end at Web Push until its holder confirms the address ([Email confirmation](api.md#email-confirmation)).

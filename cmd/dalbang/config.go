@@ -46,6 +46,7 @@ type config struct {
 	Speech             speechSettings   `toml:"speech"`
 	Computers          computers        `toml:"computers"`
 	Vault              vault            `toml:"vault"`
+	X                  xAccount         `toml:"x"`
 	Telemetry          telemetry        `toml:"telemetry"`
 	Mail               mailRelay        `toml:"mail"`
 }
@@ -191,6 +192,16 @@ func textSetting(key string, field *string) setting {
 	return setting{key, func(v string) error { *field = v; return nil }}
 }
 
+// listSetting is the setting of key, a list the variable gives separated by
+// commas or spaces.
+func listSetting(key string, field *[]string) setting {
+	return setting{key, func(v string) error {
+		*field = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+
+		return nil
+	}}
+}
+
 // settings lists every key of c but the model tables, which only the file
 // sets. A key's environment variable is envName of it, and acme_hosts takes
 // a list separated by commas or spaces there. A variable that gives a
@@ -200,19 +211,11 @@ func (c *config) settings() []setting {
 		textSetting("data_dir", &c.DataDir),
 		{"listen.mode", func(v string) error { c.Listen.Mode = httpin.Mode(v); return nil }},
 		textSetting("listen.addr", &c.Listen.Addr),
-		{"listen.acme_hosts", func(v string) error {
-			c.Listen.ACMEHosts = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
-
-			return nil
-		}},
+		listSetting("listen.acme_hosts", &c.Listen.ACMEHosts),
 		textSetting("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
 		textSetting("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
 		textSetting("listen.public_origin", &c.Listen.PublicOrigin),
-		{"listen.trusted_proxies", func(v string) error {
-			c.Listen.TrustedProxies = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
-
-			return nil
-		}},
+		listSetting("listen.trusted_proxies", &c.Listen.TrustedProxies),
 		textSetting("default_model", &c.DefaultModel),
 		textSetting("auto_review_model", &c.AutoReviewModel),
 		{"monthly_token_budget", func(v string) error {
@@ -228,17 +231,14 @@ func (c *config) settings() []setting {
 		textSetting("media.video", &c.Media.Video),
 		textSetting("computers.image", &c.Computers.Image),
 		textSetting("computers.platform", &c.Computers.Platform),
-		{"computers.lan_allowlist", func(v string) error {
-			c.Computers.LANAllowlist = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
-
-			return nil
-		}},
+		listSetting("computers.lan_allowlist", &c.Computers.LANAllowlist),
 		{"vault.identity_file", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = v, ""; return nil }},
 		{"vault.identity_env", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = "", v; return nil }},
 		textSetting("telemetry.endpoint", &c.Telemetry.Endpoint),
 		textSetting("telemetry.headers_env", &c.Telemetry.HeadersEnv),
 	}
 	settings = append(settings, c.Speech.settings()...)
+	settings = append(settings, c.X.settings()...)
 	settings = append(settings, c.mailSettings()...)
 
 	for _, n := range c.Providers.named() {
@@ -381,7 +381,9 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	return c, c.Media.check()
+	err := errors.Join(c.Media.check(), c.resolveX(lookupEnv))
+
+	return c, err
 }
 
 // resolve defaults the platform to kvm when computers are on, refuses a

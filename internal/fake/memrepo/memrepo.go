@@ -71,6 +71,10 @@ func New() *Repo {
 		signIns:   map[port.TokenHash]port.MCPSignIn{},
 		landings:  map[port.MCPServerID]port.MCPLanding{},
 		pages:     map[port.PageID]port.Page{},
+		channels:  map[port.ChannelID]port.ChannelRecord{},
+		inbox:     map[port.ChannelMessageID]port.ChannelMessage{},
+		xSignIns:  map[port.TokenHash]port.XSignIn{},
+		xLandings: map[port.AccountID]port.XLanding{},
 		teams:     map[port.TeamID]port.Team{},
 		members:   map[port.AccountID]port.Membership{},
 		providers: map[port.TeamID]port.SSOProvider{},
@@ -160,6 +164,14 @@ type data struct {
 	signIns   map[port.TokenHash]port.MCPSignIn
 	landings  map[port.MCPServerID]port.MCPLanding
 	pages     map[port.PageID]port.Page
+	channels  map[port.ChannelID]port.ChannelRecord
+	// inbox holds every message channels received, taken up or waiting.
+	inbox    map[port.ChannelMessageID]port.ChannelMessage
+	xSignIns map[port.TokenHash]port.XSignIn
+	// xLandings is keyed by account, which parks at most one.
+	xLandings map[port.AccountID]port.XLanding
+	// xSince is the X mentions cursor, empty before the first.
+	xSince    string
 	teams     map[port.TeamID]port.Team
 	members   map[port.AccountID]port.Membership
 	providers map[port.TeamID]port.SSOProvider
@@ -190,8 +202,8 @@ type imageKey struct {
 
 // clone copies every map and list. Stored event payloads, computer
 // failures, messages, cards, decisions, vault records, closures, routines'
-// triggers, runs' failures, skills' files, MCP servers' slices and teams'
-// rules are never written to, so the copies share them; an append to a copied list goes through slices.Clip, so it never
+// triggers, runs' failures, skills' files, MCP servers' slices, X sign-ins' verifiers and teams' rules are never
+// written to, so the copies share them; an append to a copied list goes through slices.Clip, so it never
 // writes into an array the original shares.
 func (d data) clone() data {
 	d.accounts = maps.Clone(d.accounts)
@@ -226,6 +238,10 @@ func (d data) clone() data {
 	d.signIns = maps.Clone(d.signIns)
 	d.landings = maps.Clone(d.landings)
 	d.pages = maps.Clone(d.pages)
+	d.channels = maps.Clone(d.channels)
+	d.inbox = maps.Clone(d.inbox)
+	d.xSignIns = maps.Clone(d.xSignIns)
+	d.xLandings = maps.Clone(d.xLandings)
 	d.teams = maps.Clone(d.teams)
 	d.members = maps.Clone(d.members)
 	d.providers = maps.Clone(d.providers)

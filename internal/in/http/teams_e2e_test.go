@@ -21,6 +21,7 @@ import (
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/dal"
+	"gosuda.org/dalbang/internal/fake/channels"
 	"gosuda.org/dalbang/internal/fake/disk"
 	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/fake/model"
@@ -88,8 +89,12 @@ func newOrg(t *testing.T, repo port.Repo) *org {
 		chat: map[string]port.BotID{}, shared: map[string]port.SkillID{},
 	}
 
+	// Slack and X are served, so a call on a bot reaches the use case that
+	// decides whose bot it is, as it does where the operator configured them.
 	if o.app, err = app.New(o.repo, app.Computers{}, app.Agent{Model: o.model, VaultIdentity: id, SSO: app.SSO{
 		OIDC: discoveredIdP{}, RedirectURI: "https://dalbang.example/v1/sso/callback", WebReturn: "https://dalbang.example/",
+	}, Channels: app.Channels{
+		Slack: channels.NewSlack(rand.Text(), rand.Text()), X: channels.NewX(), XRedirectURI: "https://dalbang.example/v1/x/oauth/callback",
 	}}, &disk.Meter{}); err != nil {
 		t.Fatal(err)
 	}
@@ -509,6 +514,7 @@ func (o *org) bodyOf(route string) string {
 		"PUT /v1/teams/{id}/members/{account_id}": `{"role":"member"}`,
 		"PUT /v1/bots/{id}":                       `{"name":"Mine","model":{"provider":"xai","id":"grok-team"},"instructions":""}`,
 		"POST /v1/bots/{id}/messages":             `{"text":"What did they ask you?"}`,
+		"POST /v1/bots/{id}/channels":             `{"spec":{"kind":"slack","app_token_item":"item-1","bot_token_item":"item-2"},"enabled":false}`,
 		"POST /v1/bots/{id}/routines":             `{"name":"Spy","instructions":"Report.","paused":true,"triggers":[{"kind":"webhook"}]}`,
 		"POST /v1/bots/{id}/share":                `{"shared":true}`,
 		"POST /v1/skills/{id}/publish":            `{"team_id":""}`,

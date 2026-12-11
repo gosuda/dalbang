@@ -17,10 +17,12 @@ type step struct {
 
 // Times are stored as RFC 3339 text in UTC, which keeps every nanosecond of
 // every time.Time and reads in a database shell. The steps of the native apps
-// come after every core step, and those of voice after them.
-var schema = slices.Concat(coreSteps, nativeSteps, voiceSteps)
+// come after every core step, those of voice after them, and those of the
+// channels after those.
+var schema = slices.Concat(coreSteps, nativeSteps, voiceSteps, channelSteps)
 
-// coreSteps are every step but those of the native apps and of voice.
+// coreSteps are every step but those of the native apps, of voice and of the
+// channels.
 var coreSteps = []step{
 	{name: "create-setup", sql: `
 		CREATE TABLE setup (

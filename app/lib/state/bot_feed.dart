@@ -96,6 +96,14 @@ final class QuestionEntry extends FeedEntry {
   bool get open => closed == null && endedByCall == null && !closedHere;
 }
 
+/// A note above a task that a channel's message started. Its sender is
+/// the service's words.
+final class ChannelTaskEntry extends FeedEntry {
+  const ChannelTaskEntry(this.started);
+
+  final ChannelTaskStarted started;
+}
+
 /// Takes each event of a bot as it comes, with the bot it came from and
 /// whether this device has not shown it.
 typedef FeedEventHandler = void Function(
@@ -146,7 +154,7 @@ final class BotFeed extends ChangeNotifier {
   /// routine sends no event, so the list, not the stream, says which
   /// routines exist.
   var _routines = <String, Routine>{};
-  final _routineRead = _Reread();
+  final _routineRead = Reread();
 
   /// Why each routine is paused: as the list last said, then as each
   /// pause event since says.
@@ -162,11 +170,15 @@ final class BotFeed extends ChangeNotifier {
   /// An entry deleted while it waits sends no event, so the list, not the
   /// stream, says which entries wait.
   var _pendingMemory = <MemoryEntry>[];
-  final _memoryRead = _Reread();
+  final _memoryRead = Reread();
 
   /// The entries the stream says are decided, which a read begun before
   /// the decision still lists as pending.
   final _decidedMemory = <String>{};
+
+  /// The bot's channels, as the workspace knows them from the list of
+  /// channels and the stream's state changes since.
+  var channels = const <Channel>[];
 
   /// Why the stream ended for good, or null while it runs.
   Object? ended;
@@ -361,7 +373,9 @@ final class BotFeed extends ChangeNotifier {
         ];
       case VoiceTranscript():
         entries.add(TranscriptEntry(payload));
-      case MemoryProposed():
+      case ChannelTaskStarted():
+        entries.add(ChannelTaskEntry(payload));
+      case MemoryProposed() || ChannelStateChanged():
       // The workspace keeps the attentions, which span the account.
       case AttentionRaised() || AttentionEnded():
     }
@@ -513,10 +527,10 @@ final class BotFeed extends ChangeNotifier {
   }
 }
 
-/// _Reread runs one read at a time: a read asked for while one runs makes
+/// Reread runs one read at a time: a read asked for while one runs makes
 /// one more read after it, so a burst of events costs two reads, not one
 /// each. A failed read keeps what the last one gave.
-final class _Reread {
+final class Reread {
   Future<void>? _running;
   var _again = false;
 

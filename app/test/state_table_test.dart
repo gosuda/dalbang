@@ -13,6 +13,7 @@ import 'package:dalbang/ui/live_view.dart';
 import 'package:dalbang/ui/routine_editor.dart';
 import 'package:dalbang/ui/sidebar.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -1929,6 +1930,288 @@ void main() {
     expect(find.text(notAnswering), findsOneWidget);
     expect(find.text(sayDeny), findsNothing);
     expect(find.text('Allow once'), findsOneWidget);
+    await h.close();
+  });
+
+  Channel slackChannel({
+    String id = 'ch-1',
+    ChannelKind kind = ChannelKind.slack,
+    ChannelProblem? problem,
+  }) => Channel(
+    id: id,
+    botId: 'bot-1',
+    spec: switch (kind) {
+      ChannelKind.slack => const SlackSettings(
+        appTokenItem: 'item-app',
+        botTokenItem: 'item-bot',
+      ),
+      ChannelKind.teams => const TeamsSettings(
+        appId: '00000000-0000-0000-0000-000000000001',
+        tenantId: '00000000-0000-0000-0000-000000000002',
+        clientSecretItem: 'item-secret',
+      ),
+      ChannelKind.mailbox => const MailboxSettings(
+        loginItem: 'item-login',
+        address: 'scout@example.com',
+        imapHost: 'imap.example.com',
+        imapPort: 993,
+        smtpHost: 'smtp.example.com',
+        smtpPort: 465,
+        folder: 'INBOX',
+      ),
+      ChannelKind.x => const XAccount(userId: '2244994945', username: 'ada'),
+    },
+    enabled: true,
+    state: problem == null ? ChannelState.ready : ChannelState.failed,
+    problem: problem,
+  );
+
+  const slackStopped =
+      "Scout's Slack channel stopped: the service refused its credentials. "
+      "Fix: open the channel's settings, correct it and press Test.";
+
+  testWidgets('44 channel failed, from the list: the badge, the banner with '
+      'Open settings; no overlay, and no notice for old news', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.channelList = [slackChannel(problem: ChannelProblem.credentials)];
+    await h.open();
+
+    expect(h.badge('Scout'), 'Channel failed');
+    expect(h.badge('Other'), isNull);
+    expect(notifier.shown, isEmpty);
+    await h.noOverlay();
+    expect(find.text(slackStopped), findsNothing, reason: "Other's chat");
+    await h.select('Scout');
+    expect(find.text(slackStopped), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Open settings'));
+    await h.settleRoute();
+    expect(find.text('Channels of Scout'), findsOneWidget);
+    expect(
+      find.text('Stopped: the service refused its credentials'),
+      findsOneWidget,
+    );
+    await h.close();
+  });
+
+  testWidgets('44 channel failed, from the stream: the badge, the banner and '
+      'a notice', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.channelList = [slackChannel()];
+    await h.open();
+    expect(h.badge('Scout'), isNull);
+    await h.emit(
+      const ChannelStateChanged(
+        channelId: 'ch-1',
+        kind: ChannelKind.slack,
+        state: ChannelState.failed,
+        problem: ChannelProblem.credentials,
+      ),
+    );
+
+    expect(h.badge('Scout'), 'Channel failed');
+    expect(notifier.texts, ['Scout: the Slack channel stopped']);
+    await h.noOverlay();
+    await h.select('Scout');
+    expect(find.text(slackStopped), findsOneWidget);
+    await h.close();
+  });
+
+  testWidgets('44 the service and problem words of each kind and problem', (
+    tester,
+  ) async {
+    const services = {
+      ChannelKind.slack: 'Slack',
+      ChannelKind.teams: 'Teams',
+      ChannelKind.mailbox: 'mailbox',
+      ChannelKind.x: 'X',
+    };
+    const problems = {
+      ChannelProblem.credentials: 'the service refused its credentials',
+      ChannelProblem.vaultItem: 'a vault item it uses is gone or changed',
+      ChannelProblem.unreachable: 'the service could not be reached',
+    };
+    final h = ShellHarness(tester, api, notifier);
+    api.channelList = [
+      for (final kind in services.keys) slackChannel(id: kind.name, kind: kind),
+    ];
+    await h.open();
+    await h.select('Scout');
+    for (final MapEntry(key: kind, value: service) in services.entries) {
+      for (final MapEntry(key: problem, value: words) in problems.entries) {
+        await h.emit(
+          ChannelStateChanged(
+            channelId: kind.name,
+            kind: kind,
+            state: ChannelState.failed,
+            problem: problem,
+          ),
+        );
+        expect(
+          find.text(
+            "Scout's $service channel stopped: $words. Fix: open the "
+            "channel's settings, correct it and press Test.",
+          ),
+          findsOneWidget,
+          reason: '${kind.name} ${problem.wire}',
+        );
+      }
+    }
+    await h.close();
+  });
+
+  testWidgets('45 channel working again: the badge clears, the banner goes, '
+      'the notice goes', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.channelList = [slackChannel(problem: ChannelProblem.credentials)];
+    await h.open();
+    expect(h.badge('Scout'), 'Channel failed');
+    await h.emit(
+      const ChannelStateChanged(
+        channelId: 'ch-1',
+        kind: ChannelKind.slack,
+        state: ChannelState.ready,
+      ),
+    );
+
+    expect(h.badge('Scout'), isNull);
+    expect(notifier.dismissed, ['channel:ch-1']);
+    expect(notifier.shown, isEmpty);
+    await h.noOverlay();
+    await h.select('Scout');
+    expect(find.text(slackStopped), findsNothing);
+    await h.close();
+  });
+
+  testWidgets("45 a change from another bot's stream, an X channel's before "
+      'a link moved it, does not count', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.channelList = [slackChannel(id: 'ch-x', kind: ChannelKind.x)];
+    await h.open();
+    await h.emit(
+      const ChannelStateChanged(
+        channelId: 'ch-x',
+        kind: ChannelKind.x,
+        state: ChannelState.failed,
+        problem: ChannelProblem.unreachable,
+      ),
+      botId: 'bot-2',
+    );
+    expect(h.badge('Scout'), isNull);
+    expect(h.badge('Other'), isNull);
+    await h.close();
+  });
+
+  testWidgets('44 Channels of a bot opens its channel settings', (
+    tester,
+  ) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.select('Scout');
+    await tester.tap(find.byTooltip('Channels of Scout'));
+    await h.settleRoute();
+    expect(find.text('Channels of Scout'), findsOneWidget);
+    expect(find.text('Link X account'), findsOneWidget);
+    await h.close();
+  });
+
+  testWidgets('45 a change the stream gives outlasts a read of the channels '
+      'begun before it', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.channelList = [slackChannel(problem: ChannelProblem.credentials)];
+    await h.open();
+    api
+      ..channelList = [
+        slackChannel(problem: ChannelProblem.credentials),
+        slackChannel(id: 'ch-2', kind: ChannelKind.mailbox),
+      ]
+      ..channelGate = Completer();
+    // A change of a channel the list does not hold reads the list again.
+    await h.emit(
+      const ChannelStateChanged(
+        channelId: 'ch-2',
+        kind: ChannelKind.mailbox,
+        state: ChannelState.ready,
+      ),
+    );
+    await h.emit(
+      const ChannelStateChanged(
+        channelId: 'ch-1',
+        kind: ChannelKind.slack,
+        state: ChannelState.ready,
+      ),
+    );
+    api.channelGate!.complete();
+    await tester.pump();
+
+    expect(h.badge('Scout'), isNull);
+    await h.select('Scout');
+    expect(find.text(slackStopped), findsNothing);
+    await h.close();
+  });
+
+  testWidgets('46 task from a channel: the note above the task, the sender as '
+      "the service's words, a notice; the reply's draft shows whole on its "
+      'card', (tester) async {
+    const services = {
+      ChannelKind.slack: 'a Slack',
+      ChannelKind.teams: 'a Teams',
+      ChannelKind.mailbox: 'a mailbox',
+      ChannelKind.x: 'an X',
+    };
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    for (final MapEntry(key: kind, value: service) in services.entries) {
+      await h.emit(
+        ChannelTaskStarted(
+          channelId: 'ch-${kind.name}',
+          kind: kind,
+          messageId: 'msg-${kind.name}',
+          taskId: 'task-${kind.name}',
+          from: '**Ada** from ${kind.name}',
+        ),
+      );
+      expect(
+        notifier.shown['channel-task:task-${kind.name}']?.body,
+        'new ${service.split(' ').last} message from **Ada** from ${kind.name}',
+      );
+    }
+
+    expect(notifier.shown.values.map((n) => n.title).toSet(), {'Scout'});
+    expect(h.badge('Scout'), isNull);
+    await h.noOverlay();
+    await h.select('Scout');
+    for (final MapEntry(key: kind, value: service) in services.entries) {
+      expect(
+        find.text(
+          'This task answers $service message from **Ada** from ${kind.name}. '
+          'Replies wait for you as drafts on a card.',
+        ),
+        findsOneWidget,
+        reason: kind.name,
+      );
+    }
+    // The sender is neither the person's message nor the bot's Markdown.
+    expect(find.byType(MarkdownBody), findsNothing);
+    expect(
+      find.text("The sender's name is Slack's words, not your bot's or yours."),
+      findsOneWidget,
+    );
+
+    const draft =
+        'ada@example.com\nThanks for the report.\nThe fix ships on Friday.\n'
+        'Your bot';
+    await h.emit(
+      const ApprovalRequested(
+        approvalId: 'ap-reply',
+        taskId: 'task-mailbox',
+        tool: 'reply_message',
+        action: 'Reply by mail',
+        target: draft,
+        taint: 'A mail from ada@example.com',
+      ),
+    );
+    expect(find.text('Target: $draft'), findsOneWidget);
     await h.close();
   });
 }

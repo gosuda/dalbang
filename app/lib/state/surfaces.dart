@@ -15,6 +15,7 @@ enum BotBadge {
   needsAttention('Needs attention'),
   failed('Failed'),
   blocked('Blocked'),
+  channelFailed('Channel failed'),
   routinePaused('Routine paused'),
   unread('Unread'),
   archived('Archived');
@@ -26,9 +27,9 @@ enum BotBadge {
 
 /// botBadge picks the badge of the most pressing of the bot's states: a
 /// card, form, MCP question or memory entry that waits for the person, then a failed task
-/// or routine run, then a stuck task, then a routine a limit paused, then
-/// an unread answer, then a chat whose Team Bot its team no longer shares
-/// (unshared, row 30).
+/// or routine run, then a stuck task, then a failed channel, then a routine
+/// a limit paused, then an unread answer, then a chat whose Team Bot its
+/// team no longer shares (unshared, row 30).
 BotBadge? botBadge(BotFeed feed, {bool unshared = false}) => switch (feed) {
   _
       when feed.openCards.isNotEmpty ||
@@ -39,6 +40,8 @@ BotBadge? botBadge(BotFeed feed, {bool unshared = false}) => switch (feed) {
   BotFeed(task: TaskStateChanged(to: TaskState.failed)) => BotBadge.failed,
   _ when feed.failedRuns.isNotEmpty => BotBadge.failed,
   BotFeed(task: TaskStateChanged(to: TaskState.blocked)) => BotBadge.blocked,
+  _ when feed.channels.any((c) => c.state == ChannelState.failed) =>
+    BotBadge.channelFailed,
   _ when feed.limitPaused.isNotEmpty => BotBadge.routinePaused,
   _ when feed.unread => BotBadge.unread,
   _ when unshared => BotBadge.archived,
@@ -131,6 +134,11 @@ final class DecideMemory extends BannerAction {
   const DecideMemory(this.entry);
 
   final MemoryEntry entry;
+}
+
+/// Open the bot's channel settings.
+final class OpenChannels extends BannerAction {
+  const OpenChannels();
 }
 
 final class ChatBanner {
@@ -354,6 +362,43 @@ String memoryKindWords(MemoryKind kind) => switch (kind) {
   MemoryKind.workLog => 'work log',
 };
 
+/// The service words of rows 44 to 46 for each kind of channel.
+String serviceWords(ChannelKind kind) => switch (kind) {
+  ChannelKind.slack => 'Slack',
+  ChannelKind.teams => 'Teams',
+  ChannelKind.mailbox => 'mailbox',
+  ChannelKind.x => 'X',
+};
+
+/// The problem words of row 44, which a Test press shows too.
+String problemWords(ChannelProblem problem) => switch (problem) {
+  ChannelProblem.credentials => 'the service refused its credentials',
+  ChannelProblem.vaultItem => 'a vault item it uses is gone or changed',
+  ChannelProblem.unreachable => 'the service could not be reached',
+};
+
+/// channelBanners are the banners of a bot's chat for its failed channels.
+List<ChatBanner> channelBanners(BotFeed feed) => [
+  for (final channel in feed.channels)
+    if (channel.problem case final problem?)
+      ChatBanner(
+        "${feed.bot.name}'s ${serviceWords(channel.kind)} channel stopped: "
+        "${problemWords(problem)}. Fix: open the channel's settings, correct "
+        'it and press Test.',
+        action: const OpenChannels(),
+        error: true,
+      ),
+];
+
+/// channelTaskText is the note of row 46 above a task a channel's message
+/// started.
+String channelTaskText(ChannelTaskStarted started) {
+  final service = serviceWords(started.kind);
+  final article = started.kind == ChannelKind.x ? 'an' : 'a';
+  return 'This task answers $article $service message from ${started.from}. '
+      'Replies wait for you as drafts on a card.';
+}
+
 /// timeText writes t in the device's time zone, to the minute.
 String timeText(DateTime t) {
   final l = t.toLocal();
@@ -467,6 +512,8 @@ String pauseNoticeId(String routineId) => 'routine:$routineId';
 String runNoticeId(String runId) => 'run:$runId';
 String memoryNoticeId(String entryId) => 'memory:$entryId';
 String questionNoticeId(String elicitationId) => 'question:$elicitationId';
+String channelNoticeId(String channelId) => 'channel:$channelId';
+String channelTaskNoticeId(String taskId) => 'channel-task:$taskId';
 const teamNoticeId = 'team';
 const computerNoticeId = 'computer';
 
@@ -557,6 +604,28 @@ NoticeChange? noticeFor(BotFeed feed, EventPayload payload) {
     ),
     McpElicitationClosed(:final elicitationId) => DismissNotice(
       questionNoticeId(elicitationId),
+    ),
+    ChannelStateChanged(
+      :final channelId,
+      :final kind,
+      state: ChannelState.failed,
+    ) =>
+      ShowNotice(
+        Notice(
+          channelNoticeId(channelId),
+          bot.name,
+          'the ${serviceWords(kind)} channel stopped',
+        ),
+      ),
+    ChannelStateChanged(:final channelId) => DismissNotice(
+      channelNoticeId(channelId),
+    ),
+    ChannelTaskStarted(:final taskId, :final kind, :final from) => ShowNotice(
+      Notice(
+        channelTaskNoticeId(taskId),
+        bot.name,
+        'new ${serviceWords(kind)} message from $from',
+      ),
     ),
     ToolFinished(:final callId) => switch (feed.endedQuestion(callId)) {
       final question? => DismissNotice(

@@ -48,8 +48,8 @@ final class Workspace extends ChangeNotifier {
   final Browser browser;
   final Notifier? notifier;
 
-  /// The returns of MCP sign-ins that reach this device, or null where the
-  /// platform hears none, so a sign-in cannot finish here.
+  /// The returns of MCP sign-ins and X links that reach this device, or null
+  /// where the platform hears none, so neither can finish here.
   final Stream<McpReturn>? returns;
   final ScreenSession screen;
 
@@ -74,6 +74,26 @@ final class Workspace extends ChangeNotifier {
   /// The account's MCP servers, as last read; null until the first read
   /// answers, and on a server without its vault identity, which has none.
   List<McpServer>? mcpServers;
+
+  /// The account's channels, as last read and moved since by the streams'
+  /// state changes; null until the first read answers.
+  List<Channel>? channels;
+
+  /// Why the last read of the channels failed; null once one answers.
+  String? channelsError;
+
+  /// The newest state change of each channel the streams gave, with its
+  /// place in the order of all of them and the bot whose stream gave it, so
+  /// a read begun before a change does not undo it.
+  final _channelChanges = <String, (int, String, ChannelStateChanged)>{};
+
+  /// The channel each change or Test the person saved answered, with its
+  /// place in the same order, so a read begun before a save does not undo
+  /// it: the saved channel stands whole over what the read lists, as the
+  /// state of a stream's change does.
+  final _channelSaves = <String, (int, Channel)>{};
+  var _channelChangeCount = 0;
+  final _channelRead = Reread();
 
   /// The since of the cold-boot fallback the person dismissed.
   DateTime? coldBootSeen;
@@ -130,6 +150,10 @@ final class Workspace extends ChangeNotifier {
   /// nothing here, and posts nothing that the server would refuse and spend.
   final _started = <String>{};
 
+  /// The state of each X link this client started and has not taken the
+  /// return of, kept as [_started] keeps the MCP sign-ins'.
+  final _startedX = <String>{};
+
   StreamSubscription<McpReturn>? _returnSubscription;
   final _signInNotices = StreamController<String>.broadcast();
 
@@ -137,8 +161,8 @@ final class Workspace extends ChangeNotifier {
   /// which count as seen once it comes in front.
   final _tappedAway = <String>{};
 
-  /// What became of each sign-in this client took the return of, for the
-  /// person to read.
+  /// What became of each sign-in and X link this client took the return of,
+  /// for the person to read.
   Stream<String> get mcpSignInNotices => _signInNotices.stream;
 
   /// start loads the bots and begins following the computer and server,
@@ -147,6 +171,7 @@ final class Workspace extends ChangeNotifier {
     _serverTimer = Timer.periodic(_serverPoll, (_) {
       unawaited(_readServer());
       unawaited(readMcpServers());
+      unawaited(readChannels());
       unawaited(readTeam());
     });
     notifier?.openings.addListener(_takeOpening);
@@ -157,6 +182,7 @@ final class Workspace extends ChangeNotifier {
       readComputer(),
       _readServer().then((_) => _renewPush()),
       readMcpServers(),
+      readChannels(),
       _readAccount(),
       readTeam(),
     ]);
@@ -399,6 +425,7 @@ final class Workspace extends ChangeNotifier {
       }
       bots = list;
       list.forEach(_follow);
+      _spreadChannels();
     } on Exception catch (e) {
       botsError = e;
     }
@@ -419,7 +446,7 @@ final class Workspace extends ChangeNotifier {
       memoryApi: api,
       mcpApi: api,
       marks: marks,
-      notice: _notice,
+      notice: _onEvent,
     )..addListener(notifyListeners);
     feeds[bot.id] = feed;
     feed.inFront = _inFront(bot.id);
@@ -448,10 +475,11 @@ final class Workspace extends ChangeNotifier {
     _foreground = value;
     _acknowledgeTapped();
     _updateFront();
-    // A sign-in finishes in the browser, so the servers are read again
-    // when the person comes back.
+    // A sign-in or an X link finishes in the browser, so the servers and
+    // channels are read again when the person comes back.
     if (value) {
       unawaited(readMcpServers());
+      unawaited(readChannels());
     }
   }
 
@@ -486,16 +514,19 @@ final class Workspace extends ChangeNotifier {
     }
   }
 
-  /// _notice applies what event does to the notifications. A dismissal
-  /// applies whether or not the bot's chat is in front, so a card decided
-  /// or a form closed while the person reads the chat leaves no notice
-  /// behind; a notice shows only for a recent event this device has not
-  /// shown.
+  /// _onEvent applies event to the channels, and what it does to the
+  /// notifications. A dismissal applies whether or not the bot's chat is in
+  /// front, so a card decided or a form closed while the person reads the
+  /// chat leaves no notice behind; a notice shows only for a recent event
+  /// this device has not shown.
   ///
   /// A notice shows once for its subject. An attention ties a notice to
   /// the server's escalation: the chat in front acknowledges it, and its end
   /// dismisses the notice on every device.
-  void _notice(BotFeed feed, BotEvent event, {required bool unseen}) {
+  void _onEvent(BotFeed feed, BotEvent event, {required bool unseen}) {
+    if (event.payload case final ChannelStateChanged change) {
+      _channelChanged(feed.bot.id, change);
+    }
     final botId = feed.bot.id;
     switch (event.payload) {
       case AttentionRaised(:final attentionId, :final kind, :final subjectId):
@@ -657,6 +688,128 @@ final class Workspace extends ChangeNotifier {
     }
   }
 
+  /// readChannels reads the account's channels. A channel the person saved,
+  /// and a state change the streams gave, after the read began stand over
+  /// what it answers. A failed read keeps the last list shown; the next
+  /// poll reads it again.
+  Future<void> readChannels() => _channelRead.run(() async {
+    final begun = _channelChangeCount;
+    try {
+      channels = _standing(await api.channels(), begun);
+      channelsError = null;
+    } on Exception catch (e) {
+      channelsError = e.toString();
+    }
+    _spreadChannels();
+  });
+
+  /// _standing is read, the channels a read begun at begun listed, with
+  /// what came after it: each channel saved since stands whole, listed or
+  /// not, and the state a change gave since stands on it.
+  List<Channel> _standing(List<Channel> read, int begun) {
+    Channel newest(Channel channel) {
+      var standing = channel;
+      if (_channelSaves[channel.id] case (final at, final saved)
+          when at > begun && saved.botId == channel.botId) {
+        standing = saved;
+      }
+      if (_channelChanges[channel.id] case (final at, final botId, final change)
+          when at > begun && botId == standing.botId) {
+        standing = standing.withState(change.state, change.problem);
+      }
+      return standing;
+    }
+
+    final listed = {for (final channel in read) channel.id};
+    return [
+      for (final channel in read) newest(channel),
+      for (final MapEntry(value: (at, saved)) in _channelSaves.entries)
+        if (at > begun && !listed.contains(saved.id)) newest(saved),
+    ];
+  }
+
+  /// _channelChanged moves a listed channel of botId to its new state, and
+  /// reads the channels again for one the list does not hold yet. A change
+  /// from another bot's stream is that of an X channel before a link moved
+  /// it, so it does not count.
+  void _channelChanged(String botId, ChannelStateChanged change) {
+    final listed = channels?.where((c) => c.id == change.channelId).firstOrNull;
+    if (listed != null && listed.botId != botId) {
+      return;
+    }
+    _channelChanges[change.channelId] = (++_channelChangeCount, botId, change);
+    if (listed == null) {
+      unawaited(readChannels());
+      return;
+    }
+    channels = [
+      for (final c in channels!)
+        c.id == change.channelId
+            ? c.withState(change.state, change.problem)
+            : c,
+    ];
+    _spreadChannels();
+  }
+
+  /// putChannel keeps the channel a change or a Test answered. The whole
+  /// channel stands over a read begun before it, as a stream's change does
+  /// its state.
+  void putChannel(Channel channel) {
+    final at = ++_channelChangeCount;
+    _channelSaves[channel.id] = (at, channel);
+    _channelChanges[channel.id] = (
+      at,
+      channel.botId,
+      ChannelStateChanged(
+        channelId: channel.id,
+        kind: channel.kind,
+        state: channel.state,
+        problem: channel.problem,
+      ),
+    );
+    channels = [
+      for (final c in channels ?? const <Channel>[])
+        if (c.id != channel.id) c,
+      channel,
+    ];
+    _spreadChannels();
+  }
+
+  /// _spreadChannels gives each bot's feed its channels.
+  void _spreadChannels() {
+    if (_disposed) {
+      return;
+    }
+    for (final MapEntry(key: id, value: feed) in feeds.entries) {
+      feed.channels = [
+        for (final c in channels ?? const <Channel>[])
+          if (c.botId == id) c,
+      ];
+    }
+    notifyListeners();
+  }
+
+  /// linkX starts a link of the person's X account to bot id and opens X's
+  /// sign-in in the browser. The window opens inside the person's tap, as
+  /// connectMcp's does. The link's return finishes it here, in the tab that
+  /// started it, so a link on a platform that hears no return opens nothing.
+  Future<void> linkX(String botId) async {
+    final window = browser.open();
+    try {
+      await window.show(
+        _remember(
+          await api.linkX(botId),
+          _startedX,
+          'This app cannot finish an X link. Open dalbang in a web browser '
+          'to link your X account.',
+        ),
+      );
+    } on Object {
+      window.close();
+      rethrow;
+    }
+  }
+
   /// signInMcp connects server id again and opens its sign-in, if it
   /// needs one, in the browser.
   Future<void> signInMcp(String id) =>
@@ -679,7 +832,14 @@ final class Workspace extends ChangeNotifier {
       if (url == null) {
         window?.close();
       } else {
-        await (window ?? browser.open()).show(_remember(url));
+        await (window ?? browser.open()).show(
+          _remember(
+            url,
+            _started,
+            'This app cannot finish an MCP sign-in. Open dalbang in a web '
+            'browser to sign in.',
+          ),
+        );
       }
     } on Object {
       window?.close();
@@ -689,30 +849,34 @@ final class Workspace extends ChangeNotifier {
     }
   }
 
-  /// _remember remembers the sign-in at url as this client's, and returns
-  /// url. It throws when the sign-in cannot return here: the platform hears
-  /// no return, or the address has no state to recognize it by.
-  Uri _remember(Uri url) {
+  /// _remember remembers the sign-in or link at url as this client's, in
+  /// started, and returns url. It throws when it cannot return here: with
+  /// refusal when the platform hears no return, and when the address has no
+  /// state to recognize it by.
+  Uri _remember(Uri url, Set<String> started, String refusal) {
     final state = url.queryParameters['state'];
     if (returns == null) {
-      throw Exception(
-        'This app cannot finish an MCP sign-in. Open dalbang in a web '
-        'browser to sign in.',
-      );
+      throw Exception(refusal);
     }
     if (state == null) {
       throw const ProtocolException('sign_in_url has no state');
     }
-    _started.add(state);
+    started.add(state);
     return url;
   }
 
-  /// _takeUp finishes the sign-in that r returned, when this client started
-  /// it, with the session this client holds, and says what came of it.
+  /// _takeUp finishes the MCP sign-in or the X link that r returned, when
+  /// this client started it, with the session this client holds, and says
+  /// what came of it. A return of anything else finishes nothing.
   Future<void> _takeUp(McpReturn r) async {
-    if (!_started.remove(r.state)) {
-      return;
+    if (_started.remove(r.state)) {
+      await _finishMcp(r);
+    } else if (_startedX.remove(r.state)) {
+      await _finishX(r);
     }
+  }
+
+  Future<void> _finishMcp(McpReturn r) async {
     try {
       final server = await api.finishMcpSignIn(r.state, r.handoff);
       _say('${server.name} is signed in, and your bots can use its tools.');
@@ -727,6 +891,32 @@ final class Workspace extends ChangeNotifier {
       });
     }
     await readMcpServers();
+  }
+
+  Future<void> _finishX(McpReturn r) async {
+    try {
+      final channel = await api.finishXLink(r.state, r.handoff);
+      final account = switch (channel.spec) {
+        XAccount(:final username) => '@$username ',
+        _ => '',
+      };
+      _say(
+        'Your X account ${account}is linked: posts that mention this '
+        "server's X account now reach your bot.",
+      );
+    } on Exception catch (e) {
+      _say(switch (e) {
+        ApiException(code: ErrorCode.notFound) =>
+          'The X link was used already, or it is not one this account '
+              'started. Link your X account again.',
+        ApiException(code: ErrorCode.expired) =>
+          'The X link took more than ten minutes. Link your X account again.',
+        ApiException(code: ErrorCode.conflict) =>
+          'Another account linked this X account, or the bot is archived.',
+        _ => 'The X link did not finish: $e',
+      });
+    }
+    await readChannels();
   }
 
   void _say(String text) {

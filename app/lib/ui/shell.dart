@@ -10,6 +10,7 @@ import '../state/device_marks.dart';
 import '../state/mcp_returns.dart';
 import '../state/sso.dart';
 import '../state/workspace.dart';
+import 'channels.dart';
 import '../voice/devices.dart';
 import 'chat.dart';
 import 'files.dart';
@@ -55,7 +56,7 @@ class Shell extends StatefulWidget {
   final LocalFiles local;
   final Browser browser;
 
-  /// The returns of MCP sign-ins that reach this device; see
+  /// The returns of MCP sign-ins and X links that reach this device; see
   /// [Workspace.returns].
   final Stream<McpReturn>? returns;
 
@@ -183,6 +184,13 @@ class _ShellState extends State<Shell> {
     await feed.reloadRoutines();
   }
 
+  /// _openChannels opens the bot's channels; the X link and every change
+  /// there are read again once the screen closes.
+  Future<void> _openChannels(BotFeed feed) async {
+    await _page(ChannelsScreen(workspace: _workspace, bot: feed.bot));
+    await _workspace.readChannels();
+  }
+
   void _fullScreen() => unawaited(
     _cover(
       MaterialPageRoute<void>(
@@ -225,6 +233,7 @@ class _ShellState extends State<Shell> {
                   key: ValueKey(feed.bot.id),
                   workspace: _workspace,
                   feed: feed,
+                  openChannels: () => unawaited(_openChannels(feed)),
                   voice: widget.voice,
                 );
           return Scaffold(
@@ -249,6 +258,11 @@ class _ShellState extends State<Shell> {
                     tooltip: 'Memory of ${feed.bot.name}',
                     icon: const Icon(Icons.psychology_outlined),
                     onPressed: () => unawaited(_openMemory(feed)),
+                  ),
+                  IconButton(
+                    tooltip: 'Channels of ${feed.bot.name}',
+                    icon: const Icon(Icons.forum_outlined),
+                    onPressed: () => unawaited(_openChannels(feed)),
                   ),
                   IconButton(
                     tooltip: 'Routines of ${feed.bot.name}',

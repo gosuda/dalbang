@@ -116,6 +116,9 @@ type machine struct {
 	c     *computers
 	owner port.AccountID
 	turn  *semaphore.Weighted
+	// meetingJoins lets one join of a meeting run at a time, so two tasks
+	// cannot both find the browser in no meeting and each open one.
+	meetingJoins sync.Mutex
 
 	mu sync.Mutex
 	// +checklocks:mu

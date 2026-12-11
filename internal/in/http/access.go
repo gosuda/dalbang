@@ -9,7 +9,8 @@ const (
 	// anyone: no session, such as the probes, sign-in, setup, accepting an
 	// invite, sign-in returns and published pages.
 	anyone audience = iota
-	// keyHolder: whoever holds the route's own key, as a webhook's.
+	// keyHolder: whoever holds the route's own key, as a webhook's, or the
+	// token Bot Framework signs for a Teams channel's app.
 	keyHolder
 	// socketSession: a session the WebSocket's first message presents.
 	socketSession
@@ -105,9 +106,18 @@ var routeAccess = map[string]access{
 	"GET /v1/mcp/oauth/callback":                 {who: anyone},
 	"POST /v1/mcp/oauth/finish":                  {who: ownAccount},
 	"POST /v1/mcp-elicitations/{id}/answer":      {who: ownAccount},
+	"GET /v1/channels":                           {who: ownAccount},
+	"POST /v1/bots/{id}/channels":                {who: ownAccount},
 	"POST /v1/speech/transcriptions":             {who: ownAccount},
 	"POST /v1/bots/{id}/voice-memos":             {who: ownAccount},
 	"GET /v1/bots/{id}/voice":                    {who: socketSession},
+	"PUT /v1/channels/{id}":                      {who: ownAccount},
+	"DELETE /v1/channels/{id}":                   {who: ownAccount},
+	"POST /v1/channels/{id}/test":                {who: ownAccount},
+	"POST /v1/channels/{id}/teams/activities":    {who: keyHolder},
+	"POST /v1/bots/{id}/x-link":                  {who: ownAccount},
+	"GET /v1/x/oauth/callback":                   {who: anyone},
+	"POST /v1/x/oauth/finish":                    {who: ownAccount},
 	"POST /v1/teams":                             {who: instanceAdmin},
 	"GET /v1/teams":                              {who: instanceAdmin},
 	"GET /v1/team":                               {who: teamRole},

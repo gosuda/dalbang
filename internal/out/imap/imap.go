@@ -36,8 +36,6 @@ const (
 	readTimeout = time.Minute
 	// maxMessageBytes caps what is fetched of a message; a longer one is cut.
 	maxMessageBytes = 1 << 20
-	// maxTextBytes caps the text of a message a run gets.
-	maxTextBytes = 64 << 10
 	// readHeadroom is what a read may take from the server beyond the
 	// messages it fetches: TLS, the greeting and the answers to the
 	// sign-in, the select, the search and each message's envelope.
@@ -53,19 +51,17 @@ type Client struct {
 
 var _ port.Mail = (*Client)(nil)
 
-// New returns a Client on the host's resolver, network and roots.
-func New() *Client {
-	return &Client{dialer: egress.System()}
-}
-
-func newClient(resolve egress.Resolve, dial egress.Dial, roots *x509.CertPool) *Client {
-	return &Client{dialer: egress.New(resolve, dial), roots: roots}
+// New returns a Client that connects through dialer and verifies the
+// server's certificate with roots, or with the host's roots when roots is
+// nil.
+func New(dialer egress.Dialer, roots *x509.CertPool) *Client {
+	return &Client{dialer: dialer, roots: roots}
 }
 
 // ReadMail signs in to q's server, opens its folder read-only, and returns
 // the messages after q.After as the port says. A connection that cannot be
-// made, or a folder that cannot be opened, fails with ErrUnavailable; a
-// refused login with ErrMailSignIn. No error carries the password.
+// made, a folder that cannot be opened, or a login the server cannot sign
+// in now fails with ErrUnavailable; a refused login with ErrMailSignIn. No error carries the password.
 func (c *Client) ReadMail(ctx context.Context, q port.MailQuery) (port.MailBatch, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
@@ -100,6 +96,16 @@ func (c *Client) ReadMail(ctx context.Context, q port.MailQuery) (port.MailBatch
 	return batch, nil
 }
 
+// passingRefusals are the RFC 5530 codes of a NO to LOGIN that says the
+// server cannot sign the login in now, not that the login is wrong: a read
+// later can work with the same login.
+var passingRefusals = map[imap.ResponseCode]bool{
+	imap.ResponseCodeUnavailable: true,
+	imap.ResponseCodeInUse:       true,
+	imap.ResponseCodeLimit:       true,
+	imap.ResponseCodeServerBug:   true,
+}
+
 func signIn(client *imapclient.Client, q port.MailQuery) error {
 	err := q.Password.Use(func(password []byte) error {
 		return client.Login(q.Username, string(password)).Wait()
@@ -108,12 +114,12 @@ func signIn(client *imapclient.Client, q port.MailQuery) error {
 	var refused *imap.Error
 
 	switch {
-	case errors.As(err, &refused) && refused.Type == imap.StatusResponseTypeNo:
+	case errors.As(err, &refused) && refused.Type == imap.StatusResponseTypeNo && !passingRefusals[refused.Code]:
 		return fmt.Errorf("%w: %s", port.ErrMailSignIn, q.Host)
 	case err != nil:
 		// Say only that the exchange failed, so nothing the server echoed
 		// of the login can reach a log or a run's failure.
-		return fmt.Errorf("%w: sign in to %s: the connection failed", port.ErrUnavailable, q.Host)
+		return fmt.Errorf("%w: sign in to %s: the sign-in did not complete", port.ErrUnavailable, q.Host)
 	default:
 		return nil
 	}
@@ -195,32 +201,70 @@ func message(buf *imapclient.FetchMessageBuffer) port.MailMessage {
 		if len(env.From) > 0 {
 			msg.From = port.UntrustedText(env.From[0].Addr())
 		}
+
+		if len(env.ReplyTo) > 0 {
+			msg.ReplyTo = port.UntrustedText(env.ReplyTo[0].Addr())
+		}
 	}
 
 	if len(buf.BodySection) > 0 {
-		msg.Text = port.UntrustedText(plainText(buf.BodySection[0].Bytes))
+		raw := buf.BodySection[0].Bytes
+		msg.Text, msg.Cut, msg.MessageID = readMessage(raw, len(raw) >= maxMessageBytes)
 	}
 
 	return msg
 }
 
-// plainText returns the first text/plain part of raw, a whole message, cut
-// at maxTextBytes; a message without one gives a note.
-func plainText(raw []byte) string {
+// readMessage returns the plain text of raw, a message the fetch cut short
+// when fetchCut says so, whether that text is cut, and its Message-ID.
+func readMessage(raw []byte, fetchCut bool) (port.UntrustedText, bool, string) {
 	r, err := mail.CreateReader(bytes.NewReader(raw))
 	if err != nil {
-		return "[the message could not be read]"
+		return "[the message could not be read]", false, ""
 	}
 	defer func() { _ = r.Close() }()
+
+	text, cut := plainText(r, fetchCut)
+
+	return port.UntrustedText(text), cut, messageID(r.Header.Get("Message-Id"))
+}
+
+// maxMessageIDBytes is the longest Message-ID kept, the longest thread a
+// port.ChannelAddress takes.
+const maxMessageIDBytes = 512
+
+// messageID returns value, a Message-ID header with its folding undone, when
+// it is one token of printable ASCII, so a reply can name it in In-Reply-To
+// without carrying anything else; else it returns "".
+func messageID(value string) string {
+	if value == "" || len(value) > maxMessageIDBytes || strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return ""
+	}
+
+	return value
+}
+
+// plainText returns the first text/plain part of r's message, and whether
+// it is cut: at port.MaxMailTextBytes, or by the fetch, when fetchCut says
+// the fetch cut the message short and the part ran into its end. A message
+// without one gives a note.
+func plainText(r *mail.Reader, fetchCut bool) (string, bool) {
+	media, _, _ := r.Header.ContentType()
+	single := !strings.HasPrefix(media, "multipart/")
 
 	for {
 		part, err := r.NextPart()
 		if err != nil {
-			return "[the message has no plain text]"
+			return "[the message has no plain text]", false
 		}
 
 		if inline, ok := part.Header.(*mail.InlineHeader); ok && isPlain(inline) {
-			return readText(part.Body)
+			text, cut := readText(part.Body)
+
+			// The body of a message of one part runs to the end of what
+			// was fetched; a part of a multipart message that the fetch cut
+			// fails to read on.
+			return text, cut || (fetchCut && single)
 		}
 	}
 }
@@ -231,20 +275,17 @@ func isPlain(h *mail.InlineHeader) bool {
 	return err == nil && media == "text/plain"
 }
 
-// readText reads body up to maxTextBytes, with a note of the cut when it
-// cuts, and any invalid UTF-8 replaced.
-func readText(body io.Reader) string {
-	text, err := io.ReadAll(io.LimitReader(body, maxTextBytes+1))
+// readText reads body up to port.MaxMailTextBytes, with any invalid UTF-8
+// replaced, and reports whether it cut it there or the body broke off.
+func readText(body io.Reader) (string, bool) {
+	text, err := io.ReadAll(io.LimitReader(body, port.MaxMailTextBytes+1))
 	if err != nil && len(text) == 0 {
-		return "[the message's text could not be read]"
+		return "[the message's text could not be read]", false
 	}
 
-	note := ""
-	if len(text) > maxTextBytes {
-		text, note = text[:maxTextBytes], "\n[the rest of the message was cut]"
-	}
+	cut := err != nil || len(text) > port.MaxMailTextBytes
 
-	return strings.ToValidUTF8(string(text), string(utf8.RuneError)) + note
+	return strings.ToValidUTF8(string(text[:min(len(text), port.MaxMailTextBytes)]), string(utf8.RuneError)), cut
 }
 
 // errTooMuch fails a read whose server sent more than it may.

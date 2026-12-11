@@ -40,6 +40,13 @@ func (s Secret) IsZero() bool {
 	return s.value == nil
 }
 
+// Maskable reports whether the scrubber can mask s: it holds at least
+// MinMaskedBytes. A mask on a shorter value would tell it, so the scrubber
+// leaves it alone, and the zero Secret holds none.
+func (s Secret) Maskable() bool {
+	return len(s.bytes()) >= MinMaskedBytes
+}
+
 // bytes returns the held value itself, nil for the zero Secret; callers
 // never change or keep it.
 func (s Secret) bytes() []byte {

@@ -8,22 +8,34 @@ import 'package:dalbang/state/mcp_returns.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:web/web.dart' as web;
 
-/// land posts the return of the sign-in with state the way the landing page
-/// of a web sign-in does, on a channel of its own.
-void land(String state) {
-  web.BroadcastChannel('dalbang-mcp-sign-in')
+/// land posts the return with state the way the landing page of a web
+/// sign-in or link does, on a channel of its own named name.
+void land(String state, {String name = 'dalbang-mcp-sign-in'}) {
+  web.BroadcastChannel(name)
     ..postMessage('{"state":"$state","handoff":"h"}'.toJS)
     ..close();
 }
 
-/// next is the state of the next return a new listener hears.
-Future<String> next(Stream<McpReturn> returns, String posted) {
+/// next is the state of the next return a new listener hears, after a
+/// return of posted on the channel name.
+Future<String> next(
+  Stream<McpReturn> returns,
+  String posted, {
+  String name = 'dalbang-mcp-sign-in',
+}) {
   final heard = returns.first.timeout(const Duration(seconds: 10));
-  land(posted);
+  land(posted, name: name);
   return heard.then((r) => r.state);
 }
 
 void main() {
+  test('the returns of X links are heard on their own channel', () async {
+    final returns = platformMcpReturns()!;
+
+    expect(await next(returns, 'x1', name: 'dalbang-x-link'), 'x1');
+    expect(await next(returns, 's1'), 's1');
+  });
+
   test('a shell after a sign-out hears returns on the same stream', () async {
     final returns = platformMcpReturns()!;
 

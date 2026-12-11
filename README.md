@@ -92,7 +92,9 @@ What works now:
 | Skills: an account's library of instructions with files, which bots list and load through tools | `internal/app` ([API](docs/api.md#skills)) |
 | MCP servers over Streamable HTTP, SSE or stdio on the account's computer, with a vault bearer token or OAuth; their tools go through approvals, and their questions go to the person | `internal/app`, `internal/out/mcp` ([API](docs/api.md#mcp-servers)) |
 | Pages: Markdown or HTML a bot publishes, private, to the server's accounts or by link, served at `/p/<id>` in a sandbox that runs no script | `internal/app`, `internal/in/http` ([API](docs/api.md#pages)) |
-| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers, pages, voice, teams, Team Bots, team policy and single sign-on; only the web build is checked | [`app/`](app) |
+| Channels: a bot answers Slack (Socket Mode, an app per bot), Microsoft Teams (Bot Framework, at the public HTTPS origin), a mailbox (IMAP and SMTP) and posts that mention the deployment's X account from people who linked theirs. Inbound messages are outside content, and every reply asks first | `internal/app`, `internal/out/slack`, `internal/out/botframework`, `internal/out/imap`, `internal/out/smtp`, `internal/out/x` ([API](docs/api.md#channels)) |
+| Meetings: the computer's browser joins a Google Meet, Teams or Zoom meeting on the web, camera and microphone off, and reads its captions; the bot neither hears nor speaks | `internal/app`, `internal/out/cdp` ([API](docs/api.md#meetings)) |
+| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers, pages, voice, channels, teams, Team Bots, team policy and single sign-on; only the web build is checked | [`app/`](app) |
 | Voice: dictation, voice memos and spoken conversations with any bot, through a speech endpoint (`speech.base_url`) or, as an opt-in, a realtime model (`speech.realtime_model`); a conversation may deny a card or stop a task, never allow | `internal/app`, `internal/in/http` ([API](docs/api.md#voice)) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
@@ -100,7 +102,6 @@ What does not exist yet:
 
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Answering an MCP server's questions in the client; the API takes the answers.
-- Channels: Slack, Teams, X and mail.
 - Release binaries and a published desktop image. The image has been built for linux/amd64 only.
 
 ## Usage
@@ -204,6 +205,9 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `/v1/skills` | bearer | | The account's skill library; see [`docs/api.md`](docs/api.md#skills) |
 | `/v1/mcp-servers`, `/v1/mcp-elicitations`, `/v1/mcp/oauth/finish`, `GET /v1/mcp/oauth/callback` | bearer, but none for the callback | | MCP servers, their sign-in, and answers to their questions; see [`docs/api.md`](docs/api.md#mcp-servers) |
 | `/v1/pages` | bearer | | The pages of the caller's bots; see [`docs/api.md`](docs/api.md#pages) |
+| `/v1/channels`, `/v1/bots/{id}/channels`, `POST /v1/bots/{id}/x-link`, `POST /v1/x/oauth/finish` | bearer | | A bot's channels with their Test, and the link of the caller's X account and its finish; see [`docs/api.md`](docs/api.md#channels) |
+| `POST /v1/channels/{id}/teams/activities` | Bot Framework's signed token as bearer | an activity | 200 once stored; see [`docs/api.md`](docs/api.md#channels) |
+| `GET /v1/x/oauth/callback` | none | none | X's redirect of an X link, a page that hands the link to the client that started it |
 | `GET /p/{id}` | none, or bearer | none | A published page, for whoever its access lets read it |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
 | `POST /v1/speech/transcriptions`, `POST /v1/bots/{id}/voice-memos` | bearer | `audio/pcm`, at most 5 minutes | Dictation, and a voice memo posted to a bot; see [`docs/api.md`](docs/api.md#voice) |
@@ -250,6 +254,9 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `computers.lan_allowlist` | none | The private ranges, as CIDR prefixes in canonical form such as `192.168.1.0/24`, that every computer may reach where its team's network mode admits them, such as a NAS or an intranet; the environment variable takes them separated by commas or spaces. Each lies inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7 and clear of the guest's own network 10.0.2.0/24, or the server refuses to start. Under `allowlist_only` a listed address still needs a team rule that matches it. With none, no computer reaches a private address. A list turns gvx's LAN isolation off, which [SECURITY.md](SECURITY.md) explains: list the narrowest ranges, such as one NAS's `/32`, and none that holds the host's own address. The server's own fetches, mailbox reads and MCP calls ignore it. Needs `computers.image` |
 | `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers, MCP servers and email triggers need it; without it the vault and MCP server routes answer 503, and a routine with an email trigger is refused. The config never holds the identity itself |
 | `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |
+| `x.account_id` | none | The X user ID of the deployment's own X account, whose mentions reach the bots of people who linked their X accounts. Without it the server reads no X. With it, the vault identity and `listen.public_origin` are needed; see [`docs/self-host.md`](docs/self-host.md) |
+| `x.client_id` | none | The X app's OAuth 2.0 client ID |
+| `x.client_secret_env`, `x.bearer_token_env`, `x.refresh_token_env` | none | The names of the environment variables that hold the X app's client secret, its app-only bearer token, and the refresh token of the account's own sign-in, which posts the replies. The config never holds them, and each holds at least 8 bytes or the server refuses to start, since no mask could hide a shorter secret when X echoes it |
 | `telemetry.endpoint` | none | The OTLP/HTTP logs URL of the operator's OpenTelemetry collector, such as `https://collector.example.com:4318/v1/logs`, which gets the audit log and Action Recording. It is https, or http to a loopback host. Without it nothing is exported |
 | `telemetry.headers_env` | none | The name of the environment variable that holds the headers of every export request, often the collector's credential, as `OTEL_EXPORTER_OTLP_HEADERS` writes them: `key=value` pairs separated by commas, each part percent-encoded. The config never holds them |
 | `mail.host` | none | The SMTP submission relay that sends notification email, the last rung of an escalation, to a confirmed address, and the link that confirms one. Without it the server sends none |

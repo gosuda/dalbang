@@ -77,6 +77,9 @@ English wording; the meaning, not the words, is what a test checks.
 | 41 | Voice conversation | A `state` frame on the voice socket | - | The voice screen shows "Listening", "Thinking" or "Speaking" by `state`, with Stop speaking while a reply plays on the device, which sends `barge_in`, and Stop now while its `task_id` has not ended, which calls `POST /v1/tasks/{id}/stop` | - | - |
 | 42 | Spoken line | `voice.transcript` | - | The line in the chat, as said by the person (`from` `user`) or spoken by the bot (`assistant`), marked "Interrupted" when `cut`; on every device of the account, live or from the history | - | - |
 | 43 | Card waiting in a conversation | Row 5's signal while the voice socket is open | Bot "Needs attention" | The voice screen shows the card with Allow once, Always allow (only with `scope`) and Deny, and "Say deny, or tap to allow: voice cannot allow". After a `denied` frame for the card it shows "Denied by voice"; other devices show row 7 | "Needs your approval" strip | - |
+| 44 | Channel failed | `GET /v1/channels` answers a channel with `state` `failed` and its `problem`; or `channel.state_changed` to `failed` | Bot "Channel failed" | "<bot>'s <service> channel stopped: <problem>. Fix: open the channel's settings, correct it and press Test.", with Open settings | - | "<bot>: the <service> channel stopped" |
+| 45 | Channel working again | `channel.state_changed` to `ready` for a channel this device showed failed | Clears "Channel failed" | The banner of row 44 goes | - | Dismiss |
+| 46 | Task from a channel | `channel.task_started` | - | Above the task: "This task answers a <service> message from <from>. Replies wait for you as drafts on a card." The sender reads as the service's words, not the bot's or the person's | - | "<bot>: new <service> message from <from>" |
 
 The cause words of row 17 are those of `failure.cause`: `provisioning`
 reads "being set up", `booting` "starting", `resetting` "resetting" and
@@ -92,3 +95,9 @@ in row 25 when a member's chat with a Team Bot proposes it, for the Team
 Bot's owner.
 An open voice screen has the bot's chat in front, so row 43 sends no
 notification.
+
+The service words of rows 44 to 46 are those of `kind`: `slack` reads
+"Slack", `teams` "Teams", `mailbox` "mailbox" and `x` "X". The problem
+words of row 44 are those of `problem`: `credentials` reads "the service
+refused its credentials", `vault_item` "a vault item it uses is gone or
+changed" and `unreachable` "the service could not be reached".

@@ -4,163 +4,67 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"io"
-	"log"
-	"math/big"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapserver"
-	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
-
+	"gosuda.org/dalbang/internal/fake/mailserver"
+	"gosuda.org/dalbang/internal/out/egress"
 	mailin "gosuda.org/dalbang/internal/out/imap"
 	"gosuda.org/dalbang/internal/port"
 )
 
-const (
-	host     = "imap.example.com"
-	username = "ada@example.com"
-)
-
-// publicAddr is what the test resolver answers for host: a public address,
-// which the test network then connects to the in-memory server.
+// publicAddr is what the test resolver answers for the server's host: a
+// public address, which the test network then connects to the server.
 var publicAddr = netip.MustParseAddr("203.0.113.7")
 
-// mailServer is an in-memory IMAP server behind implicit TLS, with one
-// user whose INBOX a test fills.
+// mailServer is a mailserver.Server whose IMAP side, at addr, a test's
+// client reaches, counting its dials.
 type mailServer struct {
-	addr     string
-	roots    *x509.CertPool
-	user     *imapmemserver.User
-	password string
-	dials    atomic.Int32
+	*mailserver.Server
+	addr  string
+	dials atomic.Int32
 }
 
 func newMailServer(t *testing.T) *mailServer {
 	t.Helper()
 
-	cert, roots := selfSigned(t)
-	s := &mailServer{roots: roots, password: rand.Text()}
-	s.user = imapmemserver.NewUser(username, s.password)
+	srv := mailserver.Start(t)
 
-	if err := s.user.Create("INBOX", nil); err != nil {
-		t.Fatalf("create INBOX: %v", err)
-	}
-
-	mem := imapmemserver.New()
-	mem.AddUser(s.user)
-
-	srv := imapserver.New(&imapserver.Options{
-		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
-			return mem.NewSession(), nil, nil
-		},
-		Caps:   imap.CapSet{imap.CapIMAP4rev1: {}},
-		Logger: log.New(io.Discard, "", 0),
-	})
-
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	s.addr = ln.Addr().String()
-
-	var serving sync.WaitGroup
-
-	serving.Go(func() { _ = srv.Serve(ln) })
-	t.Cleanup(func() {
-		_ = srv.Close()
-		serving.Wait()
-	})
-
-	return s
+	return &mailServer{Server: srv, addr: srv.IMAPAddr()}
 }
 
-// client returns a Client whose resolver answers publicAddr for host and
-// whose network connects that address to the server.
+// client returns a Client whose resolver answers addr for the server's
+// host and whose network connects that address to the server.
 func (s *mailServer) client(roots *x509.CertPool, addr netip.Addr) *mailin.Client {
-	return mailin.NewClient(
-		func(_ context.Context, name string) ([]netip.Addr, error) {
-			if name != host {
-				return nil, errors.New("unknown host")
-			}
+	return mailin.New(egress.New(func(_ context.Context, name string) ([]netip.Addr, error) {
+		if name != mailserver.Host {
+			return nil, errors.New("unknown host")
+		}
 
-			return []netip.Addr{addr}, nil
-		},
-		func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
-			s.dials.Add(1)
+		return []netip.Addr{addr}, nil
+	}, func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+		s.dials.Add(1)
 
-			var d net.Dialer
+		var d net.Dialer
 
-			return d.DialContext(ctx, "tcp", s.addr)
-		},
-		roots,
-	)
-}
-
-func (s *mailServer) deliver(t *testing.T, raw string) {
-	t.Helper()
-
-	if _, err := s.user.Append("INBOX", literal{bytes.NewReader([]byte(raw)), int64(len(raw))}, &imap.AppendOptions{}); err != nil {
-		t.Fatalf("append: %v", err)
-	}
-}
-
-type literal struct {
-	*bytes.Reader
-	size int64
-}
-
-func (l literal) Size() int64 { return l.size }
-
-func selfSigned(t *testing.T) (tls.Certificate, *x509.CertPool) {
-	t.Helper()
-
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("key: %v", err)
-	}
-
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IsCA: true, BasicConstraintsValid: true,
-	}
-
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatalf("certificate: %v", err)
-	}
-
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("parse certificate: %v", err)
-	}
-
-	roots := x509.NewCertPool()
-	roots.AddCert(leaf)
-
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, roots
+		return d.DialContext(ctx, "tcp", s.addr)
+	}), roots)
 }
 
 func (s *mailServer) query(after port.MailMark, max int) port.MailQuery {
-	return port.MailQuery{Host: host, Port: 993, Username: username, Password: port.NewSecret([]byte(s.password)), Folder: "INBOX", After: after, Max: max}
+	return port.MailQuery{Host: mailserver.Host, Port: 993, Username: s.Username, Password: port.NewSecret([]byte(s.Password)), Folder: "INBOX", After: after, Max: max}
 }
 
 const (
@@ -176,9 +80,9 @@ const (
 // folder's mark and none of the messages already there.
 func TestReadMail_firstReadOnlyMarks(t *testing.T) {
 	s := newMailServer(t)
-	s.deliver(t, plainMail)
+	s.Deliver(t, plainMail)
 
-	first, err := s.client(s.roots, publicAddr).ReadMail(t.Context(), s.query(port.MailMark{}, 10))
+	first, err := s.client(s.Roots, publicAddr).ReadMail(t.Context(), s.query(port.MailMark{}, 10))
 	if err != nil || len(first.Messages) != 0 || first.Mark.Validity == 0 || first.Mark.UID != 1 {
 		t.Fatalf("a first read = %+v, %v; want the mark of the one message there and no message", first, err)
 	}
@@ -189,14 +93,14 @@ func TestReadMail_firstReadOnlyMarks(t *testing.T) {
 // subject and plain text.
 func TestReadMail_readsAfterTheMark(t *testing.T) {
 	s := newMailServer(t)
-	s.deliver(t, plainMail)
+	s.Deliver(t, plainMail)
 	first := s.mark(t)
 
-	s.deliver(t, plainMail)
-	s.deliver(t, multipartMail)
-	s.deliver(t, plainMail)
+	s.Deliver(t, plainMail)
+	s.Deliver(t, multipartMail)
+	s.Deliver(t, plainMail)
 
-	batch, err := s.client(s.roots, publicAddr).ReadMail(t.Context(), s.query(first, 2))
+	batch, err := s.client(s.Roots, publicAddr).ReadMail(t.Context(), s.query(first, 2))
 	if err != nil || len(batch.Messages) != 2 || batch.Mark.UID != 3 {
 		t.Fatalf("the read = %+v, %v; want 2 messages up to UID 3", batch, err)
 	}
@@ -227,10 +131,10 @@ func TestReadMail_pagesThroughAFlood(t *testing.T) {
 	mark := s.mark(t)
 
 	for range 5 {
-		s.deliver(t, plainMail)
+		s.Deliver(t, plainMail)
 	}
 
-	c := s.client(s.roots, publicAddr)
+	c := s.client(s.Roots, publicAddr)
 
 	var sizes []int
 
@@ -253,10 +157,10 @@ func TestReadMail_pagesThroughAFlood(t *testing.T) {
 // no message.
 func TestReadMail_staleOrNewestMark(t *testing.T) {
 	s := newMailServer(t)
-	s.deliver(t, plainMail)
-	s.deliver(t, plainMail)
+	s.Deliver(t, plainMail)
+	s.Deliver(t, plainMail)
 	top := s.mark(t)
-	c := s.client(s.roots, publicAddr)
+	c := s.client(s.Roots, publicAddr)
 
 	for name, after := range map[string]port.MailMark{"newest": top, "stale": {Validity: top.Validity + 1, UID: 1}} {
 		batch, err := c.ReadMail(t.Context(), s.query(after, 10))
@@ -270,7 +174,7 @@ func TestReadMail_staleOrNewestMark(t *testing.T) {
 func (s *mailServer) mark(t *testing.T) port.MailMark {
 	t.Helper()
 
-	first, err := s.client(s.roots, publicAddr).ReadMail(t.Context(), s.query(port.MailMark{}, 10))
+	first, err := s.client(s.Roots, publicAddr).ReadMail(t.Context(), s.query(port.MailMark{}, 10))
 	if err != nil {
 		t.Fatalf("ReadMail: %v", err)
 	}
@@ -289,7 +193,7 @@ func TestReadMail_refusals(t *testing.T) {
 	wrong := rand.Text()
 	q.Password = port.NewSecret([]byte(wrong))
 
-	_, err := s.client(s.roots, publicAddr).ReadMail(t.Context(), q)
+	_, err := s.client(s.Roots, publicAddr).ReadMail(t.Context(), q)
 	if !errors.Is(err, port.ErrMailSignIn) || strings.Contains(err.Error(), wrong) {
 		t.Errorf("a wrong password: %v, want ErrMailSignIn without the password", err)
 	}
@@ -299,8 +203,76 @@ func TestReadMail_refusals(t *testing.T) {
 	}
 
 	before := s.dials.Load()
-	if _, err := s.client(s.roots, netip.MustParseAddr("127.0.0.1")).ReadMail(t.Context(), s.query(port.MailMark{}, 10)); !errors.Is(err, port.ErrUnavailable) || s.dials.Load() != before {
+	if _, err := s.client(s.Roots, netip.MustParseAddr("127.0.0.1")).ReadMail(t.Context(), s.query(port.MailMark{}, 10)); !errors.Is(err, port.ErrUnavailable) || s.dials.Load() != before {
 		t.Errorf("a host on loopback: %v after %d dials, want ErrUnavailable and none", err, s.dials.Load()-before)
+	}
+}
+
+// TestReadMail_passingRefusalIsUnavailable: a NO to LOGIN whose RFC 5530
+// code says the server cannot sign anyone in now is unavailable, so the
+// read is tried again; one that says the login is wrong, or names no
+// code, is a refused sign-in.
+func TestReadMail_passingRefusalIsUnavailable(t *testing.T) {
+	for answer, want := range map[string]error{
+		"NO [UNAVAILABLE] Temporary authentication failure": port.ErrUnavailable,
+		"NO [INUSE] Mailbox in use":                         port.ErrUnavailable,
+		"NO [LIMIT] Too many simultaneous connections":      port.ErrUnavailable,
+		"NO [SERVERBUG] Try again later":                    port.ErrUnavailable,
+		"NO [AUTHENTICATIONFAILED] Authentication failed":   port.ErrMailSignIn,
+		"NO [EXPIRED] Change your password":                 port.ErrMailSignIn,
+		"NO Login failed":                                   port.ErrMailSignIn,
+	} {
+		t.Run(answer, func(t *testing.T) {
+			s := newMailServer(t)
+			ln := s.Listen(t)
+			s.addr = ln.Addr().String()
+
+			var serving sync.WaitGroup
+
+			serving.Go(func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+
+				refuseLogin(conn, answer)
+			})
+			t.Cleanup(func() {
+				_ = ln.Close()
+				serving.Wait()
+			})
+
+			_, err := s.client(s.Roots, publicAddr).ReadMail(t.Context(), s.query(port.MailMark{}, 10))
+			if !errors.Is(err, want) {
+				t.Errorf("a LOGIN answered %q: %v, want %v", answer, err, want)
+			}
+		})
+	}
+}
+
+// refuseLogin serves IMAP on conn, answering LOGIN with answer and every
+// other command OK.
+func refuseLogin(conn net.Conn, answer string) {
+	lines := bufio.NewReader(conn)
+	_, _ = io.WriteString(conn, "* OK [CAPABILITY IMAP4rev1] ready\r\n")
+
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			return
+		}
+
+		tag, command, _ := strings.Cut(strings.TrimSpace(line), " ")
+
+		reply := tag + " OK done\r\n"
+		if strings.HasPrefix(strings.ToUpper(command), "LOGIN") {
+			reply = tag + " " + answer + "\r\n"
+		}
+
+		if _, err := io.WriteString(conn, reply); err != nil {
+			return
+		}
 	}
 }
 
@@ -311,22 +283,16 @@ const floodBytes = 256 << 20
 // FETCH with a body of floodBytes, whatever part of it was asked for, and
 // counts what it got to send.
 type floodingServer struct {
-	addr  string
-	roots *x509.CertPool
-	sent  atomic.Int64
+	*mailserver.Server
+	addr string
+	sent atomic.Int64
 }
 
 func newFloodingServer(t *testing.T) *floodingServer {
 	t.Helper()
 
-	cert, roots := selfSigned(t)
-	s := &floodingServer{roots: roots}
-
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
+	s := &floodingServer{Server: mailserver.Start(t)}
+	ln := s.Listen(t)
 	s.addr = ln.Addr().String()
 
 	var serving sync.WaitGroup
@@ -413,9 +379,9 @@ func (s *floodingServer) flood(conn net.Conn) bool {
 func TestReadMail_boundsWhatTheServerSends(t *testing.T) {
 	s := newFloodingServer(t)
 	// A mailServer of the flood's address dials it and makes the query.
-	via := &mailServer{addr: s.addr, roots: s.roots, password: rand.Text()}
+	via := &mailServer{Server: s.Server, addr: s.addr}
 
-	_, err := via.client(s.roots, publicAddr).ReadMail(t.Context(), via.query(port.MailMark{Validity: 7}, 1))
+	_, err := via.client(s.Roots, publicAddr).ReadMail(t.Context(), via.query(port.MailMark{Validity: 7}, 1))
 	if !errors.Is(err, port.ErrUnavailable) {
 		t.Errorf("a flood: %v, want ErrUnavailable", err)
 	}
@@ -424,5 +390,79 @@ func TestReadMail_boundsWhatTheServerSends(t *testing.T) {
 	// the connection's buffers held.
 	if sent := s.sent.Load(); sent > 16<<20 {
 		t.Errorf("the client took %d bytes of a %d-byte flood, want at most 16 MiB", sent, floodBytes)
+	}
+}
+
+// TestReadMail_messageID: a message's Message-ID is the header's value when
+// it is one token of printable ASCII, folding undone, and empty when it is
+// missing or carries anything else. The messages are the recorded fixtures of
+// testdata/messageid; the wanted values are read off them by hand.
+func TestReadMail_messageID(t *testing.T) {
+	cases := []struct{ fixture, want string }{
+		{"rfc5322-a1-1.eml", "<1234@local.machine.example>"},
+		{"rfc5322-a5.eml", "<testabcd.1234@silly.test>"},
+		{"folded.eml", "<folded.42@example.com>"},
+		{"comment.eml", ""},
+		{"smuggled.eml", ""},
+		{"non-ascii.eml", ""},
+		{"missing.eml", ""},
+	}
+
+	s := newMailServer(t)
+	mark := s.mark(t)
+
+	for _, c := range cases {
+		raw, err := os.ReadFile(filepath.Join("testdata", "messageid", c.fixture))
+		if err != nil {
+			t.Fatalf("read %s: %v", c.fixture, err)
+		}
+
+		s.Deliver(t, string(raw))
+	}
+
+	batch, err := s.client(s.Roots, publicAddr).ReadMail(t.Context(), s.query(mark, len(cases)))
+	if err != nil || len(batch.Messages) != len(cases) {
+		t.Fatalf("the read = %d messages, %v; want %d", len(batch.Messages), err, len(cases))
+	}
+
+	for i, c := range cases {
+		if got := batch.Messages[i].MessageID; got != c.want {
+			t.Errorf("the Message-ID of %s is %q, want %q", c.fixture, got, c.want)
+		}
+	}
+}
+
+// TestReadMail_marksACutText: a text past port.MaxMailTextBytes, and the
+// text of a message of one part that the fetch cut short, come cut and say
+// so; the whole text of a part that ends before the fetch was cut, and of a
+// short message, say they are whole.
+func TestReadMail_marksACutText(t *testing.T) {
+	header := "From: shop@else.example.net\r\nSubject: Long\r\nDate: Wed, 09 Dec 2026 10:00:00 +0000\r\n"
+	long := header + "Content-Type: text/plain; charset=utf-8\r\n\r\n" + strings.Repeat("x", port.MaxMailTextBytes+10) + "\r\n"
+	huge := header + "Content-Type: text/plain; charset=utf-8\r\n\r\n" + strings.Repeat("y", 2<<20) + "\r\n"
+	attached := header + "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b1\r\n\r\n" +
+		"--b1\r\nContent-Type: text/plain\r\n\r\nSee the file.\r\n" +
+		"--b1\r\nContent-Type: application/octet-stream\r\n\r\n" + strings.Repeat("z", 2<<20) + "\r\n--b1--\r\n"
+
+	s := newMailServer(t)
+	mark := s.mark(t)
+
+	for _, m := range []string{long, huge, attached, plainMail} {
+		s.Deliver(t, m)
+	}
+
+	batch, err := s.client(s.Roots, publicAddr).ReadMail(t.Context(), s.query(mark, 4))
+	if err != nil || len(batch.Messages) != 4 {
+		t.Fatalf("the read = %d messages, %v; want 4", len(batch.Messages), err)
+	}
+
+	for i, want := range []struct {
+		cut   bool
+		bytes int
+	}{{true, port.MaxMailTextBytes}, {true, -1}, {false, len("See the file.")}, {false, len("Pay invoice 42 today.")}} {
+		got := batch.Messages[i]
+		if got.Cut != want.cut || (want.bytes >= 0 && len(strings.TrimSpace(string(got.Text))) != want.bytes) {
+			t.Errorf("message %d: cut %v, %d bytes of text; want cut %v and %d bytes", i, got.Cut, len(got.Text), want.cut, want.bytes)
+		}
 	}
 }

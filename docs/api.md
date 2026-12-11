@@ -1457,8 +1457,10 @@ A **member** answer:
   commands runs none until it starts again.
 - `retention.messages_days` deletes, once a day, from every bot of the
   team's members, chats with Team Bots included, the transcript messages,
-  the bot's events and its [attentions](#attention) that ended, whose words
-  repeat those of its answers and cards, older than the period. A bot with a task under way
+  the bot's events, the messages its channels received, whether a task took
+  them up or they still wait, and its [attentions](#attention) that ended,
+  whose words repeat those of its answers and cards, older than the period.
+  A bot with a task under way
   waits for the next day; a task waits on a card 30 days at most, since a
   card lapses by then. A deletion ends just before a user message, so a
   conversation never opens with an answer or a tool result, and a few
@@ -2153,6 +2155,281 @@ it. Receiving or showing a notification is not an acknowledgement.
 - Errors: `not_found` for an attention that is unknown or not of the
   caller's bots.
 
+## Channels
+
+A channel connects one bot to a service: Slack, Microsoft Teams, a mailbox
+of the bot's own, or the person's X account. A message that reaches a
+channel starts a background task of the bot, one task for each message,
+and the bot answers it on the channel it came from. A bot has at most one
+channel of each kind; an account has one X channel, whose bot is its main
+bot, the one its X posts reach.
+
+Everything a message carries is outside content. The task reads the sender
+and the text as an untrusted tool result, never as its owner's words, so
+the task is tainted from its first turn: every call in it that can reach
+the network, write to the bot's memory or speak for the person asks first.
+A message that arrives while the bot works waits, and starts its own task
+when the bot is free, oldest first. A channel keeps at most 50 waiting
+messages. A message past that is refused: Slack delivers it again, since
+it stays unacknowledged; Teams gets `rate_limited`; a mailbox reads it
+again on its next check. An X mention past that is dropped, since the
+mentions are read for the whole deployment at once and one account's full
+queue must not hold everyone else's posts.
+
+A reply is a draft. The bot writes it with `reply_message`, or on X with
+`confirm_post`, and both are `gated`: each raises a card whose action
+names the service and whose target holds the recipient and the whole text,
+and the reply leaves only on the person's allow, from the card. No rule
+and no review lets a reply leave without one. A reply to mail goes to the
+first address its `Reply-To` names, or to its sender when it names none,
+and the card shows that address. On X a reply only ever says
+"Got it. Your bot is on it; its answers wait in dalbang.": every X reply is
+public, so the bot's answers stay in its chat.
+
+Tokens, secrets and passwords live in the account's vault, as items the
+channel names, and reach no model; the vault scrubber masks every value
+of them in what tasks read. A message whose ID or reply address holds one
+is refused and kept nowhere, since a masked ID would name another message.
+An X link keeps no token of the person's: it keeps their X user ID and
+username alone. A team's `retention.messages_days` deletes a channel's
+messages with its bot's transcript.
+
+A **channel** answer:
+
+```json
+{
+  "id": "...",
+  "bot_id": "...",
+  "spec": {"kind": "slack", "app_token_item": "...", "bot_token_item": "..."},
+  "enabled": true,
+  "state": "failed",
+  "problem": "credentials",
+  "created_at": "2026-12-10T09:30:00Z",
+  "updated_at": "2026-12-10T09:30:00Z"
+}
+```
+
+- `spec.kind` names the service, and the rest of `spec` is the kind's
+  settings:
+  - `slack`: `app_token_item`, the app-level token that opens Socket Mode
+    connections, and `bot_token_item`, the bot token that posts. Each is
+    the ID of a `secure_value` vault item whose `origins` list
+    `https://slack.com`, and they are two different items. The channel
+    takes direct messages to the app's bot user and messages that mention
+    it.
+  - `teams`: `app_id` and `tenant_id`, the lowercase GUIDs of a
+    single-tenant Bot Framework registration, and `client_secret_item`, a
+    `secure_value` item whose `origins` list
+    `https://login.microsoftonline.com`. The registration's messaging
+    endpoint is `https://<server>/v1/channels/{id}/teams/activities`.
+  - `mailbox`: `login_item`, a `login` item whose `origins` list
+    `https://<imap_host>` and `https://<smtp_host>`; `address`, the
+    mailbox's own address, in lowercase; `imap_host` and `imap_port`
+    (993) and `smtp_host` and `smtp_port` (465), both spoken over
+    implicit TLS with a verified certificate, at public addresses only; and
+    `folder`, read for new mail. Mail in the folder when the channel
+    starts starts nothing.
+  - `x`: `user_id` and `username` of the linked X account. Only a link
+    makes one: see [X links](#x-links).
+- `state` is `ready` or `failed`, with `problem`: `credentials` (the
+  service refused the tokens, secret or sign-in), `vault_item` (an item
+  the channel names is gone, or no longer of the kind or origins it needs)
+  or `unreachable` (the service could not be reached, or broke its
+  protocol). A Slack channel is `ready` while its Socket Mode connection
+  is open, and `failed` while none can open. A mailbox channel is `ready`
+  while each read of its folder and the sign-in to its SMTP server that
+  follows succeed, so a read does not clear a refused SMTP login; a
+  refused IMAP login stops the reads until an update or a Test, and a
+  refused SMTP login stops none, since reading needs no outgoing server. Create and update store the
+  channel before they check it, and the listener follows what is stored,
+  even when the check is cut short; changing or deleting a vault item
+  restarts the listeners of the channels that sign in with it. The server
+  never quotes the service's own words.
+- A disabled channel receives nothing. Its waiting messages are still
+  answered. An X channel is always enabled; deleting it unlinks the X
+  account.
+
+**Channel input** is the request body of create and update:
+`{"spec":{...},"enabled":true}`. Every input error is `invalid`, and its
+`field` is `spec.kind`, or the `spec.` field named above, such as
+`spec.app_id`. An item that is not the caller's, or not of the kind and
+origins the field needs, is `invalid` for its field. A client cannot
+create an X channel or change its spec: `spec.kind` `x` is `invalid`.
+
+A server started without its vault identity answers every channel route
+with `unavailable`.
+
+### `GET /v1/channels` (auth)
+
+- 200: `{"channels":[<channel>, ...]}`, by bot, then kind.
+
+### `POST /v1/bots/{id}/channels` (auth)
+
+This adds a channel to the bot and checks it, as Test does.
+
+- Request: channel input.
+- 201: the channel. A check that fails is no error: the channel comes back
+  `failed`.
+- Errors: `not_found`, `conflict` (the bot has a channel of the kind, is
+  archived, or is a chat with a Team Bot, which holds none), `invalid`.
+
+### `PUT /v1/channels/{id}` (auth)
+
+This replaces the spec and `enabled` and checks the channel again. An X
+channel changes only by linking again, so every update of one is
+`invalid` for `spec.kind`.
+
+- Request: channel input, of the channel's own kind.
+- 200: the channel.
+- Errors: `not_found`, `conflict` (the bot is archived), `invalid`.
+
+### `DELETE /v1/channels/{id}` (auth)
+
+This deletes the channel with its waiting messages. A task that answers a
+message of the channel goes on, and its reply fails.
+
+- 204, with no body.
+- Errors: `not_found`, `conflict` (the bot is archived).
+
+### `POST /v1/channels/{id}/test` (auth)
+
+The settings screen's Test button. This opens the channel's vault items
+and signs in to its service with them: Slack with both tokens, Teams by
+trading the secret for a token, a mailbox to IMAP and to SMTP, sending
+nothing, and X by reading the deployment's mentions. A change of state logs
+`channel.state_changed`. The channel's listener starts again when it had
+stopped or the channel was `failed`; a working Slack connection stays
+open.
+
+- 200: the channel, `ready` or `failed` with its `problem`.
+- Errors: `not_found`.
+
+### `POST /v1/channels/{id}/teams/activities`
+
+Bot Framework posts activities here. It needs no session: the request's
+`Authorization: Bearer` token must be signed by a key that Bot Framework's
+OpenID metadata lists, with Bot Framework's issuer, the channel's `app_id`
+as audience, a lifetime that holds now, and a `serviceurl` claim equal to
+the activity's `serviceUrl`, which the reply then goes to. The key that
+signed it must endorse the activity's `channelId`.
+
+- 200, with no body: the activity was stored, or carried no message, or
+  was stored before.
+- 401 `unauthenticated`: an unknown, disabled or non-Teams channel, or a
+  token that fails any check, alike.
+- 429 `rate_limited`: the channel keeps 50 waiting messages.
+- 400 `invalid`: a body that is not an activity.
+- 503 `unavailable`: Bot Framework's keys could not be fetched and the
+  server keeps none from an earlier fetch, or the server connects no Teams
+  channels.
+
+### X links
+
+The deployment's operator configures one X account and one X app; a post
+that mentions that account reaches the main bot of the person who wrote it,
+once they link their X account. The server reads the mentions every
+minute or more, after the newest it read; posts of authors who linked no
+account start nothing. When the server first reads the mentions, those
+already there start nothing.
+
+The link uses OAuth 2.0 with PKCE (S256) against X. The verifier is sealed
+to the account's vault key, the state is kept as its hash, lands one link
+and lapses after 10 minutes, and the token X gives is used once to read who
+signed in, then revoked. An account has one link under way: a new one
+replaces the account's unfinished one, landed or not, whose state and
+handoff then complete nothing.
+
+A link returns as an MCP sign-in does, in two steps, so that only a client
+of the account that started it finishes it:
+
+1. The client opens `sign_in_url` and keeps its `state` parameter as a
+   link it started.
+2. The person signs in at X, which sends the browser to the callback with
+   `state` and `code`. That browser holds no session. The callback takes
+   the link, trades the code at once, since X's code lapses within
+   seconds, parks the X account it names on the server, and answers with a
+   page that holds the *handoff*: the state and a one-time secret that no
+   header, log, event or other answer carries.
+3. The page hands the handoff to a client of the same device. For `web` it
+   posts the text `{"state":"...","handoff":"..."}` on the BroadcastChannel
+   `dalbang-x-link`, which every page of the server's origin shares. For
+   `app` it links the native app at
+   `dalbang://x-link#state=<state>&handoff=<secret>` and runs no script.
+4. The client that started the link takes the return up, and only when its
+   state is one that client started, and posts the handoff to
+   [`POST /v1/x/oauth/finish`](#post-v1xoauthfinish-auth) with its session.
+
+The state alone links nothing, since whoever started a link knows it: the
+server makes the channel only with the secret, for the account that started
+the link. The callback's address lands at most once, so a second load of it
+gets no handoff, and any finish of a landing takes it.
+
+On a server whose operator configured no X account, every route of a link
+answers `unavailable`.
+
+### `POST /v1/bots/{id}/x-link` (auth)
+
+This starts a link of the caller's X account to the bot, their main bot.
+The query parameter `return_to`, `web` by default or `app`, says how
+the callback hands the link back, as an MCP sign-in's does; any other
+value, or a second `return_to`, is `invalid` with `field` `return_to`.
+
+- 200: `{"sign_in_url":"..."}`: open it in a browser.
+- Errors: `not_found`, `conflict` (the bot is archived, or is a chat with a
+  Team Bot, which holds no channel), `invalid`.
+
+### `GET /v1/x/oauth/callback` (no auth)
+
+X sends the person's browser here after the sign-in. It needs no session,
+and it links nothing. Only GET lands a link: HEAD and every other method
+answer `invalid` and land nothing.
+
+- Query: `state` and `code`, each given once, the code at most 4 KiB.
+  `error` is X's refusal.
+- 200: an HTML page that hands the handoff over as the link's `return_to`
+  says, under the policy of the MCP callback's page.
+- Errors, as an HTML page that says the link failed and holds no handoff:
+  400 (`error`, or a missing, repeated, empty or too long parameter), 404
+  (an unknown state, or one that already landed), 410 (more than 10 minutes
+  after the link started), 403 (X refused the code) and 503 (X could not be
+  reached, or the server links no X accounts).
+- Every page it answers with carries the headers of the MCP callback's.
+
+### `POST /v1/x/oauth/finish` (auth)
+
+This finishes a landed link with its handoff. Only a session of the account
+that started the link does, and only with the secret the callback's page
+gave the browser. Any finish of a landing takes it, whether it succeeds or
+not, so a try with another account's session or another secret spends the
+link.
+
+- Request: `{"state":"...","handoff":"..."}`.
+- 200: the X channel, on the bot the link named, in place of the account's
+  earlier one.
+- Errors: `not_found` (a state that has not landed or was taken, a link of
+  another account's, a missing or wrong `handoff`, or a bot that is gone),
+  `expired` (a landed link finished more than 10 minutes after it started),
+  `conflict` (the bot is archived, or another account linked the X
+  account).
+
+### Meetings
+
+A bot joins a web meeting in the computer's browser with
+`join_meeting`, given a meeting's `https` URL at `meet.google.com`,
+`teams.microsoft.com`, `teams.live.com`, or `zoom.us` and the names
+under it. Joining is `gated`: the others in the meeting see the bot join,
+so it asks first. The bot joins with camera and microphone off and turns
+the platform's captions on, then reads them with `read_captions`, a
+`read` tool whose lines are outside content, so they taint the turn. A
+line shows its speaker cut to 256 bytes and its text to 4096, after the
+account's vault values in them are masked. `leave_meeting` leaves and closes
+the tab. Only a join wakes the computer
+and opens its browser; `read_captions` and `leave_meeting` find no
+meeting where no browser runs. One join runs at a time on a computer, and
+a join cut short, as when its task stops, closes the tab it opened.
+Meetings run captions-only: the computer has no WebRTC, so the bot neither
+hears nor speaks.
+
 ## Web Push
 
 The web app subscribes through its service worker; the desktop apps notify
@@ -2425,6 +2702,8 @@ client must not rely on any one kind arriving.
 | `memory.decided` | `{"entry_id","state"}`: `state` is `active` (approved) or `rejected`. |
 | `mcp.elicitation_requested` | See [MCP questions](#mcp-questions). |
 | `mcp.elicitation_closed` | See [MCP questions](#mcp-questions). |
+| `channel.state_changed` | `{"channel_id","kind","state","problem"?}`: a check or a connection moved the channel to `state`, with `problem` exactly for `failed`, as the channel answer of [Channels](#channels) has them. |
+| `channel.task_started` | `{"channel_id","kind","message_id","task_id","from"}`: a message the channel received started the task. `from` is the sender as the service names them: outside content, never the person's words. |
 | `attention.raised` | `{"attention_id","kind","subject_id","title","body"}`. See [Attention](#attention). |
 | `attention.escalated` | `{"attention_id","stage"}`: `stage` is `pushed` or `emailed`, the rung taken. |
 | `attention.ended` | `{"attention_id","subject_id","outcome"}`: `outcome` is `acknowledged` or `resolved`. |

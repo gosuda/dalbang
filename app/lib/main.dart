@@ -122,8 +122,8 @@ class DalbangApp extends StatefulWidget {
   /// app shows no sign-in until it ends.
   final Future<(Uri, Api)?>? restoring;
 
-  /// The returns of MCP sign-ins that reach this device, or null where the
-  /// platform hears none.
+  /// The returns of MCP sign-ins and X links that reach this device, or null
+  /// where the platform hears none.
   final Stream<McpReturn>? returns;
 
   /// How an organisation's sign-in comes back.
