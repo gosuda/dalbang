@@ -2251,8 +2251,9 @@ A **channel** answer:
     makes one: see [X links](#x-links).
 - `state` is `ready` or `failed`, with `problem`: `credentials` (the
   service refused the tokens, secret or sign-in), `vault_item` (an item
-  the channel names is gone, or no longer of the kind or origins it needs)
-  or `unreachable` (the service could not be reached, or broke its
+  the channel names is gone, no longer of the kind or origins it needs, or
+  holds a value shorter than 8 bytes, too short to keep out of the bot's
+  view) or `unreachable` (the service could not be reached, or broke its
   protocol). A Slack channel is `ready` while its Socket Mode connection
   is open, and `failed` while none can open. A mailbox channel is `ready`
   while each read of its folder and the sign-in to its SMTP server that

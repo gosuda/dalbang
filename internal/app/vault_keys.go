@@ -248,15 +248,8 @@ var errUnmaskable = fmt.Errorf("a value shorter than %d bytes is too short to ke
 // client's secret, sends nothing.
 func maskable(secrets ...port.Secret) error {
 	for _, s := range secrets {
-		err := s.Use(func(v []byte) error {
-			if len(v) > 0 && len(v) < port.MinMaskedBytes {
-				return errUnmaskable
-			}
-
-			return nil
-		})
-		if err != nil {
-			return err
+		if !s.IsZero() && !s.Maskable() {
+			return errUnmaskable
 		}
 	}
 
