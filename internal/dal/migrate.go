@@ -1,6 +1,11 @@
 package dal
 
-import "slices"
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+)
 
 // step is one forward-only schema change. Its name is what the database
 // records, so a released step keeps its name and its SQL for good; a change
@@ -12,10 +17,12 @@ type step struct {
 
 // Times are stored as RFC 3339 text in UTC, which keeps every nanosecond of
 // every time.Time and reads in a database shell. The steps of the native apps
-// come after every other step.
-var schema = slices.Concat(coreSteps, nativeSteps)
+// come after every core step, those of voice after them, and those of the
+// channels after those.
+var schema = slices.Concat(coreSteps, nativeSteps, voiceSteps, channelSteps)
 
-// coreSteps are every step but those of the native apps.
+// coreSteps are every step but those of the native apps, of voice and of the
+// channels.
 var coreSteps = []step{
 	{name: "create-setup", sql: `
 		CREATE TABLE setup (
@@ -425,69 +432,6 @@ var coreSteps = []step{
 	// checkpoint saved before it was kept restores holding nothing.
 	{name: "add-computer-held-sites", sql: `
 		ALTER TABLE computers ADD COLUMN held_sites TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_sites) = 'array')`},
-	// A channel's owner is its bot's, which dal checks on write; the partial
-	// index keeps one X channel per account, and x_user_id one account per
-	// X user. A message keeps the task that took it up, at most one per
-	// task, and goes with its channel.
-	{name: "create-channels", sql: `
-		CREATE TABLE channels (
-			id TEXT PRIMARY KEY,
-			owner TEXT NOT NULL REFERENCES accounts (id),
-			bot TEXT NOT NULL REFERENCES bots (id),
-			kind TEXT NOT NULL CHECK (kind IN ('slack', 'teams', 'mailbox', 'x')),
-			spec TEXT NOT NULL CHECK (json_valid(spec)),
-			x_user_id TEXT UNIQUE,
-			enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-			state TEXT NOT NULL CHECK (state IN ('ready', 'failed')),
-			problem TEXT NOT NULL CHECK (problem IN ('', 'credentials', 'vault_item', 'unreachable')),
-			cursor TEXT NOT NULL,
-			created_at TEXT NOT NULL,
-			updated_at TEXT NOT NULL,
-			UNIQUE (bot, kind),
-			CHECK ((kind = 'x') = (x_user_id IS NOT NULL)),
-			CHECK ((state = 'failed') = (problem <> ''))
-		) STRICT;
-		CREATE UNIQUE INDEX channels_one_x_per_owner ON channels (owner) WHERE kind = 'x';
-		CREATE INDEX channels_by_owner ON channels (owner);
-		CREATE TABLE channel_messages (
-			id TEXT PRIMARY KEY,
-			channel TEXT NOT NULL REFERENCES channels (id) ON DELETE CASCADE,
-			external_id TEXT NOT NULL CHECK (external_id <> ''),
-			sender TEXT NOT NULL,
-			text TEXT NOT NULL,
-			reply_to TEXT NOT NULL CHECK (json_valid(reply_to)),
-			received_at TEXT NOT NULL,
-			task TEXT UNIQUE REFERENCES tasks (id),
-			UNIQUE (channel, external_id)
-		) STRICT;
-		CREATE INDEX channel_messages_waiting ON channel_messages (channel) WHERE task IS NULL;
-		CREATE TABLE x_sign_ins (
-			state_hash BLOB PRIMARY KEY CHECK (length(state_hash) = 32),
-			account TEXT NOT NULL REFERENCES accounts (id),
-			bot TEXT NOT NULL REFERENCES bots (id),
-			verifier BLOB NOT NULL CHECK (substr(verifier, 1, 22) = X'6167652D656E6372797074696F6E2E6F72672F76310A'),
-			redirect_uri TEXT NOT NULL,
-			expires_at TEXT NOT NULL
-		) STRICT, WITHOUT ROWID;
-		CREATE TABLE x_mentions (
-			id INTEGER PRIMARY KEY CHECK (id = 1),
-			since_id TEXT NOT NULL CHECK (since_id <> '')
-		) STRICT`},
-	// An X link's redirect lands once and parks the X account it traded the
-	// code for, with the hash of the handoff secret that finishes it, in
-	// x_landings. The account is the key, so an account parks at most one
-	// landing, which bounds the table.
-	{name: "park-x-link-landings", sql: `
-		ALTER TABLE x_sign_ins ADD COLUMN return_to TEXT NOT NULL DEFAULT 'web' CHECK (return_to IN ('web', 'app'));
-		CREATE TABLE x_landings (
-			account TEXT PRIMARY KEY REFERENCES accounts (id),
-			state_hash BLOB NOT NULL UNIQUE CHECK (length(state_hash) = 32),
-			bot TEXT NOT NULL REFERENCES bots (id),
-			user_id TEXT NOT NULL,
-			username TEXT NOT NULL,
-			handoff_hash BLOB NOT NULL CHECK (length(handoff_hash) = 32),
-			expires_at TEXT NOT NULL
-		) STRICT, WITHOUT ROWID`},
 	// Teams, Team Bots, SSO, retention and the telemetry export. An account
 	// is in at most one team: team_members is keyed by account. Triggers keep
 	// an owner in every team, keep a member who shares a bot or skill in the
@@ -703,4 +647,113 @@ var coreSteps = []step{
 		ALTER TABLE computers ADD COLUMN held_tabs TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_tabs) = 'array')`},
 }
 
-// migrate_run.go applies these steps.
+// migrate applies the steps the database lacks, in order, in one
+// transaction, after backing up a database that holds anything.
+func migrate(ctx context.Context, db *sql.DB, path string, steps []step) error {
+	var objects int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema`).Scan(&objects); err != nil {
+		return fmt.Errorf("read schema of %s: %w", path, err)
+	}
+
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS migration_steps (name TEXT PRIMARY KEY) STRICT`); err != nil {
+		return fmt.Errorf("create migration record in %s: %w", path, err)
+	}
+
+	pending, err := pendingSteps(ctx, db, steps)
+	if err != nil {
+		return fmt.Errorf("migrate %s: %w", path, err)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	if objects > 0 {
+		if err := backup(ctx, db, path, pending[0].name); err != nil {
+			return err
+		}
+	}
+
+	if err := apply(ctx, db, steps); err != nil {
+		return fmt.Errorf("migrate %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// apply runs under the write lock and reads the record again there, since
+// another process may have migrated the database since migrate read it.
+func apply(ctx context.Context, db *sql.DB, steps []step) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	pending, err := pendingSteps(ctx, tx, steps)
+	if err != nil {
+		return err
+	}
+
+	for _, s := range pending {
+		if _, err := tx.ExecContext(ctx, s.sql); err != nil {
+			return fmt.Errorf("step %s: %w", s.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO migration_steps (name) VALUES (?)`, s.name); err != nil {
+			return fmt.Errorf("record step %s: %w", s.name, err)
+		}
+	}
+
+	return tx.Commit()
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// pendingSteps returns the steps the database lacks, in order. It refuses a
+// database that records a step steps does not hold, since only a newer
+// dalbang writes one and this binary cannot know what that step changed.
+func pendingSteps(ctx context.Context, q querier, steps []step) ([]step, error) {
+	applied, err := appliedSteps(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+
+	known := make(map[string]bool, len(steps))
+	var pending []step
+	for _, s := range steps {
+		known[s.name] = true
+		if !applied[s.name] {
+			pending = append(pending, s)
+		}
+	}
+
+	for name := range applied {
+		if !known[name] {
+			return nil, fmt.Errorf("the database records migration step %q, which this dalbang does not have: "+
+				"the binary is older than the database. Run the dalbang release that migrated it or a newer one, "+
+				"or restore the backup taken before that step", name)
+		}
+	}
+
+	return pending, nil
+}
+
+func appliedSteps(ctx context.Context, q querier) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name FROM migration_steps`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	applied := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		applied[name] = true
+	}
+
+	return applied, rows.Err()
+}

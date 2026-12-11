@@ -49,6 +49,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        voice: FakeVoice().devices,
         returns: null,
         ssoReturns: FakeSsoReturns(),
       ),
@@ -608,7 +609,10 @@ void main() {
     tester,
   ) async {
     final h = ShellHarness(tester, api, notifier);
-    api.status = const ServerStatus(voice: true, diskNearlyFull: true);
+    api.status = const ServerStatus(
+      voice: VoiceSupport.pipeline,
+      diskNearlyFull: true,
+    );
     await h.open();
 
     expect(
@@ -634,11 +638,21 @@ void main() {
     tester,
   ) async {
     final h = ShellHarness(tester, api, notifier);
-    api.status = const ServerStatus(voice: false, diskNearlyFull: false);
+    api.status = const ServerStatus(
+      voice: VoiceSupport.none,
+      diskNearlyFull: false,
+    );
     await h.open();
 
     final mic = find.byTooltip('Voice is not set up on this server');
     expect(mic, findsOneWidget);
+    for (final control in [
+      'Dictate',
+      'Record a voice memo',
+      'Talk with Other',
+    ]) {
+      expect(find.byTooltip(control), findsNothing, reason: control);
+    }
     expect(
       tester
           .widget<IconButton>(
@@ -1362,6 +1376,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        voice: FakeVoice().devices,
         returns: null,
         ssoReturns: FakeSsoReturns(),
         page: LaunchPage(page, left.add),
@@ -1434,6 +1449,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        voice: FakeVoice().devices,
         returns: null,
         ssoReturns: FakeSsoReturns(),
         links: links.stream,
@@ -1498,6 +1514,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        voice: FakeVoice().devices,
         returns: null,
         ssoReturns: FakeSsoReturns(),
         links: links.stream,
@@ -1528,6 +1545,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        voice: FakeVoice().devices,
         returns: null,
         ssoReturns: FakeSsoReturns(),
         links: links.stream,
@@ -1543,7 +1561,7 @@ void main() {
       'link; no other surface shows anything', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.status = const ServerStatus(
-      voice: true,
+      voice: VoiceSupport.pipeline,
       diskNearlyFull: false,
       email: EmailState.unconfirmed,
     );
@@ -1584,7 +1602,7 @@ void main() {
   ) async {
     final h = ShellHarness(tester, api, notifier);
     api.status = const ServerStatus(
-      voice: true,
+      voice: VoiceSupport.pipeline,
       diskNearlyFull: false,
       email: EmailState.available,
     );
@@ -1607,6 +1625,7 @@ void main() {
           marks: (_) => memoryMarks(),
           local: FakeLocalFiles(),
           browser: FakeBrowser(),
+          voice: FakeVoice().devices,
           returns: null,
           ssoReturns: FakeSsoReturns(),
           page: LaunchPage(
@@ -1673,6 +1692,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        voice: FakeVoice().devices,
         returns: null,
         ssoReturns: FakeSsoReturns(),
         page: LaunchPage(Uri.parse('https://dalbang.test/?bot=bot-1'), (_) {}),
@@ -1692,6 +1712,225 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(api.acknowledged, ['att-1']);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('39 realtime unavailable: no realtime switch, and the '
+      'conversation runs in pipeline', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    final link = await h.talk();
+
+    expect(link.mode, VoiceMode.pipeline);
+    expect(find.byType(Switch), findsNothing);
+    expect(find.text('Realtime'), findsNothing);
+    expect(find.text('Talk'), findsOneWidget);
+    expect(find.byType(Chip), findsNothing);
+    await h.noOverlay();
+    expect(notifier.shown, isEmpty);
+    await h.close();
+  });
+
+  const notAnswering =
+      'The speech service is not answering. Typing still works.';
+
+  testWidgets('40 voice not answering, in a conversation: the message and '
+      'Retry, which opens it again', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    final link = await h.talk();
+    await h.say(link, {
+      'type': 'error',
+      'code': 'unavailable',
+      'message': notAnswering,
+    });
+    link.hangUp();
+    await tester.pump();
+
+    expect(find.text(notAnswering), findsOneWidget);
+    expect(link.closed, isTrue);
+    expect(find.byType(Chip), findsNothing);
+    expect(notifier.shown, isEmpty);
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(api.voiceLinks, hasLength(2));
+    expect(find.text(notAnswering), findsNothing);
+    await h.noOverlay();
+    await h.close();
+  });
+
+  testWidgets('40 voice not answering, in the composer: the message and '
+      'Retry, which sends the recording again', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.speechFailure = const ApiException(ErrorCode.unavailable, notAnswering);
+    api.transcript = 'at seven';
+    await h.open();
+    await h.select('Scout');
+    await tester.tap(find.byTooltip('Dictate'));
+    await tester.pump();
+    h.voice.microphones.last.say(Uint8List(4800));
+    await tester.tap(find.byTooltip('Stop dictating'));
+    await tester.pump();
+
+    expect(find.text(notAnswering), findsOneWidget);
+    expect(find.byType(Chip), findsNothing);
+    expect(notifier.shown, isEmpty);
+    api.speechFailure = null;
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(api.recordings, ['transcribe 4800', 'transcribe 4800']);
+    expect(find.text(notAnswering), findsNothing);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'at seven',
+    );
+    await h.noOverlay();
+    await h.close();
+  });
+
+  testWidgets('41 voice conversation: the state, Stop speaking while a '
+      'reply plays, Stop now while its task runs', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    final link = await h.talk();
+    expect(find.text('Connecting…'), findsOneWidget);
+
+    for (final (state, text) in [
+      ('listening', 'Listening'),
+      ('thinking', 'Thinking'),
+      ('speaking', 'Speaking'),
+    ]) {
+      await h.say(link, {'type': 'state', 'state': state, 'task_id': 'task-1'});
+      expect(find.text(text), findsOneWidget, reason: state);
+      expect(find.text('Stop speaking'), findsNothing, reason: state);
+      expect(find.text('Stop now'), findsOneWidget, reason: state);
+    }
+    await h.say(link, {'type': 'reply', 'reply_id': 'r-1'});
+    expect(find.text('Stop speaking'), findsOneWidget);
+    await tester.tap(find.text('Stop speaking'));
+    await tester.pump();
+    expect(link.sentTypes, ['barge_in']);
+    await tester.tap(find.text('Stop now'));
+    await tester.pump();
+    expect(api.stopped, ['task-1']);
+    await h.emit(const TaskStateChanged(taskId: 'task-1', to: TaskState.done));
+    expect(find.text('Stop now'), findsNothing);
+    // Another task starts before the conversation's state names it: the
+    // task it names has still ended.
+    await h.emit(
+      const TaskStateChanged(taskId: 'task-2', to: TaskState.thinking),
+    );
+    expect(find.text('Stop now'), findsNothing);
+    await h.say(link, {
+      'type': 'state',
+      'state': 'thinking',
+      'task_id': 'task-2',
+    });
+    expect(find.text('Stop now'), findsOneWidget);
+
+    expect(find.byType(Chip), findsNothing);
+    expect(notifier.shown, isEmpty);
+    await h.noOverlay();
+    await h.close();
+  });
+
+  testWidgets('42 spoken line: in the chat as who said it, Interrupted when '
+      'cut; no badge, no notice', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.emit(
+      const VoiceTranscript(
+        sessionId: 'vs-1',
+        from: Speaker.user,
+        text: 'When does the flight leave?',
+      ),
+    );
+    await h.emit(
+      const VoiceTranscript(
+        sessionId: 'vs-1',
+        from: Speaker.assistant,
+        text: 'It leaves at nine from',
+        cut: true,
+      ),
+    );
+
+    expect(h.badge('Scout'), isNull);
+    expect(notifier.shown, isEmpty);
+    await h.noOverlay();
+    await h.select('Scout');
+    expect(find.text('You said'), findsOneWidget);
+    expect(find.text('When does the flight leave?'), findsOneWidget);
+    expect(find.text('Scout said'), findsOneWidget);
+    expect(find.text('It leaves at nine from'), findsOneWidget);
+    expect(find.text('Interrupted'), findsOneWidget);
+    await h.close();
+  });
+
+  testWidgets('43 card waiting in a conversation: attention, the card that '
+      'voice cannot allow, the strip, no notice; Denied by voice', (
+    tester,
+  ) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    final link = await h.talk();
+    await h.emit(card(scope: const RuleScope(tool: 'browser')));
+    // While the socket connects, nothing listens yet.
+    expect(
+      find.text('Say deny, or tap to allow: voice cannot allow'),
+      findsNothing,
+    );
+    await h.say(link, {'type': 'state', 'state': 'listening'});
+
+    expect(h.badge('Scout'), 'Needs attention');
+    expect(notifier.shown, isEmpty);
+    for (final text in [
+      'Allow once',
+      'Always allow…',
+      'Deny',
+      'Say deny, or tap to allow: voice cannot allow',
+    ]) {
+      expect(find.text(text), findsOneWidget, reason: text);
+    }
+    await h.overlayShows('Needs your approval');
+
+    await h.say(link, {'type': 'denied', 'approval_id': 'ap-1'});
+    await h.emit(
+      const ApprovalDecided(
+        approvalId: 'ap-1',
+        verdict: Verdict.deny,
+        source: DecisionSource.person,
+      ),
+    );
+    expect(find.text('Denied by voice'), findsOneWidget);
+    expect(find.text('Allow once'), findsNothing);
+    expect(h.badge('Scout'), isNull);
+    expect(notifier.shown, isEmpty);
+    expect(api.decided, isEmpty);
+    await h.noOverlay();
+    await h.close();
+  });
+
+  testWidgets('43 card waiting once the voice socket ended: no say deny, as '
+      'nothing listens', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    final link = await h.talk();
+    await h.say(link, {'type': 'state', 'state': 'listening'});
+    await h.emit(card());
+    const sayDeny = 'Say deny, or tap to allow: voice cannot allow';
+    expect(find.text(sayDeny), findsOneWidget);
+
+    await h.say(link, {
+      'type': 'error',
+      'code': 'unavailable',
+      'message': notAnswering,
+    });
+    link.hangUp();
+    await tester.pump();
+
+    expect(find.text(notAnswering), findsOneWidget);
+    expect(find.text(sayDeny), findsNothing);
+    expect(find.text('Allow once'), findsOneWidget);
+    await h.close();
   });
 
   Channel slackChannel({
@@ -1731,7 +1970,7 @@ void main() {
       "Scout's Slack channel stopped: the service refused its credentials. "
       "Fix: open the channel's settings, correct it and press Test.";
 
-  testWidgets('39 channel failed, from the list: the badge, the banner with '
+  testWidgets('44 channel failed, from the list: the badge, the banner with '
       'Open settings; no overlay, and no notice for old news', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.channelList = [slackChannel(problem: ChannelProblem.credentials)];
@@ -1755,7 +1994,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('39 channel failed, from the stream: the badge, the banner and '
+  testWidgets('44 channel failed, from the stream: the badge, the banner and '
       'a notice', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.channelList = [slackChannel()];
@@ -1778,7 +2017,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('39 the service and problem words of each kind and problem', (
+  testWidgets('44 the service and problem words of each kind and problem', (
     tester,
   ) async {
     const services = {
@@ -1821,7 +2060,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('40 channel working again: the badge clears, the banner goes, '
+  testWidgets('45 channel working again: the badge clears, the banner goes, '
       'the notice goes', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.channelList = [slackChannel(problem: ChannelProblem.credentials)];
@@ -1844,7 +2083,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets("40 a change from another bot's stream, an X channel's before "
+  testWidgets("45 a change from another bot's stream, an X channel's before "
       'a link moved it, does not count', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.channelList = [slackChannel(id: 'ch-x', kind: ChannelKind.x)];
@@ -1863,7 +2102,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('39 Channels of a bot opens its channel settings', (
+  testWidgets('44 Channels of a bot opens its channel settings', (
     tester,
   ) async {
     final h = ShellHarness(tester, api, notifier);
@@ -1876,7 +2115,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('40 a change the stream gives outlasts a read of the channels '
+  testWidgets('45 a change the stream gives outlasts a read of the channels '
       'begun before it', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.channelList = [slackChannel(problem: ChannelProblem.credentials)];
@@ -1911,7 +2150,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('41 task from a channel: the note above the task, the sender as '
+  testWidgets('46 task from a channel: the note above the task, the sender as '
       "the service's words, a notice; the reply's draft shows whole on its "
       'card', (tester) async {
     const services = {

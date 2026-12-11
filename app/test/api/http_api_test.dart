@@ -762,7 +762,8 @@ void main() {
       'failure': {'cause': 'running', 'fix': 'free disk'},
     });
     server.routes['GET /v1/server/status'] = (r, _) => answer(r, 200, {
-      'voice': 'unavailable',
+      'voice': 'available',
+      'realtime': 'available',
       'disk': 'nearly_full',
       'push': 'available',
       'push_key': 'BPushKey',
@@ -782,7 +783,10 @@ void main() {
     expect(failed.failure!.cause, FailureCause.running);
     expect(failed.failure!.fix, 'free disk');
     final status = await api.serverStatus();
-    expect((status.voice, status.diskNearlyFull), (false, true));
+    expect(
+      (status.voice, status.diskNearlyFull),
+      (VoiceSupport.realtime, true),
+    );
     expect(
       (status.pushKey, status.email),
       ('BPushKey', EmailState.unavailable),

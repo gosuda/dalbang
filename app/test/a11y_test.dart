@@ -49,7 +49,10 @@ void main() {
         TeamSummary(id: 'team-1', name: 'Research', hasSsoProvider: true),
         TeamSummary(id: 'team-2', name: 'Lab', hasSsoProvider: false),
       ]
-      ..status = const ServerStatus(voice: false, diskNearlyFull: true)
+      ..status = const ServerStatus(
+        voice: VoiceSupport.none,
+        diskNearlyFull: true,
+      )
       ..usageAnswer = Usage(
         from: DateTime.utc(2026, 12),
         to: DateTime.utc(2027),
@@ -203,6 +206,46 @@ void main() {
       ),
     );
     await h.openPanel();
+    await meetsGuidelines(tester);
+    await h.close();
+    semantics.dispose();
+  });
+
+  testWidgets('a voice conversation with a card and a spoken line', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    api.status = const ServerStatus(
+      voice: VoiceSupport.realtime,
+      diskNearlyFull: false,
+    );
+    final h = ShellHarness(tester, api, FakeNotifier());
+    await h.open();
+    await h.select('Scout');
+    await tester.tap(find.byTooltip('Talk with Scout'));
+    await tester.pump();
+    await h.say(api.voiceLinks.last, {
+      'type': 'state',
+      'state': 'speaking',
+      'task_id': 'task-1',
+    });
+    await h.emit(
+      const ApprovalRequested(
+        approvalId: 'ap-1',
+        taskId: 'task-1',
+        tool: 'browser',
+        action: 'Submit the order form',
+        target: 'shop.example.com',
+      ),
+    );
+    await h.emit(
+      const VoiceTranscript(
+        sessionId: 'vs-1',
+        from: Speaker.assistant,
+        text: 'It leaves at nine',
+        cut: true,
+      ),
+    );
     await meetsGuidelines(tester);
     await h.close();
     semantics.dispose();

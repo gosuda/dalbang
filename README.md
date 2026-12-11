@@ -2,9 +2,9 @@
 
 A source-available, self-hosted alternative to Grok Bot, written in Go. Unofficial; not affiliated with xAI.
 
-> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, memory, routines, skills, MCP servers and published pages, but voice, channels and the rest of the plan are still to come.
+> **Pre-alpha: nothing here is ready to deploy.** Bots run tasks on each account's own desktop under approval rules and Auto Review, with a credentials vault, memory, routines, skills, MCP servers, published pages and voice, but channels and the rest of the plan are still to come.
 
-dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view; Wave 4: approval rules with Auto Review, the credentials vault with Secure Forms, sealed checkpoints, and the client screens for them; and Wave 5: each bot's memory, routines that run on schedules, webhooks, page watches and email, a skill library, MCP servers, published pages, and the client screens for them.
+dalbang is being built so that each AI agent owns a persistent Linux desktop on hardware you run. It will have approvals, a credentials vault, routines, MCP, voice, and Slack, Teams and X channels, on xAI, OpenAI and Anthropic models. What works today: one gate command, a client for the desktop's screen protocol, the desktop image recipe, first run (accounts, sessions, invites, the setup claim, and serving on loopback, behind a reverse proxy or with ACME), Wave 3: bots that run tasks in a bounded agent loop on xAI, OpenAI and Anthropic models, with tools, approval cards and a token budget, and a Flutter client for chat, approvals and the live view; Wave 4: approval rules with Auto Review, the credentials vault with Secure Forms, sealed checkpoints, and the client screens for them; and Wave 5: each bot's memory, routines that run on schedules, webhooks, page watches and email, a skill library, MCP servers, published pages, and the client screens for them; and Wave 6: dictation, voice memos and spoken conversations with any bot, on the server and in the client.
 
 - **Owned screen protocol client:** `internal/out/rfb` speaks RFB (RFC 6143, the VNC protocol) over any stream. It decodes Raw, CopyRect and ZRLE, follows DesktopSize, ExtendedDesktopSize and cursor updates, and authenticates with VNC Authentication. Its tests run against `internal/fake/rfbserver`, which is written from the RFC rather than from the client, except for VNC Authentication: the fake server checks the response with the client's own `vncauth` package, whose tests hold it to published DES vectors.
 - **Screenshots after the screen settles:** `Client.Settle` returns the frame once updates stop, within a time limit, so a screenshot shows the screen after an action and not during it.
@@ -94,14 +94,14 @@ What works now:
 | Pages: Markdown or HTML a bot publishes, private, to the server's accounts or by link, served at `/p/<id>` in a sandbox that runs no script | `internal/app`, `internal/in/http` ([API](docs/api.md#pages)) |
 | Channels: a bot answers Slack (Socket Mode, an app per bot), Microsoft Teams (Bot Framework, at the public HTTPS origin), a mailbox (IMAP and SMTP) and posts that mention the deployment's X account from people who linked theirs. Inbound messages are outside content, and every reply asks first | `internal/app`, `internal/out/slack`, `internal/out/botframework`, `internal/out/imap`, `internal/out/smtp`, `internal/out/x` ([API](docs/api.md#channels)) |
 | Meetings: the computer's browser joins a Google Meet, Teams or Zoom meeting on the web, camera and microphone off, and reads its captions; the bot neither hears nor speaks | `internal/app`, `internal/out/cdp` ([API](docs/api.md#meetings)) |
-| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers, pages, channels, teams, Team Bots, team policy and single sign-on; only the web build is checked | [`app/`](app) |
+| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers, pages, voice, channels, teams, Team Bots, team policy and single sign-on; only the web build is checked | [`app/`](app) |
+| Voice: dictation, voice memos and spoken conversations with any bot, through a speech endpoint (`speech.base_url`) or, as an opt-in, a realtime model (`speech.realtime_model`); a conversation may deny a card or stop a task, never allow | `internal/app`, `internal/in/http` ([API](docs/api.md#voice)) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
 
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
 - Answering an MCP server's questions in the client; the API takes the answers.
-- Voice.
 - Release binaries and a published desktop image. The image has been built for linux/amd64 only.
 
 ## Usage
@@ -210,9 +210,11 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /v1/x/oauth/callback` | none | none | X's redirect of an X link, a page that hands the link to the client that started it |
 | `GET /p/{id}` | none, or bearer | none | A published page, for whoever its access lets read it |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
+| `POST /v1/speech/transcriptions`, `POST /v1/bots/{id}/voice-memos` | bearer | `audio/pcm`, at most 5 minutes | Dictation, and a voice memo posted to a bot; see [`docs/api.md`](docs/api.md#voice) |
+| `GET /v1/bots/{id}/voice?mode=` | in the first message | WebSocket | A spoken conversation with a bot, `pipeline` or `realtime`; see [`docs/api.md`](docs/api.md#voice) |
 | `GET /v1/usage` | bearer | none | 200 and the caller's tokens this calendar month in UTC, with the monthly budget and whether it is reached |
 | `GET /v1/server` | none | none | 200 and `setup_claimed`, so a client shows the first-run screen on an unclaimed instance |
-| `GET /v1/server/status` | bearer | none | 200, with `voice` (`unavailable`: this server takes no voice) and `disk` (`nearly_full` below 10 GiB or a tenth of the disk free under `data_dir`, else `ok`) |
+| `GET /v1/server/status` | bearer | none | 200, with `voice` (`available` when the config names a speech endpoint, else `unavailable`), `realtime` (`available` when it names a realtime model too) and `disk` (`nearly_full` below 10 GiB or a tenth of the disk free under `data_dir`, else `ok`) |
 
 A client may send `Dalbang-Api: 1`; a `/v1/` request with any other value gets 400.
 
@@ -235,10 +237,17 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `providers.xai.api_key` | none | The xAI key. `providers.openai` and `providers.anthropic` take the same keys. A provider without a key offers nothing |
 | `providers.xai.api_key_env` | none | In place of `api_key`: the name of the environment variable that holds the key |
 | `providers.xai.base_url` | the provider's API | The endpoint, for a gateway in front of the provider |
-| `providers.xai.models` | none | The models offered, each a `[[providers.xai.models]]` table with `id` and what the model can do: `image_input`, `computer` (`functions`; `toolset` for Anthropic's computer toolset or `actions` for OpenAI's computer tool; or empty for none), `screenshot_long_edge` and `screenshot_pixels` (the largest screenshot it reads, needed with `image_input`), `web_search` and `x_search` (xAI only). A provider with a key needs at least one. The environment cannot set them |
+| `providers.xai.models` | none | The models offered, each a `[[providers.xai.models]]` table with `id` and what the model can do: `image_input`, `computer` (`functions`; `toolset` for Anthropic's computer toolset or `actions` for OpenAI's computer tool; or empty for none), `screenshot_long_edge` and `screenshot_pixels` (the largest screenshot it reads, needed with `image_input`), `web_search` and `x_search` (xAI only). A provider with a key needs at least one, unless the key pays only for the realtime model or a media model. The environment cannot set them |
 | `default_model` | the first model listed | The model clients offer first, as `provider/id` |
 | `auto_review_model` | each bot's own model | The model Auto Review asks, as `provider/id`. It must be listed under a provider with a key |
 | `monthly_token_budget` | `0`, none | The most tokens each account's bots may use in a calendar month (UTC) |
+| `speech.base_url` | none | The speech endpoint's API root, `/v1` included: OpenAI, xAI or a local server. Without it the server takes no voice |
+| `speech.api_key`, `speech.api_key_env` | none | The speech endpoint's key, or the name of the environment variable that holds it. A local server may take none |
+| `speech.dialect` | `openai` | `openai` for `/audio/transcriptions` and `/audio/speech`, or `xai` for `/stt` and `/tts` |
+| `speech.transcription_model`, `speech.speech_model`, `speech.voice` | none | The models that transcribe and speak, and the voice. The `openai` dialect needs all three; `xai` takes no speech model |
+| `speech.realtime_model` | none | The realtime voice model, as `xai/...` or `openai/...`, which its provider's key pays for. It needs `speech.base_url` |
+| `speech.realtime_voice` | the provider's | The realtime model's voice |
+| `speech.realtime_transcription_model` | none | The model that transcribes the person in a realtime conversation. OpenAI's realtime models need one; xAI's transcribe without one, and `grok-transcribe` adds live updates |
 | `media.image`, `media.video` | none | The image and video models of the media tools, as `provider/model`: `xai` or `openai` for images, `xai` for videos. Their provider's key pays for them |
 | `computers.image` | none | The desktop OCI archive. Without it the server runs no computers. Computers run on Linux only |
 | `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |

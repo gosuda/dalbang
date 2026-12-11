@@ -39,6 +39,12 @@ type Agent struct {
 	// MCP reaches the MCP servers accounts connect; the zero MCP reaches
 	// none.
 	MCP MCP
+	// Speech is the deployment's speech endpoint, which every voice use case
+	// needs; nil offers no voice.
+	Speech port.Speech
+	// Realtime is the deployment's realtime model, which a realtime
+	// conversation needs besides Speech; nil offers none.
+	Realtime port.Realtime
 	// Channels connects the bots' channels and meetings; the zero Channels
 	// connects none.
 	Channels Channels
@@ -80,6 +86,8 @@ type agent struct {
 	browsers    port.BrowserDialer
 	budget      port.TokenBudget
 	mcp         mcpLink
+	speech      port.Speech
+	realtime    port.Realtime
 	ch          Channels
 	notices     *notices
 	keys        keyring
@@ -117,6 +125,10 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		return nil, fmt.Errorf("agent: %w", err)
 	}
 
+	if ag.Realtime != nil && ag.Speech == nil {
+		return nil, errors.New("agent: a realtime model needs a speech endpoint, which dictation and voice memos use")
+	}
+
 	if ag.ReviewModel != (port.ModelRef{}) && (ag.Model == nil || !slices.Contains(ag.Model.Offered(), ag.ReviewModel)) {
 		return nil, fmt.Errorf("agent: Auto Review's model %s/%s is not offered", ag.ReviewModel.Provider, ag.ReviewModel.ID)
 	}
@@ -139,6 +151,8 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		budget:      ag.Budget,
 		mcp:         mcpLink{MCP: ag.MCP},
 		ch:          ag.Channels,
+		speech:      ag.Speech,
+		realtime:    ag.Realtime,
 		keys:        keyring{server: ag.VaultIdentity, deployment: ag.Channels.Secrets},
 		digestKey:   []byte(rand.Text()),
 		bell:        newBell(),

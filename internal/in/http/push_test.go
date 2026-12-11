@@ -88,12 +88,12 @@ func TestNew_serverStatusNamesThePushKey(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeApp()
-	f.status = port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskOK, Push: port.Available, PushKey: "BPushKey", Email: port.EmailAvailable}
+	f.status = port.ServerStatus{Voice: port.Unavailable, Realtime: port.Unavailable, Disk: port.DiskOK, Push: port.Available, PushKey: "BPushKey", Email: port.EmailAvailable}
 	r := newRequest(t, "GET", "/v1/server/status", "")
 	r.Header.Set("Authorization", "Bearer "+f.accessToken)
 
 	rec, got := serve(t, newAgentHandler(t, f, discardLogs()), r)
-	want := map[string]any{"voice": "unavailable", "disk": "ok", "push": "available", "push_key": "BPushKey", "email": "available"}
+	want := map[string]any{"voice": "unavailable", "realtime": "unavailable", "disk": "ok", "push": "available", "push_key": "BPushKey", "email": "available"}
 
 	if rec.Code != 200 || !reflect.DeepEqual(got, want) {
 		t.Errorf("answer %d %v, want 200 %v", rec.Code, got, want)

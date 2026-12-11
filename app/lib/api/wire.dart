@@ -668,6 +668,23 @@ final class AttentionEnded extends EventPayload {
   final String subjectId;
 }
 
+/// One line of a realtime voice conversation: what the person said (user)
+/// or the realtime model spoke (assistant). A cut line is one the person
+/// interrupted, whose text holds only what they heard.
+final class VoiceTranscript extends EventPayload {
+  const VoiceTranscript({
+    required this.sessionId,
+    required this.from,
+    required this.text,
+    this.cut = false,
+  });
+
+  final String sessionId;
+  final Speaker from;
+  final String text;
+  final bool cut;
+}
+
 /// decodeEventPayload decodes the payload of kind at version, or returns
 /// null for a kind or version the client does not render, which docs/api.md
 /// asks it to skip.
@@ -770,6 +787,12 @@ EventPayload? decodeEventPayload(String kind, int version, JsonObject p) {
       ),
       final other => throw ProtocolException('attention.ended outcome $other'),
     },
+    ('voice.transcript', 1) => VoiceTranscript(
+      sessionId: p.string('session_id'),
+      from: p.oneOf('from', Speaker.values, (s) => s.name),
+      text: p.string('text'),
+      cut: p.flag('cut'),
+    ),
     _ => null,
   };
 }

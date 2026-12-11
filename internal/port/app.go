@@ -45,6 +45,7 @@ type App interface {
 	MCPServers
 	MCPConnections
 	MCPElicitations
+	Voice
 	Channels
 	XLinks
 	TeamsActivities

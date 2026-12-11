@@ -307,16 +307,31 @@ void main() {
   });
 
   test('a server status out of the contract breaks it', () {
-    const offers = {'push': 'unavailable', 'email': 'unavailable'};
+    const offers = {
+      'realtime': 'unavailable',
+      'push': 'unavailable',
+      'email': 'unavailable',
+    };
     for (final body in [
       {...offers, 'voice': 'maybe', 'disk': 'ok'},
       {...offers, 'voice': 'available', 'disk': 'full'},
-      {'voice': 'available', 'disk': 'ok', 'push': 'unavailable'},
-      {'voice': 'available', 'disk': 'ok', 'email': 'unavailable'},
+      {
+        'voice': 'available',
+        'realtime': 'unavailable',
+        'disk': 'ok',
+        'push': 'unavailable',
+      },
+      {
+        'voice': 'available',
+        'realtime': 'unavailable',
+        'disk': 'ok',
+        'email': 'unavailable',
+      },
       {...offers, 'voice': 'available', 'disk': 'ok', 'email': 'yes'},
       {...offers, 'voice': 'available', 'disk': 'ok', 'push_key': 'BKey'},
       {
         'voice': 'available',
+        'realtime': 'unavailable',
         'disk': 'ok',
         'push': 'available',
         'email': 'available',
@@ -334,6 +349,7 @@ void main() {
     final pushing = ServerStatus.decode(
       const JsonObject({
         'voice': 'unavailable',
+        'realtime': 'unavailable',
         'disk': 'ok',
         'push': 'available',
         'push_key': 'BKey',
@@ -344,6 +360,7 @@ void main() {
     final silent = ServerStatus.decode(
       const JsonObject({
         'voice': 'unavailable',
+        'realtime': 'unavailable',
         'disk': 'ok',
         'push': 'unavailable',
         'email': 'unavailable',
@@ -356,6 +373,7 @@ void main() {
     EmailState emailOf(String email) => ServerStatus.decode(
       JsonObject({
         'voice': 'unavailable',
+        'realtime': 'unavailable',
         'disk': 'ok',
         'push': 'unavailable',
         'email': email,

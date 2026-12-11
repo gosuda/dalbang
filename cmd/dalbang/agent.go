@@ -21,9 +21,11 @@ import (
 	"gosuda.org/dalbang/internal/out/media"
 	"gosuda.org/dalbang/internal/out/oidc"
 	"gosuda.org/dalbang/internal/out/otel"
+	"gosuda.org/dalbang/internal/out/realtime"
 	"gosuda.org/dalbang/internal/out/responses"
 	"gosuda.org/dalbang/internal/out/slack"
 	"gosuda.org/dalbang/internal/out/smtp"
+	"gosuda.org/dalbang/internal/out/speech"
 	"gosuda.org/dalbang/internal/out/webpush"
 	"gosuda.org/dalbang/internal/out/x"
 	"gosuda.org/dalbang/internal/port"
@@ -60,6 +62,10 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 		ag.ReviewModel = ref
 	}
 
+	if ag.Speech, ag.Realtime, err = c.voice(); err != nil {
+		return app.Agent{}, err
+	}
+
 	mediaModels := c.mediaModels(logger)
 	if len(mediaModels) > 0 {
 		if ag.Media, err = media.New(http.DefaultTransport, blobs, mediaModels...); err != nil {
@@ -68,6 +74,34 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 	}
 
 	return ag, nil
+}
+
+// voice builds the speech endpoint and the realtime model of c; nil for
+// each that c leaves out.
+func (c config) voice() (port.Speech, port.Realtime, error) {
+	var (
+		sp port.Speech
+		rt port.Realtime
+	)
+
+	if c.Speech.BaseURL != "" {
+		s, err := speech.New(http.DefaultTransport, c.Speech.speechConfig())
+		if err != nil {
+			return nil, nil, err
+		}
+		sp = s
+	}
+
+	// resolve has checked the realtime model; empty offers none.
+	if ref, err := parseModel(c.Speech.RealtimeModel); err == nil {
+		r, err := realtime.New(c.Speech.realtimeConfig(ref, c.Providers.of(ref.Provider)))
+		if err != nil {
+			return nil, nil, err
+		}
+		rt = r
+	}
+
+	return sp, rt, nil
 }
 
 // mcp builds the client of the MCP servers accounts connect, which reaches
@@ -183,7 +217,8 @@ func (c config) models(blobs port.BlobStore, logger *slog.Logger) (*offeredModel
 }
 
 // model builds the adapter of provider name: Anthropic's Messages API, or
-// the Responses API of xAI and OpenAI. A provider without a key has none,
+// the Responses API of xAI and OpenAI. A provider without a key or without
+// models, whose key pays only for the realtime or media models, has none,
 // and nil comes back.
 func (p provider) model(name port.Provider, blobs port.BlobStore, logger *slog.Logger) (port.Model, error) {
 	switch {
@@ -191,7 +226,7 @@ func (p provider) model(name port.Provider, blobs port.BlobStore, logger *slog.L
 		logger.Warn("a provider lists models but has no API key, so they are not offered", slog.String("provider", string(name)))
 
 		return nil, nil
-	case p.APIKey == "":
+	case p.APIKey == "" || len(p.Models) == 0:
 		return nil, nil
 	}
 

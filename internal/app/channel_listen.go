@@ -38,16 +38,17 @@ type listeners struct {
 	// +checklocks:mu
 	readers context.CancelFunc
 	// +checklocks:mu
-	running map[port.ChannelID]*listener
+	running map[port.ChannelID]*channelListener
 }
 
-type listener struct {
+// channelListener is one running listener: the bot it serves and its cancel.
+type channelListener struct {
 	bot    port.BotID
 	cancel context.CancelFunc
 }
 
 func newListeners(a *agent) *listeners {
-	return &listeners{a: a, running: map[port.ChannelID]*listener{}}
+	return &listeners{a: a, running: map[port.ChannelID]*channelListener{}}
 }
 
 // listened reports whether c is a channel the server listens on.
@@ -235,7 +236,7 @@ func (l *listeners) stopBot(bot port.BotID) {
 // +checklocks:l.mu
 func (l *listeners) spawnLocked(ctx context.Context, rec port.ChannelRecord) {
 	listenCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	ln := &listener{bot: rec.Channel.Bot, cancel: cancel}
+	ln := &channelListener{bot: rec.Channel.Bot, cancel: cancel}
 	l.running[rec.Channel.ID] = ln
 
 	l.work.Go(func() {

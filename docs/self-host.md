@@ -151,6 +151,49 @@ The invite lasts 7 days. Give the person the `code`; they accept it on the web c
 
 Name the address when the person should get notification email at once. The server mails only a confirmed address: the first admin's, and the one an invite names, which whoever accepts must type. An account made from an invite without an email chooses its own address, which nothing confirms, so its notifications end at Web Push until its holder confirms the address in Settings: that mails the address a link, which works once and for an hour and needs the mail relay and `listen.public_origin`.
 
+## Voice
+
+Voice needs a speech endpoint: any API that serves OpenAI's audio routes, `/audio/transcriptions` and `/audio/speech`, or xAI's, `/stt` and `/tts`. It can be OpenAI, xAI, or a server on this host, so a deployment whose bots run on Anthropic gets voice too. Without `speech.base_url`, the server takes no voice, and `GET /v1/server/status` reports `"voice": "unavailable"`. dalbang asks the endpoint for 16-bit PCM at 24 kHz both ways.
+
+OpenAI's routes, which most local servers serve as well, need a transcription model, a speech model and a voice:
+
+```toml
+[speech]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+transcription_model = "gpt-4o-transcribe"
+speech_model = "gpt-4o-mini-tts"
+voice = "alloy"
+```
+
+xAI's routes take `dialect = "xai"`. Its defaults serve without a transcription model or a voice, and its speech route takes no model, so `speech_model` is refused:
+
+```toml
+[speech]
+base_url = "https://api.x.ai/v1"
+dialect = "xai"
+api_key_env = "XAI_API_KEY"
+voice = "eve"
+```
+
+A local server may need no key: leave out `api_key` and `api_key_env`. The base URL includes `/v1` and may be plain HTTP. The speech endpoint hears every dictation and voice memo and speaks every reply, so point it only at a server you trust with them.
+
+A realtime conversation is opt-in. It needs the speech endpoint and a realtime model of xAI or OpenAI, paid for with that provider's `api_key` and reached through its `base_url`. The provider's key needs no models of its own for this:
+
+```toml
+[speech]
+# the endpoint settings above, then:
+realtime_model = "xai/grok-voice-3.0"
+realtime_voice = "eve"
+
+[providers.xai]
+api_key_env = "XAI_API_KEY"
+```
+
+OpenAI's realtime models transcribe what the person says only when they are given a transcription model, so `openai/gpt-realtime-2.1` also needs `realtime_transcription_model`, such as `"gpt-4o-transcribe"`. xAI's transcribe without one; `realtime_transcription_model = "grok-transcribe"` adds live updates as the person speaks. `GET /v1/server/status` reports `"realtime": "available"` once the model is set.
+
+These settings were checked against fakes of each provider's wire and against the config tests only. No call has reached a live speech endpoint or realtime model yet.
+
 ## TLS
 
 The server speaks plain HTTP only on loopback. It refuses any other address before it opens its data:

@@ -72,9 +72,14 @@ English wording; the meaning, not the words, is what a test checks.
 | 36 | Link to another server | A `dalbang://open` link whose `server` is not the app's ([Links](api.md#links)) | A dialog over the app: "Open <host>? This app is connected to <other host>.", with Switch and Cancel | - | - | - |
 | 37 | Email address unconfirmed | `GET /v1/server/status` answers `"email": "unconfirmed"` | - | - ; Settings says under Email "Not confirmed: dalbang sends no notification email to <address>, so a notification ends at the push." with Send confirmation, which calls `POST /v1/email-confirmations` and then says "Sent to <address>. Open the link in it within an hour." | - | - |
 | 38 | Email confirmation link | The web app opened at `/confirm-email` with a token in its fragment ([Email confirmation](api.md#email-confirmation)) | The page replaces the app, with no sign-in: "Confirm this email address for dalbang notifications?", with Confirm and Cancel. Confirm sends the token to `POST /v1/email-confirmations/confirm`, and the page then says "Confirmed <address>. dalbang emails you when a bot needs you and nothing else reached you." The refusals read by `code`: `not_found` "This link was used already, or is not one.", `expired` "This link has lapsed. Ask for a new one in Settings.", `conflict` "This link was for an address the account no longer has. Ask for a new one in Settings." | - | - | - |
-| 39 | Channel failed | `GET /v1/channels` answers a channel with `state` `failed` and its `problem`; or `channel.state_changed` to `failed` | Bot "Channel failed" | "<bot>'s <service> channel stopped: <problem>. Fix: open the channel's settings, correct it and press Test.", with Open settings | - | "<bot>: the <service> channel stopped" |
-| 40 | Channel working again | `channel.state_changed` to `ready` for a channel this device showed failed | Clears "Channel failed" | The banner of row 39 goes | - | Dismiss |
-| 41 | Task from a channel | `channel.task_started` | - | Above the task: "This task answers a <service> message from <from>. Replies wait for you as drafts on a card." The sender reads as the service's words, not the bot's or the person's | - | "<bot>: new <service> message from <from>" |
+| 39 | Realtime unavailable | `GET /v1/server/status` answers `"voice": "available"` and `"realtime": "unavailable"` | - | - ; the voice screen offers no realtime switch, and its conversations run in `pipeline` | - | - |
+| 40 | Voice not answering | The voice socket closes after an error frame with code `unavailable`, or `POST /v1/speech/transcriptions` or `POST /v1/bots/{id}/voice-memos` answers 503 `unavailable` | - | On the voice screen or the composer: the error frame's or answer's message, such as "The speech service is not answering. Typing still works.", with Retry | - | - |
+| 41 | Voice conversation | A `state` frame on the voice socket | - | The voice screen shows "Listening", "Thinking" or "Speaking" by `state`, with Stop speaking while a reply plays on the device, which sends `barge_in`, and Stop now while its `task_id` has not ended, which calls `POST /v1/tasks/{id}/stop` | - | - |
+| 42 | Spoken line | `voice.transcript` | - | The line in the chat, as said by the person (`from` `user`) or spoken by the bot (`assistant`), marked "Interrupted" when `cut`; on every device of the account, live or from the history | - | - |
+| 43 | Card waiting in a conversation | Row 5's signal while the voice socket is open | Bot "Needs attention" | The voice screen shows the card with Allow once, Always allow (only with `scope`) and Deny, and "Say deny, or tap to allow: voice cannot allow". After a `denied` frame for the card it shows "Denied by voice"; other devices show row 7 | "Needs your approval" strip | - |
+| 44 | Channel failed | `GET /v1/channels` answers a channel with `state` `failed` and its `problem`; or `channel.state_changed` to `failed` | Bot "Channel failed" | "<bot>'s <service> channel stopped: <problem>. Fix: open the channel's settings, correct it and press Test.", with Open settings | - | "<bot>: the <service> channel stopped" |
+| 45 | Channel working again | `channel.state_changed` to `ready` for a channel this device showed failed | Clears "Channel failed" | The banner of row 44 goes | - | Dismiss |
+| 46 | Task from a channel | `channel.task_started` | - | Above the task: "This task answers a <service> message from <from>. Replies wait for you as drafts on a card." The sender reads as the service's words, not the bot's or the person's | - | "<bot>: new <service> message from <from>" |
 
 The cause words of row 17 are those of `failure.cause`: `provisioning`
 reads "being set up", `booting` "starting", `resetting` "resetting" and
@@ -88,9 +93,11 @@ the server", `source` "the watched page or mailbox could not be read" and
 `credentials` "the mailbox would not sign in". A memory entry waits
 in row 25 when a member's chat with a Team Bot proposes it, for the Team
 Bot's owner.
+An open voice screen has the bot's chat in front, so row 43 sends no
+notification.
 
-The service words of rows 39 to 41 are those of `kind`: `slack` reads
+The service words of rows 44 to 46 are those of `kind`: `slack` reads
 "Slack", `teams` "Teams", `mailbox` "mailbox" and `x` "X". The problem
-words of row 39 are those of `problem`: `credentials` reads "the service
+words of row 44 are those of `problem`: `credentials` reads "the service
 refused its credentials", `vault_item` "a vault item it uses is gone or
 changed" and `unreachable` "the service could not be reached".

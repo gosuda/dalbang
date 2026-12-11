@@ -1,0 +1,15 @@
+{
+  "text": "The balance is $167,983.15. That is $23.4 kilograms.",
+  "language": "en",
+  "duration": 8.4,
+  "words": [
+    {"text": "The", "start": 0, "end": 0.24},
+    {"text": "balance", "start": 0.24, "end": 0.64},
+    {"text": "is", "start": 0.64, "end": 0.88},
+    {"text": "$167,983.15.", "start": 0.88, "end": 4.8},
+    {"text": "That", "start": 6.16, "end": 6.48},
+    {"text": "is", "start": 6.48, "end": 6.64},
+    {"text": "$23.4", "start": 6.64, "end": 7.52},
+    {"text": "kilograms.", "start": 7.76, "end": 8.4}
+  ]
+}

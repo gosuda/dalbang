@@ -12,10 +12,19 @@ import '../state/surfaces.dart';
 /// Always allow, when the card offers a scope, and Deny stay until the card
 /// is decided, here or elsewhere, or lapses.
 class ApprovalCard extends StatefulWidget {
-  const ApprovalCard({super.key, required this.card, required this.decide});
+  const ApprovalCard({
+    super.key,
+    required this.card,
+    required this.decide,
+    this.inConversation = false,
+  });
 
   final CardEntry card;
   final Future<void> Function(Decision decision) decide;
+
+  /// Whether a voice conversation with the bot is open, in which the person
+  /// may deny the card by voice but allow it only by a tap.
+  final bool inConversation;
 
   @override
   State<ApprovalCard> createState() => _ApprovalCardState();
@@ -117,6 +126,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
               style: theme.textTheme.labelLarge,
             ),
             if (open && _failure != null) Text(_failure!),
+            if (open && widget.inConversation)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('Say deny, or tap to allow: voice cannot allow'),
+              ),
             if (open)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -165,6 +179,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
     required bool busy,
   }) {
     final here = card.decidedHere;
+    if (card.deniedByVoice) {
+      return 'Denied by voice';
+    }
     return switch ((card.decided, card.refusal)) {
       (ApprovalDecided(source: DecisionSource.expiry), _) ||
       (null, Refusal.expired) => 'Expired: the action did not run',

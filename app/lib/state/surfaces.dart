@@ -362,7 +362,7 @@ String memoryKindWords(MemoryKind kind) => switch (kind) {
   MemoryKind.workLog => 'work log',
 };
 
-/// The service words of rows 39 to 41 for each kind of channel.
+/// The service words of rows 44 to 46 for each kind of channel.
 String serviceWords(ChannelKind kind) => switch (kind) {
   ChannelKind.slack => 'Slack',
   ChannelKind.teams => 'Teams',
@@ -370,7 +370,7 @@ String serviceWords(ChannelKind kind) => switch (kind) {
   ChannelKind.x => 'X',
 };
 
-/// The problem words of row 39, which a Test press shows too.
+/// The problem words of row 44, which a Test press shows too.
 String problemWords(ChannelProblem problem) => switch (problem) {
   ChannelProblem.credentials => 'the service refused its credentials',
   ChannelProblem.vaultItem => 'a vault item it uses is gone or changed',
@@ -390,7 +390,7 @@ List<ChatBanner> channelBanners(BotFeed feed) => [
       ),
 ];
 
-/// channelTaskText is the note of row 41 above a task a channel's message
+/// channelTaskText is the note of row 46 above a task a channel's message
 /// started.
 String channelTaskText(ChannelTaskStarted started) {
   final service = serviceWords(started.kind);

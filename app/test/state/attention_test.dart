@@ -350,7 +350,7 @@ void main() {
         auth: 'auth-kept',
       );
     api.status = const ServerStatus(
-      voice: false,
+      voice: VoiceSupport.none,
       diskNearlyFull: false,
       pushKey: 'BKey',
     );

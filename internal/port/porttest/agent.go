@@ -29,6 +29,7 @@ var agentChecks = []check{
 	{"ApprovalOnlyPersonAllows", checkApprovalOnlyPersonAllows},
 	{"ApprovalCardWhole", checkApprovalCardWhole},
 	{"UsageSumsHalfOpenRange", checkUsageSumsHalfOpenRange},
+	{"UsageOfAConversation", checkUsageOfAConversation},
 	{"ImagesKeptPerAccount", checkImagesKeptPerAccount},
 	{"RaceToStartTask", checkRaceToStartTask},
 	{"RaceToDecideApproval", checkRaceToDecideApproval},
@@ -640,6 +641,35 @@ func checkUsageSumsHalfOpenRange(t *testing.T, repo port.Repo) {
 	} {
 		refused(t, repo, what, func(ctx context.Context, tx port.RepoTx) error { return tx.RecordUsage(ctx, turn, rec) })
 	}
+}
+
+// checkUsageOfAConversation: the tokens of a realtime conversation count
+// toward its account's sum but are no task's model call, and a record must
+// name exactly one of a task and a conversation.
+func checkUsageOfAConversation(t *testing.T, repo port.Repo) {
+	task := addTask(t, repo)
+	ada := read(t, repo, botOf(task.Bot)).Owner
+	at := time.Date(2027, 1, 5, 9, 0, 0, 0, time.UTC)
+	voice := port.ModelRef{Provider: port.ProviderXAI, ID: "grok-voice-3.0"}
+
+	record := func(rec port.UsageRecord) txFunc {
+		return func(ctx context.Context, tx port.RepoTx) error { return tx.RecordUsage(ctx, at, rec) }
+	}
+	commit(t, repo, record(port.UsageRecord{Bot: task.Bot, Account: ada, Session: "voc-1", Model: voice, Tokens: port.TokenUsage{Input: 30, Output: 4}}))
+	commit(t, repo, record(port.UsageRecord{Bot: task.Bot, Account: ada, Task: task.ID, Model: grok, Tokens: port.TokenUsage{Input: 500, Output: 60}}))
+
+	from, to := port.UsageMonth(at)
+	equal(t, "the account's tokens", read(t, repo, func(ctx context.Context, tx port.RepoTx) (port.TokenUsage, error) {
+		return tx.AccountTokens(ctx, ada, from, to)
+	}), port.TokenUsage{Input: 530, Output: 64})
+	equal(t, "the task's model calls", read(t, repo, func(ctx context.Context, tx port.RepoTx) (int, error) {
+		return tx.TaskModelCalls(ctx, task.ID)
+	}), 1)
+
+	refused(t, repo, "RecordUsage naming a task and a conversation",
+		record(port.UsageRecord{Bot: task.Bot, Account: ada, Task: task.ID, Session: "voc-1", Model: voice}))
+	refused(t, repo, "RecordUsage naming neither", record(port.UsageRecord{Bot: task.Bot, Account: ada, Model: voice}))
+	refused(t, repo, "RecordUsage of a conversation of a missing bot", record(port.UsageRecord{Bot: "bot-missing", Account: ada, Session: "voc-1", Model: voice}))
 }
 
 // checkImagesKeptPerAccount: an image an account keeps is its alone, even

@@ -176,6 +176,10 @@ func ScopeOf(name port.ToolName, args string) (port.CallScope, error) {
 	return p.scope, err
 }
 
+// VoiceIntentInstructions are what a pipeline conversation's intent call
+// reads, by which a test model tells it from a turn.
+const VoiceIntentInstructions = voiceIntentInstructions
+
 // PKCEChallenge is the S256 code challenge an X link sends.
 var PKCEChallenge = pkceChallenge
 

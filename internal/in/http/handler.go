@@ -64,7 +64,7 @@ func New(app port.App, cfg Config, b Build, logger *slog.Logger) (nethttp.Handle
 	}
 
 	routes := slices.Concat(h.appRoutes(), h.agentRoutes(), h.vaultRoutes(), h.fileRoutes(), h.memoryRoutes(), h.routineRoutes(),
-		h.skillRoutes(), h.pageRoutes(), h.mcpRoutes(), h.channelRoutes(), h.ssoRoutes(), h.teamRoutes(), h.teamBotRoutes(),
+		h.skillRoutes(), h.pageRoutes(), h.mcpRoutes(), h.voiceRoutes(), h.channelRoutes(), h.ssoRoutes(), h.teamRoutes(), h.teamBotRoutes(),
 		h.appSignInRoutes(), h.emailRoutes(), h.attentionRoutes(), h.pushRoutes())
 	if err := checkAccess(routes); err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package http_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -222,9 +223,16 @@ func (o *org) invite(by string, role port.TeamRole) string {
 func (o *org) do(name, method, path, body string) (int, []byte) {
 	o.t.Helper()
 
-	r := httptest.NewRequestWithContext(o.t.Context(), method, path, strings.NewReader(body))
-	if body != "" {
-		r.Header.Set("Content-Type", "application/json")
+	return o.doAs(name, call{method, path, body}, "application/json")
+}
+
+// doAs is do with a body of contentType.
+func (o *org) doAs(name string, c call, contentType string) (int, []byte) {
+	o.t.Helper()
+
+	r := httptest.NewRequestWithContext(o.t.Context(), c.method, c.path, strings.NewReader(c.body))
+	if c.body != "" {
+		r.Header.Set("Content-Type", contentType)
 	}
 
 	if name != "" {
@@ -539,9 +547,13 @@ func (o *org) wantUnknown(caller, route, path, id string) {
 	o.t.Helper()
 
 	method, _, _ := strings.Cut(route, " ")
-	body := o.bodyOf(route)
-	status, raw := o.do(caller, method, strings.Replace(path, "{id}", id, 1), body)
-	uStatus, uRaw := o.do(caller, method, strings.Replace(path, "{id}", rand.Text(), 1), body)
+	body, contentType := o.bodyOf(route), "application/json"
+	if route == "POST /v1/bots/{id}/voice-memos" {
+		body, contentType = string(bytes.Repeat([]byte{1, 2}, 480)), "audio/pcm"
+	}
+
+	status, raw := o.doAs(caller, call{method, strings.Replace(path, "{id}", id, 1), body}, contentType)
+	uStatus, uRaw := o.doAs(caller, call{method, strings.Replace(path, "{id}", rand.Text(), 1), body}, contentType)
 
 	if status != nethttp.StatusNotFound || errorOf(status, raw) != errorOf(uStatus, uRaw) {
 		o.t.Errorf("%s on %s as %s: %s, on an unknown ID %s; want the same not_found", route, id, caller, errorOf(status, raw), errorOf(uStatus, uRaw))

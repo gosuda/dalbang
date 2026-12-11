@@ -53,6 +53,7 @@
     "email": "available",
     "push": "available",
     "push_key": "<push_key>",
+    "realtime": "unavailable",
     "voice": "unavailable"
   }
 }

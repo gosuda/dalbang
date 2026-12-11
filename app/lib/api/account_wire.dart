@@ -119,6 +119,16 @@ final class Account {
   final bool admin;
 }
 
+/// The voice a deployment offers: none, without a speech endpoint; the
+/// pipeline through its speech endpoint; or a realtime model on top of it.
+enum VoiceSupport {
+  none,
+  pipeline,
+  realtime;
+
+  bool get any => this != none;
+}
+
 /// What a deployment offers, and the health of its disk.
 final class ServerStatus {
   const ServerStatus({
@@ -129,14 +139,23 @@ final class ServerStatus {
   });
 
   /// decode reads the status; push_key is present exactly when push is
-  /// available.
+  /// available. It reads voice and realtime together: the server refuses a
+  /// realtime model without a speech endpoint, so realtime without voice
+  /// breaks docs/api.md.
   factory ServerStatus.decode(JsonObject o) {
     final push = _available(o, 'push');
     if (push != o.has('push_key')) {
       throw ProtocolException('push and push_key');
     }
     return ServerStatus(
-      voice: _available(o, 'voice'),
+      voice: switch ((_available(o, 'voice'), _available(o, 'realtime'))) {
+        (false, false) => VoiceSupport.none,
+        (true, false) => VoiceSupport.pipeline,
+        (true, true) => VoiceSupport.realtime,
+        (false, true) => throw const ProtocolException(
+          'realtime available without voice',
+        ),
+      },
       diskNearlyFull: switch (o.string('disk')) {
         'nearly_full' => true,
         'ok' => false,
@@ -147,7 +166,7 @@ final class ServerStatus {
     );
   }
 
-  final bool voice;
+  final VoiceSupport voice;
   final bool diskNearlyFull;
 
   /// The server's VAPID public key, which a browser subscribes with; null

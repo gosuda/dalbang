@@ -30,6 +30,17 @@ type xAccount struct {
 	clientSecret, bearerToken, refreshToken port.Secret
 }
 
+// settings lists the X keys an environment variable may set.
+func (x *xAccount) settings() []setting {
+	return []setting{
+		textSetting("x.account_id", &x.AccountID),
+		textSetting("x.client_id", &x.ClientID),
+		textSetting("x.client_secret_env", &x.ClientSecretEnv),
+		textSetting("x.bearer_token_env", &x.BearerTokenEnv),
+		textSetting("x.refresh_token_env", &x.RefreshTokenEnv),
+	}
+}
+
 // resolveX resolves the X account, which needs the vault identity and the
 // public origin resolve has settled.
 func (c *config) resolveX(lookupEnv func(string) (string, bool)) error {
