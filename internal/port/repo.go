@@ -60,9 +60,16 @@ type ComputerRecord struct {
 	Owner      AccountID
 	Status     ComputerStatus
 	Checkpoint CheckpointRef
-	// HeldSites are the sites whose pages the checkpoint's browser may show
-	// a filled value too short to mask, once for each such fill, so the
-	// computer it restores holds them back as the saved one did.
+	// HeldTabs are the tabs of the checkpoint's browser that a fill wrote a
+	// value too short to mask into, so the computer it restores holds them
+	// back as the saved one did. The browser is restored as a process, so
+	// its tabs keep their IDs.
+	HeldTabs []TabID
+	// HeldSites are the sites a filled value too short to mask went to, once
+	// for each such fill, where the checkpoint cannot name the tabs that hold
+	// it: one saved before HeldTabs, or while a fill's tabs went unlisted. They
+	// name no tab, so a checkpoint with HeldSites and no HeldTabs holds every
+	// tab of the computer it restores.
 	HeldSites []string
 }
 

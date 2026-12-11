@@ -12,6 +12,12 @@ type BrowserDialer interface {
 	DialBrowser(ctx context.Context, guest GuestDialer) (Browser, error)
 }
 
+// TabID names one tab of the browser: the DevTools target ID of its page. It
+// stays while the tab loads another document, changes its own address, goes
+// back or forward, or comes out of the back-forward cache, and it ends only
+// when the tab closes. The zero value names no tab.
+type TabID string
+
 // Browser drives the computer's browser. Its methods are safe for concurrent
 // use. Everything it reads comes from pages, so it comes back as
 // UntrustedText. It fills vault values by reference as a FormFiller, the one
@@ -21,6 +27,11 @@ type Browser interface {
 
 	// ActiveTab returns the tab in front.
 	ActiveTab(ctx context.Context) (BrowserTab, error)
+
+	// Tabs returns the tabs the browser has open, in no order. A TabID that
+	// Tabs does not list has closed for good, since the browser never gives
+	// one to a second tab.
+	Tabs(ctx context.Context) ([]TabID, error)
 
 	// Navigate loads url in the active tab and returns the tab once the page
 	// has loaded, where redirects took it.
@@ -38,6 +49,9 @@ type Browser interface {
 
 // BrowserTab is one tab of the browser.
 type BrowserTab struct {
+	// ID names the tab. It and Document come from one read of the tab, so a
+	// Document belongs to the one tab that has this ID.
+	ID TabID
 	// URL is the address of the tab's page, which origin checks compare.
 	URL   string
 	Title UntrustedText
@@ -49,6 +63,8 @@ type BrowserTab struct {
 
 // BrowserPage is the text of one page and the address it was read at.
 type BrowserPage struct {
+	// Tab is the tab the page was read from.
+	Tab  TabID
 	URL  string
 	Text UntrustedText
 }

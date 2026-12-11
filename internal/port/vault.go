@@ -514,7 +514,8 @@ type FillRequest struct {
 	// Document is the top-level document, as BrowserTab.Document names it,
 	// that the fill writes into. A fill that finds the tab in front showing
 	// another document aborts with ErrFillNavigated, so a value reaches only
-	// the document whose screenshots the caller holds back.
+	// the document whose screenshots the caller holds back, and only the tab
+	// that has this document, the one BrowserTab.ID names.
 	Document string
 }
 

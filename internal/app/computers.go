@@ -144,11 +144,9 @@ type machine struct {
 	// tell that the screen changed under a person since it last looked.
 	humanChanges atomic.Uint64
 
-	// shortFills are the sites, as urlDomain gives them, whose pages may show a
-	// value a fill wrote that is too short to mask, once for each such fill;
-	// the browser shows no page text or address while it holds any.
-	// +checklocks:mu
-	shortFills []string
+	// holds are the tabs a fill wrote a value too short to mask into; the
+	// browser shows nothing of a held tab.
+	holds tabHolds
 	// filledDocuments are the documents, as port.BrowserTab.Document names
 	// them, that a fill wrote a value into, once for each such fill. A page
 	// can draw a value outside the field the fill masked, so the agent gets
@@ -385,6 +383,7 @@ type transition struct {
 	to         port.ComputerStatus
 	checkpoint port.CheckpointRef
 	heldSites  []string
+	heldTabs   []port.TabID
 	cause      port.StateChangeCause
 	actor      string
 	also       []fact
@@ -401,7 +400,7 @@ func to(state port.ComputerState) port.ComputerStatus {
 // rec, and logs computer.state_changed and tr.also in the same transaction.
 // It returns the record as stored.
 func (m *machine) move(ctx context.Context, rec port.ComputerRecord, tr transition) (port.ComputerRecord, error) {
-	next := port.ComputerRecord{Owner: m.owner, Status: tr.to, Checkpoint: tr.checkpoint, HeldSites: tr.heldSites}
+	next := port.ComputerRecord{Owner: m.owner, Status: tr.to, Checkpoint: tr.checkpoint, HeldSites: tr.heldSites, HeldTabs: tr.heldTabs}
 	next.Status.Since = time.Now()
 
 	if err := port.CheckTransition(rec.Status.State, next.Status); err != nil {
@@ -450,6 +449,7 @@ func (m *machine) fail(ctx context.Context, rec port.ComputerRecord, cause port.
 		to:         port.ComputerStatus{State: port.StateFailed, Failure: failure},
 		checkpoint: rec.Checkpoint,
 		heldSites:  rec.HeldSites,
+		heldTabs:   rec.HeldTabs,
 		cause:      port.CauseFailed,
 		actor:      instanceStream,
 		also:       also,
@@ -526,7 +526,7 @@ func (m *machine) settleReady(ctx context.Context, rec port.ComputerRecord) (por
 
 	also := m.humanChanged(holder)
 	if rec.Checkpoint != "" {
-		return m.move(ctx, rec, transition{to: to(port.StateHibernated), checkpoint: rec.Checkpoint, heldSites: rec.HeldSites, cause: port.CauseShutdown, actor: instanceStream, also: also})
+		return m.move(ctx, rec, transition{to: to(port.StateHibernated), checkpoint: rec.Checkpoint, heldSites: rec.HeldSites, heldTabs: rec.HeldTabs, cause: port.CauseShutdown, actor: instanceStream, also: also})
 	}
 
 	return m.fail(ctx, rec, port.FailedRunning, also...)

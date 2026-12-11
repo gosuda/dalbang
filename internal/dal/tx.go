@@ -260,7 +260,7 @@ func (t *tx) AcceptInvite(ctx context.Context, id port.InviteID) error {
 	return nil
 }
 
-const computerColumns = `owner, state, since, detail, failure_cause, failure_fix, checkpoint, held_sites`
+const computerColumns = `owner, state, since, detail, failure_cause, failure_fix, checkpoint, held_sites, held_tabs`
 
 func (t *tx) Computer(ctx context.Context, owner port.AccountID) (port.ComputerRecord, error) {
 	rec, err := scanComputer(t.sql.QueryRowContext(ctx, `SELECT `+computerColumns+` FROM computers WHERE owner = ?`, string(owner)))
@@ -278,18 +278,23 @@ func (t *tx) PutComputer(ctx context.Context, rec port.ComputerRecord) error {
 		fix = sql.NullString{String: f.Fix, Valid: true}
 	}
 
-	held, err := json.Marshal(append([]string{}, rec.HeldSites...))
+	sites, err := json.Marshal(append([]string{}, rec.HeldSites...))
+	if err != nil {
+		return fmt.Errorf("put computer of %s: %w", rec.Owner, err)
+	}
+
+	tabs, err := json.Marshal(append([]port.TabID{}, rec.HeldTabs...))
 	if err != nil {
 		return fmt.Errorf("put computer of %s: %w", rec.Owner, err)
 	}
 
 	_, err = t.exec(ctx, `
-		INSERT INTO computers (`+computerColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO computers (`+computerColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (owner) DO UPDATE SET state = excluded.state, since = excluded.since, detail = excluded.detail,
 			failure_cause = excluded.failure_cause, failure_fix = excluded.failure_fix, checkpoint = excluded.checkpoint,
-			held_sites = excluded.held_sites`,
+			held_sites = excluded.held_sites, held_tabs = excluded.held_tabs`,
 		string(rec.Owner), string(rec.Status.State), timeText(rec.Status.Since), string(rec.Status.Detail),
-		cause, fix, string(rec.Checkpoint), string(held))
+		cause, fix, string(rec.Checkpoint), string(sites), string(tabs))
 	if err != nil {
 		return fmt.Errorf("put computer of %s: %w", rec.Owner, err)
 	}
@@ -321,20 +326,26 @@ func (t *tx) Computers(ctx context.Context) ([]port.ComputerRecord, error) {
 
 func scanComputer(row interface{ Scan(dest ...any) error }) (port.ComputerRecord, error) {
 	var (
-		rec        port.ComputerRecord
-		cause, fix sql.NullString
-		held       string
+		rec         port.ComputerRecord
+		cause, fix  sql.NullString
+		sites, tabs string
 	)
 	err := row.Scan(&rec.Owner, &rec.Status.State, timeColumn(&rec.Status.Since), &rec.Status.Detail, &cause, &fix,
-		&rec.Checkpoint, &held)
+		&rec.Checkpoint, &sites, &tabs)
 	if err != nil {
 		return port.ComputerRecord{}, err
 	}
-	if err := json.Unmarshal([]byte(held), &rec.HeldSites); err != nil {
+	if err := json.Unmarshal([]byte(sites), &rec.HeldSites); err != nil {
 		return port.ComputerRecord{}, fmt.Errorf("held sites of %s: %w", rec.Owner, err)
 	}
 	if len(rec.HeldSites) == 0 {
 		rec.HeldSites = nil
+	}
+	if err := json.Unmarshal([]byte(tabs), &rec.HeldTabs); err != nil {
+		return port.ComputerRecord{}, fmt.Errorf("held tabs of %s: %w", rec.Owner, err)
+	}
+	if len(rec.HeldTabs) == 0 {
+		rec.HeldTabs = nil
 	}
 	if cause.Valid {
 		rec.Status.Failure = &port.ComputerFailure{Cause: port.FailureCause(cause.String), Fix: fix.String}

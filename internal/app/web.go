@@ -52,36 +52,37 @@ func (a browserArgs) onAdmittedPage(url string) error {
 
 // onCurrentPage runs a, an action on the current page, with b, and returns
 // what it read only while the tab in front stays on the page a was admitted
-// on.
-func (a browserArgs) onCurrentPage(ctx context.Context, env *taskEnv, b port.Browser) (toolResult, error) {
+// on, with the tab it read; that is the zero TabID when the read failed
+// before it named one.
+func (a browserArgs) onCurrentPage(ctx context.Context, env *taskEnv, b port.Browser) (toolResult, port.TabID, error) {
 	if a.Action == browserActiveTab {
 		tab, err := b.ActiveTab(ctx)
 		if err != nil {
-			return toolResult{}, err
+			return toolResult{}, "", err
 		}
 
 		if err := a.onAdmittedPage(tab.URL); err != nil {
-			return toolResult{}, err
+			return toolResult{}, tab.ID, err
 		}
 
-		return tabResult(tab), nil
+		return tabResult(tab), tab.ID, nil
 	}
 
 	page, err := b.ReadPage(ctx)
 	if err != nil {
-		return toolResult{}, err
+		return toolResult{}, "", err
 	}
 
 	if err := a.onAdmittedPage(page.URL); err != nil {
-		return toolResult{}, err
+		return toolResult{}, page.Tab, err
 	}
 
 	shown, err := env.pageText(ctx, page.Text, false)
 	if err != nil {
-		return toolResult{}, err
+		return toolResult{}, page.Tab, err
 	}
 
-	return textResult(shown), nil
+	return textResult(shown), page.Tab, nil
 }
 
 // errLeftPage refuses a call on the current page whose tab moved to another
@@ -145,13 +146,14 @@ var browserTool = typedTool[browserArgs]{
 		}
 		defer b.Close()
 
-		// The hold is checked after the read, and a fill holds before it
-		// writes, so no read of a page with a short value on it gets past.
-		// A failed read is refused too, as its error can quote the page.
+		// The hold is checked after the read, on the tab it read, and a fill
+		// holds before it writes, so no read of a page with a short value on
+		// it gets past. A failed read is refused too, as its error can quote
+		// the page, and it names no tab.
 		if a.Action != browserNavigate {
-			res, err := a.onCurrentPage(ctx, env, b)
-			if m.pageHeld() {
-				return toolResult{}, errPageHeld
+			res, read, err := a.onCurrentPage(ctx, env, b)
+			if herr := m.refuseHeld(ctx, b, read); herr != nil {
+				return toolResult{}, herr
 			}
 
 			return res, err
@@ -162,8 +164,8 @@ var browserTool = typedTool[browserArgs]{
 			return toolResult{}, err
 		}
 
-		if m.landed(tab.URL) {
-			return toolResult{}, errPageHeld
+		if err := m.refuseHeld(ctx, b, tab.ID); err != nil {
+			return toolResult{}, err
 		}
 
 		return tabResult(tab), nil
@@ -206,48 +208,25 @@ var browserTool = typedTool[browserArgs]{
 	},
 }
 
-// errPageHeld refuses what the browser shows of a page while a value a fill
-// wrote may be on it unmasked. It quotes nothing of the page.
-var errPageHeld = fmt.Errorf("a fill wrote a value shorter than %d bytes, which no mask can hide, "+
-	"so the browser shows no page text or address until navigate opens a page at another site than the fill's", port.MinMaskedBytes)
+// errPageHeld refuses what the browser shows of a tab while a value a fill
+// wrote into it may be on it unmasked. It quotes nothing of the page.
+var errPageHeld = fmt.Errorf("a fill wrote a value shorter than %d bytes, which no mask can hide, into a tab this call may show, "+
+	"so the browser shows no text, title or address of that tab until it closes; open a new tab on the screen to go on", port.MinMaskedBytes)
 
-// holdPages holds back every page text and address the browser shows,
-// until navigate opens a page outside sites.
-func (m *machine) holdPages(sites []string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+// refuseHeld returns errPageHeld when a read of the tabs read falls on a
+// held tab, closed since or not, or on any held tab that is open when read
+// names none (tabHolds.refuses). It first marks closed each held tab that b no
+// longer lists, which keeps its hold for a read that began while it was open,
+// and holds every tab b lists when the holds named no tab, which refuses this
+// read too (tabHolds.reconcile).
+func (m *machine) refuseHeld(ctx context.Context, b port.Browser, read ...port.TabID) error {
+	settled := m.holds.reconcile(func() ([]port.TabID, error) { return b.Tabs(ctx) })
 
-	m.shortFills = append(m.shortFills, sites...)
-}
-
-// unholdPages takes back what holdPages(sites) held, for a fill that wrote
-// nothing.
-func (m *machine) unholdPages(sites []string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for _, site := range sites {
-		if i := slices.Index(m.shortFills, site); i >= 0 {
-			m.shortFills = slices.Delete(m.shortFills, i, i+1)
-		}
+	if settled || m.holds.refuses(read...) {
+		return errPageHeld
 	}
-}
 
-// heldPages returns the sites holdPages holds, for a checkpoint to keep.
-func (m *machine) heldPages() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	return slices.Clone(m.shortFills)
-}
-
-// restorePageHolds makes sites, the held sites a checkpoint kept, all that
-// the computer restored from it holds.
-func (m *machine) restorePageHolds(sites []string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.shortFills = slices.Clone(sites)
+	return nil
 }
 
 // errScreenHeld refuses the computer while the tab in front may show a
@@ -303,29 +282,6 @@ func (env *taskEnv) screenHeld(ctx context.Context, m *machine, r *running) erro
 	}
 
 	return nil
-}
-
-// pageHeld reports whether a value too short to mask may be on a page the
-// browser shows.
-func (m *machine) pageHeld() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	return len(m.shortFills) > 0
-}
-
-// landed ends every hold once navigate took the tab to url, an http or
-// https page at none of the held sites, and reports whether a hold stays.
-// A fresh load there carries nothing the filled page showed.
-func (m *machine) landed(url string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if checkWebURL(url) == nil && !slices.Contains(m.shortFills, urlDomain(url)) {
-		m.shortFills = nil
-	}
-
-	return len(m.shortFills) > 0
 }
 
 // browser connects to comp's browser. Nothing opens the browser at boot,
