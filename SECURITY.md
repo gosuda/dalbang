@@ -32,7 +32,7 @@ The design rests on the boundaries below. [REVIEW.md](REVIEW.md) makes four of t
 
 ## Publishing the desktop image
 
-[`.github/workflows/image.yml`](.github/workflows/image.yml) builds the image, each architecture on a Depot runner of its own, for every pull request and every push to `main` that changes `image/`, the workflow or `scripts/build-image.sh`. A manual dispatch from `main` keeps both builds, joins them into one index and publishes it to `ghcr.io/gosuda/dalbang-desktop`, in a job that runs in the `publish` environment and logs in with a credential that only that environment holds. That job runs on a Depot runner, so the credential leaves GitHub's own runners for the length of the job. No job writes packages with `GITHUB_TOKEN`.
+[`.github/workflows/image.yml`](.github/workflows/image.yml) builds the image, each architecture on a runner of its own architecture, for every pull request and every push to `main` that changes `image/`, the workflow or `scripts/build-image.sh`. A manual dispatch from `main` keeps both builds, joins them into one index and publishes it to `ghcr.io/gosuda/dalbang-desktop`, in a job that runs in the `publish` environment and logs in with a credential that only that environment holds. That job runs on a GitHub-hosted runner, so the credential never reaches Depot. No job writes packages with `GITHUB_TOKEN`.
 
 That gate depends on GitHub settings that live outside this repository. The repository does not exist yet, so nobody has applied them. Apply them before the first dispatch, except the last row, whose page exists only once the first publish has created the package:
 
@@ -50,7 +50,7 @@ The two package rows close the path that the others leave open. A workflow file 
 
 ## CI on Depot runners
 
-Every workflow job runs on a Depot runner. Depot presets `GOCACHEPROG` on those runners to a Go build cache that every branch of the repository shares, so a pull request could leave compiler output that a later run on `main` reuses. Each step that runs `go` unsets the variable and fails unless `go env GOCACHEPROG` is empty, and setup-go keeps no cache. A pull request can edit those steps, so the control that holds is Depot's: turn off "Allow Actions jobs to automatically connect to Depot Cache" in the Depot organization's settings. The Depot GitHub app also needs access to this repository, and the organization's runner group must allow public repositories.
+Workflow jobs run on Depot runners, with two exceptions that run on GitHub's own runners. A pull request from a fork runs there, so code nobody here has reviewed never reaches Depot. The publish job runs there too, so the registry credential never leaves GitHub. Depot presets `GOCACHEPROG` on those runners to a Go build cache that every branch of the repository shares, so a pull request could leave compiler output that a later run on `main` reuses. Each step that runs `go` unsets the variable and fails unless `go env GOCACHEPROG` is empty, and setup-go keeps no cache. A pull request from a branch of this repository can edit those steps, but only someone with write access can push such a branch. To block the cache for those runs too, turn off "Allow Actions jobs to automatically connect to Depot Cache" in the Depot organization's settings. The Depot GitHub app also needs access to this repository, and the organization's runner group must allow public repositories.
 
 ## Known residual risks
 

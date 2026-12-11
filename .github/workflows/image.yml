@@ -10,14 +10,17 @@ on:
 
 permissions: {}
 
-# Every job runs on a Depot runner. Each architecture builds on a runner of its
-# own architecture, so nothing is emulated, and the index job joins the two
+# The builds run on Depot runners, except for a pull request from a fork, which
+# builds on GitHub's own runners so unreviewed code never reaches Depot's shared
+# cache. The publish job runs on a GitHub runner, so the registry credential
+# never leaves GitHub. Each architecture builds on a runner of its own
+# architecture, so nothing is emulated, and the index job joins the two
 # archives into one multi-architecture archive. A pull request or a push builds
 # both and keeps nothing; only a manual dispatch from main keeps the image and
 # hands it to the publish job.
 jobs:
   version:
-    runs-on: depot-ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions: {}
     outputs:
@@ -33,7 +36,7 @@ jobs:
   build:
     needs: version
     name: build (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.runner || matrix.hosted }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -42,8 +45,10 @@ jobs:
         include:
           - arch: amd64
             runner: depot-ubuntu-24.04
+            hosted: ubuntu-24.04
           - arch: arm64
             runner: depot-ubuntu-24.04-arm
+            hosted: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,7 +96,7 @@ jobs:
   publish:
     needs: [version, index]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    runs-on: depot-ubuntu-24.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: publish
     permissions: {}
