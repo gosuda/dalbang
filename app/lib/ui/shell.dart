@@ -238,8 +238,8 @@ class _ShellState extends State<Shell> {
                   key: ValueKey(feed.bot.id),
                   workspace: _workspace,
                   feed: feed,
-                  voice: widget.voice,
                   openChannels: () => unawaited(_openChannels(feed)),
+                  voice: widget.voice,
                 );
           return Scaffold(
             appBar: AppBar(

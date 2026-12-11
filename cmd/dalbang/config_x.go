@@ -30,7 +30,7 @@ type xAccount struct {
 	clientSecret, bearerToken, refreshToken port.Secret
 }
 
-// settings lists the x keys that an environment variable may set.
+// settings lists the X keys an environment variable may set.
 func (x *xAccount) settings() []setting {
 	return []setting{
 		textSetting("x.account_id", &x.AccountID),

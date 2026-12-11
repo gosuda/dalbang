@@ -375,12 +375,9 @@ final class BotFeed extends ChangeNotifier {
         entries.add(TranscriptEntry(payload));
       case ChannelTaskStarted():
         entries.add(ChannelTaskEntry(payload));
-      // The workspace keeps the channels' states and the attentions, which
-      // span the account.
-      case MemoryProposed() ||
-          ChannelStateChanged() ||
-          AttentionRaised() ||
-          AttentionEnded():
+      case MemoryProposed() || ChannelStateChanged():
+      // The workspace keeps the attentions, which span the account.
+      case AttentionRaised() || AttentionEnded():
     }
     _lastSeq = event.seq;
     final unseen = !_inFront && event.seq > _shownSeq;

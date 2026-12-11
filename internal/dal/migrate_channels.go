@@ -1,7 +1,7 @@
 package dal
 
-// channelSteps are the steps of the channels wave: the channels and X link
-// landings. They follow every step of voiceSteps in schema.
+// channelSteps are the steps of the bots' channels. They follow every step of
+// voiceSteps in schema.
 var channelSteps = []step{
 	// A channel's owner is its bot's, which dal checks on write; the partial
 	// index keeps one X channel per account, and x_user_id one account per
