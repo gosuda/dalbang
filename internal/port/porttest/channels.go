@@ -284,19 +284,24 @@ func checkChannelWaitingCapped(t *testing.T, repo port.Repo) {
 }
 
 // checkChannelWaitingInTimeOrder: waiting messages come in the order of
-// their receive times, not of the text of the times: a message received on
-// a whole second comes before one received a millisecond later, though
-// "…:15Z" sorts after "…:15.001Z" as text.
+// their receive times, not of the text of the times, which drops trailing
+// zeros: a message received on a whole second comes before one received a
+// millisecond later, though "…:15Z" sorts after "…:15.001Z" as text, and
+// one at …:15.123 before one at …:15.1234, though "…:15.123Z" sorts after
+// "…:15.1234Z".
 func checkChannelWaitingInTimeOrder(t *testing.T, repo port.Repo) {
 	bot := addBot(t, repo)
 	commit(t, repo, createChannel(newSlackChannel("chn-1", bot)))
 
 	second := created.Truncate(time.Second)
-	onTheSecond, aMilliLater := newChannelMessage("cmsg-b", "chn-1", "Ev1", second), newChannelMessage("cmsg-a", "chn-1", "Ev2", second.Add(time.Millisecond))
-	commit(t, repo, receive(aMilliLater))
-	commit(t, repo, receive(onTheSecond))
+	onTheSecond, aMilliLater := newChannelMessage("cmsg-d", "chn-1", "Ev1", second), newChannelMessage("cmsg-c", "chn-1", "Ev2", second.Add(time.Millisecond))
+	milli, tenthOfAMilliLater := newChannelMessage("cmsg-b", "chn-1", "Ev3", second.Add(123*time.Millisecond)), newChannelMessage("cmsg-a", "chn-1", "Ev4", second.Add(123400*time.Microsecond))
 
-	deepEqual(t, "waiting messages", read(t, repo, waitingOf(bot.ID)), []port.ChannelMessage{onTheSecond, aMilliLater})
+	for _, m := range []port.ChannelMessage{tenthOfAMilliLater, milli, aMilliLater, onTheSecond} {
+		commit(t, repo, receive(m))
+	}
+
+	deepEqual(t, "waiting messages", read(t, repo, waitingOf(bot.ID)), []port.ChannelMessage{onTheSecond, aMilliLater, milli, tenthOfAMilliLater})
 }
 
 // checkChannelMessagesDropped: DropChannelMessages removes the messages of

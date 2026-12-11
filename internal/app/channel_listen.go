@@ -531,11 +531,13 @@ func (a *agent) storeMail(ctx context.Context, id port.ChannelID, after mailCurs
 // conversation a reply goes to is the address its Reply-To names, or its
 // sender's when it names none, as RFC 5322 3.6.2 asks of a reply.
 func mailInbound(source string, validity uint32, m port.MailMessage) port.ChannelInbound {
-	from := mailAddress(m.From)
+	// A reply goes to the address as written: RFC 5321 2.4 lets the
+	// mailbox's host tell the case of its local part apart.
+	from := strings.TrimSpace(string(m.From))
 
 	to := from
 	if m.ReplyTo != "" {
-		to = mailAddress(m.ReplyTo)
+		to = strings.TrimSpace(string(m.ReplyTo))
 	}
 
 	return port.ChannelInbound{
@@ -545,20 +547,6 @@ func mailInbound(source string, validity uint32, m port.MailMessage) port.Channe
 		ReplyTo:    port.ChannelAddress{Conversation: to, Thread: m.MessageID, Subject: subjectLine(string(m.Subject))},
 		ReceivedAt: time.Now(),
 	}
-}
-
-// mailAddress is address as a reply goes to it: its domain, whose case
-// means nothing, in lowercase, and its local part as written, since RFC 5321
-// 2.4 lets the mailbox's host tell its case apart.
-func mailAddress(address port.UntrustedText) string {
-	s := strings.TrimSpace(string(address))
-
-	at := strings.LastIndexByte(s, '@')
-	if at < 0 {
-		return s
-	}
-
-	return s[:at] + strings.ToLower(s[at:])
 }
 
 // maxSubjectRunes is RFC 5322's cap of a line, which a subject must keep.

@@ -450,9 +450,9 @@ func TestConfirmPost_refusalSaysSo(t *testing.T) {
 // TestMailbox_readsAfterItsCursor: a mailbox channel's first read marks
 // the folder; mail after it starts a task whose reply goes, on an allow,
 // to the sender with the subject and In-Reply-To of the mail, from the
-// mailbox, signed in with its login. The sender's address keeps the case of
-// its local part, which its host may tell apart (RFC 5321 2.4), and only its
-// domain is lowercased.
+// mailbox, signed in with its login. The reply goes to the sender's address
+// as written: its host may tell the case of its local part apart (RFC 5321
+// 2.4).
 func TestMailbox_readsAfterItsCursor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChans(t)
@@ -468,8 +468,8 @@ func TestMailbox_readsAfterItsCursor(t *testing.T) {
 		synctest.Wait()
 
 		cards := c.cards()
-		if len(cards) != 1 || !strings.Contains(cards[0].Target, "To: Carol@example.com") {
-			t.Fatalf("cards %+v, want one reply card to Carol@example.com", cards)
+		if len(cards) != 1 || !strings.Contains(cards[0].Target, "To: Carol@Example.com") {
+			t.Fatalf("cards %+v, want one reply card to Carol@Example.com", cards)
 		}
 
 		c.allow(cards[0])
@@ -481,7 +481,7 @@ func TestMailbox_readsAfterItsCursor(t *testing.T) {
 		}
 
 		m := mails[0]
-		want := port.OutgoingMail{From: mailboxUser, To: "Carol@example.com", Subject: "Re: Report  Bcc: everyone@example.com", InReplyTo: "<m1@example.com>", Text: replyText}
+		want := port.OutgoingMail{From: mailboxUser, To: "Carol@Example.com", Subject: "Re: Report  Bcc: everyone@example.com", InReplyTo: "<m1@example.com>", Text: replyText}
 
 		if m.OutgoingMail != want || m.Password != c.smtp.Password {
 			t.Errorf("the mail sent is %+v, want %+v with the mailbox's password", m.OutgoingMail, want)

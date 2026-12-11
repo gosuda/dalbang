@@ -140,6 +140,10 @@ func (a *agent) CreateChannel(ctx context.Context, p port.Principal, bot port.Bo
 			return err
 		}
 
+		if err := a.refuseSharedSlackApp(ctx, tx, rec); err != nil {
+			return err
+		}
+
 		return tx.CreateChannel(ctx, rec)
 	})
 	if err != nil {
@@ -191,6 +195,10 @@ func (a *agent) UpdateChannel(ctx context.Context, p port.Principal, id port.Cha
 		}
 
 		rec.Channel.Spec, rec.Channel.Enabled, rec.Channel.UpdatedAt = in.Spec, in.Enabled, time.Now()
+
+		if err := a.refuseSharedSlackApp(ctx, tx, rec); err != nil {
+			return err
+		}
 
 		return tx.UpdateChannel(ctx, rec)
 	})
@@ -331,7 +339,11 @@ func (a *agent) probe(ctx context.Context, rec port.ChannelRecord) (port.Channel
 
 // credsOf opens the vault items of rec's channel. It returns the problem
 // that keeps the channel from signing in instead, when its service is not
-// one the server connects or an item does not fit.
+// one the server connects, an item does not fit, or the channel is a Slack
+// channel whose app another listened channel opens: a listener that starts
+// on an app that one listens with already fails, so no event of the app
+// can reach the wrong bot. Each stays failed until its owner fixes it,
+// since create and update refuse it.
 func (a *agent) credsOf(ctx context.Context, rec port.ChannelRecord) (channelCreds, port.ChannelProblem, error) {
 	if !a.serves(rec.Channel.Spec.Kind()) {
 		return channelCreds{}, port.ProblemChannelUnreachable, nil
@@ -342,7 +354,18 @@ func (a *agent) credsOf(ctx context.Context, rec port.ChannelRecord) (channelCre
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
-		creds, err = a.openCreds(ctx, tx, rec)
+		if creds, err = a.openCreds(ctx, tx, rec); err != nil {
+			return err
+		}
+
+		if _, ok := rec.Channel.Spec.(port.SlackChannel); !ok {
+			return nil
+		}
+
+		shared, err := a.slackAppShared(ctx, tx, rec, creds.slack.App)
+		if err == nil && shared {
+			err = errItemUnfit
+		}
 
 		return err
 	})
@@ -436,6 +459,66 @@ func (a *agent) recordState(ctx context.Context, id port.ChannelID, problem port
 	})
 
 	return c, err
+}
+
+// errSharedSlackApp refuses a Slack channel whose app another bot's
+// listened Slack channel opens: Slack hands each event to any one of an
+// app's open Socket Mode connections, so a message could start a task of
+// the wrong bot.
+var errSharedSlackApp = fmt.Errorf("another bot's Slack channel listens with the same app, and Slack hands each event to any one of an app's connections: %w", port.ErrConflict)
+
+// refuseSharedSlackApp fails with errSharedSlackApp when rec's channel is a
+// listened Slack channel whose app token another listened Slack channel
+// opens. A channel whose items do not fit passes: its check fails it.
+func (a *agent) refuseSharedSlackApp(ctx context.Context, tx port.RepoTx, rec port.ChannelRecord) error {
+	if _, ok := rec.Channel.Spec.(port.SlackChannel); !ok || !listened(rec.Channel) {
+		return nil
+	}
+
+	creds, err := a.openCreds(ctx, tx, rec)
+
+	switch {
+	case errors.Is(err, errItemUnfit):
+		return nil
+	case err != nil:
+		return err
+	}
+
+	shared, err := a.slackAppShared(ctx, tx, rec, creds.slack.App)
+	if err == nil && shared {
+		err = errSharedSlackApp
+	}
+
+	return err
+}
+
+// slackAppShared reports whether a listened Slack channel other than rec's,
+// of any account, opens the app token app. A Slack app is known by its app
+// token: Slack names no app in what its tokens sign in to.
+func (a *agent) slackAppShared(ctx context.Context, tx port.RepoTx, rec port.ChannelRecord, app port.Secret) (bool, error) {
+	all, err := tx.AllChannels(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	for _, other := range all {
+		c := other.Channel
+		if _, ok := c.Spec.(port.SlackChannel); !ok || c.ID == rec.Channel.ID || !listened(c) {
+			continue
+		}
+
+		creds, err := a.openCreds(ctx, tx, other)
+
+		switch {
+		case errors.Is(err, errItemUnfit):
+		case err != nil:
+			return false, err
+		case creds.slack.App.Equal(app):
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // errItemUnfit marks a channel whose vault item is gone, no longer of the

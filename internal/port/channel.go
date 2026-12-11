@@ -349,7 +349,7 @@ func (a ChannelAddress) Validate(kind ChannelKind) error {
 		unused("reply_to.subject", a.Subject)
 	case ChannelMailbox:
 		if !replyAddress(a.Conversation) {
-			errs = append(errs, &InvalidError{Field: "reply_to.conversation", Reason: "must be an address whose domain is lowercase"})
+			errs = append(errs, &InvalidError{Field: "reply_to.conversation", Reason: "must be an address such as ada@example.com"})
 		}
 
 		token("reply_to.thread", a.Thread, false)
@@ -368,12 +368,11 @@ func (a ChannelAddress) Validate(kind ChannelKind) error {
 }
 
 // replyAddress reports whether s is an address a reply can go to: a
-// canonical recipient but for the case of its local part, which RFC 5321
-// 2.4 leaves to the mailbox's host.
+// canonical recipient in all but case, which RFC 5321 2.4 leaves to the
+// mailbox's host in its local part and which means nothing in its domain.
+// A reply goes to s as written; rules see it only when it is canonical.
 func replyAddress(s string) bool {
-	local, domain, ok := strings.Cut(s, "@")
-
-	return ok && (CallTarget{Kind: TargetRecipient, Value: strings.ToLower(local) + "@" + domain}).Validate() == nil
+	return (CallTarget{Kind: TargetRecipient, Value: strings.ToLower(s)}).Validate() == nil
 }
 
 // wireToken reports whether s is 1 to maxWireTokenBytes printable ASCII
