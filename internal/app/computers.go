@@ -144,8 +144,9 @@ type machine struct {
 	// tell that the screen changed under a person since it last looked.
 	humanChanges atomic.Uint64
 
-	// holds are the tabs a fill wrote a value too short to mask into; the
-	// browser shows nothing of a held tab.
+	// holds are the tabs a fill wrote a value too short to mask into, and
+	// those its submit may have shown it in; the browser shows nothing of a
+	// held tab.
 	holds tabHolds
 	// filledDocuments are the documents, as port.BrowserTab.Document names
 	// them, that a fill wrote a value into, once for each such fill. A page

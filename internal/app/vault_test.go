@@ -401,6 +401,11 @@ type tabbedBrowser struct {
 	// front, and shows what the fill wrote as the page it came from does.
 	// +checklocks:mu
 	submitOpens string
+	// submitReuses is the tab, open already, that a fill's submit loads its
+	// answer in, as a form does that names the tab as its target: the tab then
+	// shows what the fill wrote.
+	// +checklocks:mu
+	submitReuses port.TabID
 	// tabsFail makes each call of Tabs take the next of its entries and fail
 	// when it is true.
 	// +checklocks:mu
@@ -622,6 +627,12 @@ func (b *tabbedBrowser) FillForm(ctx context.Context, req port.FillRequest) erro
 		b.openLocked(b.submitOpens).typed = slices.Clone(tab.typed)
 	}
 
+	for _, t := range b.tabs {
+		if t.id == b.submitReuses {
+			t.typed = slices.Clone(tab.typed)
+		}
+	}
+
 	return nil
 }
 
@@ -731,9 +742,10 @@ func TestFillForm_heldTabStaysHeldWhenAnotherTabNavigates(t *testing.T) {
 	})
 }
 
-// TestFillForm_tabsTheFillMissedReadWhileAnotherIsHeld: only the tab a fill
-// wrote into is held. A tab at another site reads as usual, and so does one
-// at the filled site that never saw the fill.
+// TestFillForm_tabsTheFillMissedReadWhileAnotherIsHeld: a fill holds the tabs
+// the browser listed when it returned, here the filled tab alone. A tab that
+// opens afterwards, at another site or at the filled site, never saw the fill
+// and reads as usual.
 func TestFillForm_tabsTheFillMissedReadWhileAnotherIsHeld(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		browser, _ := newTabbedBrowser()
@@ -827,6 +839,16 @@ func (b *tabbedBrowser) opensOnSubmit(url string) {
 	b.submitOpens = url
 }
 
+// reusesOnSubmit makes the submit of each later fill load its answer in the tab
+// id, which is open already, as a form does that names the tab as its target,
+// and show what the fill wrote.
+func (b *tabbedBrowser) reusesOnSubmit(id port.TabID) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.submitReuses = id
+}
+
 // failTabs makes the next calls of Tabs fail where failed is true and answer
 // where it is false.
 func (b *tabbedBrowser) failTabs(failed ...bool) {
@@ -915,10 +937,10 @@ func TestFillForm_cardWithholdsTheAddressOfAHeldTabThatClosesAfterItsRead(t *tes
 	})
 }
 
-// TestFillForm_tabTheSubmitOpenedIsHeld: a fill of a short value holds each tab
-// that opened while it ran, such as the tab its submit opens the answer in,
-// which shows the value as the filled page does. A tab that was open before
-// the fill and was not filled reads as usual.
+// TestFillForm_tabTheSubmitOpenedIsHeld: a fill of a short value holds the tab
+// its submit opens the answer in, which shows the value as the filled page
+// does, and, as the browser cannot say where the answer went, the tab that was
+// open beside the filled one, which the submit never touched.
 func TestFillForm_tabTheSubmitOpenedIsHeld(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		browser, filled := newTabbedBrowser()
@@ -950,27 +972,68 @@ func TestFillForm_tabTheSubmitOpenedIsHeld(t *testing.T) {
 		b.post("What does the other tab show?")
 		b.allowAsAskedAfter(decided)
 
-		if res, _ := lastResult(b.transcript(), receipt.ID); !res.Failed {
-			t.Errorf("the tab the submit opened answered %q, want it refused: the fill held it", resultText(res))
+		for _, id := range []port.ToolCallID{receipt.ID, other.ID} {
+			if res, _ := lastResult(b.transcript(), id); !res.Failed {
+				t.Errorf("call %s answered %q, want it refused: the fill held every tab the browser listed", id, resultText(res))
+			}
 		}
 
-		wantResult(t, b, other.ID, "Another site")
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// TestFillForm_tabTheSubmitReusedIsHeld: a form can name a tab that is open
+// already as its target, so the answer with the value in it lands in a tab
+// that the fill neither wrote into nor opened, and the browser cannot say
+// which. A fill of a short value holds every tab the browser lists after it,
+// so the receipt tab the submit reused is refused and the model never sees the
+// value.
+func TestFillForm_tabTheSubmitReusedIsHeld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, filled := newTabbedBrowser()
+		receipt := browser.open(payOrigin + "receipt")
+		browser.show(filled)
+		browser.reusesOnSubmit(receipt)
+
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		code, expiry := "135", "04/33"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Filled."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		browser.show(receipt)
+
+		read := model.Call("call-receipt", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(read), model.Text("Read."))
+		b.post("What does the receipt show?")
+		b.allowAsAskedAfter(decided)
+
+		if res, _ := lastResult(b.transcript(), read.ID); !res.Failed {
+			t.Errorf("the receipt tab the submit reused answered %q, want it refused: the fill held it", resultText(res))
+		}
+
 		wantModelNeverSaw(t, b, code)
 		wantNothingHolds(t, b, expiry)
 	})
 }
 
 // TestFillForm_fillWhoseTabsWereNotListedHoldsEveryTab: when the browser does
-// not list its tabs after a fill of a short value, the tabs the fill opened are
-// not known, so every tab is held, the first read is refused whatever tab it
-// reads, and the tabs the browser then lists stay held. A hibernation before
-// that read keeps the sites the fill's value went to and names no tab.
+// not list its tabs after a fill of a short value, the tabs the submit could
+// have reached are not known, so every tab is held, the first read is refused
+// whatever tab it reads, and the tabs the browser then lists stay held. A
+// hibernation before that read keeps the sites the fill's value went to and
+// names no tab.
 func TestFillForm_fillWhoseTabsWereNotListedHoldsEveryTab(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		browser, filled := newTabbedBrowser()
 		beside := browser.open("https://example.com/")
 		browser.show(filled)
-		browser.failTabs(false, true)
+		browser.failTabs(true)
 
 		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
 		code, expiry := "357", "03/32"
