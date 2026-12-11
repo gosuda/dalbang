@@ -28,7 +28,7 @@ const (
 // becomes a command or a message to the bot, and each answer of the bot's
 // followed task is spoken sentence by sentence as it is posted.
 func (c *conversation) listen(ctx context.Context, inputs <-chan heardInput, feed <-chan port.Event) error {
-	l := &listener{c: c, sp: &speaker{c: c, done: make(chan spokeReply)}}
+	l := &voiceListener{c: c, sp: &speaker{c: c, done: make(chan spokeReply)}}
 	defer l.sp.stop()
 
 	for {
@@ -43,7 +43,7 @@ func (c *conversation) listen(ctx context.Context, inputs <-chan heardInput, fee
 }
 
 // step handles the next thing that happens.
-func (l *listener) step(ctx context.Context, inputs <-chan heardInput, feed <-chan port.Event) error {
+func (l *voiceListener) step(ctx context.Context, inputs <-chan heardInput, feed <-chan port.Event) error {
 	select {
 	case h := <-inputs:
 		return l.input(ctx, h)
@@ -56,15 +56,15 @@ func (l *listener) step(ctx context.Context, inputs <-chan heardInput, feed <-ch
 	}
 }
 
-// listener is the state of a pipeline conversation: what the person has
+// voiceListener is the state of a pipeline conversation: what the person has
 // said of the utterance under way, and the speaker of the bot's answers.
-type listener struct {
+type voiceListener struct {
 	c     *conversation
 	sp    *speaker
 	heard port.Audio
 }
 
-func (l *listener) input(ctx context.Context, h heardInput) error {
+func (l *voiceListener) input(ctx context.Context, h heardInput) error {
 	if h.err != nil {
 		return h.err
 	}

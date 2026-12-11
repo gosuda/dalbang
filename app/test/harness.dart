@@ -35,8 +35,8 @@ final class ShellHarness {
 
   /// What the web client's channel delivers; a test adds a return to it.
   final returns = StreamController<McpReturn>.broadcast();
-  final ssoReturns = FakeSsoReturns();
   final voice = FakeVoice();
+  final ssoReturns = FakeSsoReturns();
 
   /// open shows the shell at width x height, with Other's chat in front when
   /// Other is a bot, so Scout's events notify.

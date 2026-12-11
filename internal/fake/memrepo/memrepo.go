@@ -202,8 +202,8 @@ type imageKey struct {
 
 // clone copies every map and list. Stored event payloads, computer
 // failures, messages, cards, decisions, vault records, closures, routines'
-// triggers, runs' failures, skills' files, MCP servers' slices, X sign-ins' verifiers and teams' rules are never
-// written to, so the copies share them; an append to a copied list goes through slices.Clip, so it never
+// triggers, runs' failures, skills' files, MCP servers' slices, X sign-ins' verifiers and teams'
+// rules are never written to, so the copies share them; an append to a copied list goes through slices.Clip, so it never
 // writes into an array the original shares.
 func (d data) clone() data {
 	d.accounts = maps.Clone(d.accounts)

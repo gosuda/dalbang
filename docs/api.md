@@ -1433,11 +1433,18 @@ A **member** answer:
     Ubuntu, Launchpad's PPAs, PyPI, npm, Go, crates.io and GitHub, plus
     those `rules` match.
   - `allowlist_only`: only those `rules` match; at least one rule.
+- A mode governs the traffic of the team's computers alone. What the server
+  itself requests for a bot, through the fetch tool, MCP servers, mailboxes and
+  channels, and from the speech and model providers, is not under it.
 - In every mode a computer reaches no private, loopback, link-local,
   multicast, carrier-grade NAT, benchmarking, NAT64 or 6to4 address, but a
   private one the server's operator lists in `computers.lan_allowlist` (the
   README's configuration table) and the mode admits, and sends no UDP but its
-  DNS queries, which the sandbox answers itself. A team's rules never put a
+  DNS queries, which the sandbox answers itself: it refuses a query for a name
+  that the mode could admit no connection by, which is a name a host rule
+  matches under `deny_listed`, and a name no host rule matches under
+  `allowlist_only` and `defaults_and_allowlist` when no prefix rule is set. A
+  team's rules never put a
   private address in reach: under `allowlist_only` a listed address still
   needs a rule that matches it, and under `deny_listed` a rule that matches
   it refuses it.
@@ -1897,6 +1904,14 @@ other value, or a second `return_to`, is `invalid` with `field`
    [`POST /v1/mcp/oauth/finish`](#post-v1mcpoauthfinish-auth) with its
    session.
 
+The native app starts each sign-in with `return_to=app` and keeps its state
+for 10 minutes on the device, through a restart of the app. It reads a
+`dalbang://mcp-sign-in` link only when its fragment holds a `state` and a
+`handoff`, each once and not empty, and nothing else, whether the link opened
+the app or came while it ran, and it never logs one. It takes a return up
+only once its stored session has loaded, and only for a state it kept; a
+sign-out forgets them all.
+
 The state alone finishes nothing, since whoever started a sign-in knows it:
 the server finishes a sign-in only with the secret, for the account that
 started it. The address of the redirect lands at most once, so a second load
@@ -2068,9 +2083,12 @@ it or what it was about ends.
 | `message` | 20 | the task the message answers | notified, pushed |
 
 A failed computer (row 17) belongs to the account, not to a bot, so only
-the clients that are connected notify of it. A memory entry waits (row 25)
-when a member's chat with a Team Bot proposes it, so its attention is the
-Team Bot's and its owner's, not the chat's.
+the clients that are connected notify of it. So do a channel that stopped
+(row 44), a task that a channel's message started (row 46) and a removal from
+the team (row 29): the server raises no attention for them, and their words go
+on by neither Web Push nor email. A memory entry waits (row 25) when a member's
+chat with a Team Bot proposes it, so its attention is the Team Bot's and its
+owner's, not the chat's.
 
 **The rungs.**
 
@@ -2492,6 +2510,7 @@ the server then deletes.
 |---|---|
 | `<origin>/?bot=<bot_id>` | The web app on the bot's chat. Emails and Web Push notifications carry this link. |
 | `dalbang://open?server=<origin>&bot=<bot_id>` | The desktop or mobile app on the bot's chat. `server` is the server's https origin, or an http loopback origin; `bot` is optional. |
+| `dalbang://mcp-sign-in#state=<state>&handoff=<secret>` | The desktop or mobile app, to finish an MCP sign-in; see [How a sign-in returns](#how-a-sign-in-returns). |
 | `org.gosuda.dalbang:/oauth/callback` | Reserved for [app sign-in](#app-sign-in). |
 
 A link never changes the app's server address or signs in by itself. A

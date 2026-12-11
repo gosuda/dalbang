@@ -10,7 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../fakes.dart';
 import '../harness.dart';
-import '../team_fakes.dart' show FakeSsoReturns;
+import '../team_fakes.dart';
 
 void main() {
   final server = Uri.parse('https://dalbang.test/');
@@ -41,7 +41,6 @@ void main() {
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
         voice: FakeVoice().devices,
-        returns: null,
         ssoReturns: FakeSsoReturns(),
         lastServer: last,
         links: links,

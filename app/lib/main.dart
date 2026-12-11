@@ -8,9 +8,10 @@ import 'native/device.dart';
 import 'native/links.dart';
 import 'native/native_sign_in.dart';
 import 'state/browser.dart';
-import 'state/mcp_returns.dart';
 import 'state/device_marks.dart';
 import 'state/last_server.dart';
+import 'state/mcp_returns.dart';
+import 'state/mcp_starts.dart';
 import 'state/notifier.dart';
 import 'state/sso.dart';
 import 'ui/app_sign_in.dart';
@@ -24,7 +25,10 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final device = await platformDevice();
   final lastServer = device.page == null ? await LastServer.load() : null;
-  final gateway = HttpGateway(keep: device.sessions);
+  final gateway = HttpGateway(
+    keep: device.sessions,
+    mcpReturnsToApp: mcpReturnsToApp,
+  );
   // The restore starts before the first frame. Its failure is the app's to
   // handle once it listens; ignore keeps one that comes sooner from being
   // reported as unhandled.
@@ -57,13 +61,14 @@ Future<void> main() async {
       local: const DeviceFiles(),
       browser: platformBrowser(),
       voice: deviceVoice(),
-      returns: platformMcpReturns(),
       ssoReturns: ssoReturns,
       opened: opened,
       links: device.links,
       appSignIn: device.appSignIn,
       page: device.page,
       lastServer: lastServer,
+      returns: platformMcpReturns(),
+      mcpStarts: platformMcpStarts(),
     ),
   );
 }
@@ -81,14 +86,15 @@ class DalbangApp extends StatefulWidget {
     required this.local,
     required this.browser,
     required this.voice,
+    this.returns = const Stream.empty(),
+    required this.ssoReturns,
+    this.opened,
     this.links = const Stream.empty(),
     this.appSignIn,
     this.page,
     this.lastServer,
     this.restoring,
-    required this.returns,
-    required this.ssoReturns,
-    this.opened,
+    this.mcpStarts,
   });
 
   final Gateway gateway;
@@ -103,6 +109,16 @@ class DalbangApp extends StatefulWidget {
 
   /// The microphone and speakers voice uses.
   final VoiceDevices voice;
+
+  /// The returns of MCP sign-ins and X links that reach this device, and where
+  /// the client remembers the MCP sign-ins it started, which a sign-out forgets.
+  final Stream<McpReturn> returns;
+  final McpStarts? mcpStarts;
+
+  /// How an organisation's sign-in comes back, and the return the client
+  /// opened on, if any.
+  final SsoReturns ssoReturns;
+  final SsoResult? opened;
 
   /// The dalbang:// links the person opens.
   final Stream<Uri> links;
@@ -121,16 +137,6 @@ class DalbangApp extends StatefulWidget {
   /// before its first frame; null when nothing restores, as on the web. The
   /// app shows no sign-in until it ends.
   final Future<(Uri, Api)?>? restoring;
-
-  /// The returns of MCP sign-ins and X links that reach this device, or null
-  /// where the platform hears none.
-  final Stream<McpReturn>? returns;
-
-  /// How an organisation's sign-in comes back.
-  final SsoReturns ssoReturns;
-
-  /// The sign-in return the client opened on, if any.
-  final SsoResult? opened;
 
   @override
   State<DalbangApp> createState() => _DalbangAppState();
@@ -289,14 +295,22 @@ class _DalbangAppState extends State<DalbangApp> {
     local: widget.local,
     browser: widget.browser,
     voice: widget.voice,
-    returns: widget.returns,
     ssoReturns: widget.ssoReturns,
+    returns: widget.returns,
+    starts: widget.mcpStarts,
     signOut: () async {
       await api.signOut();
-      _session = null;
+      await _forgetSession();
       _showSignIn(_serverToAsk);
     },
   );
+
+  /// _forgetSession drops the session, and the MCP sign-ins it started, whose
+  /// returns finish nothing for whoever signs in next.
+  Future<void> _forgetSession() {
+    _session = null;
+    return widget.mcpStarts?.clear() ?? Future.value();
+  }
 
   /// The server whose sign-in shows without a link: the page's own on the
   /// web, the last one signed in to on a native build.
@@ -374,7 +388,7 @@ class _DalbangAppState extends State<DalbangApp> {
       // device keeps it until another sign-in replaces it; this app signs in
       // to the other server either way.
     }
-    _session = null;
+    await _forgetSession();
     _pending = link;
     _showSignIn(link.server.toString());
   }

@@ -30,18 +30,31 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- dalbang://open links (docs/api.md, Links) open a bot's chat, and
-                 an organisation's sign-in returns to the app at dalbang://sso,
-                 which app_links hands to the running app that holds the
-                 sign-in's verifier. app_links reads both, so Flutter's own deep
-                 linking is off and a link opens no route. -->
+            <!-- Three dalbang:// links reach the app: an organisation's sign-in
+                 returns at dalbang://sso, an MCP server's at
+                 dalbang://mcp-sign-in, and dalbang://open opens a bot
+                 (docs/api.md, Links). app_links reads them and hands them to
+                 the running app, which holds the sign-in's verifier and the
+                 states of the sign-ins it started, so Flutter's own deep
+                 linking is off. -->
             <meta-data android:name="flutter_deeplinking_enabled" android:value="false" />
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="dalbang" android:host="open" />
                 <data android:scheme="dalbang" android:host="sso" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dalbang" android:host="open" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dalbang" android:host="mcp-sign-in" />
             </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.

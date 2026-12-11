@@ -8,6 +8,7 @@ import '../screen/session.dart';
 import 'bot_feed.dart';
 import 'browser.dart';
 import 'mcp_returns.dart';
+import 'mcp_starts.dart';
 import 'notifier.dart';
 import 'device_marks.dart';
 import 'surfaces.dart';
@@ -40,17 +41,27 @@ final class Workspace extends ChangeNotifier {
     required this.browser,
     this.notifier,
     this.closePages,
-    this.returns,
-  }) : screen = ScreenSession(api);
+    this.returns = const Stream.empty(),
+    McpStarts? starts,
+  }) : screen = ScreenSession(api),
+       starts = starts ?? MemoryMcpStarts();
 
   final Api api;
   final DeviceMarks marks;
   final Browser browser;
   final Notifier? notifier;
 
-  /// The returns of MCP sign-ins and X links that reach this device, or null
-  /// where the platform hears none, so neither can finish here.
-  final Stream<McpReturn>? returns;
+  /// The returns of MCP sign-ins and X links that reach this device: over the
+  /// web's channels, or as the links a native app is opened with.
+  final Stream<McpReturn> returns;
+
+  /// The MCP sign-ins this client started and has not taken the return of.
+  /// Every tab of the web client sees every return, and the system hands a
+  /// native app every dalbang:// link, so a return is taken up only when its
+  /// state is in here: a return for a sign-in another tab, another account or
+  /// someone else started finishes nothing here, and posts nothing that the
+  /// server would refuse and spend.
+  final McpStarts starts;
   final ScreenSession screen;
 
   /// closePages closes the pages that cover the chat, such as Settings, so
@@ -143,23 +154,17 @@ final class Workspace extends ChangeNotifier {
   /// whether the unread notice still shows its answer or a later one.
   final _answers = <String, int>{};
 
-  /// The state of each MCP sign-in this client started and has not taken the
-  /// return of. Every tab of the client on the origin sees every return, so
-  /// a return is taken up only when its state is in here: a return for a
-  /// sign-in another tab, another account or someone else started finishes
-  /// nothing here, and posts nothing that the server would refuse and spend.
-  final _started = <String>{};
+  /// The notices of the openings taken while the app was not in front,
+  /// which count as seen once it comes in front.
+  final _tappedAway = <String>{};
 
   /// The state of each X link this client started and has not taken the
-  /// return of, kept as [_started] keeps the MCP sign-ins'.
+  /// return of, kept as [starts] keeps the MCP sign-ins': a tab of the web
+  /// client takes up only the returns of the links it started.
   final _startedX = <String>{};
 
   StreamSubscription<McpReturn>? _returnSubscription;
   final _signInNotices = StreamController<String>.broadcast();
-
-  /// The notices of the openings taken while the app was not in front,
-  /// which count as seen once it comes in front.
-  final _tappedAway = <String>{};
 
   /// What became of each sign-in and X link this client took the return of,
   /// for the person to read.
@@ -174,9 +179,9 @@ final class Workspace extends ChangeNotifier {
       unawaited(readChannels());
       unawaited(readTeam());
     });
+    _returnSubscription = returns.listen((r) => unawaited(_takeUp(r)));
     notifier?.openings.addListener(_takeOpening);
     _takeOpening();
-    _returnSubscription = returns?.listen((r) => unawaited(_takeUp(r)));
     await Future.wait([
       loadBots(),
       readComputer(),
@@ -198,55 +203,6 @@ final class Workspace extends ChangeNotifier {
     } on Exception {
       // Without the account the admin's forms stay hidden; the server
       // refuses them to anyone else in any case.
-    }
-  }
-
-  /// _takeOpening puts the chat of an opened bot in front. A tapped
-  /// notification also counts as seeing its subject; it decides nothing.
-  void _takeOpening() {
-    final opening = notifier?.openings.take();
-    if (opening == null) {
-      return;
-    }
-    select(opening.botId);
-    closePages?.call();
-    if (opening.noticeId case final noticeId?) {
-      _tappedAway.add(noticeId);
-    }
-    _acknowledgeTapped();
-  }
-
-  /// _acknowledgeTapped acknowledges the attentions of the notices the
-  /// person tapped, once the app is in front of them: a tap that reaches an
-  /// app whose window stays hidden shows the person nothing.
-  void _acknowledgeTapped() {
-    if (!_foreground) {
-      return;
-    }
-    for (final MapEntry(key: id, value: attention) in _attentions.entries) {
-      if (_tappedAway.contains(attention.noticeId)) {
-        _acknowledge(id);
-      }
-    }
-    _tappedAway.clear();
-  }
-
-  /// _renewPush subscribes this session to the pushes of the browser's
-  /// subscription: a subscription belongs to the session that made it, and
-  /// a page signs in to a new session each time it loads.
-  Future<void> _renewPush() async {
-    final key = server?.pushKey;
-    final push = notifier?.webPush;
-    if (key == null || push == null) {
-      return;
-    }
-    try {
-      if (await push.current() case final subscription?) {
-        await api.subscribePush(subscription);
-      }
-    } on Exception {
-      // Settings shows whether push is on; the browser's notifications
-      // still show while the page is open.
     }
   }
 
@@ -415,6 +371,55 @@ final class Workspace extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// _takeOpening puts the chat of an opened bot in front. A tapped
+  /// notification also counts as seeing its subject; it decides nothing.
+  void _takeOpening() {
+    final opening = notifier?.openings.take();
+    if (opening == null) {
+      return;
+    }
+    select(opening.botId);
+    closePages?.call();
+    if (opening.noticeId case final noticeId?) {
+      _tappedAway.add(noticeId);
+    }
+    _acknowledgeTapped();
+  }
+
+  /// _acknowledgeTapped acknowledges the attentions of the notices the
+  /// person tapped, once the app is in front of them: a tap that reaches an
+  /// app whose window stays hidden shows the person nothing.
+  void _acknowledgeTapped() {
+    if (!_foreground) {
+      return;
+    }
+    for (final MapEntry(key: id, value: attention) in _attentions.entries) {
+      if (_tappedAway.contains(attention.noticeId)) {
+        _acknowledge(id);
+      }
+    }
+    _tappedAway.clear();
+  }
+
+  /// _renewPush subscribes this session to the pushes of the browser's
+  /// subscription: a subscription belongs to the session that made it, and
+  /// a page signs in to a new session each time it loads.
+  Future<void> _renewPush() async {
+    final key = server?.pushKey;
+    final push = notifier?.webPush;
+    if (key == null || push == null) {
+      return;
+    }
+    try {
+      if (await push.current() case final subscription?) {
+        await api.subscribePush(subscription);
+      }
+    } on Exception {
+      // Settings shows whether push is on; the browser's notifications
+      // still show while the page is open.
+    }
+  }
+
   Future<void> loadBots() async {
     botsError = null;
     notifyListeners();
@@ -515,10 +520,11 @@ final class Workspace extends ChangeNotifier {
   }
 
   /// _onEvent applies event to the channels, and what it does to the
-  /// notifications. A dismissal applies whether or not the bot's chat is in
-  /// front, so a card decided or a form closed while the person reads the
-  /// chat leaves no notice behind; a notice shows only for a recent event
-  /// this device has not shown.
+  /// notifications. A dismissal
+  /// applies whether or not the bot's chat is in front, so a card decided
+  /// or a form closed while the person reads the chat leaves no notice
+  /// behind; a notice shows only for a recent event this device has not
+  /// shown.
   ///
   /// A notice shows once for its subject. An attention ties a notice to
   /// the server's escalation: the chat in front acknowledges it, and its end
@@ -792,18 +798,12 @@ final class Workspace extends ChangeNotifier {
   /// linkX starts a link of the person's X account to bot id and opens X's
   /// sign-in in the browser. The window opens inside the person's tap, as
   /// connectMcp's does. The link's return finishes it here, in the tab that
-  /// started it, so a link on a platform that hears no return opens nothing.
+  /// started it. The app refuses to start one, since it hears no return of an
+  /// X link: the refusal comes from the gateway, before anything opens.
   Future<void> linkX(String botId) async {
     final window = browser.open();
     try {
-      await window.show(
-        _remember(
-          await api.linkX(botId),
-          _startedX,
-          'This app cannot finish an X link. Open dalbang in a web browser '
-          'to link your X account.',
-        ),
-      );
+      await window.show(_rememberX(await api.linkX(botId)));
     } on Object {
       window.close();
       rethrow;
@@ -820,8 +820,7 @@ final class Workspace extends ChangeNotifier {
   /// likely, the window opens before the server answers, inside the
   /// person's tap, since a web browser blocks a popup opened later; it
   /// closes when there is nothing to sign in to. The sign-in's return finishes
-  /// it here, in the tab that started it, so a sign-in on a platform that
-  /// hears no return opens nothing. Then the servers are read again.
+  /// it here, in the client that started it. Then the servers are read again.
   Future<void> connectMcp(
     Future<McpConnection> Function() call, {
     required bool signIn,
@@ -832,14 +831,8 @@ final class Workspace extends ChangeNotifier {
       if (url == null) {
         window?.close();
       } else {
-        await (window ?? browser.open()).show(
-          _remember(
-            url,
-            _started,
-            'This app cannot finish an MCP sign-in. Open dalbang in a web '
-            'browser to sign in.',
-          ),
-        );
+        final start = await _remember(url);
+        await (window ?? browser.open()).show(start);
       }
     } on Object {
       window?.close();
@@ -849,27 +842,34 @@ final class Workspace extends ChangeNotifier {
     }
   }
 
-  /// _remember remembers the sign-in or link at url as this client's, in
-  /// started, and returns url. It throws when it cannot return here: with
-  /// refusal when the platform hears no return, and when the address has no
-  /// state to recognize it by.
-  Uri _remember(Uri url, Set<String> started, String refusal) {
+  /// _remember remembers the sign-in at url as this client's, and returns
+  /// url. It throws when the address has no state to recognize the sign-in's
+  /// return by.
+  Future<Uri> _remember(Uri url) async {
+    await starts.add(_stateOf(url));
+    return url;
+  }
+
+  /// _rememberX remembers the X link at url as this client's, as _remember
+  /// does a sign-in.
+  Uri _rememberX(Uri url) {
+    _startedX.add(_stateOf(url));
+    return url;
+  }
+
+  String _stateOf(Uri url) {
     final state = url.queryParameters['state'];
-    if (returns == null) {
-      throw Exception(refusal);
-    }
     if (state == null) {
       throw const ProtocolException('sign_in_url has no state');
     }
-    started.add(state);
-    return url;
+    return state;
   }
 
   /// _takeUp finishes the MCP sign-in or the X link that r returned, when
   /// this client started it, with the session this client holds, and says
   /// what came of it. A return of anything else finishes nothing.
   Future<void> _takeUp(McpReturn r) async {
-    if (_started.remove(r.state)) {
+    if (await starts.take(r.state)) {
       await _finishMcp(r);
     } else if (_startedX.remove(r.state)) {
       await _finishX(r);

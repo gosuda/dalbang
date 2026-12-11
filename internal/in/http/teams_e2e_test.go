@@ -1,7 +1,6 @@
 package http_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,6 +24,7 @@ import (
 	"gosuda.org/dalbang/internal/fake/disk"
 	"gosuda.org/dalbang/internal/fake/memrepo"
 	"gosuda.org/dalbang/internal/fake/model"
+	"gosuda.org/dalbang/internal/fake/speech"
 	"gosuda.org/dalbang/internal/in/http"
 	"gosuda.org/dalbang/internal/port"
 )
@@ -89,13 +89,19 @@ func newOrg(t *testing.T, repo port.Repo) *org {
 		chat: map[string]port.BotID{}, shared: map[string]port.SkillID{},
 	}
 
-	// Slack and X are served, so a call on a bot reaches the use case that
-	// decides whose bot it is, as it does where the operator configured them.
-	if o.app, err = app.New(o.repo, app.Computers{}, app.Agent{Model: o.model, VaultIdentity: id, SSO: app.SSO{
-		OIDC: discoveredIdP{}, RedirectURI: "https://dalbang.example/v1/sso/callback", WebReturn: "https://dalbang.example/",
-	}, Channels: app.Channels{
-		Slack: channels.NewSlack(rand.Text(), rand.Text()), X: channels.NewX(), XRedirectURI: "https://dalbang.example/v1/x/oauth/callback",
-	}}, &disk.Meter{}); err != nil {
+	ag := app.Agent{
+		Model: o.model, VaultIdentity: id, Speech: &speech.Speech{},
+		SSO: app.SSO{
+			OIDC: discoveredIdP{}, RedirectURI: "https://dalbang.example/v1/sso/callback", WebReturn: "https://dalbang.example/",
+		},
+		// Voice, Slack and X are on, so a route of theirs reaches its bot check,
+		// the one that must answer a chat of another account as it answers no bot.
+		Channels: app.Channels{
+			Slack: channels.NewSlack(rand.Text(), rand.Text()), X: channels.NewX(), XRedirectURI: "https://dalbang.example/v1/x/oauth/callback",
+		},
+	}
+
+	if o.app, err = app.New(o.repo, app.Computers{}, ag, &disk.Meter{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -223,16 +229,19 @@ func (o *org) invite(by string, role port.TeamRole) string {
 func (o *org) do(name, method, path, body string) (int, []byte) {
 	o.t.Helper()
 
-	return o.doAs(name, call{method, path, body}, "application/json")
+	return o.send(name, method, path, payload{contentType: "application/json", body: body})
 }
 
-// doAs is do with a body of contentType.
-func (o *org) doAs(name string, c call, contentType string) (int, []byte) {
+// payload is a request body and its content type.
+type payload struct{ contentType, body string }
+
+// send is do with a body of any content type.
+func (o *org) send(name, method, path string, p payload) (int, []byte) {
 	o.t.Helper()
 
-	r := httptest.NewRequestWithContext(o.t.Context(), c.method, c.path, strings.NewReader(c.body))
-	if c.body != "" {
-		r.Header.Set("Content-Type", contentType)
+	r := httptest.NewRequestWithContext(o.t.Context(), method, path, strings.NewReader(p.body))
+	if p.body != "" {
+		r.Header.Set("Content-Type", p.contentType)
 	}
 
 	if name != "" {
@@ -514,11 +523,22 @@ func (o *org) bodyOf(route string) string {
 		"PUT /v1/teams/{id}/members/{account_id}": `{"role":"member"}`,
 		"PUT /v1/bots/{id}":                       `{"name":"Mine","model":{"provider":"xai","id":"grok-team"},"instructions":""}`,
 		"POST /v1/bots/{id}/messages":             `{"text":"What did they ask you?"}`,
-		"POST /v1/bots/{id}/channels":             `{"spec":{"kind":"slack","app_token_item":"item-1","bot_token_item":"item-2"},"enabled":false}`,
+		"POST /v1/bots/{id}/channels":             `{"spec":{"kind":"slack","app_token_item":"item-app","bot_token_item":"item-bot"},"enabled":true}`,
+		"POST /v1/bots/{id}/voice-memos":          string(speech.Say("What did they ask you?")),
 		"POST /v1/bots/{id}/routines":             `{"name":"Spy","instructions":"Report.","paused":true,"triggers":[{"kind":"webhook"}]}`,
 		"POST /v1/bots/{id}/share":                `{"shared":true}`,
 		"POST /v1/skills/{id}/publish":            `{"team_id":""}`,
 	}[route]
+}
+
+// contentTypeOf is the content type of route's request body: JSON, but for
+// a voice memo's audio.
+func contentTypeOf(route string) string {
+	if route == "POST /v1/bots/{id}/voice-memos" {
+		return "audio/pcm"
+	}
+
+	return "application/json"
 }
 
 // idsOfA are the IDs of team A's objects that the first parameter of path
@@ -547,13 +567,9 @@ func (o *org) wantUnknown(caller, route, path, id string) {
 	o.t.Helper()
 
 	method, _, _ := strings.Cut(route, " ")
-	body, contentType := o.bodyOf(route), "application/json"
-	if route == "POST /v1/bots/{id}/voice-memos" {
-		body, contentType = string(bytes.Repeat([]byte{1, 2}, 480)), "audio/pcm"
-	}
-
-	status, raw := o.doAs(caller, call{method, strings.Replace(path, "{id}", id, 1), body}, contentType)
-	uStatus, uRaw := o.doAs(caller, call{method, strings.Replace(path, "{id}", rand.Text(), 1), body}, contentType)
+	body := payload{contentType: contentTypeOf(route), body: o.bodyOf(route)}
+	status, raw := o.send(caller, method, strings.Replace(path, "{id}", id, 1), body)
+	uStatus, uRaw := o.send(caller, method, strings.Replace(path, "{id}", rand.Text(), 1), body)
 
 	if status != nethttp.StatusNotFound || errorOf(status, raw) != errorOf(uStatus, uRaw) {
 		o.t.Errorf("%s on %s as %s: %s, on an unknown ID %s; want the same not_found", route, id, caller, errorOf(status, raw), errorOf(uStatus, uRaw))

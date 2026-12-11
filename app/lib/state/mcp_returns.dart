@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'mcp_returns_native.dart'
     if (dart.library.js_interop) 'mcp_returns_web.dart'
     as platform;
+import 'mcp_starts.dart';
 
 /// What the page that the redirect of an MCP sign-in or an X link reached
 /// hands over: its state and the one-time secret that finishes it, posted
@@ -34,9 +36,117 @@ McpReturn? readMcpReturn(String message) {
   return null;
 }
 
+/// The host of the link that a native sign-in returns by, dalbang://mcp-sign-in.
+const mcpReturnHost = 'mcp-sign-in';
+
+/// readMcpLink reads the link that the landing page of a native sign-in
+/// opens the app with, `dalbang://mcp-sign-in#state=...&handoff=...`:
+/// the fragment holds those two fields, each once and not empty, and the
+/// link holds nothing else. Any other link is null, and so is a malformed
+/// one. Nothing prints the link, since it carries the secret.
+McpReturn? readMcpLink(Uri link) {
+  if (!link.isScheme('dalbang') ||
+      link.host != mcpReturnHost ||
+      link.hasPort ||
+      link.userInfo.isNotEmpty ||
+      link.path.isNotEmpty ||
+      link.hasQuery ||
+      !link.hasFragment) {
+    return null;
+  }
+  final fields = <String, String>{};
+  try {
+    for (final pair in link.fragment.split('&')) {
+      final at = pair.indexOf('=');
+      final name = at < 0 ? '' : Uri.decodeComponent(pair.substring(0, at));
+      if (name.isEmpty || fields.containsKey(name)) {
+        return null;
+      }
+      fields[name] = Uri.decodeComponent(pair.substring(at + 1));
+    }
+  } on Object {
+    return null;
+  }
+  if (fields case {'state': final String state, 'handoff': final String handoff}
+      when fields.length == 2 && state.isNotEmpty && handoff.isNotEmpty) {
+    return McpReturn(state, handoff);
+  }
+  return null;
+}
+
+/// LinkMcpReturns are the native app's: the dalbang://mcp-sign-in links the
+/// system hands it, the one that started the app first. They listen from
+/// their creation and keep the returns that nobody listens for yet, so one
+/// that arrives while the app loads its stored session waits for the
+/// workspace, which listens once that session is in. Each return is given
+/// once, however many times the system hands over its link.
+final class LinkMcpReturns {
+  LinkMcpReturns(Future<Uri?> Function() initial, Stream<Uri> links) {
+    links.listen(_arrived);
+    unawaited(_startedWith(initial));
+  }
+
+  /// The most returns kept for a first listener, and the most remembered as
+  /// given.
+  static const _most = 8;
+  static const _remembered = 32;
+
+  final _seen = <(String, String)>{};
+  final _waiting = <McpReturn>[];
+  final _listeners = <MultiStreamController<McpReturn>>[];
+
+  /// The returns, to every listener from its listen on; those kept go to
+  /// the first one.
+  Stream<McpReturn> get returns => Stream.multi((listener) {
+    _listeners.add(listener);
+    listener.onCancel = () => _listeners.remove(listener);
+    _waiting
+      ..forEach(listener.add)
+      ..clear();
+  }, isBroadcast: true);
+
+  Future<void> _startedWith(Future<Uri?> Function() initial) async {
+    try {
+      if (await initial() case final first?) {
+        _arrived(first);
+      }
+    } on Object {
+      // A platform that cannot say how the app was opened still gives the
+      // links that arrive.
+    }
+  }
+
+  void _arrived(Uri link) {
+    final r = readMcpLink(link);
+    if (r == null || !_seen.add((r.state, r.handoff))) {
+      return;
+    }
+    if (_seen.length > _remembered) {
+      _seen.remove(_seen.first);
+    }
+    if (_listeners.isEmpty) {
+      _waiting.add(r);
+      if (_waiting.length > _most) {
+        _waiting.removeAt(0);
+      }
+      return;
+    }
+    for (final listener in List.of(_listeners)) {
+      listener.add(r);
+    }
+  }
+}
+
 /// The returns of MCP sign-ins and X links that reach this instance of the
-/// client, or null where the platform hears none: the web's arrive over the
-/// BroadcastChannels that every page of the server's origin shares, so every
-/// tab of the client sees each return, and only the tab that started the
-/// sign-in or link may take it up.
-Stream<McpReturn>? platformMcpReturns() => platform.mcpReturns();
+/// client: the web's arrive over the BroadcastChannels that every page of the
+/// server's origin shares, so every tab of the client sees each return, and
+/// only the tab that started the sign-in or link may take it up; a native
+/// app's arrive as links.
+Stream<McpReturn> platformMcpReturns() => platform.mcpReturns();
+
+/// Where this instance of the client remembers the sign-ins it started.
+McpStarts platformMcpStarts() => platform.mcpStarts();
+
+/// Whether the redirect of a sign-in of this client links the app, as
+/// return_to app asks, rather than posting on the web's channel.
+const mcpReturnsToApp = platform.returnsToApp;

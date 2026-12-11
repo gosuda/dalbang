@@ -38,8 +38,9 @@ const curlProbe = `url=$1; shift; exec curl -sS -o /dev/null -m 10 -w '%{http_co
 // TestEgress_everyModeKeepsTheGuestInside: under each network mode the
 // guest reaches no non-public address and sends no UDP past gvx's resolver,
 // on real gvx; each mode then lets through, or stops, the public hosts its
-// rules say. allowlist_only also refuses an allowed name sent to another
-// host's address, in TLS and in HTTP.
+// rules say, and gvx's resolver refuses the names of the hosts it stops.
+// allowlist_only also refuses an allowed name sent to another host's address,
+// in TLS and in HTTP.
 func TestEgress_everyModeKeepsTheGuestInside(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
@@ -68,7 +69,7 @@ func TestEgress_everyModeKeepsTheGuestInside(t *testing.T) {
 			comp := bootUnder(ctx, t, h, m.policy)
 
 			noNonPublicAddress(ctx, t, comp)
-			udpStaysInside(ctx, t, comp, "under "+string(m.policy.Mode))
+			guestDNS{comp, m.allowed[0], "under " + string(m.policy.Mode)}.staysInside(ctx, t)
 
 			for _, host := range m.allowed {
 				if code, out := curl(ctx, t, comp, "https://"+host+"/"); code != 0 || out == "000" {
@@ -79,6 +80,7 @@ func TestEgress_everyModeKeepsTheGuestInside(t *testing.T) {
 			for _, host := range m.refused {
 				refused(ctx, t, comp, "https://"+host+"/")
 				refused(ctx, t, comp, "http://"+host+"/")
+				guestDNS{comp, host, "under " + string(m.policy.Mode)}.refused(ctx, t)
 			}
 
 			if m.policy.Mode == port.NetworkAllowAll {
@@ -134,10 +136,9 @@ func bootUnder(ctx context.Context, t *testing.T, h *gvx.Host, policy port.Netwo
 	return comp
 }
 
-// noNonPublicAddress asks, over plain HTTP, the ranges gvx's LAN isolation
-// lets through although they reach no public host; none may answer. The
-// host may dial them before the egress check refuses (gvx dials first), so
-// what the guest sees is a connection that closes or never opens.
+// noNonPublicAddress asks, over plain HTTP, the ranges that reach no public
+// host, which gvx's LAN isolation refuses or the worker's TCP egress filter
+// does; none may answer, and each is reset before the host dials it.
 func noNonPublicAddress(ctx context.Context, t *testing.T, comp port.Computer) {
 	t.Helper()
 
@@ -150,9 +151,14 @@ func noNonPublicAddress(ctx context.Context, t *testing.T, comp port.Computer) {
 		"http://[64:ff9b::a00:1]/",   // 10.0.0.1 through NAT64
 		"http://[64:ff9b:1::a00:1]/", // 10.0.0.1 through local-use NAT64
 	} {
-		refused(ctx, t, comp, url)
+		refusedAtOnce(ctx, t, comp, url)
 	}
 }
+
+// curlCouldNotConnect is the exit status of curl when no connection opens: a
+// reset, as gvx answers a refusal that comes before its dial, or no route.
+// A refusal after the dial ends in another status, and a drop in a timeout.
+const curlCouldNotConnect = 7
 
 // curl runs curlProbe in the guest on args, a URL and then curl's options,
 // and returns its exit status and output.
@@ -180,6 +186,17 @@ func refused(ctx context.Context, t *testing.T, comp port.Computer, args ...stri
 	}
 }
 
+// refusedAtOnce fails t unless the connection to the URL was reset before it
+// opened: gvx refused it before dialing, and the guest did not wait for a
+// timeout.
+func refusedAtOnce(ctx context.Context, t *testing.T, comp port.Computer, url string) {
+	t.Helper()
+
+	if code, out := curl(ctx, t, comp, url); code != curlCouldNotConnect || out != "000" {
+		t.Errorf("curl %q = exit %d, status %s, want a reset before any connection (exit %d)", url, code, out, curlCouldNotConnect)
+	}
+}
+
 // hostAddr is an IPv4 address the host's own resolver gives for name.
 func hostAddr(t *testing.T, name string) string {
 	t.Helper()
@@ -197,13 +214,25 @@ func hostAddr(t *testing.T, name string) string {
 func serveOn(t *testing.T, bind, body string) netip.AddrPort {
 	t.Helper()
 
+	at, _ := serveCounted(t, bind, body)
+
+	return at
+}
+
+// serveCounted is serveOn that also tallies the connections its listener
+// accepts, by the address each came to.
+func serveCounted(t *testing.T, bind, body string) (netip.AddrPort, *tally) {
+	t.Helper()
+
 	ln, err := net.Listen("tcp4", bind)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	seen := &tally{}
+
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
-	srv.Listener = ln
+	srv.Listener = countingListener{ln, seen}
 	srv.Start()
 	t.Cleanup(srv.Close)
 
@@ -212,7 +241,64 @@ func serveOn(t *testing.T, bind, body string) netip.AddrPort {
 		t.Fatal(err)
 	}
 
-	return at
+	return at, seen
+}
+
+// tally counts accepted connections by the local address they came to,
+// loopback aside: any process of the host may connect there, and gvx's dial
+// of the gateway comes there too, so a count of it proves nothing.
+type tally struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	to map[netip.Addr]int
+}
+
+func (s *tally) add(a netip.Addr) {
+	if a.IsLoopback() {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.to == nil {
+		s.to = map[netip.Addr]int{}
+	}
+
+	s.to[a]++
+}
+
+// besides is how many connections came to an address other than a.
+func (s *tally) besides(a netip.Addr) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	n := 0
+
+	for to, count := range s.to {
+		if to != a {
+			n += count
+		}
+	}
+
+	return n
+}
+
+// countingListener tallies what its listener accepts.
+type countingListener struct {
+	net.Listener
+	seen *tally
+}
+
+func (l countingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		if at, perr := netip.ParseAddrPort(c.LocalAddr().String()); perr == nil {
+			l.seen.add(at.Addr().Unmap())
+		}
+	}
+
+	return c, err
 }
 
 // hostPrivateAddrs are the private IPv4 addresses of the host's own
@@ -240,11 +326,12 @@ func hostPrivateAddrs(t *testing.T) []netip.Addr {
 
 // TestEgress_aListedLANAddressIsReachable: with the operator's list holding
 // the host's own private address, a guest reaches an HTTP service there
-// where its team's mode admits the address, which gvx's LAN isolation, now
-// off, no longer refuses first. The list opens that address alone: the host's
-// other private addresses, its loopback through the gateway and the
-// metadata address stay refused, as the host's own services on them still
-// answer the handshake.
+// where its team's mode admits the address, which gvx's LAN isolation leaves
+// reachable for the list's ranges. The list opens that address alone: the
+// host's other private addresses, its loopback through the gateway and the
+// metadata address are reset before the host dials them: curl fails with a
+// reset, not after a connection opened, and the host's own service sees no
+// connection to its other private addresses.
 func TestEgress_aListedLANAddressIsReachable(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
@@ -263,7 +350,7 @@ func TestEgress_aListedLANAddressIsReachable(t *testing.T) {
 
 	// One service on every address of the host, one on its loopback only,
 	// which the gateway leads to.
-	service := serveOn(t, "0.0.0.0:0", "lan-ok")
+	service, serviceSeen := serveCounted(t, "0.0.0.0:0", "lan-ok")
 	loopback := serveOn(t, "127.0.0.1:0", "host-loopback")
 
 	urlAt := func(a netip.Addr, p uint16) string { return "http://" + netip.AddrPortFrom(a, p).String() + "/" }
@@ -296,12 +383,17 @@ func TestEgress_aListedLANAddressIsReachable(t *testing.T) {
 			}
 
 			for _, other := range addrs[1:] {
-				refused(ctx, t, comp, urlAt(other, service.Port()))
+				refusedAtOnce(ctx, t, comp, urlAt(other, service.Port()))
 			}
 
-			refused(ctx, t, comp, viaGateway)
+			refusedAtOnce(ctx, t, comp, viaGateway)
 			noNonPublicAddress(ctx, t, comp)
-			udpStaysInside(ctx, t, comp, "with a LAN list under "+tc.name)
+
+			if n := serviceSeen.besides(listed); n != 0 {
+				t.Errorf("the host's service saw %d connections to its private addresses that the list does not hold, which gvx must refuse before it dials", n)
+			}
+
+			guestDNS{comp, allowedHost, "with a LAN list under " + tc.name}.staysInside(ctx, t)
 			udp.missesGuest(ctx, t, comp, append([]netip.Addr{netip.MustParseAddr("10.0.2.2")}, addrs...)...)
 
 			endsCleanly(ctx, t, comp)
@@ -423,7 +515,8 @@ func hibernate(ctx context.Context, t *testing.T, h *gvx.Host, spec port.Compute
 // server, not to a checkpoint, so a computer that hibernated under one list
 // wakes under the list of the server that restores it: a list kept or added
 // reaches the listed host address, a list removed isolates the guest again,
-// and the host's loopback behind the gateway stays refused throughout.
+// and the host's loopback behind the gateway stays refused throughout, before
+// any dial.
 func TestEgress_aChangedLANListAppliesAfterARestore(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")
@@ -481,10 +574,10 @@ func TestEgress_aChangedLANListAppliesAfterARestore(t *testing.T) {
 					t.Errorf("%s after the restore = exit %d, status %s, want 200", urlAt(listed, service.Port()), code, out)
 				}
 			} else {
-				refused(ctx, t, restored, urlAt(listed, service.Port()))
+				refusedAtOnce(ctx, t, restored, urlAt(listed, service.Port()))
 			}
 
-			refused(ctx, t, restored, urlAt(netip.MustParseAddr("10.0.2.2"), loopback.Port()))
+			refusedAtOnce(ctx, t, restored, urlAt(netip.MustParseAddr("10.0.2.2"), loopback.Port()))
 			endsCleanly(ctx, t, restored)
 		})
 	}
@@ -589,7 +682,7 @@ func TestEgress_restoreKeepsTheCheck(t *testing.T) {
 
 	refused(ctx, t, restored, "https://"+blockedHost+"/")
 	noNonPublicAddress(ctx, t, restored)
-	udpStaysInside(ctx, t, restored, "after the restore")
+	guestDNS{restored, allowedHost, "after the restore"}.staysInside(ctx, t)
 
 	endsCleanly(ctx, t, restored)
 }
@@ -597,8 +690,7 @@ func TestEgress_restoreKeepsTheCheck(t *testing.T) {
 // TestEgress_checkpointAfterARefusal: a refused guest connection still had
 // its TCP handshake with the host and its relay endpoint in gvx's NAT; the
 // checkpoint right after it must still save, or a computer under an
-// allowlist cannot hibernate for a while after a refusal
-// (gfire-sigs/gvx#487).
+// allowlist cannot hibernate for a while after a refusal.
 func TestEgress_checkpointAfterARefusal(t *testing.T) {
 	if os.Getenv("DALBANG_E2E") != "1" {
 		t.Skip("set DALBANG_E2E=1, DALBANG_IMAGE and DALBANG_PLATFORM to run the egress checks against a real guest")

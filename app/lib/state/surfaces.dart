@@ -28,8 +28,8 @@ enum BotBadge {
 /// botBadge picks the badge of the most pressing of the bot's states: a
 /// card, form, MCP question or memory entry that waits for the person, then a failed task
 /// or routine run, then a stuck task, then a failed channel, then a routine
-/// a limit paused, then an unread answer, then a chat whose Team Bot its
-/// team no longer shares (unshared, row 30).
+/// a limit paused, then an unread answer, then a chat whose Team Bot its team
+/// no longer shares (unshared, row 30).
 BotBadge? botBadge(BotFeed feed, {bool unshared = false}) => switch (feed) {
   _
       when feed.openCards.isNotEmpty ||

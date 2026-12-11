@@ -218,14 +218,19 @@ func TestResolver_movesToTheNextServer(t *testing.T) {
 	}
 }
 
-// TestResolver_failsForAnUnknownName: a name with no address must fail,
-// so the egress check sets no name for it.
+// TestResolver_failsForAnUnknownName: a name with no address must fail, so
+// the egress check sets no name for it. A name that does not exist fails as
+// the standard library's lookup does, with IsNotFound, which the DNS hook
+// answers to the guest as NXDOMAIN.
 func TestResolver_failsForAnUnknownName(t *testing.T) {
 	s := &dnsServer{zone: zone}
 	srv := startDNS(t, s)
 
-	if got, err := (resolver{servers: []netip.AddrPort{srv}, dial: s.dial}).lookup(t.Context(), "unlisted.example.net"); err == nil {
-		t.Errorf("lookup = %v, want an error", got)
+	got, err := (resolver{servers: []netip.AddrPort{srv}, dial: s.dial}).lookup(t.Context(), "unlisted.example.net")
+
+	var dnsErr *net.DNSError
+	if !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
+		t.Errorf("lookup = %v, %v, want a DNS error that says the name does not exist", got, err)
 	}
 }
 

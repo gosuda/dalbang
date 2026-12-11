@@ -157,7 +157,8 @@ func remember(ctx context.Context, env *taskEnv, args rememberArgs) (toolResult,
 
 		proposed := fact{botStream(mem.bot), port.MemoryProposed{Entry: e.ID, Kind: e.Kind, ProposedBy: e.ProposedBy}}
 
-		raised, err := r.a.raise(ctx, tx, mem.bot, notice{
+		// The Team Bot's owner decides, so the attention is the Team Bot's.
+		asks, err := r.a.raise(ctx, tx, mem.bot, notice{
 			kind: port.AttentionMemoryEntry, subject: string(e.ID), title: func(name string) string { return name + " has a memory entry to approve" },
 			body: string(e.Kind) + ": " + e.Text,
 		})
@@ -165,7 +166,7 @@ func remember(ctx context.Context, env *taskEnv, args rememberArgs) (toolResult,
 			return err
 		}
 
-		return appendEvents(ctx, tx, botStream(r.bot), proposed, raised)
+		return appendEvents(ctx, tx, botStream(r.bot), proposed, asks)
 	})
 	if err != nil {
 		return toolResult{}, err

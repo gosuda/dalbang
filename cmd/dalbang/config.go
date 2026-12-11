@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
-	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,10 +15,8 @@ import (
 
 	"filippo.io/age"
 	"github.com/pelletier/go-toml/v2"
-	"golang.org/x/net/http/httpguts"
 
 	httpin "gosuda.org/dalbang/internal/in/http"
-	"gosuda.org/dalbang/internal/out/noticemail"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -49,38 +45,6 @@ type config struct {
 	X                  xAccount         `toml:"x"`
 	Telemetry          telemetry        `toml:"telemetry"`
 	Mail               mailRelay        `toml:"mail"`
-}
-
-// mailRelay is the SMTP submission relay that sends notification email,
-// the last rung of an escalation; without a host the server sends none. The
-// config never holds the password: password_env names the variable that
-// does.
-type mailRelay struct {
-	Host string `toml:"host"`
-	// Port is the relay's port; 0 takes the TLS mode's default, 465 or 587.
-	Port int `toml:"port"`
-	// TLS is implicit, the default (RFC 8314), or starttls.
-	TLS         noticemail.TLSMode `toml:"tls"`
-	Username    string             `toml:"username"`
-	PasswordEnv string             `toml:"password_env"`
-	From        string             `toml:"from"`
-	// mailer is what resolve built, nil without a host.
-	mailer *noticemail.Mailer
-}
-
-// telemetry turns on the export of the audit log and Action Recording to
-// the operator's OpenTelemetry collector. The headers, which often carry
-// the collector's credential, come only from the environment variable
-// headers_env names, in the form of OTEL_EXPORTER_OTLP_HEADERS:
-// key=value pairs separated by commas, each part percent-encoded.
-type telemetry struct {
-	// Endpoint is the collector's OTLP/HTTP logs URL, such as
-	// https://collector.example.com:4318/v1/logs; empty, nothing is
-	// exported.
-	Endpoint   string `toml:"endpoint"`
-	HeadersEnv string `toml:"headers_env"`
-	// headers is what resolve read from HeadersEnv.
-	headers map[string]string
 }
 
 // vault is the server's identity, which wraps every account's vault key: an
@@ -187,13 +151,13 @@ type setting struct {
 	set func(value string) error
 }
 
-// textSetting is the setting of key, a string the variable gives as it is.
+// textSetting is the setting of key that sets a string field.
 func textSetting(key string, field *string) setting {
 	return setting{key, func(v string) error { *field = v; return nil }}
 }
 
-// listSetting is the setting of key, a list the variable gives separated by
-// commas or spaces.
+// listSetting is the setting of key that sets a list, which the variable
+// separates by commas or spaces.
 func listSetting(key string, field *[]string) setting {
 	return setting{key, func(v string) error {
 		*field = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
@@ -234,12 +198,12 @@ func (c *config) settings() []setting {
 		listSetting("computers.lan_allowlist", &c.Computers.LANAllowlist),
 		{"vault.identity_file", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = v, ""; return nil }},
 		{"vault.identity_env", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = "", v; return nil }},
-		textSetting("telemetry.endpoint", &c.Telemetry.Endpoint),
-		textSetting("telemetry.headers_env", &c.Telemetry.HeadersEnv),
 	}
+
 	settings = append(settings, c.Speech.settings()...)
 	settings = append(settings, c.X.settings()...)
-	settings = append(settings, c.mailSettings()...)
+	settings = append(settings, c.Telemetry.settings()...)
+	settings = append(settings, c.Mail.settings()...)
 
 	for _, n := range c.Providers.named() {
 		settings = append(settings,
@@ -250,26 +214,6 @@ func (c *config) settings() []setting {
 	}
 
 	return settings
-}
-
-// mailSettings lists the keys of the mail relay.
-func (c *config) mailSettings() []setting {
-	return []setting{
-		textSetting("mail.host", &c.Mail.Host),
-		{"mail.port", func(v string) error {
-			port, err := strconv.Atoi(v)
-			if err != nil {
-				return fmt.Errorf("mail.port (%s) must be a port number", envName("mail.port"))
-			}
-			c.Mail.Port = port
-
-			return nil
-		}},
-		{"mail.tls", func(v string) error { c.Mail.TLS = noticemail.TLSMode(v); return nil }},
-		textSetting("mail.username", &c.Mail.Username),
-		textSetting("mail.password_env", &c.Mail.PasswordEnv),
-		textSetting("mail.from", &c.Mail.From),
-	}
 }
 
 // envName is the environment variable that overrides key.
@@ -431,42 +375,6 @@ func (v *vault) resolve(lookupEnv func(string) (string, bool), computers bool) e
 	if v.identity, err = parseVaultIdentity(text); err != nil {
 		return fmt.Errorf("%s %w", source, err)
 	}
-
-	return nil
-}
-
-// resolve builds the relay's mailer, reading the password from the
-// variable password_env names. Its errors never quote the password.
-func (m *mailRelay) resolve(lookupEnv func(string) (string, bool)) error {
-	if m.Host == "" {
-		if *m != (mailRelay{}) {
-			return fmt.Errorf("mail sets a relay without its host: set mail.host (%s)", envName("mail.host"))
-		}
-
-		return nil
-	}
-
-	var password string
-
-	if m.PasswordEnv != "" {
-		value, ok := lookupEnv(m.PasswordEnv)
-		if !ok || value == "" {
-			return fmt.Errorf("mail.password_env names %s, which is not set; set it to the relay's password", m.PasswordEnv)
-		}
-
-		password = value
-	}
-
-	if m.TLS == "" {
-		m.TLS = noticemail.ImplicitTLS
-	}
-
-	mailer, err := noticemail.New(noticemail.Config{Host: m.Host, Port: m.Port, TLS: m.TLS, Username: m.Username, Password: password, From: m.From})
-	if err != nil {
-		return err
-	}
-
-	m.mailer = mailer
 
 	return nil
 }
@@ -720,77 +628,4 @@ func (ps *providers) checkModels(paid []port.Provider) error {
 	}
 
 	return nil
-}
-
-// resolve checks the endpoint and reads the headers. Its errors never
-// quote the headers' value.
-func (t *telemetry) resolve(lookupEnv func(string) (string, bool)) error {
-	switch {
-	case t.Endpoint == "" && t.HeadersEnv != "":
-		return fmt.Errorf("telemetry.headers_env (%s) is set but telemetry.endpoint (%s) is not; set the collector's endpoint",
-			envName("telemetry.headers_env"), envName("telemetry.endpoint"))
-	case t.Endpoint == "":
-		return nil
-	case !collectorURL(t.Endpoint):
-		return fmt.Errorf("telemetry.endpoint (%s) must be the collector's https logs URL, such as https://collector.example.com:4318/v1/logs, "+
-			"or an http URL of a loopback host", envName("telemetry.endpoint"))
-	case t.HeadersEnv == "":
-		return nil
-	}
-
-	value, ok := lookupEnv(t.HeadersEnv)
-	if !ok || value == "" {
-		return fmt.Errorf("telemetry.headers_env names %s, which is not set; set it to the collector's headers as key=value pairs", t.HeadersEnv)
-	}
-
-	var err error
-	if t.headers, err = parseHeaders(value); err != nil {
-		return fmt.Errorf("telemetry.headers_env names %s, whose value %w", t.HeadersEnv, err)
-	}
-
-	return nil
-}
-
-// collectorURL reports whether endpoint is an https URL, or plain http to a
-// loopback host, since the headers can carry a credential.
-func collectorURL(endpoint string) bool {
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
-		return false
-	}
-
-	return u.Scheme == "https" || u.Scheme == "http" && loopbackHost(u.Hostname())
-}
-
-// parseHeaders reads key=value pairs separated by commas, each key and
-// value percent-encoded, as OTEL_EXPORTER_OTLP_HEADERS has them. Its errors
-// never quote the value.
-func parseHeaders(value string) (map[string]string, error) {
-	headers := map[string]string{}
-	errMalformed := errors.New("must be key=value pairs separated by commas, each part percent-encoded")
-
-	for pair := range strings.SplitSeq(value, ",") {
-		rawKey, rawValue, ok := strings.Cut(pair, "=")
-		key, keyErr := url.PathUnescape(strings.TrimSpace(rawKey))
-		val, valErr := url.PathUnescape(strings.TrimSpace(rawValue))
-
-		if !ok || key == "" || keyErr != nil || valErr != nil || !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(val) {
-			return nil, errMalformed
-		}
-
-		headers[key] = val
-	}
-
-	return headers, nil
-}
-
-// loopbackHost reports whether host is localhost or a loopback address.
-func loopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-
-	a, err := netip.ParseAddr(host)
-
-	return err == nil && a.IsLoopback()
 }

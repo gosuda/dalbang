@@ -32,7 +32,7 @@ require (
 	golang.org/x/sys v0.50.0
 	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.64.0
-	z.gfire.dev/gvx v0.38.10002026120702-0.20261210054622-86ac3bae9721
+	z.gfire.dev/gvx v0.38.10002026120702-0.20261210225050-527bc8d502f1
 )
 
 require (

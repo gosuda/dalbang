@@ -249,7 +249,7 @@ func (tb toolbox) specs() []port.ToolSpec {
 	return specs
 }
 
-// toolsFor returns the tools task, of b's, on a model with caps gets:
+// toolsFor returns the tools a task of b's on a model with caps gets:
 // those whose backend the server has, the computer only for a model that
 // can see the screen, the shell that runs commands as root only when
 // b's owner's team allows them, the team's skills for a member of a team,
@@ -268,11 +268,21 @@ func (a *agent) toolsFor(ctx context.Context, b port.Bot, task port.TaskID, caps
 		a.addComputerTools(&tb, caps, policy.RootCommands)
 	}
 
-	a.addStaticTools(&tb, b)
+	if a.web != nil {
+		tb.add(fetchTool)
+	}
+
+	addMemoryTools(&tb, b)
+
+	if a.keys.server != nil {
+		tb.add(vaultItemsTool)
+		tb.add(secureFormTool)
+	}
 
 	if err := a.addSkillTools(ctx, &tb, b.Owner); err != nil {
 		return toolbox{}, err
 	}
+
 	tb.add(publishPageTool)
 	a.mu.Lock()
 	for _, t := range a.extra {
@@ -287,25 +297,17 @@ func (a *agent) toolsFor(ctx context.Context, b port.Bot, task port.TaskID, caps
 	return tb, a.addMCPTools(ctx, &tb, b.Owner)
 }
 
-// addStaticTools adds the tools that take no lookup: fetch when the server
-// has a web backend, the memory tools, which a chat with a Team Bot gets only
-// as remember, and the vault's when it has a vault.
-func (a *agent) addStaticTools(tb *toolbox, b port.Bot) {
-	if a.web != nil {
-		tb.add(fetchTool)
-	}
-
+// addMemoryTools adds the memory tools of b's turns: a chat with a Team Bot
+// only proposes to the Team Bot's memory, so it gets remember alone.
+func addMemoryTools(tb *toolbox, b port.Bot) {
 	if b.TeamBot != "" {
 		tb.add(proposeTool)
-	} else {
-		for _, t := range memoryTools {
-			tb.add(t)
-		}
+
+		return
 	}
 
-	if a.keys.server != nil {
-		tb.add(vaultItemsTool)
-		tb.add(secureFormTool)
+	for _, t := range memoryTools {
+		tb.add(t)
 	}
 }
 

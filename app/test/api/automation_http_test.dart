@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/api/http_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'http_api_test.dart' show TestServer, answer, onToken, signedIn;
@@ -121,6 +122,61 @@ void main() {
     expect(connection.signInUrl?.host, 'auth.example.com');
   });
 
+  for (final (gateway, returnTo) in [
+    (const HttpGateway(), null),
+    (const HttpGateway(mcpReturnsToApp: true), 'app'),
+  ]) {
+    test(
+      'a client that returns MCP sign-ins ${returnTo == null ? 'to the web' : 'by a link'} '
+      'asks for return_to ${returnTo ?? 'nothing'} when it creates, changes '
+      'or connects a server',
+      () async {
+        final api = await signedIn(server, gateway: gateway);
+        final asked = <String>[];
+        final created = {
+          'server': {
+            'id': 'm',
+            'name': 'github',
+            'transport': {'kind': 'sse', 'url': 'https://mcp.example.com'},
+            'auth': {'kind': 'oauth'},
+            'enabled': true,
+            'state': 'needs_sign_in',
+            'tools': <Object?>[],
+          },
+          'sign_in_url': 'https://auth.example.com/authorize?state=s',
+        };
+        for (final route in [
+          'POST /v1/mcp-servers',
+          'PUT /v1/mcp-servers/m',
+          'POST /v1/mcp-servers/m/connect',
+        ]) {
+          final answered = onToken(1, created);
+          server.routes[route] = (r, body) {
+            asked.add('${r.method} ${r.uri.path}?${r.uri.query}');
+            return answered(r, body);
+          };
+        }
+        const input = McpServerInput(
+          name: 'github',
+          transport: RemoteTransport(RemoteKind.sse, 'https://mcp.example.com'),
+          auth: OAuthAuth([]),
+          enabled: true,
+        );
+
+        await api.createMcpServer(input);
+        await api.updateMcpServer('m', input);
+        await api.connectMcpServer('m');
+
+        final query = returnTo == null ? '' : 'return_to=$returnTo';
+        expect(asked, [
+          'POST /v1/mcp-servers?$query',
+          'PUT /v1/mcp-servers/m?$query',
+          'POST /v1/mcp-servers/m/connect?$query',
+        ]);
+      },
+    );
+  }
+
   test('an MCP sign-in is finished with the state and handoff, under the '
       'session', () async {
     final api = await signedIn(server);
@@ -144,5 +200,25 @@ void main() {
     expect(finished.state, McpState.ready);
     expect(sent, {'state': 's1', 'handoff': 'h1'});
     expect(server.seen.last, 'POST /v1/mcp/oauth/finish Bearer access-1');
+  });
+
+  test('a client that returns sign-ins by a link refuses to link X, whose '
+      'return it does not hear, before it asks the server', () async {
+    final api = await signedIn(
+      server,
+      gateway: const HttpGateway(mcpReturnsToApp: true),
+    );
+
+    await expectLater(
+      api.linkX('b'),
+      throwsA(
+        isA<Exception>().having(
+          (e) => '$e',
+          'message',
+          contains('cannot finish an X link'),
+        ),
+      ),
+    );
+    expect(server.seen.where((seen) => seen.contains('x-link')), isEmpty);
   });
 }

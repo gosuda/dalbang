@@ -173,16 +173,10 @@ func writeOldAccounts(t *testing.T, path string) {
 		sql  string
 		args []any
 	}{
-		{
-			`INSERT INTO invites (id, code_hash, email, role, expires_at, created_by, accepted)
-			VALUES ('inv-named', X'01', 'bob@example.com', 'member', ?, 'acc-admin', 1)`,
-			[]any{expires},
-		},
-		{
-			`INSERT INTO invites (id, code_hash, email, role, expires_at, created_by, accepted)
-			VALUES ('inv-open', X'02', '', 'member', ?, 'acc-admin', 1)`,
-			[]any{expires},
-		},
+		{`INSERT INTO invites (id, code_hash, email, role, expires_at, created_by, accepted)
+			VALUES ('inv-named', X'01', 'bob@example.com', 'member', ?, 'acc-admin', 1)`, []any{expires}},
+		{`INSERT INTO invites (id, code_hash, email, role, expires_at, created_by, accepted)
+			VALUES ('inv-open', X'02', '', 'member', ?, 'acc-admin', 1)`, []any{expires}},
 		{
 			`INSERT INTO events (id, stream, kind, kind_version, time, actor, payload)
 			VALUES ('evt-1', 'instance', 'setup.claimed', 1, ?, '', '{"account_id":"acc-admin"}')`,

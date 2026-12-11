@@ -99,23 +99,6 @@ final class FakeGateway implements Gateway {
     required String password,
   }) => _answer('acceptInvite $server $code $email $name $password');
 
-  @override
-  Future<Api> exchangeAppCode(Uri server, AppCode code) => _answer(
-    'exchangeAppCode $server ${code.code} ${code.verifier} ${code.redirect}',
-  );
-
-  /// The address confirmEmail confirms.
-  var confirmedEmail = 'ada@example.com';
-
-  @override
-  Future<String> confirmEmail(Uri server, String token) async {
-    calls.add('confirmEmail $server $token');
-    if (failure case final failure?) {
-      throw failure;
-    }
-    return confirmedEmail;
-  }
-
   /// The provider's page an organisation's sign-in starts at.
   var ssoPage = Uri.parse('https://idp.example/authorize?state=s');
 
@@ -147,6 +130,23 @@ final class FakeGateway implements Gateway {
   }) {
     verifiers.add(verifier);
     return _answer('exchangeSso $server $code');
+  }
+
+  @override
+  Future<Api> exchangeAppCode(Uri server, AppCode code) => _answer(
+    'exchangeAppCode $server ${code.code} ${code.verifier} ${code.redirect}',
+  );
+
+  /// The address confirmEmail confirms.
+  var confirmedEmail = 'ada@example.com';
+
+  @override
+  Future<String> confirmEmail(Uri server, String token) async {
+    calls.add('confirmEmail $server $token');
+    if (failure case final failure?) {
+      throw failure;
+    }
+    return confirmedEmail;
   }
 }
 
@@ -243,9 +243,6 @@ final class FakeApi with FakeTeams implements Api {
   /// Each answer to an MCP question: its id, action and content as JSON.
   final mcpAnswers = <String>[];
 
-  /// The attentions acknowledged, in order.
-  final acknowledged = <String>[];
-
   var channelList = <Channel>[];
 
   /// Each channel call: its verb, the channel or bot id, and for a create
@@ -253,18 +250,25 @@ final class FakeApi with FakeTeams implements Api {
   final channelCalls = <String>[];
   final channelInputs = <ChannelInput>[];
 
-  /// The push subscriptions posted, each as its JSON.
-  final pushSubscriptions = <Map<String, Object?>>[];
-
-  /// The app sign-in codes made, each as its redirect and challenge.
-  final appCodes = <String>[];
-
   /// The problem a Test answers for each channel id; a channel absent
   /// from it tests ready.
   var testProblems = <String, ChannelProblem>{};
 
   /// What an X link answers as X's sign-in.
   Uri? xSignIn;
+
+  /// The attentions acknowledged, in order.
+  final acknowledged = <String>[];
+
+  /// The push subscriptions posted, each as its JSON.
+  final pushSubscriptions = <Map<String, Object?>>[];
+
+  /// The app sign-in codes made, each as its redirect and challenge.
+  final appCodes = <String>[];
+
+  /// What starting an X link throws before the server is asked, as a gateway
+  /// that cannot finish one does, if anything.
+  Exception? xLinkRefusal;
 
   /// What finishing an X link throws, if anything; else it answers the X
   /// channel of xLinked.
@@ -380,7 +384,7 @@ final class FakeApi with FakeTeams implements Api {
   @override
   Future<ServerStatus> serverStatus() async => status;
 
-  /// What GET /v1/me throws, if anything; it answers account otherwise.
+  /// What GET /v1/me throws instead of answering account, if anything.
   Exception? accountFailure;
 
   /// What changeEmail and sendEmailConfirmation throw, if anything.
@@ -900,6 +904,9 @@ final class FakeApi with FakeTeams implements Api {
 
   @override
   Future<Uri> linkX(String botId) async {
+    if (xLinkRefusal case final refusal?) {
+      throw refusal;
+    }
     channelCalls.add('linkX $botId');
     return xSignIn ?? (throw notServed);
   }
@@ -950,27 +957,6 @@ final class FakeApi with FakeTeams implements Api {
   }
 
   @override
-  Future<void> acknowledgeAttention(String id) async {
-    if (acknowledgeFailure case final failure?) {
-      throw failure;
-    }
-    acknowledged.add(id);
-  }
-
-  @override
-  Future<void> subscribePush(PushSubscriptionInput subscription) async =>
-      pushSubscriptions.add(subscription.toJson());
-
-  @override
-  Future<String> createAppCode(AppRedirect redirect, String challenge) async {
-    appCodes.add('$redirect $challenge');
-    return 'code-${appCodes.length}';
-  }
-
-  /// Whether the session was signed out.
-  var signedOut = false;
-
-  @override
   Future<String> transcribe(Uint8List recording) async {
     recordings.add('transcribe ${recording.length}');
     if (speechFailure case final failure?) {
@@ -994,6 +980,27 @@ final class FakeApi with FakeTeams implements Api {
     voiceLinks.add(link);
     return link;
   }
+
+  @override
+  Future<void> acknowledgeAttention(String id) async {
+    if (acknowledgeFailure case final failure?) {
+      throw failure;
+    }
+    acknowledged.add(id);
+  }
+
+  @override
+  Future<void> subscribePush(PushSubscriptionInput subscription) async =>
+      pushSubscriptions.add(subscription.toJson());
+
+  @override
+  Future<String> createAppCode(AppRedirect redirect, String challenge) async {
+    appCodes.add('$redirect $challenge');
+    return 'code-${appCodes.length}';
+  }
+
+  /// Whether the session was signed out.
+  var signedOut = false;
 
   @override
   Future<void> signOut() async => signedOut = true;

@@ -542,25 +542,6 @@ func TestVoice_dictationAndMemos(t *testing.T) {
 	})
 }
 
-// A voice memo to another account's bot answers as one to an unknown bot,
-// not_found, and its recording is not transcribed.
-func TestVoice_memoToAnotherAccountsBot(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newVoiceBots(t, 0, nil)
-		rec := port.Recording{Audio: speech.Say("Water the plants")}
-		bob := b.rig.person("bob")
-
-		for name, bot := range map[string]port.BotID{"another account's": b.bot.ID, "an unknown": "no-such-bot"} {
-			_, err := b.app.PostVoiceMemo(t.Context(), bob, bot, rec)
-			wantCode(t, "a memo to "+name+" bot", err, port.CodeNotFound)
-		}
-
-		if heard := b.speech.Heard(); len(heard) != 0 {
-			t.Errorf("transcribed %d recordings, want none", len(heard))
-		}
-	})
-}
-
 // vaultValue stores a vault item of the person's and returns its value.
 func (b *voiceBots) vaultValue() string {
 	b.t.Helper()
@@ -603,4 +584,23 @@ func (b *voiceBots) monthTokens() port.TokenUsage {
 	}
 
 	return s.Tokens
+}
+
+// A voice memo to another account's bot answers as one to an unknown bot,
+// not_found, and its recording is not transcribed.
+func TestVoice_memoToAnotherAccountsBot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVoiceBots(t, 0, nil)
+		rec := port.Recording{Audio: speech.Say("Water the plants")}
+		bob := b.rig.person("bob")
+
+		for name, bot := range map[string]port.BotID{"another account's": b.bot.ID, "an unknown": "no-such-bot"} {
+			_, err := b.app.PostVoiceMemo(t.Context(), bob, bot, rec)
+			wantCode(t, "a memo to "+name+" bot", err, port.CodeNotFound)
+		}
+
+		if heard := b.speech.Heard(); len(heard) != 0 {
+			t.Errorf("transcribed %d recordings, want none", len(heard))
+		}
+	})
 }

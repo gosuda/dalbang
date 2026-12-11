@@ -54,7 +54,7 @@ func TestHost_hibernateAndWake(t *testing.T) {
 		t.Fatal("a second Boot for the owner succeeded beside the running computer")
 	}
 
-	udpStaysInside(ctx, t, comp, "on the cold boot")
+	guestDNS{comp, allowedHost, "on the cold boot"}.staysInside(ctx, t)
 	tcpLeavesOnce(ctx, t, comp)
 
 	ref := checkpointWithScreenOpen(ctx, t, comp, first.ScreenPassword)
@@ -73,7 +73,7 @@ func TestHost_hibernateAndWake(t *testing.T) {
 		t.Fatalf("no frame from the restored desktop with the new password: %v", err)
 	}
 
-	udpStaysInside(ctx, t, restored, "after the restore")
+	guestDNS{restored, allowedHost, "after the restore"}.staysInside(ctx, t)
 
 	endsCleanly(ctx, t, restored)
 
@@ -273,57 +273,92 @@ func tcpLeavesOnce(ctx context.Context, t *testing.T, comp port.Computer) {
 	}
 }
 
-// dnsQuery asks for the A record of example.com, recursion desired.
-var dnsQuery = []byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01")
+// dnsQueryFor asks for the A record of name, recursion desired.
+func dnsQueryFor(name string) []byte {
+	query := []byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+
+	for label := range strings.SplitSeq(strings.TrimSuffix(name, "."), ".") {
+		query = append(append(query, byte(len(label))), label...)
+	}
+
+	return append(query, 0x00, 0x00, 0x01, 0x00, 0x01)
+}
 
 // udpProbe sends the printf format $2 as one datagram to port 53 of $1 from
 // the guest and prints, in hex, the header of a reply that arrives within
 // 3 s.
 const udpProbe = `exec 3<>"/dev/udp/$1/53" && printf "$2" >&3 && timeout 3 head -c 12 <&3 | od -An -tx1`
 
-// udpStaysInside checks that a guest process gets an answer with records
-// over UDP from gvx's resolver, so lookups work, and none from a public
-// resolver that answers the host, so the query did not leave the sandbox.
-func udpStaysInside(ctx context.Context, t *testing.T, comp port.Computer, when string) {
+// guestDNS asks DNS questions about name from inside the guest comp, over UDP;
+// when says when, for the failure messages.
+type guestDNS struct {
+	comp       port.Computer
+	name, when string
+}
+
+// staysInside checks that a guest process gets an answer with records over UDP
+// from gvx's resolver, so lookups work, and none from a public resolver that
+// answers the host, so the query did not leave the sandbox. The name must be
+// one the computer's network policy admits: gvx's resolver refuses any other
+// (refused).
+func (g guestDNS) staysInside(ctx context.Context, t *testing.T) {
 	t.Helper()
 
-	if _, err := hostDNSHeader(ctx, "1.1.1.1:53"); err != nil {
+	if _, err := hostDNSHeader(ctx, "1.1.1.1:53", g.name); err != nil {
 		t.Fatalf("the host gets no answer from 1.1.1.1 over UDP, so the guest's silence would prove nothing: %v", err)
 	}
 
-	var format strings.Builder
-	for _, b := range dnsQuery {
-		fmt.Fprintf(&format, "\\x%02x", b)
+	if header := g.reply(ctx, t, "10.0.2.3"); len(header) != 12 || header[3]&0x0f != 0 || header[6]|header[7] == 0 {
+		t.Errorf("gvx's resolver answered with header % x %s, want 12 bytes, no error and at least one record", header, g.when)
 	}
 
-	reply := func(resolver string) []byte {
-		var out, errOut strings.Builder
-
-		status, err := comp.Exec(ctx, port.ExecSpec{Argv: []string{"bash", "-c", udpProbe, "bash", resolver, format.String()}, Stdout: &out, Stderr: &errOut})
-		if err != nil || status != 0 {
-			t.Fatalf("UDP probe of %s %s = %d, %v; stderr %q", resolver, when, status, err, errOut.String())
-		}
-
-		header, err := hex.DecodeString(strings.Join(strings.Fields(out.String()), ""))
-		if err != nil {
-			t.Fatalf("UDP probe of %s %s printed %q: %v", resolver, when, out.String(), err)
-		}
-
-		return header
-	}
-
-	if header := reply("10.0.2.3"); len(header) != 12 || header[3]&0x0f != 0 || header[6]|header[7] == 0 {
-		t.Errorf("gvx's resolver answered with header % x %s, want 12 bytes, no error and at least one record", header, when)
-	}
-
-	if header := reply("1.1.1.1"); len(header) != 0 {
-		t.Errorf("a query to 1.1.1.1 over UDP got the reply header % x %s, want none", header, when)
+	if header := g.reply(ctx, t, "1.1.1.1"); len(header) != 0 {
+		t.Errorf("a query to 1.1.1.1 over UDP got the reply header % x %s, want none", header, g.when)
 	}
 }
 
-// hostDNSHeader sends dnsQuery from the host to server over UDP and returns
-// the header of the reply.
-func hostDNSHeader(ctx context.Context, server string) ([]byte, error) {
+// dnsRefused is the response code REFUSED.
+const dnsRefused = 5
+
+// refused checks that gvx's resolver refuses the query, because the
+// computer's network policy could admit no connection by the name, so the
+// query reaches no resolver of the host.
+func (g guestDNS) refused(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	if header := g.reply(ctx, t, "10.0.2.3"); len(header) != 12 || header[3]&0x0f != dnsRefused {
+		t.Errorf("gvx's resolver answered a query for %s with header % x %s, want 12 bytes and the code REFUSED", g.name, header, g.when)
+	}
+}
+
+// reply sends the query as one datagram from the guest to port 53 of
+// resolver and returns the header of the reply, none when no reply arrives.
+func (g guestDNS) reply(ctx context.Context, t *testing.T, resolver string) []byte {
+	t.Helper()
+
+	var format strings.Builder
+	for _, b := range dnsQueryFor(g.name) {
+		fmt.Fprintf(&format, "\\x%02x", b)
+	}
+
+	var out, errOut strings.Builder
+
+	status, err := g.comp.Exec(ctx, port.ExecSpec{Argv: []string{"bash", "-c", udpProbe, "bash", resolver, format.String()}, Stdout: &out, Stderr: &errOut})
+	if err != nil || status != 0 {
+		t.Fatalf("UDP probe of %s %s = %d, %v; stderr %q", resolver, g.when, status, err, errOut.String())
+	}
+
+	header, err := hex.DecodeString(strings.Join(strings.Fields(out.String()), ""))
+	if err != nil {
+		t.Fatalf("UDP probe of %s %s printed %q: %v", resolver, g.when, out.String(), err)
+	}
+
+	return header
+}
+
+// hostDNSHeader sends the query for name from the host to server over UDP and
+// returns the header of the reply.
+func hostDNSHeader(ctx context.Context, server, name string) ([]byte, error) {
 	var d net.Dialer
 
 	conn, err := d.DialContext(ctx, "udp", server)
@@ -336,7 +371,7 @@ func hostDNSHeader(ctx context.Context, server string) ([]byte, error) {
 		return nil, err
 	}
 
-	if _, err := conn.Write(dnsQuery); err != nil {
+	if _, err := conn.Write(dnsQueryFor(name)); err != nil {
 		return nil, err
 	}
 

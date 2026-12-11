@@ -18,11 +18,16 @@ const _firstRetryDelay = Duration(seconds: 1);
 const _maxRetryDelay = Duration(seconds: 30);
 
 final class HttpGateway implements Gateway {
-  const HttpGateway({this.keep});
+  const HttpGateway({this.keep, this.mcpReturnsToApp = false});
 
   /// Where a native build keeps its session between launches; null on the
   /// web, which keeps none.
   final SessionKeep? keep;
+
+  /// Whether the redirect of an MCP sign-in that this client starts links the
+  /// app (return_to app), as a native build's does, rather than posts on the
+  /// web client's channel (return_to web, which the server assumes).
+  final bool mcpReturnsToApp;
 
   @override
   Future<bool> setupClaimed(Uri server) async {
@@ -129,6 +134,7 @@ final class HttpGateway implements Gateway {
         client,
         Session.decode(_object(body)),
         keep,
+        returnToApp: mcpReturnsToApp,
       );
     } on Object {
       client.close();
@@ -170,7 +176,13 @@ final class HttpGateway implements Gateway {
         kept.refreshToken,
         keep,
       );
-      final api = await HttpApi._start(kept.server, client, session, keep);
+      final api = await HttpApi._start(
+        kept.server,
+        client,
+        session,
+        keep,
+        returnToApp: mcpReturnsToApp,
+      );
       return (kept.server, api);
     } on ApiException catch (e) {
       client.close();
@@ -192,7 +204,13 @@ final class HttpGateway implements Gateway {
           await _request(client, 'POST', server.resolve(path), body: body),
         ),
       );
-      return await HttpApi._start(server, client, session, keep);
+      return await HttpApi._start(
+        server,
+        client,
+        session,
+        keep,
+        returnToApp: mcpReturnsToApp,
+      );
     } on Object {
       client.close();
       rethrow;
@@ -205,16 +223,23 @@ final class HttpGateway implements Gateway {
 /// revokes the whole session. A build with a keep saves the refresh token
 /// that each refresh brings, before any call uses the new session.
 final class HttpApi implements Api {
-  HttpApi._(this._server, this._http, this._session, this._keep);
+  HttpApi._(
+    this._server,
+    this._http,
+    this._session,
+    this._keep,
+    this._returnToApp,
+  );
 
   /// _start is a session that has just begun, which the device keeps.
   static Future<HttpApi> _start(
     Uri server,
     http.Client client,
     Session session,
-    SessionKeep? keep,
-  ) async {
-    final api = HttpApi._(server, client, session, keep);
+    SessionKeep? keep, {
+    required bool returnToApp,
+  }) async {
+    final api = HttpApi._(server, client, session, keep, returnToApp);
     await api._keepSession(session);
     return api;
   }
@@ -222,7 +247,13 @@ final class HttpApi implements Api {
   final Uri _server;
   final http.Client _http;
   final SessionKeep? _keep;
+  final bool _returnToApp;
   Session _session;
+
+  /// The query of a request that may start an MCP sign-in: how its redirect
+  /// hands the result back. The server's default, web, needs none.
+  Map<String, String>? get _signInQuery =>
+      _returnToApp ? const {'return_to': 'app'} : null;
   Future<void>? _refreshing;
 
   @override
@@ -516,7 +547,9 @@ final class HttpApi implements Api {
   @override
   Future<McpConnection> createMcpServer(McpServerInput input) async =>
       McpConnection.decode(
-        _object(await _call('POST', 'v1/mcp-servers', input.toJson())),
+        _object(
+          await _call('POST', 'v1/mcp-servers', input.toJson(), _signInQuery),
+        ),
       );
 
   @override
@@ -525,7 +558,12 @@ final class HttpApi implements Api {
     McpServerInput input,
   ) async => McpConnection.decode(
     _object(
-      await _call('PUT', 'v1/mcp-servers/${_segment(id)}', input.toJson()),
+      await _call(
+        'PUT',
+        'v1/mcp-servers/${_segment(id)}',
+        input.toJson(),
+        _signInQuery,
+      ),
     ),
   );
 
@@ -536,7 +574,14 @@ final class HttpApi implements Api {
   @override
   Future<McpConnection> connectMcpServer(String id) async =>
       McpConnection.decode(
-        _object(await _call('POST', 'v1/mcp-servers/${_segment(id)}/connect')),
+        _object(
+          await _call(
+            'POST',
+            'v1/mcp-servers/${_segment(id)}/connect',
+            null,
+            _signInQuery,
+          ),
+        ),
       );
 
   @override
@@ -598,10 +643,18 @@ final class HttpApi implements Api {
   );
 
   @override
-  Future<Uri> linkX(String botId) async => signInAddress(
-    _object(await _call('POST', 'v1/bots/${_segment(botId)}/x-link'))
-        .string('sign_in_url'),
-  );
+  Future<Uri> linkX(String botId) async {
+    if (_returnToApp) {
+      throw Exception(
+        'This app cannot finish an X link. Open dalbang in a web browser '
+        'to link your X account.',
+      );
+    }
+    return signInAddress(
+      _object(await _call('POST', 'v1/bots/${_segment(botId)}/x-link'))
+          .string('sign_in_url'),
+    );
+  }
 
   @override
   Future<Channel> finishXLink(String state, String handoff) async =>
@@ -791,23 +844,6 @@ final class HttpApi implements Api {
   ScreenLink openScreen() => _ScreenSocket(this);
 
   @override
-  Future<void> acknowledgeAttention(String id) =>
-      _call('POST', 'v1/attentions/${_segment(id)}/acknowledge');
-
-  @override
-  Future<void> subscribePush(PushSubscriptionInput subscription) =>
-      _call('POST', 'v1/push-subscriptions', subscription.toJson());
-
-  @override
-  Future<String> createAppCode(AppRedirect redirect, String challenge) async =>
-      _object(
-        await _call('POST', 'v1/app-sign-in/codes', {
-          'redirect_uri': redirect.text,
-          'code_challenge': challenge,
-        }),
-      ).string('code');
-
-  @override
   Future<String> transcribe(Uint8List recording) async => _object(
     _decode(
       await _exchange('POST', 'v1/speech/transcriptions', _Body.pcm(recording)),
@@ -831,6 +867,23 @@ final class HttpApi implements Api {
   @override
   VoiceLink openVoice(String botId, VoiceMode mode) =>
       _VoiceSocket(this, botId, mode);
+
+  @override
+  Future<void> acknowledgeAttention(String id) =>
+      _call('POST', 'v1/attentions/${_segment(id)}/acknowledge');
+
+  @override
+  Future<void> subscribePush(PushSubscriptionInput subscription) =>
+      _call('POST', 'v1/push-subscriptions', subscription.toJson());
+
+  @override
+  Future<String> createAppCode(AppRedirect redirect, String challenge) async =>
+      _object(
+        await _call('POST', 'v1/app-sign-in/codes', {
+          'redirect_uri': redirect.text,
+          'code_challenge': challenge,
+        }),
+      ).string('code');
 
   /// signOut ends the session and the one the device kept. A session that
   /// has ended already counts as signed out: revoked, or past its refresh

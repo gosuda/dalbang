@@ -170,7 +170,7 @@ func TestNew_appSignInTokenReadsTheUseCase(t *testing.T) {
 
 // TestNew_appSignInPageIsTheWebApp: the system browser's sign-in page is the
 // web client, whatever its query, with or without a session: the web
-// client's router shows the approval of row 29.
+// client's router shows the approval of row 34.
 func TestNew_appSignInPageIsTheWebApp(t *testing.T) {
 	t.Parallel()
 

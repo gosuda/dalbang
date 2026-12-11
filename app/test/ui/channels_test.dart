@@ -402,12 +402,14 @@ void main() {
     expect(find.text('Linked as @ada'), findsOneWidget);
   });
 
-  testWidgets('an X link on a platform that hears no return opens nothing', (
+  testWidgets('an X link that the gateway refuses to start opens nothing', (
     tester,
   ) async {
-    workspace.dispose();
-    workspace = Workspace(api: api, marks: memoryMarks(), browser: browser);
     api.xSignIn = Uri.parse('https://x.com/i/oauth2/authorize?state=s');
+    api.xLinkRefusal = Exception(
+      'This app cannot finish an X link. Open dalbang in a web browser to '
+      'link your X account.',
+    );
     await open(tester);
     await tester.tap(find.text('Link X account'));
     await tester.pumpAndSettle();

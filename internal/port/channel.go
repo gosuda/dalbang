@@ -597,7 +597,8 @@ type ChannelWatchStore interface {
 }
 
 // ChannelMessageStore keeps the messages channels received until tasks take
-// them up, and which task answers which.
+// them up, and which task answers which, until the retention sweep drops the
+// old ones.
 type ChannelMessageStore interface {
 	// ReceiveChannelMessage stores m, waiting, on its stored channel. It
 	// fails with ErrConflict when m.ID is taken or the channel holds a

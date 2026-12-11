@@ -8,7 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../fakes.dart';
-import '../team_fakes.dart' show FakeSsoReturns;
+import '../team_fakes.dart';
 
 const challenge = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
 
@@ -87,7 +87,6 @@ void main() {
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
         voice: FakeVoice().devices,
-        returns: null,
         ssoReturns: FakeSsoReturns(),
         page: LaunchPage(
           Uri.parse('https://dalbang.test/app-sign-in?$query'),

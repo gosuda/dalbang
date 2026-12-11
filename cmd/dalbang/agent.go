@@ -20,11 +20,9 @@ import (
 	"gosuda.org/dalbang/internal/out/media"
 	"gosuda.org/dalbang/internal/out/oidc"
 	"gosuda.org/dalbang/internal/out/otel"
-	"gosuda.org/dalbang/internal/out/realtime"
 	"gosuda.org/dalbang/internal/out/responses"
 	"gosuda.org/dalbang/internal/out/slack"
 	"gosuda.org/dalbang/internal/out/smtp"
-	"gosuda.org/dalbang/internal/out/speech"
 	"gosuda.org/dalbang/internal/out/webpush"
 	"gosuda.org/dalbang/internal/out/x"
 	"gosuda.org/dalbang/internal/port"
@@ -77,34 +75,6 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 	}
 
 	return ag, nil
-}
-
-// voice builds the speech endpoint and the realtime model of c; nil for
-// each that c leaves out.
-func (c config) voice() (port.Speech, port.Realtime, error) {
-	var (
-		sp port.Speech
-		rt port.Realtime
-	)
-
-	if c.Speech.BaseURL != "" {
-		s, err := speech.New(http.DefaultTransport, c.Speech.speechConfig())
-		if err != nil {
-			return nil, nil, err
-		}
-		sp = s
-	}
-
-	// resolve has checked the realtime model; empty offers none.
-	if ref, err := parseModel(c.Speech.RealtimeModel); err == nil {
-		r, err := realtime.New(c.Speech.realtimeConfig(ref, c.Providers.of(ref.Provider)))
-		if err != nil {
-			return nil, nil, err
-		}
-		rt = r
-	}
-
-	return sp, rt, nil
 }
 
 // mcp builds the client of the MCP servers accounts connect, which reaches

@@ -30,14 +30,14 @@ Future<String> next(
 
 void main() {
   test('the returns of X links are heard on their own channel', () async {
-    final returns = platformMcpReturns()!;
+    final returns = platformMcpReturns();
 
     expect(await next(returns, 'x1', name: 'dalbang-x-link'), 'x1');
     expect(await next(returns, 's1'), 's1');
   });
 
   test('a shell after a sign-out hears returns on the same stream', () async {
-    final returns = platformMcpReturns()!;
+    final returns = platformMcpReturns();
 
     expect(await next(returns, 's1'), 's1');
     expect(await next(returns, 's2'), 's2');
@@ -46,7 +46,7 @@ void main() {
   test(
     'a return posted while nothing listens reaches no later listener',
     () async {
-      final returns = platformMcpReturns()!;
+      final returns = platformMcpReturns();
       await returns.listen((_) {}).cancel();
       land('s1');
       await Future<void>.delayed(const Duration(milliseconds: 200));
