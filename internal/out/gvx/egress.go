@@ -45,7 +45,8 @@ type egress struct {
 // when it calls it (relayTCP in gvx's pkg/netbackend/nat_forwarder.go), so
 // a refused connection has had its TCP handshake with the host, but none of
 // the guest's bytes reach it: they are read here, and relayed only once
-// Admits allows them. gfire-sigs/gvx#485 asks for a check before the dial.
+// Admits allows them. gvx's Config.TCPEgressFilter checks before the dial
+// (gfire-sigs/gvx#485), and the worker does not set it.
 // While an operator list is set, LAN isolation is off (sandboxConfig), so
 // that holds for the private, link-local and loopback addresses too: they
 // get the handshake, never a byte, unless the list holds them.
