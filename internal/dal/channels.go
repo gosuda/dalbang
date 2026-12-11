@@ -1,11 +1,13 @@
 package dal
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"gosuda.org/dalbang/internal/port"
@@ -286,15 +288,22 @@ func scanChannelMessage(row scanner) (port.ChannelMessage, error) {
 	return m, nil
 }
 
+// WaitingChannelMessages sorts the messages in Go, as DropChannelMessages
+// compares their times there: the text of a time does not sort as the time
+// does.
 func (t *tx) WaitingChannelMessages(ctx context.Context, bot port.BotID) ([]port.ChannelMessage, error) {
 	rows, err := t.sql.QueryContext(ctx, `
 		SELECT `+channelMessageColumns+` FROM channel_messages m JOIN channels c ON c.id = m.channel
-		WHERE c.bot = ? AND m.task IS NULL ORDER BY m.received_at, m.id`, string(bot))
+		WHERE c.bot = ? AND m.task IS NULL`, string(bot))
 
 	msgs, err := scanAll(rows, err, scanChannelMessage)
 	if err != nil {
 		return nil, fmt.Errorf("waiting messages of bot %s: %w", bot, err)
 	}
+
+	slices.SortFunc(msgs, func(a, b port.ChannelMessage) int {
+		return cmp.Or(a.ReceivedAt.Compare(b.ReceivedAt), cmp.Compare(a.ID, b.ID))
+	})
 
 	return msgs, nil
 }
