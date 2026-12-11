@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/ui/voice.dart';
 import 'package:dalbang/voice/devices.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -181,6 +182,7 @@ void main() {
     final microphone = h.voice.microphones.last;
     expect(link.mode, VoiceMode.pipeline);
     expect(h.voice.players.last.prepared, isTrue);
+    await h.say(link, {'type': 'state', 'state': 'listening'});
 
     microphone.say(Uint8List(960));
     await tester.tap(find.text('Talk'));
@@ -197,10 +199,59 @@ void main() {
     await h.close();
   });
 
+  testWidgets('pipeline: Talk waits for the socket to open, and the '
+      'utterance after it goes out whole', (tester) async {
+    final link = await talk(tester);
+    final microphone = h.voice.microphones.last;
+    final talkButton = find.widgetWithText(FilledButton, 'Talk');
+    expect(find.text('Connecting…'), findsOneWidget);
+    expect(tester.widget<FilledButton>(talkButton).onPressed, isNull);
+
+    await tester.tap(talkButton);
+    await tester.pump();
+    microphone.say(Uint8List(960));
+    expect(find.text('Done talking'), findsNothing);
+    expect(link.audio, isEmpty);
+    expect(link.sent, isEmpty);
+
+    await h.say(link, {'type': 'state', 'state': 'listening'});
+    expect(tester.widget<FilledButton>(talkButton).onPressed, isNotNull);
+    await tester.tap(talkButton);
+    await tester.pump();
+    microphone
+      ..say(Uint8List(480))
+      ..say(Uint8List(960));
+    await tester.tap(find.text('Done talking'));
+    await tester.pump();
+
+    expect([for (final a in link.audio) a.length], [480, 960]);
+    expect(link.sentTypes, ['end_of_speech']);
+    await h.close();
+  });
+
+  testWidgets('a press before the socket opens starts no utterance, which '
+      'would reach the server with its start cut off', (tester) async {
+    final link = await talk(tester);
+    final microphone = h.voice.microphones.last;
+    final session = tester.widget<VoicePanel>(find.byType(VoicePanel)).session;
+
+    await session.press();
+    microphone.say(Uint8List(960));
+    await h.say(link, {'type': 'state', 'state': 'listening'});
+    microphone.say(Uint8List(480));
+
+    expect(session.pushing, isFalse);
+    expect(find.text('Talk'), findsOneWidget);
+    expect(link.audio, isEmpty);
+    expect(link.sent, isEmpty);
+    await h.close();
+  });
+
   testWidgets('pipeline: an utterance ends at five minutes, as Done talking '
       'ends it, and what follows stays on the device', (tester) async {
     final link = await talk(tester);
     final microphone = h.voice.microphones.last;
+    await h.say(link, {'type': 'state', 'state': 'listening'});
     await tester.tap(find.text('Talk'));
     await tester.pump();
     microphone
@@ -224,7 +275,7 @@ void main() {
   });
 
   testWidgets('realtime: the switch shows with a realtime model, and every '
-      'bit heard goes out', (tester) async {
+      'bit heard goes out once the socket is open', (tester) async {
     api.status = const ServerStatus(
       voice: VoiceSupport.realtime,
       diskNearlyFull: false,
@@ -237,7 +288,12 @@ void main() {
     expect(first.closed, isTrue);
     expect(link.mode, VoiceMode.realtime);
     expect(find.text('Talk'), findsNothing);
-    h.voice.microphones.last.say(Uint8List(480));
+    final microphone = h.voice.microphones.last;
+    microphone.say(Uint8List(960));
+    expect(link.audio, isEmpty, reason: 'the socket is not open yet');
+
+    await h.say(link, {'type': 'state', 'state': 'listening'});
+    microphone.say(Uint8List(480));
     expect([for (final a in link.audio) a.length], [480]);
     await h.close();
   });
