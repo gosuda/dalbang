@@ -779,7 +779,10 @@ A **vault item** answer:
   Each value is 1 to 4096 bytes of text, with newline and tab as its only
   control characters. A command variable's value is at least 8 bytes: the
   server masks a value in what a command prints only from that length, since
-  a mask on a shorter value would tell it.
+  a mask on a shorter value would tell it. A command that names a command
+  variable saved shorter, before the server refused such values, fails
+  without running. Only a fill takes a shorter value: a routine's mailbox
+  and an MCP server's token item refuse one.
 - `env_name` is needed on a command variable and refused on any other kind.
   It is an uppercase name such as `API_KEY`. A name that steers the shell or
   the loader, such as `PATH`, `HOME` or one that starts with `LD_`, is
@@ -1177,7 +1180,8 @@ Every input error is `invalid`, and its `field` is `name`,
 `instructions`, `triggers`, `trigger` for a trigger with a field its kind
 does not have, or `trigger.<field>`, such as `trigger.rule` for a rule the
 scheduler cannot read, `trigger.mailbox_item` for an item that is not a
-login listing the host, or `trigger.kind` for an update that changes the
+login listing the host or whose password is shorter than 8 bytes, too
+short to keep out of the bot's view, or `trigger.kind` for an update that changes the
 kind of a trigger it names by `id`.
 
 A **routine answer with keys** is the answer of create and update:
@@ -1218,7 +1222,8 @@ A **run** answer:
   `model`, `computer`, `step_limit`, `budget` or `internal`, or one that
   failed the run before its task: `source` (the page or mailbox could not
   be read) or `credentials` (the mailbox item is gone, does not list the
-  host, or the server refused its sign-in). `fix` says what to do, for a
+  host, holds a password shorter than 8 bytes, too short to keep out of the
+  bot's view, or the server refused its sign-in). `fix` says what to do, for a
   person.
 - `skip` is present exactly for `skipped`: `min_gap`, `run_limit`,
   `budget`, `bot_busy` or `paused`.
@@ -1791,7 +1796,10 @@ A **server** answer:
 - `token_item` is the ID of a `secure_value` vault item of the caller's
   whose `origins` list the server URL's origin. The server sends its value
   as `Authorization: Bearer` to that origin alone; choosing the item is the
-  owner's allow of that use, and the value reaches no model.
+  owner's allow of that use, and the value reaches no model. The value is at
+  least 8 bytes, since a shorter one is too short to keep out of the bot's
+  view should the server echo it: `auth.token_item` refuses an item with a
+  shorter value, and a connection whose item was shortened since fails.
 - `scopes` holds up to 32 OAuth scope tokens.
 
 Every input error is `invalid`, and its `field` is `name`,
@@ -1810,7 +1818,10 @@ PKCE with S256 and resource indicators, and the server
 registers itself as a client by dynamic client registration when it has no
 client yet at the server's authorization server. Tokens and the client
 secret are sealed to the account's vault key and never leave the server,
-but for the token endpoint and the MCP server they sign in to. An access
+but for the token endpoint and the MCP server they sign in to. Each is at
+least 8 bytes: a registration that gives a shorter client secret leaves the
+server `failed`, a sign-in given a shorter token fails with `forbidden`, and
+a refresh that does fails the connection. An access
 token the server refuses is refreshed once; a refresh token the
 authorization server refuses drops the sign-in, and the server comes back
 `needs_sign_in`.
@@ -1924,7 +1935,8 @@ sign-in without exchanging its code.
 - Errors: `not_found` (a state that has not landed or was taken, a sign-in
   of another account's, or a missing or wrong `handoff`), `expired` (a
   landed sign-in finished more than 10 minutes after it started),
-  `forbidden` (the authorization server refused the code).
+  `forbidden` (the authorization server refused the code, or issued a token
+  shorter than 8 bytes).
 
 ### MCP questions
 

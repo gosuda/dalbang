@@ -255,7 +255,8 @@ func holdsSecret(secret port.Secret, want port.TokenHash) bool {
 
 // exchange trades the parked code of in for tokens at the authorization
 // server of in's server, which must be the one its client was registered
-// with. A code the authorization server refuses fails with ErrForbidden.
+// with. A code the authorization server refuses, or tokens too short to
+// mask, fail with ErrForbidden.
 func (a *agent) exchange(ctx context.Context, in signIn) (port.MCPTokens, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
@@ -281,8 +282,12 @@ func (a *agent) exchange(ctx context.Context, in signIn) (port.MCPTokens, error)
 		return err
 	})
 
+	if err == nil {
+		err = issuedMaskable(tokens)
+	}
+
 	switch {
-	case errors.Is(err, port.ErrMCPGrantRefused):
+	case errors.Is(err, port.ErrMCPGrantRefused), errors.Is(err, errUnmaskable):
 		return port.MCPTokens{}, fmt.Errorf("%w: %w", port.ErrForbidden, err)
 	case err != nil:
 		return port.MCPTokens{}, fmt.Errorf("%w: %w", port.ErrUnavailable, err)

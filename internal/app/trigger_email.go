@@ -27,27 +27,36 @@ type mailMark struct {
 	Failing bool `json:"failing,omitempty"`
 }
 
-// mailboxItem returns the vault item s signs in with, when it is a login of
-// owner's, saved rather than a Secure Form's, whose origins list
-// https://<Host>; otherwise it fails with errNotMailbox.
-func mailboxItem(ctx context.Context, tx port.RepoTx, owner port.AccountID, s port.EmailTrigger) (port.VaultRecord, error) {
+// mailboxLogin returns the username and password of the vault item s signs
+// in with, when it is a login of owner's, saved rather than a Secure Form's,
+// whose origins list https://<Host>; otherwise it fails with errNotMailbox.
+// A password too short to mask fails with errUnmaskable: a mail server that
+// echoed it in a message would hand it to the bot unmasked.
+func (k keyring) mailboxLogin(ctx context.Context, tx port.RepoTx, owner port.AccountID, s port.EmailTrigger) (string, port.Secret, error) {
 	rec, err := tx.VaultItem(ctx, s.Mailbox)
 
 	switch {
 	case errors.Is(err, port.ErrNotFound):
-		return port.VaultRecord{}, errNotMailbox
+		return "", port.Secret{}, errNotMailbox
 	case err != nil:
-		return port.VaultRecord{}, err
+		return "", port.Secret{}, err
 	case rec.Owner != owner || rec.Task != "" || rec.Item.Kind != port.VaultLogin ||
 		!slices.Contains(rec.Item.Origins, port.Origin("https://"+s.Host)):
-		return port.VaultRecord{}, errNotMailbox
-	default:
-		return rec, nil
+		return "", port.Secret{}, errNotMailbox
 	}
+
+	key, err := k.account(ctx, tx, owner)
+	if err != nil {
+		return "", port.Secret{}, err
+	}
+
+	password, err := openForUse(rec.Values, key, port.FieldPassword)
+
+	return rec.Item.Username, password, err
 }
 
 // mailLogin returns the username and password of s's mailbox item for the
-// owner of r's bot.
+// owner of r's bot, as mailboxLogin opens them.
 func (a *agent) mailLogin(ctx context.Context, r port.Routine, s port.EmailTrigger) (string, port.Secret, error) {
 	if a.keys.server == nil {
 		return "", port.Secret{}, errNoVault
@@ -64,24 +73,9 @@ func (a *agent) mailLogin(ctx context.Context, r port.Routine, s port.EmailTrigg
 			return err
 		}
 
-		rec, err := mailboxItem(ctx, tx, b.Owner, s)
-		if err != nil {
-			return err
-		}
+		username, password, err = a.keys.mailboxLogin(ctx, tx, b.Owner, s)
 
-		key, err := a.keys.account(ctx, tx, b.Owner)
-		if err != nil {
-			return err
-		}
-
-		values, err := openValues(rec.Values, key)
-		if err != nil {
-			return err
-		}
-
-		username, password = rec.Item.Username, values[port.FieldPassword]
-
-		return nil
+		return err
 	})
 
 	return username, password, err
@@ -150,6 +144,9 @@ func (a *agent) readMailbox(ctx context.Context, r port.Routine, s port.EmailTri
 	case errors.Is(err, errNotMailbox), errors.Is(err, errNoVault):
 		return port.MailBatch{}, failedOn(port.RunFailedCredentials, fmt.Sprintf(
 			"Choose a login vault item of yours whose origins list https://%s and that holds the mailbox's username and password.", s.Host))
+	case errors.Is(err, errUnmaskable):
+		return port.MailBatch{}, failedOn(port.RunFailedCredentials, fmt.Sprintf(
+			"The password in the mailbox's vault item is shorter than %d bytes, too short to keep out of the bot's view: give the mailbox a longer password and save it in the item.", port.MinMaskedBytes))
 	case errors.Is(err, errKeyLocked):
 		return port.MailBatch{}, failedOn(port.RunFailedSource,
 			"The server cannot open your vault: ask its operator to restore the vault.key your data was made with.")

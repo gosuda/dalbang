@@ -85,6 +85,65 @@ func TestLeakOracle_mailboxPasswordNeverLeaves(t *testing.T) {
 	}
 }
 
+// TestLeakOracle_shortMailboxPasswordNeverLeaves extends the leak oracle
+// to a mailbox password shorter than port.MinMaskedBytes, which the
+// scrubber leaves out, since a mask would tell it. A routine that names
+// such a mailbox is refused, so the hostile mail server above never gets
+// the password to echo, and no sink holds it in any form.
+func TestLeakOracle_shortMailboxPasswordNeverLeaves(t *testing.T) {
+	password := rand.Text()[:port.MinMaskedBytes-1]
+	mail := &echoingMail{}
+	m := scripted()
+	dir := t.TempDir()
+	s := startInProcess(t, dir, app.Computers{}, func(blobs port.BlobStore, logger *slog.Logger) (app.Agent, error) {
+		ag, err := config{}.agent(blobs, logger)
+		ag.Model, ag.Mail = m, mail
+
+		return ag, err
+	})
+
+	_, ada := s.claim(t)
+	c := &leakClient{t: t, base: s.base, token: ada.AccessToken}
+	item := map[string]any{
+		"name": "Mailbox", "kind": "login", "origins": []string{"https://imap.example.com"}, "username": "ada@example.com",
+		"values": map[string]string{"password": password},
+	}
+	c.do(nethttp.MethodPost, "/v1/vault/items", item, nethttp.StatusCreated)
+
+	var items struct {
+		Items []port.VaultItem `json:"items"`
+	}
+
+	c.decode(call{nethttp.MethodGet, "/v1/vault/items", nil, nethttp.StatusOK}, &items)
+
+	bot := s.createBot(t, ada)
+	trigger := map[string]any{"kind": "email", "mailbox_item": items.Items[0].ID, "host": "imap.example.com", "port": 993, "folder": "INBOX"}
+	routine := map[string]any{"name": "Mail", "instructions": "Answer the mail.", "triggers": []any{trigger}}
+	c.do(nethttp.MethodPost, "/v1/bots/"+string(bot)+"/routines", routine, nethttp.StatusBadRequest)
+
+	if !strings.Contains(string(c.received()), "trigger.mailbox_item") {
+		t.Error("the refusal does not name trigger.mailbox_item")
+	}
+
+	if got := mail.passwords(); len(got) != 0 {
+		t.Errorf("the mail reader got %d logins, want none with a password too short to mask", len(got))
+	}
+
+	sinks := map[string][]byte{
+		"model requests": modelRequests(t, m),
+		"answers":        c.received(),
+		"log":            []byte(s.logs.String()),
+		"disk":           diskBytes(t, dir),
+		"events":         storedEventBytes(t, s),
+	}
+
+	for name, sink := range sinks {
+		if form, ok := leakIn(sink, []byte(password)); ok {
+			t.Errorf("the %s give the short mailbox password away as %q", name, form)
+		}
+	}
+}
+
 // call is one request of the owner's client and the status it wants.
 type call struct {
 	method, path string

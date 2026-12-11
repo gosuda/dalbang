@@ -236,6 +236,49 @@ func openValues(sealed port.Sealed, id *age.HybridIdentity) (port.VaultValues, e
 	return values, nil
 }
 
+// errUnmaskable refuses a secret shorter than port.MinMaskedBytes for a use
+// whose answer can reach the bot, as a mail server's, an MCP server's or an
+// authorization server's can: the scrubber leaves such a value out
+// (newScrubber), so an answer that echoed it would show it unmasked. Only a
+// page fill takes one, under a hold on the tabs it reached (tabHolds).
+var errUnmaskable = fmt.Errorf("a value shorter than %d bytes is too short to keep out of the bot's view", port.MinMaskedBytes)
+
+// maskable fails with errUnmaskable when one of secrets is shorter than
+// port.MinMaskedBytes and not empty: an empty one, such as a public
+// client's secret, sends nothing.
+func maskable(secrets ...port.Secret) error {
+	for _, s := range secrets {
+		err := s.Use(func(v []byte) error {
+			if len(v) > 0 && len(v) < port.MinMaskedBytes {
+				return errUnmaskable
+			}
+
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// openForUse opens field of sealed, a vault item's values, for a use other
+// than a page fill: it fails with errUnmaskable when the value is too short
+// to mask.
+func openForUse(sealed port.Sealed, id *age.HybridIdentity, field port.VaultField) (port.Secret, error) {
+	values, err := openValues(sealed, id)
+	if err != nil {
+		return port.Secret{}, err
+	}
+
+	if err := maskable(values[field]); err != nil {
+		return port.Secret{}, err
+	}
+
+	return values[field], nil
+}
+
 // cutPart splits b after the one part appendPart wrote first.
 func cutPart(b []byte) (part, rest []byte, ok bool) {
 	length, rest, ok := bytes.Cut(b, []byte(":"))

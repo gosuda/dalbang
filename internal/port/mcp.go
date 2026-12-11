@@ -129,7 +129,8 @@ const (
 type MCPAuth struct {
 	Kind MCPAuthKind `json:"kind"`
 	// Token is the secure_value item of AuthBearer, whose origins must list
-	// the server URL's origin.
+	// the server URL's origin and whose value must be at least
+	// MinMaskedBytes long.
 	Token VaultItemID `json:"token_item,omitempty"`
 	// Scopes are the OAuth scopes AuthOAuth asks for; none asks for the
 	// authorization server's defaults.
@@ -403,8 +404,9 @@ type MCPSignInStore interface {
 // MCPServers is how a person connects MCP servers for their bots. A server
 // that is not p's fails as an unknown one does, with ErrNotFound; a name p
 // uses already fails with ErrConflict. A bearer token item that is not a
-// secure_value of p's whose origins list the server URL's origin fails with
-// an *InvalidError for auth.token_item. On a server without its vault
+// secure_value of p's whose origins list the server URL's origin, or whose
+// value is shorter than MinMaskedBytes, fails with an *InvalidError for
+// auth.token_item. On a server without its vault
 // identity, every use case here and of MCPConnections fails with
 // ErrUnavailable.
 type MCPServers interface {
