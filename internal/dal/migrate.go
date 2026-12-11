@@ -681,3 +681,5 @@ var schema = []step{
 	{name: "add-computer-held-tabs", sql: `
 		ALTER TABLE computers ADD COLUMN held_tabs TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_tabs) = 'array')`},
 }
+
+// migrate_run.go applies these steps.
