@@ -52,11 +52,13 @@ func newScrubber(values []port.Secret) scrubber {
 	var s scrubber
 
 	for _, v := range values {
+		if !v.Maskable() {
+			continue
+		}
+
 		_ = v.Use(func(v []byte) error {
-			if len(v) >= port.MinMaskedBytes {
-				literal, encoded := encodings(v)
-				s.literal, s.encoded = append(s.literal, literal...), append(s.encoded, encoded...)
-			}
+			literal, encoded := encodings(v)
+			s.literal, s.encoded = append(s.literal, literal...), append(s.encoded, encoded...)
 
 			return nil
 		})
