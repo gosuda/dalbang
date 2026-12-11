@@ -56,8 +56,11 @@ class _ChatViewState extends State<ChatView> {
   Recording? _take;
   Completer<void>? _heardAll;
 
-  /// The recording being sent.
-  _Take? _submitting;
+  /// The recording being ended and sent, from the tap that stops it: its
+  /// microphone stops, drains and is let go, then what it heard goes out.
+  /// It takes over from the recording above in the same step, so the voice
+  /// buttons are never idle while a microphone still has the device.
+  _Take? _ending;
 
   /// A recording the speech service did not take, and its message, kept for
   /// Retry.
@@ -136,7 +139,8 @@ class _ChatViewState extends State<ChatView> {
   }
 
   /// _stopRecording ends the recording under way and, unless send is
-  /// false, sends what it holds.
+  /// false, sends what it holds. The voice buttons stay held from the tap
+  /// to the end, whichever way it ends.
   Future<void> _stopRecording({bool send = true}) async {
     final take = _recording;
     final microphone = _microphone;
@@ -151,37 +155,45 @@ class _ChatViewState extends State<ChatView> {
     setState(() {
       _recording = null;
       _microphone = null;
+      _heard = null;
       _take = null;
       _heardAll = null;
+      _ending = take;
     });
-    // The microphone's audio ends after stop with what it still held; a
-    // failed recording has ended already.
-    await microphone.stop();
-    if (send) {
-      await heardAll.future;
-    }
-    _heard = null;
-    await microphone.dispose();
-    final audio = recording.take();
-    if (!send) {
-      return;
-    }
-    if (audio.isEmpty) {
-      _snack('Nothing was recorded.');
-      return;
-    }
-    if (mounted) {
-      await _submit(take, audio);
+    try {
+      // The microphone's audio ends after stop with what it still held; a
+      // failed recording has ended already.
+      await microphone.stop();
+      if (send) {
+        await heardAll.future;
+      }
+      await microphone.dispose();
+      final audio = recording.take();
+      if (!send) {
+        return;
+      }
+      if (audio.isEmpty) {
+        _snack('Nothing was recorded.');
+        return;
+      }
+      if (mounted) {
+        await _submit(take, audio);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _ending = null);
+      }
     }
   }
 
   /// _submit sends a recording: its words go into the draft, for the
   /// person to edit, or to the bot as a voice memo. A speech service that
-  /// does not answer leaves the recording for Retry.
+  /// does not answer leaves the recording for Retry, which holds the voice
+  /// buttons from here, as a stopped recording already does.
   Future<void> _submit(_Take take, Uint8List audio) async {
     final api = widget.workspace.api;
     setState(() {
-      _submitting = take;
+      _ending = take;
       _refused = null;
     });
     try {
@@ -205,7 +217,7 @@ class _ChatViewState extends State<ChatView> {
       _snack('Not sent: $e');
     } finally {
       if (mounted) {
-        setState(() => _submitting = null);
+        setState(() => _ending = null);
       }
     }
   }
@@ -411,7 +423,7 @@ class _ChatViewState extends State<ChatView> {
     }
     // One recording at a time, and none while a conversation holds the
     // microphone.
-    final idle = _microphone == null && _submitting == null && _talk == null;
+    final idle = _microphone == null && _ending == null && _talk == null;
     Widget take(_Take take, String start, String stop, IconData icon) =>
         _recording == take
         ? IconButton(

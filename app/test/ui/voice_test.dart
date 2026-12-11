@@ -420,6 +420,44 @@ void main() {
     await h.close();
   });
 
+  testWidgets('a recording being stopped holds the composer: no second '
+      'microphone is taken until the first is let go', (tester) async {
+    h = ShellHarness(tester, api, FakeNotifier());
+    api.transcript = 'at seven';
+    h.voice.microphoneStopping = Completer<void>();
+    await h.open();
+    await h.select('Scout');
+    await tester.tap(find.byTooltip('Dictate'));
+    await tester.pump();
+    h.voice.microphones.last.say(Uint8List(4800));
+    await tester.tap(find.byTooltip('Stop dictating'));
+    await tester.pump();
+
+    for (final tooltip in [
+      'Dictate',
+      'Record a voice memo',
+      'Talk with Scout',
+    ]) {
+      await tester.tap(find.byTooltip(tooltip), warnIfMissed: false);
+      await tester.pump();
+    }
+    expect(h.voice.microphones, hasLength(1));
+    expect(api.voiceLinks, isEmpty);
+
+    h.voice.microphoneStopping!.complete();
+    await tester.pump();
+    expect(api.recordings, ['transcribe 4800']);
+    expect(h.voice.microphones.map((m) => (m.listening, m.disposed)), [
+      (false, true),
+    ]);
+
+    // The hold ends with the sending: the next tap records again.
+    await tester.tap(find.byTooltip('Record a voice memo'));
+    await tester.pump();
+    expect(h.voice.microphones, hasLength(2));
+    await h.close();
+  });
+
   testWidgets('a microphone that fails to start is let go: the next tap '
       'starts another', (tester) async {
     h = ShellHarness(tester, api, FakeNotifier());
