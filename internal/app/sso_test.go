@@ -451,8 +451,15 @@ func TestSSO_anAccountItCreatedCannotChangeItsAddress(t *testing.T) {
 	w := newSSOWorld(t)
 	bo := w.signedUp(t, "bo-1", "bo@example.com")
 
-	for range 6 {
-		_, err := w.a.ChangeEmail(t.Context(), bo, port.EmailChange{Email: "robert@lovelace.example", Password: rand.Text()})
+	// The blank password is the one the form sends for a password no one
+	// knows; the refusal comes before the request's own checks too.
+	for i := range 7 {
+		password := rand.Text()
+		if i == 0 {
+			password = ""
+		}
+
+		_, err := w.a.ChangeEmail(t.Context(), bo, port.EmailChange{Email: "robert@lovelace.example", Password: password})
 		wantCode(t, "ChangeEmail of an account single sign-on created", err, port.CodeSSODomain)
 
 		if !errors.Is(err, port.ErrSSOAddress) {

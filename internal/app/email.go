@@ -25,12 +25,12 @@ const maxConfirmationTokenLen = 64
 // which no one knows, and counts no failed sign-in: that account's address
 // follows its provider's.
 func (a *App) ChangeEmail(ctx context.Context, p port.Principal, req port.EmailChange) (port.Account, error) {
-	if err := req.Validate(); err != nil {
-		return port.Account{}, fmt.Errorf("change email: %w", err)
-	}
-
 	if p.Account.SSOCreated {
 		return port.Account{}, fmt.Errorf("change email: %w", port.ErrSSOAddress)
+	}
+
+	if err := req.Validate(); err != nil {
+		return port.Account{}, fmt.Errorf("change email: %w", err)
 	}
 
 	attempt, ok := a.signIns.admit(asciiLower(p.Account.Email))
