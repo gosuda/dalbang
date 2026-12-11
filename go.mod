@@ -1,6 +1,6 @@
 module gosuda.org/dalbang
 
-go 1.27.4
+go 1.27.5
 
 tool (
 	github.com/gosuda/gglint/cmd/gglint
