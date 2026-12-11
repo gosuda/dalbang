@@ -65,6 +65,12 @@ type ComputerRecord struct {
 	// back as the saved one did. The browser is restored as a process, so
 	// its tabs keep their IDs.
 	HeldTabs []TabID
+	// HeldSites are the sites a filled value too short to mask went to, once
+	// for each such fill, where the checkpoint cannot name the tabs that hold
+	// it: one saved before HeldTabs, or while a fill's tabs went unlisted. They
+	// name no tab, so a checkpoint with HeldSites and no HeldTabs holds every
+	// tab of the computer it restores.
+	HeldSites []string
 }
 
 // Repo is the persistence port, implemented by internal/dal. Raw tokens and
@@ -142,6 +148,7 @@ type RepoTx interface {
 	ChannelWatchStore
 	ChannelMessageStore
 	XLinkStore
+	XMentionStore
 	TeamStore
 	MemberStore
 	SharingStore

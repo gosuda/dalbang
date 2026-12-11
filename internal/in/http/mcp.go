@@ -73,7 +73,7 @@ type (
 // inputOf is the input of the request r with body in, whose return_to
 // query parameter says how a sign-in it starts hands its result back.
 func (in mcpServerInputBody) inputOf(r *nethttp.Request) (port.MCPServerInput, error) {
-	ret, err := returnParam(r)
+	ret, err := returnParam(r, port.MCPReturnWeb)
 
 	return port.MCPServerInput{
 		Name:      in.Name,
@@ -129,17 +129,20 @@ func (h *handler) listMCPServers(w nethttp.ResponseWriter, r *nethttp.Request, p
 // returnParam reads the return_to query parameter of a request that may
 // start a sign-in, which says how its redirect hands the result back: web
 // when the request gives none.
-func returnParam(r *nethttp.Request) (port.MCPReturn, error) {
+func returnParam[R interface {
+	~string
+	Validate() error
+}](r *nethttp.Request, web R) (R, error) {
 	values := r.URL.Query()["return_to"]
 	if len(values) == 0 {
-		return port.MCPReturnWeb, nil
+		return web, nil
 	}
 
 	if len(values) > 1 {
 		return "", &port.InvalidError{Field: "return_to", Reason: "must be given once"}
 	}
 
-	ret := port.MCPReturn(values[0])
+	ret := R(values[0])
 
 	return ret, ret.Validate()
 }
@@ -205,7 +208,7 @@ func (h *handler) deleteMCPServer(w nethttp.ResponseWriter, r *nethttp.Request, 
 }
 
 func (h *handler) connectMCPServer(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {
-	ret, err := returnParam(r)
+	ret, err := returnParam(r, port.MCPReturnWeb)
 	if err != nil {
 		h.writeError(w, r, err)
 

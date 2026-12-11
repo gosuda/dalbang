@@ -201,4 +201,24 @@ void main() {
     expect(sent, {'state': 's1', 'handoff': 'h1'});
     expect(server.seen.last, 'POST /v1/mcp/oauth/finish Bearer access-1');
   });
+
+  test('a client that returns sign-ins by a link refuses to link X, whose '
+      'return it does not hear, before it asks the server', () async {
+    final api = await signedIn(
+      server,
+      gateway: const HttpGateway(mcpReturnsToApp: true),
+    );
+
+    await expectLater(
+      api.linkX('b'),
+      throwsA(
+        isA<Exception>().having(
+          (e) => '$e',
+          'message',
+          contains('cannot finish an X link'),
+        ),
+      ),
+    );
+    expect(server.seen.where((seen) => seen.contains('x-link')), isEmpty);
+  });
 }

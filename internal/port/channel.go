@@ -304,9 +304,10 @@ func (in ChannelInput) Validate() error {
 //     timestamp;
 //   - Teams: Conversation is the conversation, Thread the activity
 //     replied to, ServiceURL the https URL the activity came from;
-//   - mailbox: Conversation is the sender's address in canonical form,
-//     which approval rules match as a recipient, Thread the message's
-//     Message-ID and Subject its subject;
+//   - mailbox: Conversation is the address the message's Reply-To names,
+//     or its sender's when it names none, in canonical form, which approval
+//     rules match as a recipient, Thread the message's Message-ID and
+//     Subject its subject;
 //   - X: Conversation is the post replied to.
 //
 // Every part is one line, so none can add a header or a field to the reply.
@@ -455,7 +456,59 @@ type XSignIn struct {
 	// Verifier is the PKCE code verifier, sealed to the account's vault key.
 	Verifier    Sealed
 	RedirectURI string
-	ExpiresAt   time.Time
+	// Return is how the redirect hands the link to the client.
+	Return    XReturn
+	ExpiresAt time.Time
+}
+
+// XReturn says how the page that X's redirect reaches hands the link to the
+// client that started it. The client names it when it starts the link,
+// since only the client knows where it can be reached.
+type XReturn string
+
+const (
+	// XReturnWeb: the page posts the handoff on the BroadcastChannel
+	// dalbang-x-link, which the pages of the server's origin share, to the
+	// web client tab that started the link.
+	XReturnWeb XReturn = "web"
+	// XReturnApp: the page links the native app at
+	// dalbang://x-link#state=<state>&handoff=<secret>.
+	XReturnApp XReturn = "app"
+)
+
+// Validate accepts web and app.
+func (r XReturn) Validate() error {
+	if r != XReturnWeb && r != XReturnApp {
+		return &InvalidError{Field: "return_to", Reason: "must be web or app"}
+	}
+
+	return nil
+}
+
+// XLanding is a link whose redirect came back: the X account the person
+// signed in to at X, kept until the client of the account that started the
+// link finishes it with the handoff secret that the page gave the browser.
+// X's code lapses within seconds, so the landing trades it at once and
+// keeps the account it names, not the code.
+type XLanding struct {
+	StateHash TokenHash
+	Account   AccountID
+	Bot       BotID
+	User      XUser
+	// Handoff is the hash of the handoff secret, which storage never keeps.
+	Handoff TokenHash
+	// ExpiresAt is the sign-in's: landing does not extend it.
+	ExpiresAt time.Time
+}
+
+// XHandoff is what finishes a landed link besides the session of the
+// account that started it: the state the link started with, and the secret
+// that the page the redirect reached gave the browser, in its body alone.
+// The state alone finishes nothing, since whoever started the link knows
+// it.
+type XHandoff struct {
+	State  string
+	Secret Secret
 }
 
 // ChannelStore keeps channels. Each names a stored bot of a stored account
@@ -534,24 +587,39 @@ type ChannelMessageStore interface {
 	DropChannelMessages(ctx context.Context, bot BotID, before time.Time) (int, error)
 }
 
-// XLinkStore keeps the links of X accounts under way and where the reading
-// of the deployment X account's mentions stands.
+// XLinkStore keeps the links of X accounts under way: started, and landed
+// until a client finishes them.
 type XLinkStore interface {
 	// CreateXSignIn stores s. It fails with ErrConflict when its state hash
 	// is taken, and with a storage failure when its account or bot is not
-	// stored, the bot is not the account's, or its verifier fails
-	// Sealed.Validate.
+	// stored, the bot is not the account's, its verifier fails
+	// Sealed.Validate, or its return fails XReturn.Validate.
 	CreateXSignIn(ctx context.Context, s XSignIn) error
 
 	// TakeXSignIn returns the sign-in whose state hash is h and deletes it,
-	// so a redirect completes a link at most once.
+	// so a redirect lands a link at most once.
 	TakeXSignIn(ctx context.Context, h TokenHash) (XSignIn, error)
 
-	// DropXSignIns deletes account's sign-ins and every sign-in that
-	// expired by now, so a new link replaces the account's unfinished one
-	// and no lapsed sign-in is kept.
-	DropXSignIns(ctx context.Context, account AccountID, now time.Time) error
+	// ParkXLanding stores l in place of its account's landing, if it had
+	// one, so an account parks at most one. It fails with ErrConflict when
+	// another account's landing has its state hash, and with a storage
+	// failure when its account or bot is not stored, or the bot is not the
+	// account's.
+	ParkXLanding(ctx context.Context, l XLanding) error
 
+	// TakeXLanding returns the landing whose state hash is h and deletes it,
+	// so a handoff finishes a link at most once.
+	TakeXLanding(ctx context.Context, h TokenHash) (XLanding, error)
+
+	// DropXSignIns deletes account's sign-ins and landing, and every
+	// sign-in and landing that expired by now, so a new link replaces the
+	// account's unfinished one and nothing lapsed is kept.
+	DropXSignIns(ctx context.Context, account AccountID, now time.Time) error
+}
+
+// XMentionStore keeps where the reading of the deployment X account's
+// mentions stands.
+type XMentionStore interface {
 	// XMentionsCursor returns the ID of the newest mention read, and fails
 	// with ErrNotFound before the first SetXMentionsCursor. The cursor is the
 	// deployment's, not a channel's: a mention its author's channel refuses

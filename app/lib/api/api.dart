@@ -280,6 +280,10 @@ abstract interface class ChannelsApi {
   /// address of X's sign-in, to open in a browser.
   Future<Uri> linkX(String botId);
 
+  /// Finishes the X link whose callback page handed over state and handoff,
+  /// with this session, and answers the X channel it made.
+  Future<Channel> finishXLink(String state, String handoff);
+
   /// The address Bot Framework posts a Teams channel's activities to: the
   /// messaging endpoint of its registration.
   Uri teamsEndpoint(String channelId);

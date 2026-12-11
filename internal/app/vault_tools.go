@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -195,11 +197,17 @@ var fillFormTool = typedTool[fillFormArgs]{
 // first what the fill may show: tab itself when req writes a value too short
 // to mask, and the screen while tab's document is in front when req writes a
 // sealed value. The fill writes only into the tab that shows req.Document,
-// which is tab. A fill that wrote nothing holds nothing.
+// which is tab. A fill that wrote nothing holds nothing. A fill that wrote a
+// short value holds each tab it opened too, such as the tab that a submit
+// opens its answer in, which shows the value as the page it came from did.
 func (m *machine) fillHeld(ctx context.Context, b port.Browser, req port.FillRequest, tab port.BrowserTab) error {
-	release, sealed := func() {}, writesSealed(req)
+	release, sealed, short := func() {}, writesSealed(req), writesShort(req)
 
-	if writesShort(req) {
+	var opened fillTabs
+
+	if short {
+		opened = listBeforeFill(ctx, b, req, tab)
+
 		var err error
 		if release, err = m.holds.hold(tab.ID); err != nil {
 			return err
@@ -212,6 +220,10 @@ func (m *machine) fillHeld(ctx context.Context, b port.Browser, req port.FillReq
 
 	err := b.FillForm(ctx, req)
 	if !errors.Is(err, port.ErrFillTarget) && !errors.Is(err, port.ErrFillOrigin) {
+		if short {
+			opened.hold(ctx, m)
+		}
+
 		return err
 	}
 
@@ -222,6 +234,59 @@ func (m *machine) fillHeld(ctx context.Context, b port.Browser, req port.FillReq
 	}
 
 	return err
+}
+
+// tabsListBound bounds the listing of the tabs around a fill, which a stop of
+// the task does not cancel: the fill may have written by then.
+const tabsListBound = 10 * time.Second
+
+// fillTabs is what tells which tabs a fill of a short value opened: the tabs
+// b listed before the fill, or why it listed none, and the sites the value
+// goes to.
+type fillTabs struct {
+	b      port.Browser
+	before []port.TabID
+	err    error
+	sites  []string
+}
+
+// listBeforeFill lists the tabs of b before req is filled into tab.
+func listBeforeFill(ctx context.Context, b port.Browser, req port.FillRequest, tab port.BrowserTab) fillTabs {
+	f := fillTabs{b: b, sites: make([]string, 0, len(req.Origins)+1)}
+	f.before, f.err = listTabs(ctx, b)
+
+	for _, o := range req.Origins {
+		f.sites = append(f.sites, urlDomain(string(o)))
+	}
+
+	f.sites = append(f.sites, urlDomain(tab.URL))
+
+	return f
+}
+
+// listTabs lists the tabs of b within tabsListBound, whether or not ctx ends.
+func listTabs(ctx context.Context, b port.Browser) ([]port.TabID, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tabsListBound)
+	defer cancel()
+
+	return b.Tabs(ctx)
+}
+
+// hold holds in m each tab that the browser lists now and did not list before
+// the fill: the fill may have opened it, and the value may be on its page. A
+// listing that failed, before the fill or after it, leaves no way to tell
+// which tabs the fill opened, so every tab is held on behalf of the sites the
+// value went to, until a listing names the tabs.
+func (f fillTabs) hold(ctx context.Context, m *machine) {
+	after, err := listTabs(ctx, f.b)
+	if err = errors.Join(f.err, err); err != nil {
+		slog.WarnContext(ctx, "the browser did not list its tabs around a fill; every tab is held until it does", "owner", m.owner, "err", err)
+		m.holds.holdUnlisted(f.sites)
+
+		return
+	}
+
+	m.holds.holdOpened(slices.DeleteFunc(after, func(tab port.TabID) bool { return slices.Contains(f.before, tab) }))
 }
 
 // writesSealed reports whether req fills a value the model must not see:

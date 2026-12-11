@@ -86,7 +86,9 @@ type leakServices struct {
 // Message-ID. The only place a secret may show is the credential it signs
 // in with; every other sink is scanned: the model's requests, the events,
 // the API's answers, the log, the data directory and what each service was
-// sent. A refresh token X rotates to is checked in the data directory
+// sent, with the authorization code of an X link and the handoff secret its
+// landing page gave, which leaves only in that page. A refresh token X
+// rotates to is checked in the data directory
 // alone: it is stored once the rounds are over, and no service holds it to
 // echo, since the scrubber does not mask it (SECURITY.md lists that risk).
 func TestLeakOracle_channelSecretsNeverLeave(t *testing.T) {
@@ -101,7 +103,7 @@ func TestLeakOracle_channelSecretsNeverLeave(t *testing.T) {
 		r.slackRound(svc)
 		r.teamsRound(svc)
 		r.mailboxRound(svc)
-		r.xRound(svc, cfg)
+		xCode, xHandoff := r.xRound(svc, cfg)
 		r.mailboxIDRound(svc)
 
 		tokens := xTokens{path: filepath.Join(cfg.DataDir, xTokensFile), identity: cfg.Vault.identity, initial: cfg.X.refreshToken}
@@ -115,7 +117,7 @@ func TestLeakOracle_channelSecretsNeverLeave(t *testing.T) {
 
 		secrets := []string{
 			svc.slack.AppToken, svc.slack.BotToken, svc.teams.Secret, svc.smtp.Password,
-			reveal(cfg.X.clientSecret), reveal(cfg.X.bearerToken), reveal(cfg.X.refreshToken), rotated,
+			reveal(cfg.X.clientSecret), reveal(cfg.X.bearerToken), reveal(cfg.X.refreshToken), rotated, xCode, xHandoff,
 		}
 		sinks := map[string][]byte{
 			"model requests":  modelRequests(t, r.model),
@@ -274,26 +276,40 @@ func (r *leakRig) mailboxIDRound(svc leakServices) {
 }
 
 // xRound links an X account and has X deliver a mention that echoes the
-// deployment's secrets, then allows the confirmation.
-func (r *leakRig) xRound(svc leakServices, cfg config) {
+// deployment's secrets, then allows the confirmation. It returns the
+// authorization code the link's redirect carried and the handoff secret its
+// landing page gave the browser. The page is where the handoff is due, so
+// the answers keep everything else but it.
+func (r *leakRig) xRound(svc leakServices, cfg config) (code, handoff string) {
+	t := r.api.t
 	r.model.Script(replyAnswers(port.ConfirmPostTool, map[string]string{})...)
 
 	signIn := decodeAnswer[struct {
 		URL string `json:"sign_in_url"`
-	}](r.api.t, r.send(post("/v1/bots/"+string(r.bot)+"/x-link", nil).as(r.ada.AccessToken), nethttp.StatusOK))
+	}](t, r.send(post("/v1/bots/"+string(r.bot)+"/x-link", nil).as(r.ada.AccessToken), nethttp.StatusOK))
 
 	u, err := url.Parse(signIn.URL)
 	if err != nil {
-		r.api.t.Fatal(err)
+		t.Fatal(err)
 	}
 
-	svc.x.SignIn("code-1", port.XUser{ID: "4242", Username: "ada_lovelace"})
-	r.send(get("/v1/x/oauth/callback?state="+url.QueryEscape(u.Query().Get("state"))+"&code=code-1"), nethttp.StatusOK)
+	code = rand.Text()
+	svc.x.SignIn(code, port.XUser{ID: "4242", Username: "ada_lovelace"})
+	page := r.api.send(get("/v1/x/oauth/callback?state="+url.QueryEscape(u.Query().Get("state"))+"&code="+url.QueryEscape(code)), nethttp.StatusOK)
+
+	state, handoff, ok := handoffIn(string(page))
+	if !ok {
+		t.Fatalf("the callback page %s gives no handoff", page)
+	}
+
+	r.send(post("/v1/x/oauth/finish", map[string]string{"state": state, "handoff": handoff}).as(r.ada.AccessToken), nethttp.StatusOK)
 
 	deployment := reveal(cfg.X.clientSecret) + " " + reveal(cfg.X.bearerToken) + " " + reveal(cfg.X.refreshToken)
 	svc.x.Mention("4242", "ada_lovelace", string(echoed(deployment)))
 	time.Sleep(time.Minute)
 	r.allowCards()
+
+	return code, handoff
 }
 
 // sentBytes is what the services were sent, but the credentials they were

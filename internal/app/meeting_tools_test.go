@@ -223,6 +223,47 @@ func TestReadCaptions_readWhileAnotherTabIsHeld(t *testing.T) {
 	})
 }
 
+// TestReadCaptions_checkpointThatNamesNoTabHoldsTheMeetingTab: a checkpoint
+// saved before tabs were kept names the sites of a fill and no tab, so the
+// computer it restores holds every tab it has open, the meeting's among
+// them. The captions list no tab, so they are refused while nothing has
+// listed the tabs, and once the browser tool has, the meeting tab that it
+// listed stays held, so they stay refused until that tab closes.
+func TestReadCaptions_checkpointThatNamesNoTabHoldsTheMeetingTab(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, _ := newCaptioningBots(t, false)
+		b.wake(b.p)
+		saveAsLegacy(t, b)
+
+		first := model.Call("call-first", "read_captions", map[string]any{})
+		b.model.Script(model.Calls(joinStandup), model.Calls(first), model.Text("Done."))
+		b.post("Join the standup and read the captions")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		listing := model.Call("call-listing", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(listing), model.Text("Read."))
+		b.post("What does the tab in front show?")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		second := model.Call("call-second", "read_captions", map[string]any{})
+		b.model.Script(model.Calls(second), model.Text("Done."))
+		b.post("Read the captions again")
+		b.allowAsAskedAfter(decided)
+
+		for _, id := range []port.ToolCallID{first.ID, listing.ID, second.ID} {
+			if res, _ := lastResult(b.transcript(), id); !res.Failed {
+				t.Errorf("call %s answered %q, want it refused: the checkpoint named no tab, so every tab is held", id, resultText(res))
+			}
+		}
+
+		wantModelNeverSaw(t, b, "Good morning")
+	})
+}
+
 // TestJoinMeeting_fitsTheBotName: a bot name may run past the
 // MaxMeetingNameRunes a meeting takes, so the bot joins as the name cut to
 // fit, and a name that fits joins whole.

@@ -110,8 +110,8 @@ class DalbangApp extends StatefulWidget {
   /// The microphone and speakers voice uses.
   final VoiceDevices voice;
 
-  /// The returns of MCP sign-ins that reach this device, and where the client
-  /// remembers the ones it started, which a sign-out forgets.
+  /// The returns of MCP sign-ins and X links that reach this device, and where
+  /// the client remembers the MCP sign-ins it started, which a sign-out forgets.
   final Stream<McpReturn> returns;
   final McpStarts? mcpStarts;
 

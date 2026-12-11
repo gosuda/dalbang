@@ -108,15 +108,15 @@ func wantOneScript(t *testing.T, rec *httptest.ResponseRecorder) {
 }
 
 // wantPostedHandoff fails the test unless the page posts the state s1 and the
-// secret the-handoff, as JSON, on the channel the web client listens on.
-func wantPostedHandoff(t *testing.T, body string) {
+// secret the-handoff, as JSON, on want, the channel the web client listens on.
+func wantPostedHandoff(t *testing.T, body, want string) {
 	t.Helper()
 
 	channel, message, ok := postedOnAChannel(t, body)
 
 	var handoff map[string]string
-	if err := json.Unmarshal([]byte(message), &handoff); !ok || err != nil || channel != "dalbang-mcp-sign-in" || handoff["state"] != "s1" || handoff["handoff"] != "the-handoff" || len(handoff) != 2 {
-		t.Errorf("the page posts %q on %q (%v), want the state s1 and the secret the-handoff as JSON on dalbang-mcp-sign-in", message, channel, err)
+	if err := json.Unmarshal([]byte(message), &handoff); !ok || err != nil || channel != want || handoff["state"] != "s1" || handoff["handoff"] != "the-handoff" || len(handoff) != 2 {
+		t.Errorf("the page posts %q on %q (%v), want the state s1 and the secret the-handoff as JSON on %s", message, channel, err, want)
 	}
 }
 
@@ -137,14 +137,14 @@ func TestNew_mcpLandingHandsTheWebClientItsHandoff(t *testing.T) {
 
 	wantPrivatePage(t, rec)
 	wantOneScript(t, rec)
-	wantPostedHandoff(t, rec.Body.String())
+	wantPostedHandoff(t, rec.Body.String(), "dalbang-mcp-sign-in")
 	wantNoSecretOutsideTheBody(t, rec, logs, "the-handoff", "the-code")
 }
 
 // wantAppLink fails the test unless the page links the app at
-// dalbang://mcp-sign-in, with the state s1 and the secret the-handoff in the
+// dalbang://<host>, with the state s1 and the secret the-handoff in the
 // link's fragment and nothing in its query.
-func wantAppLink(t *testing.T, body string) {
+func wantAppLink(t *testing.T, body, host string) {
 	t.Helper()
 
 	link := regexp.MustCompile(`<a href="(dalbang://[^"]*)">`).FindStringSubmatch(body)
@@ -158,8 +158,8 @@ func wantAppLink(t *testing.T, body string) {
 	}
 
 	fragment, err := url.ParseQuery(u.Fragment)
-	if err != nil || u.Scheme != "dalbang" || u.Host != "mcp-sign-in" || u.RawQuery != "" {
-		t.Errorf("the link %s (%v), want dalbang://mcp-sign-in with nothing in its query", link[1], err)
+	if err != nil || u.Scheme != "dalbang" || u.Host != host || u.RawQuery != "" {
+		t.Errorf("the link %s (%v), want dalbang://%s with nothing in its query", link[1], err, host)
 	}
 
 	if want := (url.Values{"state": {"s1"}, "handoff": {"the-handoff"}}); !reflect.DeepEqual(fragment, want) {
@@ -183,7 +183,7 @@ func TestNew_mcpLandingLinksTheAppItsHandoff(t *testing.T) {
 	}
 
 	wantPrivatePage(t, rec)
-	wantAppLink(t, rec.Body.String())
+	wantAppLink(t, rec.Body.String(), "mcp-sign-in")
 	wantNoSecretOutsideTheBody(t, rec, logs, "the-handoff", "the-code")
 }
 

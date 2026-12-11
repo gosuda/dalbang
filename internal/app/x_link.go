@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -28,8 +29,8 @@ func (a *agent) xLinking() error {
 
 // StartXLink keeps the sign-in's state only as its hash and its verifier
 // sealed to p's vault key, so storage alone completes no link.
-func (a *agent) StartXLink(ctx context.Context, p port.Principal, bot port.BotID) (string, error) {
-	if err := a.xLinking(); err != nil {
+func (a *agent) StartXLink(ctx context.Context, p port.Principal, bot port.BotID, ret port.XReturn) (string, error) {
+	if err := errors.Join(a.xLinking(), ret.Validate()); err != nil {
 		return "", fmt.Errorf("start X link: %w", err)
 	}
 
@@ -57,7 +58,7 @@ func (a *agent) StartXLink(ctx context.Context, p port.Principal, bot port.BotID
 
 		return tx.CreateXSignIn(ctx, port.XSignIn{
 			StateHash: hashToken(state), Account: p.Account.ID, Bot: bot, Verifier: sealed,
-			RedirectURI: a.ch.XRedirectURI, ExpiresAt: now.Add(port.XSignInLifetime),
+			RedirectURI: a.ch.XRedirectURI, Return: ret, ExpiresAt: now.Add(port.XSignInLifetime),
 		})
 	})
 	if err != nil {
@@ -74,34 +75,69 @@ func pkceChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// FinishXLink trades the code outside any transaction, so a slow X holds
-// no storage, and makes the channel in one that replaces the account's X
-// channel, if it had one, with its waiting messages.
-func (a *agent) FinishXLink(ctx context.Context, state, code string) (port.Channel, error) {
-	if err := a.xLinking(); err != nil {
-		return port.Channel{}, fmt.Errorf("finish X link: %w", err)
+// LandXLink trades the code outside any transaction, so a slow X holds no
+// storage, and at once, since X's code lapses within seconds. It finishes
+// nothing: the state is no secret from whoever started the link, so only a
+// finish that holds the handoff secret, from that account's session, makes
+// the channel.
+func (a *agent) LandXLink(ctx context.Context, state string, code port.Secret) (port.XHandoff, port.XReturn, error) {
+	if err := errors.Join(a.xLinking(), checkLanding(state, code)); err != nil {
+		return port.XHandoff{}, "", fmt.Errorf("land X link: %w", err)
 	}
 
 	s, verifier, err := a.takeXSignIn(ctx, state)
 	if err != nil {
-		return port.Channel{}, fmt.Errorf("finish X link: %w", err)
+		return port.XHandoff{}, "", fmt.Errorf("land X link: %w", err)
 	}
 
-	user, err := a.ch.X.XLinkedUser(ctx, code, verifier, s.RedirectURI)
+	var user port.XUser
+
+	err = code.Use(func(code []byte) error {
+		var err error
+
+		user, err = a.ch.X.XLinkedUser(ctx, string(code), verifier, s.RedirectURI)
+
+		return err
+	})
 
 	switch {
 	case errors.Is(err, port.ErrForbidden), errors.Is(err, port.ErrUnavailable):
-		return port.Channel{}, fmt.Errorf("finish X link: %w", err)
+		return port.XHandoff{}, "", fmt.Errorf("land X link: %w", err)
 	case err != nil:
-		return port.Channel{}, fmt.Errorf("finish X link: %w: %w", port.ErrUnavailable, err)
+		return port.XHandoff{}, "", fmt.Errorf("land X link: %w: %w", port.ErrUnavailable, err)
 	}
 
-	spec := port.XChannel{UserID: user.ID, Username: user.Username}
-	if err := spec.Validate(); err != nil {
-		return port.Channel{}, fmt.Errorf("finish X link: X named an account in a shape it does not use: %w", port.ErrUnavailable)
+	if err := (port.XChannel{UserID: user.ID, Username: user.Username}).Validate(); err != nil {
+		return port.XHandoff{}, "", fmt.Errorf("land X link: X named an account in a shape it does not use: %w", port.ErrUnavailable)
 	}
 
-	c, err := a.linkX(ctx, s, spec)
+	secret, secretHash := newToken()
+
+	err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		return tx.ParkXLanding(ctx, port.XLanding{
+			StateHash: s.StateHash, Account: s.Account, Bot: s.Bot, User: user, Handoff: secretHash, ExpiresAt: s.ExpiresAt,
+		})
+	})
+	if err != nil {
+		return port.XHandoff{}, "", fmt.Errorf("land X link: %w", err)
+	}
+
+	return port.XHandoff{State: state, Secret: port.NewSecret([]byte(secret))}, s.Return, nil
+}
+
+// FinishXLink makes the channel in one transaction that replaces the
+// account's X channel, if it had one, with its waiting messages.
+func (a *agent) FinishXLink(ctx context.Context, p port.Principal, h port.XHandoff) (port.Channel, error) {
+	if err := a.xLinking(); err != nil {
+		return port.Channel{}, fmt.Errorf("finish X link: %w", err)
+	}
+
+	l, err := a.takeXLanding(ctx, p, h)
+	if err != nil {
+		return port.Channel{}, fmt.Errorf("finish X link: %w", err)
+	}
+
+	c, err := a.linkX(ctx, l)
 	if err != nil {
 		return port.Channel{}, fmt.Errorf("finish X link: %w", err)
 	}
@@ -109,8 +145,47 @@ func (a *agent) FinishXLink(ctx context.Context, state, code string) (port.Chann
 	return c, nil
 }
 
+// takeXLanding takes the landing of h's state from storage, so a handoff
+// finishes it at most once. A landing that p cannot finish is taken too, and
+// fails as xLandingRefusal says.
+func (a *agent) takeXLanding(ctx context.Context, p port.Principal, h port.XHandoff) (port.XLanding, error) {
+	var l port.XLanding
+
+	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+
+		l, err = tx.TakeXLanding(ctx, hashToken(h.State))
+
+		return err
+	})
+	if err = cmp.Or(err, xLandingRefusal(l, p, h)); err != nil {
+		return port.XLanding{}, err
+	}
+
+	return l, nil
+}
+
+// xLandingRefusal says why p cannot finish landing l with h, or nil. A
+// landing is finished by the session of the account that started the link,
+// with the handoff secret: the state alone finishes nothing, since whoever
+// started the link knows it, and another account's session would bind the X
+// account to a bot of the starter's. A try that fails is told not found
+// before expired, so it learns nothing of the link.
+func xLandingRefusal(l port.XLanding, p port.Principal, h port.XHandoff) error {
+	switch {
+	case l.Account != p.Account.ID:
+		return fmt.Errorf("the X link is another account's: %w", port.ErrNotFound)
+	case !holdsSecret(h.Secret, l.Handoff):
+		return fmt.Errorf("the handoff secret is not the X link's: %w", port.ErrNotFound)
+	case !time.Now().Before(l.ExpiresAt):
+		return fmt.Errorf("the X link lapsed: %w", port.ErrExpired)
+	default:
+		return nil
+	}
+}
+
 // takeXSignIn takes the sign-in of state from storage, so a redirect
-// completes it at most once, and opens its verifier. One past its expiry is
+// lands it at most once, and opens its verifier. One past its expiry is
 // taken too, and fails with ErrExpired.
 func (a *agent) takeXSignIn(ctx context.Context, state string) (port.XSignIn, string, error) {
 	var (
@@ -151,29 +226,29 @@ func (a *agent) takeXSignIn(ctx context.Context, state string) (port.XSignIn, st
 	}
 }
 
-// linkX makes spec the X channel of s's account, on s's bot, in place of
-// the one the account had. A bot that is gone or no longer the account's
-// fails with ErrNotFound, an archived one with ErrConflict, and an X user
-// another account linked with ErrConflict.
-func (a *agent) linkX(ctx context.Context, s port.XSignIn, spec port.XChannel) (port.Channel, error) {
+// linkX makes the X account of landing l the X channel of l's account, on
+// l's bot, in place of the one the account had. A bot that is gone or no
+// longer the account's fails with ErrNotFound, an archived one with
+// ErrConflict, and an X user another account linked with ErrConflict.
+func (a *agent) linkX(ctx context.Context, l port.XLanding) (port.Channel, error) {
 	now := time.Now()
-	rec := port.ChannelRecord{Owner: s.Account, Channel: port.Channel{
-		ID: port.ChannelID(rand.Text()), Bot: s.Bot, Spec: spec, Enabled: true, State: port.ChannelReady, CreatedAt: now, UpdatedAt: now,
+	rec := port.ChannelRecord{Owner: l.Account, Channel: port.Channel{
+		ID: port.ChannelID(rand.Text()), Bot: l.Bot, Spec: port.XChannel{UserID: l.User.ID, Username: l.User.Username}, Enabled: true, State: port.ChannelReady, CreatedAt: now, UpdatedAt: now,
 	}}
 
 	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		b, err := tx.Bot(ctx, s.Bot)
+		b, err := tx.Bot(ctx, l.Bot)
 
 		switch {
 		case err != nil:
 			return err
-		case b.Owner != s.Account:
-			return fmt.Errorf("bot %s: %w", s.Bot, port.ErrNotFound)
+		case b.Owner != l.Account:
+			return fmt.Errorf("bot %s: %w", l.Bot, port.ErrNotFound)
 		case b.Status == port.BotArchived:
 			return errArchived
 		}
 
-		owned, err := tx.Channels(ctx, s.Account)
+		owned, err := tx.Channels(ctx, l.Account)
 		if err != nil {
 			return err
 		}

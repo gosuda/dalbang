@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -419,7 +420,7 @@ func TestRepo_Migrate_keepsUsage(t *testing.T) {
 	used := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	writeOld(t, path,
 		oldRow{`INSERT INTO accounts VALUES ('acc-1', 'ada@example.com', 'Ada', 'member', 'hash', ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
-		oldRow{`INSERT INTO bots VALUES ('bot-1', 'acc-1', 'Scout', '', 'xai', 'grok-4.7', '', 'active', ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
+		oldRow{`INSERT INTO bots (id, owner, name, avatar, model_provider, model_id, instructions, status, created_at) VALUES ('bot-1', 'acc-1', 'Scout', '', 'xai', 'grok-4.7', '', 'active', ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
 		oldRow{`INSERT INTO tasks (id, bot, state, problem, stopped, created_at) VALUES ('task-1', 'bot-1', 'done', '', 0, ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
 		oldRow{`INSERT INTO usage VALUES ('acc-1', 'bot-1', 'task-1', 'xai', 'grok-4.7', 120, 100, 30, ?)`, []any{used.UnixNano()}},
 	)
@@ -490,6 +491,26 @@ func fillBefore(t *testing.T, path, before string, queries ...query) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	migrateAndRun(t, path, old, queries)
+}
+
+// fillNamed migrates path to the steps that names lists and no others, as
+// the dalbang that had those steps would, and runs queries on it in that
+// dalbang's schema.
+func fillNamed(t *testing.T, path string, names []string, queries ...query) {
+	t.Helper()
+
+	old, err := dal.OpenNamed(path, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	migrateAndRun(t, path, old, queries)
+}
+
+func migrateAndRun(t *testing.T, path string, old *dal.Repo, queries []query) {
+	t.Helper()
 
 	if err := errors.Join(old.Migrate(t.Context()), old.Close()); err != nil {
 		t.Fatal(err)
@@ -696,5 +717,80 @@ func TestRepo_Migrate_holdsTheBlobsOfOpenTasks(t *testing.T) {
 
 	if n := sweep(); n != 1 {
 		t.Errorf("a sweep once the open task ended deleted %d blobs, want the one it held", n)
+	}
+}
+
+// mainSteps are the migration steps main ships, in its order. A database
+// records the name of each step it applied, and pendingSteps refuses one that
+// records a name its binary lacks, as a database that a newer dalbang
+// migrated, so a step that main ships keeps its name and its SQL.
+var mainSteps = []string{
+	"create-setup",
+	"create-accounts",
+	"create-sessions",
+	"create-invites",
+	"create-event-log",
+	"create-computers",
+	"create-blobs",
+	"create-bots",
+	"create-tasks",
+	"create-transcripts",
+	"create-tool-calls",
+	"create-approvals",
+	"create-usage",
+	"create-account-images",
+	"create-held-messages",
+	"index-events-by-stream",
+	"rebuild-approvals-for-rules-and-review",
+	"create-rules",
+	"create-vault",
+	"create-secure-forms",
+	"create-vault-retired",
+	"add-task-origin",
+	"create-automation",
+	"add-computer-held-sites",
+	"create-teams",
+	"add-blob-put-and-image-kept-times",
+	"add-bot-read-outside",
+	"index-message-images",
+	"add-event-team-and-recording",
+	"keep-archived-bots-private",
+	"create-task-blobs",
+	"park-mcp-sign-in-landings",
+}
+
+// TestRepo_Migrate_startsADatabaseMainMigrated: a database that main's steps
+// and no others migrated, whose computer is a checkpoint that main saved,
+// starts under this dalbang, which applies the steps main lacks and keeps the
+// checkpoint with the sites it held, and names no tab.
+func TestRepo_Migrate_startsADatabaseMainMigrated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	at := oldDecided.Format(time.RFC3339Nano)
+
+	fillNamed(t, path, mainSteps,
+		query{`INSERT INTO accounts VALUES ('acc-1', 'ada@example.com', 'Ada', 'admin', 'hash', ?)`, []any{at}},
+		query{
+			`INSERT INTO computers (owner, state, since, detail, checkpoint, held_sites) VALUES ('acc-1', 'hibernated', ?, '', 'ckpt-1', ?)`,
+			[]any{at, `["pay.example.com","shop.example.com"]`},
+		})
+
+	repo := openRepo(t, path)
+
+	var rec port.ComputerRecord
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+		rec, err = tx.Computer(ctx, "acc-1")
+
+		return err
+	}); err != nil {
+		t.Fatalf("read the computer after the migration: %v", err)
+	}
+
+	if rec.Status.State != port.StateHibernated || rec.Checkpoint != "ckpt-1" {
+		t.Errorf("after the migration the computer is %+v, want the hibernated one with checkpoint ckpt-1", rec)
+	}
+
+	if want := []string{"pay.example.com", "shop.example.com"}; !slices.Equal(rec.HeldSites, want) || len(rec.HeldTabs) != 0 {
+		t.Errorf("after the migration the checkpoint holds sites %q and tabs %q, want the sites %q and no tab", rec.HeldSites, rec.HeldTabs, want)
 	}
 }

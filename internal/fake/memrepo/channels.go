@@ -331,6 +331,8 @@ func (t *tx) CreateXSignIn(_ context.Context, s port.XSignIn) error {
 	switch {
 	case s.Verifier.Validate() != nil:
 		return fmt.Errorf("memrepo: the verifier of an X sign-in of %s is not sealed", s.Account)
+	case s.Return.Validate() != nil:
+		return fmt.Errorf("memrepo: X sign-in of %s returns %q, neither web nor app", s.Account, s.Return)
 	case hasKey(d.xSignIns, s.StateHash):
 		return port.ErrConflict
 	case !ok || bot.Owner != s.Account || !hasKey(d.accounts, s.Account):
@@ -367,8 +369,46 @@ func (t *tx) DropXSignIns(_ context.Context, account port.AccountID, now time.Ti
 	}
 
 	maps.DeleteFunc(d.xSignIns, func(_ port.TokenHash, s port.XSignIn) bool { return s.Account == account || !s.ExpiresAt.After(now) })
+	maps.DeleteFunc(d.xLandings, func(_ port.AccountID, l port.XLanding) bool { return l.Account == account || !l.ExpiresAt.After(now) })
 
 	return nil
+}
+
+func (t *tx) ParkXLanding(_ context.Context, l port.XLanding) error {
+	d, err := t.live()
+	if err != nil {
+		return err
+	}
+
+	bot, ok := d.bots[l.Bot]
+
+	switch {
+	case !ok || bot.Owner != l.Account || !hasKey(d.accounts, l.Account):
+		return fmt.Errorf("memrepo: X landing names bot %s, which is not a stored bot of %s", l.Bot, l.Account)
+	case slices.ContainsFunc(slices.Collect(maps.Values(d.xLandings)), func(o port.XLanding) bool { return o.StateHash == l.StateHash && o.Account != l.Account }):
+		return port.ErrConflict
+	default:
+		d.xLandings[l.Account] = l
+
+		return nil
+	}
+}
+
+func (t *tx) TakeXLanding(_ context.Context, h port.TokenHash) (port.XLanding, error) {
+	d, err := t.live()
+	if err != nil {
+		return port.XLanding{}, err
+	}
+
+	for account, l := range d.xLandings {
+		if l.StateHash == h {
+			delete(d.xLandings, account)
+
+			return l, nil
+		}
+	}
+
+	return port.XLanding{}, port.ErrNotFound
 }
 
 func (t *tx) XMentionsCursor(context.Context) (string, error) {

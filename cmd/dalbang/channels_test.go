@@ -208,8 +208,8 @@ func TestChannels_teamsEndToEnd(t *testing.T) {
 }
 
 // TestChannels_mailboxEndToEnd: mail that reaches the mailbox after its
-// first read starts one task, and its reply goes to the sender once
-// allowed. The IMAP and SMTP adapters reach the in-process mail server, as
+// first read starts one task, and its reply goes, once allowed, to the
+// address its Reply-To names rather than its sender's. The IMAP and SMTP adapters reach the in-process mail server, as
 // serve wires them: through the public-address-only dialer, which a test
 // resolver points at the server, with the server's certificate verified.
 func TestChannels_mailboxEndToEnd(t *testing.T) {
@@ -233,15 +233,15 @@ func TestChannels_mailboxEndToEnd(t *testing.T) {
 		})
 		synctest.Wait()
 
-		mail.Deliver(t, "From: Carol <carol@example.com>\r\nTo: "+mail.Username+"\r\nSubject: Report\r\n"+
+		mail.Deliver(t, "From: Carol <carol@example.com>\r\nReply-To: Tickets <Ticket-42@Example.com>\r\nTo: "+mail.Username+"\r\nSubject: Report\r\n"+
 			"Message-ID: <r1@example.com>\r\nDate: Thu, 10 Dec 2026 09:00:00 +0000\r\n"+
 			"Content-Type: text/plain; charset=utf-8\r\n\r\nWhere is it?\r\n")
 		time.Sleep(5 * time.Minute)
 		r.answerOnce(port.ChannelMailbox)
 
 		sent := mail.Sent()
-		if len(sent) != 1 || !slices.Equal(sent[0].To, []string{"carol@example.com"}) {
-			t.Fatalf("SMTP accepted %+v, want one reply to carol@example.com", sent)
+		if len(sent) != 1 || !slices.Equal(sent[0].To, []string{"ticket-42@example.com"}) {
+			t.Fatalf("SMTP accepted %+v, want one reply to ticket-42@example.com, the Reply-To", sent)
 		}
 
 		msg, err := netmail.ReadMessage(strings.NewReader(sent[0].Data))
@@ -321,8 +321,9 @@ func TestChannels_xEndToEnd(t *testing.T) {
 }
 
 // linkX links ada's X account, ada_lovelace on api, to the rig's bot
-// through X's consent and the callback, wants the link's token revoked,
-// and returns the account's X user ID.
+// through X's consent, the callback and her client's finish with the
+// handoff the callback's page gave, wants the link's token revoked, and
+// returns the account's X user ID.
 func (r *channelRig) linkX(api *xapi.Server) string {
 	t := r.api.t
 	t.Helper()
@@ -341,8 +342,18 @@ func (r *channelRig) linkX(api *xapi.Server) string {
 	code := api.Consent(user, q.Get("code_challenge"), q.Get("redirect_uri"), q.Get("scope"))
 	page := r.api.send(get("/v1/x/oauth/callback?state="+url.QueryEscape(q.Get("state"))+"&code="+url.QueryEscape(code)), nethttp.StatusOK)
 
-	if !strings.Contains(string(page), "@ada_lovelace") || len(api.Revoked()) != 1 || len(api.LiveAccessTokens()) != 0 {
-		t.Fatalf("the callback page %s does not name the linked account, or the link kept a token (%d revoked)", page, len(api.Revoked()))
+	state, handoff, ok := handoffIn(string(page))
+	if !ok || len(api.Revoked()) != 1 || len(api.LiveAccessTokens()) != 0 {
+		t.Fatalf("the callback page %s gives no handoff, or the link kept a token (%d revoked)", page, len(api.Revoked()))
+	}
+
+	linked := decodeAnswer[struct {
+		Spec struct {
+			Username string `json:"username"`
+		} `json:"spec"`
+	}](t, r.api.send(post("/v1/x/oauth/finish", map[string]string{"state": state, "handoff": handoff}).as(r.ada.AccessToken), nethttp.StatusOK))
+	if linked.Spec.Username != "ada_lovelace" {
+		t.Fatalf("the finish linked %+v, want ada_lovelace", linked)
 	}
 
 	return user

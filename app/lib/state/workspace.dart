@@ -51,8 +51,8 @@ final class Workspace extends ChangeNotifier {
   final Browser browser;
   final Notifier? notifier;
 
-  /// The returns of MCP sign-ins that reach this device: over the web's
-  /// channel, or as the links a native app is opened with.
+  /// The returns of MCP sign-ins and X links that reach this device: over the
+  /// web's channels, or as the links a native app is opened with.
   final Stream<McpReturn> returns;
 
   /// The MCP sign-ins this client started and has not taken the return of.
@@ -152,11 +152,16 @@ final class Workspace extends ChangeNotifier {
   /// which count as seen once it comes in front.
   final _tappedAway = <String>{};
 
+  /// The state of each X link this client started and has not taken the
+  /// return of, kept as [starts] keeps the MCP sign-ins': a tab of the web
+  /// client takes up only the returns of the links it started.
+  final _startedX = <String>{};
+
   StreamSubscription<McpReturn>? _returnSubscription;
   final _signInNotices = StreamController<String>.broadcast();
 
-  /// What became of each sign-in this client took the return of, for the
-  /// person to read.
+  /// What became of each sign-in and X link this client took the return of,
+  /// for the person to read.
   Stream<String> get mcpSignInNotices => _signInNotices.stream;
 
   /// start loads the bots and begins following the computer and server,
@@ -766,11 +771,13 @@ final class Workspace extends ChangeNotifier {
 
   /// linkX starts a link of the person's X account to bot id and opens X's
   /// sign-in in the browser. The window opens inside the person's tap, as
-  /// connectMcp's does.
+  /// connectMcp's does. The link's return finishes it here, in the tab that
+  /// started it. The app refuses to start one, since it hears no return of an
+  /// X link: the refusal comes from the gateway, before anything opens.
   Future<void> linkX(String botId) async {
     final window = browser.open();
     try {
-      await window.show(await api.linkX(botId));
+      await window.show(_rememberX(await api.linkX(botId)));
     } on Object {
       window.close();
       rethrow;
@@ -813,20 +820,37 @@ final class Workspace extends ChangeNotifier {
   /// url. It throws when the address has no state to recognize the sign-in's
   /// return by.
   Future<Uri> _remember(Uri url) async {
+    await starts.add(_stateOf(url));
+    return url;
+  }
+
+  /// _rememberX remembers the X link at url as this client's, as _remember
+  /// does a sign-in.
+  Uri _rememberX(Uri url) {
+    _startedX.add(_stateOf(url));
+    return url;
+  }
+
+  String _stateOf(Uri url) {
     final state = url.queryParameters['state'];
     if (state == null) {
       throw const ProtocolException('sign_in_url has no state');
     }
-    await starts.add(state);
-    return url;
+    return state;
   }
 
-  /// _takeUp finishes the sign-in that r returned, when this client started
-  /// it, with the session this client holds, and says what came of it.
+  /// _takeUp finishes the MCP sign-in or the X link that r returned, when
+  /// this client started it, with the session this client holds, and says
+  /// what came of it. A return of anything else finishes nothing.
   Future<void> _takeUp(McpReturn r) async {
-    if (!await starts.take(r.state)) {
-      return;
+    if (await starts.take(r.state)) {
+      await _finishMcp(r);
+    } else if (_startedX.remove(r.state)) {
+      await _finishX(r);
     }
+  }
+
+  Future<void> _finishMcp(McpReturn r) async {
     try {
       final server = await api.finishMcpSignIn(r.state, r.handoff);
       _say('${server.name} is signed in, and your bots can use its tools.');
@@ -841,6 +865,32 @@ final class Workspace extends ChangeNotifier {
       });
     }
     await readMcpServers();
+  }
+
+  Future<void> _finishX(McpReturn r) async {
+    try {
+      final channel = await api.finishXLink(r.state, r.handoff);
+      final account = switch (channel.spec) {
+        XAccount(:final username) => '@$username ',
+        _ => '',
+      };
+      _say(
+        'Your X account ${account}is linked: posts that mention this '
+        "server's X account now reach your bot.",
+      );
+    } on Exception catch (e) {
+      _say(switch (e) {
+        ApiException(code: ErrorCode.notFound) =>
+          'The X link was used already, or it is not one this account '
+              'started. Link your X account again.',
+        ApiException(code: ErrorCode.expired) =>
+          'The X link took more than ten minutes. Link your X account again.',
+        ApiException(code: ErrorCode.conflict) =>
+          'Another account linked this X account, or the bot is archived.',
+        _ => 'The X link did not finish: $e',
+      });
+    }
+    await readChannels();
   }
 
   void _say(String text) {

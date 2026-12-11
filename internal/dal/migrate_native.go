@@ -1,7 +1,7 @@
 package dal
 
 // nativeSteps are the steps of the native apps wave, which follow every step
-// of teamSteps.
+// of channelSteps.
 var nativeSteps = []step{
 	// A subscription has no account column: its session names the account,
 	// so the two cannot disagree. An attention's end is its three columns,

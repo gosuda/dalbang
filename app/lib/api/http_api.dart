@@ -643,10 +643,29 @@ final class HttpApi implements Api {
   );
 
   @override
-  Future<Uri> linkX(String botId) async => signInAddress(
-    _object(await _call('POST', 'v1/bots/${_segment(botId)}/x-link'))
-        .string('sign_in_url'),
-  );
+  Future<Uri> linkX(String botId) async {
+    if (_returnToApp) {
+      throw Exception(
+        'This app cannot finish an X link. Open dalbang in a web browser '
+        'to link your X account.',
+      );
+    }
+    return signInAddress(
+      _object(await _call('POST', 'v1/bots/${_segment(botId)}/x-link'))
+          .string('sign_in_url'),
+    );
+  }
+
+  @override
+  Future<Channel> finishXLink(String state, String handoff) async =>
+      Channel.decode(
+        _object(
+          await _call('POST', 'v1/x/oauth/finish', {
+            'state': state,
+            'handoff': handoff,
+          }),
+        ),
+      );
 
   @override
   Uri teamsEndpoint(String channelId) =>

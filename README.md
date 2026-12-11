@@ -205,9 +205,9 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `/v1/skills` | bearer | | The account's skill library; see [`docs/api.md`](docs/api.md#skills) |
 | `/v1/mcp-servers`, `/v1/mcp-elicitations`, `/v1/mcp/oauth/finish`, `GET /v1/mcp/oauth/callback` | bearer, but none for the callback | | MCP servers, their sign-in, and answers to their questions; see [`docs/api.md`](docs/api.md#mcp-servers) |
 | `/v1/pages` | bearer | | The pages of the caller's bots; see [`docs/api.md`](docs/api.md#pages) |
-| `/v1/channels`, `/v1/bots/{id}/channels`, `POST /v1/bots/{id}/x-link` | bearer | | A bot's channels with their Test, and the link of the caller's X account; see [`docs/api.md`](docs/api.md#channels) |
+| `/v1/channels`, `/v1/bots/{id}/channels`, `POST /v1/bots/{id}/x-link`, `POST /v1/x/oauth/finish` | bearer | | A bot's channels with their Test, and the link of the caller's X account and its finish; see [`docs/api.md`](docs/api.md#channels) |
 | `POST /v1/channels/{id}/teams/activities` | Bot Framework's signed token as bearer | an activity | 200 once stored; see [`docs/api.md`](docs/api.md#channels) |
-| `GET /v1/x/oauth/callback` | none | none | The end of an X link, a page for the person's browser |
+| `GET /v1/x/oauth/callback` | none | none | X's redirect of an X link, a page that hands the link to the client that started it |
 | `GET /p/{id}` | none, or bearer | none | A published page, for whoever its access lets read it |
 | `GET /v1/bots/{id}/events` | in the first message | WebSocket | A bot's events, live; see [`docs/api.md`](docs/api.md) |
 | `POST /v1/speech/transcriptions`, `POST /v1/bots/{id}/voice-memos` | bearer | `audio/pcm`, at most 5 minutes | Dictation, and a voice memo posted to a bot; see [`docs/api.md`](docs/api.md#voice) |

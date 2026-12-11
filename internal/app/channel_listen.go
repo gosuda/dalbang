@@ -252,7 +252,8 @@ func (l *listeners) spawnLocked(ctx context.Context, rec port.ChannelRecord) {
 }
 
 // listenOn listens on channel id in rounds, each on the channel as stored:
-// a round holds Slack's connection, or reads the mailbox once. After a
+// a round holds Slack's connection, or reads the mailbox once and signs in
+// to its outgoing server. After a
 // round the service failed, it waits as listenerBackoff says and goes
 // again. It ends when ctx ends, when the channel is gone, disabled or its
 // bot archived, and when the channel's items or credentials fail, until an
@@ -348,7 +349,8 @@ func (a *agent) stillListened(ctx context.Context, id port.ChannelID) (port.Chan
 
 // round listens on rec's channel once and returns the problem it found. A
 // Slack round holds the connection, marked ready once the tokens sign in,
-// until it fails; a mailbox round reads the folder once.
+// until it fails; a mailbox round reads the folder once and signs in to the
+// outgoing server.
 func (a *agent) round(ctx context.Context, rec port.ChannelRecord) (port.ChannelProblem, error) {
 	creds, problem, err := a.credsOf(ctx, rec)
 	if problem != "" || err != nil {
@@ -442,7 +444,9 @@ func mailCursorOf(cursor, source string) (mailCursor, error) {
 // never be stored, as one whose sender is no address, is passed over; one
 // that cannot be stored now, as when the channel keeps
 // MaxWaitingChannelMessages, holds the cursor before it, so the next read
-// gets it again.
+// gets it again. A read that stored what it could then signs in to the
+// outgoing server, sending nothing, so the state it records covers the
+// replies, as a Test's does.
 func (a *agent) readChannelMailbox(ctx context.Context, rec port.ChannelRecord, s port.MailboxChannel, creds channelCreds) (port.ChannelProblem, error) {
 	source := mailSource(s, creds.username)
 
@@ -475,7 +479,14 @@ func (a *agent) readChannelMailbox(ctx context.Context, rec port.ChannelRecord, 
 		held = nil
 	}
 
-	return "", held
+	if held != nil {
+		return "", held
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, channelCheckTimeout)
+	defer cancel()
+
+	return problemOf(a.ch.SMTP.CheckSMTP(checkCtx, smtpLogin(s, creds))), nil
 }
 
 // storeMail stores the messages of batch, read after after, oldest first,
@@ -502,18 +513,30 @@ func (a *agent) storeMail(ctx context.Context, id port.ChannelID, after mailCurs
 
 // mailInbound is message m of the folder of source, of UIDVALIDITY
 // validity, as a channel message, made as port.ChannelInbound asks: its ID
-// holds all three, as a UID names a message only within its folder, and its
-// sender's address is the conversation a reply goes to.
+// holds all three, as a UID names a message only within its folder, and the
+// conversation a reply goes to is the address its Reply-To names, or its
+// sender's when it names none, as RFC 5322 3.6.2 asks of a reply.
 func mailInbound(source string, validity uint32, m port.MailMessage) port.ChannelInbound {
-	from := strings.ToLower(strings.TrimSpace(string(m.From)))
+	from := mailAddress(m.From)
+
+	to := from
+	if m.ReplyTo != "" {
+		to = mailAddress(m.ReplyTo)
+	}
 
 	return port.ChannelInbound{
 		ExternalID: fmt.Sprintf("%s.%d.%d", source, validity, m.UID),
 		From:       port.ChannelSender(from),
 		Text:       port.ChannelText(string(m.Text)),
-		ReplyTo:    port.ChannelAddress{Conversation: from, Thread: m.MessageID, Subject: subjectLine(string(m.Subject))},
+		ReplyTo:    port.ChannelAddress{Conversation: to, Thread: m.MessageID, Subject: subjectLine(string(m.Subject))},
 		ReceivedAt: time.Now(),
 	}
+}
+
+// mailAddress is address in the canonical form approval rules match a
+// recipient in.
+func mailAddress(address port.UntrustedText) string {
+	return strings.ToLower(strings.TrimSpace(string(address)))
 }
 
 // maxSubjectRunes is RFC 5322's cap of a line, which a subject must keep.
@@ -572,7 +595,7 @@ func (a *agent) readMentions(ctx context.Context) {
 // moves the cursor past all of them. A post its channel refuses, for being
 // full or for any reason it would refuse again, is dropped: X keeps no
 // mention for a reader that moved past it, and one account's full queue
-// must not hold everyone else's posts (XLinkStore.XMentionsCursor). A
+// must not hold everyone else's posts (XMentionStore.XMentionsCursor). A
 // storage failure holds the cursor, so the next read gets the posts again.
 func (a *agent) mentions(ctx context.Context) error {
 	var since string

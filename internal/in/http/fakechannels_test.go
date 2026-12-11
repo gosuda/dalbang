@@ -13,6 +13,8 @@ import (
 type fakeChannels struct {
 	channel   port.Channel
 	signInURL string
+	// xReturn is the return of the link LandXLink lands.
+	xReturn port.XReturn
 	// err fails every use case.
 	err error
 
@@ -35,7 +37,12 @@ type (
 		authorization string
 		body          string
 	}
-	finishXLinkCall struct{ state, code string }
+	startXLinkCall struct {
+		bot port.BotID
+		ret port.XReturn
+	}
+	landXLinkCall   struct{ state, code string }
+	finishXLinkCall struct{ state, handoff string }
 )
 
 func newFakeChannels() *fakeChannels {
@@ -47,6 +54,7 @@ func newFakeChannels() *fakeChannels {
 			State: port.ChannelFailed, Problem: port.ProblemChannelCredentials, CreatedAt: created, UpdatedAt: created.Add(time.Hour),
 		},
 		signInURL: "https://x.com/i/oauth2/authorize?state=s",
+		xReturn:   port.XReturnWeb,
 	}
 }
 
@@ -92,14 +100,25 @@ func (f *fakeChannels) TestChannel(_ context.Context, _ port.Principal, id port.
 	return f.channel, f.err
 }
 
-func (f *fakeChannels) StartXLink(_ context.Context, _ port.Principal, bot port.BotID) (string, error) {
-	f.record(bot)
+func (f *fakeChannels) StartXLink(_ context.Context, _ port.Principal, bot port.BotID, ret port.XReturn) (string, error) {
+	f.record(startXLinkCall{bot, ret})
 
 	return f.signInURL, f.err
 }
 
-func (f *fakeChannels) FinishXLink(_ context.Context, state, code string) (port.Channel, error) {
-	f.record(finishXLinkCall{state, code})
+// LandXLink lands every link with the handoff secret the-handoff.
+func (f *fakeChannels) LandXLink(_ context.Context, state string, code port.Secret) (port.XHandoff, port.XReturn, error) {
+	f.record(landXLinkCall{state, revealed(code)})
+
+	if f.err != nil {
+		return port.XHandoff{}, "", f.err
+	}
+
+	return port.XHandoff{State: state, Secret: port.NewSecret([]byte("the-handoff"))}, f.xReturn, nil
+}
+
+func (f *fakeChannels) FinishXLink(_ context.Context, _ port.Principal, h port.XHandoff) (port.Channel, error) {
+	f.record(finishXLinkCall{h.State, revealed(h.Secret)})
 
 	return port.Channel{ID: "channel-x", Bot: "bot-1", Spec: port.XChannel{UserID: "4242", Username: "ada_lovelace"}, Enabled: true, State: port.ChannelReady}, f.err
 }

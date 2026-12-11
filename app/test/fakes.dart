@@ -266,6 +266,15 @@ final class FakeApi with FakeTeams implements Api {
   /// The app sign-in codes made, each as its redirect and challenge.
   final appCodes = <String>[];
 
+  /// What starting an X link throws before the server is asked, as a gateway
+  /// that cannot finish one does, if anything.
+  Exception? xLinkRefusal;
+
+  /// What finishing an X link throws, if anything; else it answers the X
+  /// channel of xLinked.
+  Exception? xLinkFailure;
+  var xLinked = const XAccount(userId: '2244994945', username: 'ada');
+
   var pageList = <PublishedPage>[];
   final pageDocs = <String, String>{};
   final pageCalls = <String>[];
@@ -895,8 +904,26 @@ final class FakeApi with FakeTeams implements Api {
 
   @override
   Future<Uri> linkX(String botId) async {
+    if (xLinkRefusal case final refusal?) {
+      throw refusal;
+    }
     channelCalls.add('linkX $botId');
     return xSignIn ?? (throw notServed);
+  }
+
+  @override
+  Future<Channel> finishXLink(String state, String handoff) async {
+    channelCalls.add('finishX $state $handoff');
+    if (xLinkFailure case final failure?) {
+      throw failure;
+    }
+    return Channel(
+      id: 'ch-x',
+      botId: 'bot-1',
+      spec: xLinked,
+      enabled: true,
+      state: ChannelState.ready,
+    );
   }
 
   @override

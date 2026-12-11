@@ -59,8 +59,8 @@ class Shell extends StatefulWidget {
   final Browser browser;
   final VoiceDevices voice;
 
-  /// The returns of MCP sign-ins that reach this device, and where this client
-  /// remembers the ones it started; see [Workspace.returns] and
+  /// The returns of MCP sign-ins and X links that reach this device, and where this client
+  /// remembers the MCP sign-ins it started; see [Workspace.returns] and
   /// [Workspace.starts]. Without a ledger the shell keeps its own.
   final Stream<McpReturn> returns;
   final McpStarts? starts;

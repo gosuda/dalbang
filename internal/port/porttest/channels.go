@@ -21,6 +21,7 @@ var channelChecks = []check{
 	{"ChannelMessagesDropped", checkChannelMessagesDropped},
 	{"XSignInTakenOnce", checkXSignInTakenOnce},
 	{"XSignInsDropped", checkXSignInsDropped},
+	{"XLandingParkedAndTakenOnce", checkXLandingParkedAndTakenOnce},
 	{"XMentionsCursor", checkXMentionsCursor},
 }
 
@@ -332,7 +333,7 @@ func checkXSignInTakenOnce(t *testing.T, repo port.Repo) {
 	bot := addBot(t, repo)
 	grace := addAccount(t, repo, "acc-grace", "grace@example.com")
 
-	s := port.XSignIn{StateHash: newHash(), Account: bot.Owner, Bot: bot.ID, Verifier: sealed(), RedirectURI: "https://dalbang.example.com/v1/x/oauth/callback", ExpiresAt: created.Add(port.XSignInLifetime)}
+	s := port.XSignIn{StateHash: newHash(), Account: bot.Owner, Bot: bot.ID, Verifier: sealed(), RedirectURI: "https://dalbang.example.com/v1/x/oauth/callback", Return: port.XReturnWeb, ExpiresAt: created.Add(port.XSignInLifetime)}
 	create := func(s port.XSignIn) txFunc {
 		return func(ctx context.Context, tx port.RepoTx) error { return tx.CreateXSignIn(ctx, s) }
 	}
@@ -352,6 +353,82 @@ func checkXSignInTakenOnce(t *testing.T, repo port.Repo) {
 	another := s
 	another.StateHash, another.Account = newHash(), grace.ID
 	refused(t, repo, "another account's bot", create(another))
+
+	for _, ret := range []port.XReturn{"", "email"} {
+		unreturned := s
+		unreturned.StateHash, unreturned.Return = newHash(), ret
+		refused(t, repo, fmt.Sprintf("the return %q", ret), create(unreturned))
+	}
+
+	app := s
+	app.StateHash, app.Return = newHash(), port.XReturnApp
+	commit(t, repo, create(app))
+	deepEqual(t, "taken sign-in of the app", read(t, repo, func(ctx context.Context, tx port.RepoTx) (port.XSignIn, error) {
+		return tx.TakeXSignIn(ctx, app.StateHash)
+	}), app)
+}
+
+func newXLanding(b port.Bot, expires time.Time) port.XLanding {
+	return port.XLanding{
+		StateHash: newHash(), Account: b.Owner, Bot: b.ID, User: port.XUser{ID: "4242", Username: "ada_lovelace"}, Handoff: newHash(), ExpiresAt: expires,
+	}
+}
+
+func parkXLanding(l port.XLanding) txFunc {
+	return func(ctx context.Context, tx port.RepoTx) error { return tx.ParkXLanding(ctx, l) }
+}
+
+func takeXLanding(h port.TokenHash) func(ctx context.Context, tx port.RepoTx) (port.XLanding, error) {
+	return func(ctx context.Context, tx port.RepoTx) (port.XLanding, error) { return tx.TakeXLanding(ctx, h) }
+}
+
+// checkXLandingParkedAndTakenOnce: a landing is taken once, whole; an
+// account parks one, the latest; a landing on another account's bot is
+// refused, one with another account's state hash conflicts and leaves that
+// landing; a drop deletes the account's landing and every lapsed one, to
+// the nanosecond.
+func checkXLandingParkedAndTakenOnce(t *testing.T, repo port.Repo) {
+	ada := addBot(t, repo)
+	grace := newBot("bot-grace", addAccount(t, repo, "acc-grace", "grace@example.com").ID, created)
+	commit(t, repo, createBot(grace))
+
+	l := newXLanding(ada, created.Add(port.XSignInLifetime))
+	commit(t, repo, parkXLanding(l))
+	deepEqual(t, "taken landing", read(t, repo, takeXLanding(l.StateHash)), l)
+	failsWith(t, repo, port.ErrNotFound, onlyErr(takeXLanding(l.StateHash)))
+
+	replaced, latest := newXLanding(ada, l.ExpiresAt), newXLanding(ada, l.ExpiresAt)
+	commit(t, repo, parkXLanding(replaced))
+	commit(t, repo, parkXLanding(latest))
+	failsWith(t, repo, port.ErrNotFound, onlyErr(takeXLanding(replaced.StateHash)))
+	deepEqual(t, "the latest landing", read(t, repo, takeXLanding(latest.StateHash)), latest)
+
+	elsewhere := newXLanding(ada, l.ExpiresAt)
+	elsewhere.Bot = grace.ID
+	refused(t, repo, "a landing on another account's bot", parkXLanding(elsewhere))
+
+	graces := newXLanding(grace, l.ExpiresAt)
+	commit(t, repo, parkXLanding(graces))
+
+	stolen := newXLanding(ada, l.ExpiresAt)
+	stolen.StateHash = graces.StateHash
+	failsWith(t, repo, port.ErrConflict, parkXLanding(stolen))
+
+	now := created.Add(time.Minute)
+	adas, lapsed, live := newXLanding(ada, now.Add(time.Hour)), newXLanding(grace, now), graces
+	commit(t, repo, parkXLanding(adas))
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.DropXSignIns(ctx, ada.Owner, now) })
+	failsWith(t, repo, port.ErrNotFound, onlyErr(takeXLanding(adas.StateHash)))
+	deepEqual(t, "grace's live landing", read(t, repo, takeXLanding(live.StateHash)), live)
+
+	commit(t, repo, parkXLanding(lapsed))
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.DropXSignIns(ctx, ada.Owner, now) })
+	failsWith(t, repo, port.ErrNotFound, onlyErr(takeXLanding(lapsed.StateHash)))
+
+	kept := newXLanding(grace, now.Add(time.Nanosecond))
+	commit(t, repo, parkXLanding(kept))
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error { return tx.DropXSignIns(ctx, ada.Owner, now) })
+	deepEqual(t, "a landing that lapses a nanosecond after the drop", read(t, repo, takeXLanding(kept.StateHash)), kept)
 }
 
 // checkXSignInsDropped: a drop for an account deletes that account's
@@ -363,7 +440,7 @@ func checkXSignInsDropped(t *testing.T, repo port.Repo) {
 	commit(t, repo, createBot(grace))
 
 	signIn := func(b port.Bot, expires time.Time) port.XSignIn {
-		return port.XSignIn{StateHash: newHash(), Account: b.Owner, Bot: b.ID, Verifier: sealed(), RedirectURI: "https://dalbang.example.com/v1/x/oauth/callback", ExpiresAt: expires}
+		return port.XSignIn{StateHash: newHash(), Account: b.Owner, Bot: b.ID, Verifier: sealed(), RedirectURI: "https://dalbang.example.com/v1/x/oauth/callback", Return: port.XReturnWeb, ExpiresAt: expires}
 	}
 
 	now := created.Add(time.Minute)
