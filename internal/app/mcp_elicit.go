@@ -256,6 +256,8 @@ func (env *taskEnv) awaitAnswer(ctx context.Context, requested port.MCPElicitati
 			kind: port.AttentionMCPQuestion, subject: string(requested.ID),
 			title: func(name string) string { return name + ": " + string(requested.Server) + " needs your answer" },
 			body:  string(requested.Server) + " asks: " + string(requested.Message),
+			// The question lapses with its call, so each rung comes due within it.
+			lapses: requested.ExpiresAt,
 		})
 		if err != nil {
 			return err

@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
+	"io"
 	"log/slog"
 	nethttp "net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/port"
@@ -125,4 +129,128 @@ func TestServe_confirmsAnAddressWithAMailedLink(t *testing.T) {
 	wantEmailState(t, s, member, "unconfirmed")
 	s.expect(t, post("/v1/sessions", credentialsBody{Email: "zed2@example.com", Password: zed.Password}), nethttp.StatusCreated)
 	s.expect(t, post("/v1/sessions", zed), nethttp.StatusUnauthorized)
+}
+
+// holdEmailChange sends the headers of PUT /v1/me/email as session and holds
+// its body back until the returned function sends it, and returns that
+// request's status and answer. The request expects 100 Continue, which the
+// server sends when its handler first reads the body, and the server
+// authenticates a request before it reads the body: once this returns, the
+// request has its principal, as one from a slow client does.
+func holdEmailChange(t *testing.T, s *inProcess, session sessionBody) func(emailChangeBody) (int, []byte) {
+	t.Helper()
+
+	body, send := io.Pipe()
+
+	req, err := nethttp.NewRequestWithContext(t.Context(), nethttp.MethodPut, s.base+"/v1/me/email", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+	req.Header.Set("Expect", "100-continue")
+
+	reading := make(chan struct{})
+	trace := &httptrace.ClientTrace{Got100Continue: sync.OnceFunc(func() { close(reading) })}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+
+	type answer struct {
+		status int
+		body   []byte
+		err    error
+	}
+
+	done := make(chan answer, 1)
+	// A zero ExpectContinueTimeout sends the body at once.
+	client := &nethttp.Client{Transport: &nethttp.Transport{ExpectContinueTimeout: time.Minute}}
+
+	var running sync.WaitGroup
+
+	t.Cleanup(client.CloseIdleConnections)
+	t.Cleanup(running.Wait)
+
+	running.Go(func() {
+		resp, err := client.Do(req)
+		if err != nil {
+			done <- answer{err: err}
+
+			return
+		}
+
+		defer func() { _ = resp.Body.Close() }()
+
+		answered, err := io.ReadAll(resp.Body)
+		done <- answer{status: resp.StatusCode, body: answered, err: err}
+	})
+
+	select {
+	case <-reading:
+	case got := <-done:
+		t.Fatalf("PUT /v1/me/email was answered before the server read its body: %d %s, %v", got.status, got.body, got.err)
+	case <-time.After(time.Minute):
+		t.Fatal("the server did not ask for the body of PUT /v1/me/email within a minute")
+	}
+
+	return func(in emailChangeBody) (int, []byte) {
+		t.Helper()
+
+		// The transport reads the body once the server has asked for it.
+		if err := json.NewEncoder(send).Encode(in); err != nil {
+			t.Fatalf("send the body of PUT /v1/me/email: %v", err)
+		}
+
+		_ = send.Close()
+
+		select {
+		case got := <-done:
+			if got.err != nil {
+				t.Fatalf("PUT /v1/me/email: %v", got.err)
+			}
+
+			return got.status, got.body
+		case <-time.After(time.Minute):
+			t.Fatal("PUT /v1/me/email was not answered within a minute of its body")
+
+			return 0, nil
+		}
+	}
+}
+
+// TestServe_anEmailChangeNeedsThePasswordOfTheAccountItChanges: the server
+// authenticates a request before it reads its body, so a client that is slow
+// with the body holds a principal whose address can move to another account
+// meanwhile. Through the server as dalbang serve wires it, the admin's change
+// of address waits at its body, the admin leaves the address by another
+// request, a member takes it, and the held request goes on with the member's
+// password. It is refused: the password it needs is the admin's.
+func TestServe_anEmailChangeNeedsThePasswordOfTheAccountItChanges(t *testing.T) {
+	s := startInProcess(t, t.TempDir(), app.Computers{}, func(blobs port.BlobStore, logger *slog.Logger) (app.Agent, error) {
+		return config{}.agent(blobs, logger)
+	})
+
+	adminLogin, admin := s.claim(t)
+	invite := decodeAnswer[inviteBody](t, s.expect(t, post("/v1/invites", inviteRequestBody{Role: "member"}).as(admin.AccessToken), nethttp.StatusCreated))
+	zed := credentialsBody{Email: "zed@example.com", Password: rand.Text()}
+	acceptance := inviteAcceptanceBody{Code: invite.Code, Email: zed.Email, Name: "Zed", Password: zed.Password}
+	member := decodeAnswer[sessionBody](t, s.expect(t, post("/v1/invites/accept", acceptance), nethttp.StatusCreated))
+
+	finish := holdEmailChange(t, s, admin)
+
+	moves := request{method: nethttp.MethodPut, path: "/v1/me/email"}
+
+	moves.body = emailChangeBody{Email: "ada2@example.com", Password: adminLogin.Password}
+	s.expect(t, moves.as(admin.AccessToken), nethttp.StatusOK)
+
+	moves.body = emailChangeBody{Email: adminLogin.Email, Password: zed.Password}
+	s.expect(t, moves.as(member.AccessToken), nethttp.StatusOK)
+
+	status, answer := finish(emailChangeBody{Email: "elsewhere@example.com", Password: zed.Password})
+	if status != nethttp.StatusBadRequest {
+		t.Errorf("the held PUT /v1/me/email with the password of the account that has the address now answered %d %s, want 400", status, answer)
+	}
+
+	if got := s.me(t, admin).Email; got != "ada2@example.com" {
+		t.Errorf("the admin's address is %q after the held change, want ada2@example.com, the one they moved to", got)
+	}
 }

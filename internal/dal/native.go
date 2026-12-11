@@ -158,16 +158,16 @@ func (t *tx) DeletePushSubscription(ctx context.Context, id port.PushSubscriptio
 	return t.deleteRow(ctx, `DELETE FROM push_subscriptions WHERE id = ?`, "push subscription", string(id))
 }
 
-const attentionColumns = `id, bot, kind, subject, title, body, stage, raised_at, next_at, outcome, ended_at, ended_by`
+const attentionColumns = `id, bot, kind, subject, title, body, stage, raised_at, lapses_at, next_at, outcome, ended_at, ended_by`
 
 func (t *tx) CreateAttention(ctx context.Context, a port.Attention) error {
 	if a.Check() != nil || a.End != nil {
 		return fmt.Errorf("create attention %s: it fails port.Attention.Check or has ended", a.ID)
 	}
 
-	if _, err := t.exec(ctx, `INSERT INTO attentions (`+attentionColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
+	if _, err := t.exec(ctx, `INSERT INTO attentions (`+attentionColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
 		string(a.ID), string(a.Bot), string(a.Kind), a.Subject, a.Title, a.Body, string(a.Stage),
-		timeText(a.RaisedAt), timeOrNull(a.NextAt)); err != nil {
+		timeText(a.RaisedAt), timeOrNull(a.LapsesAt), timeOrNull(a.NextAt)); err != nil {
 		return fmt.Errorf("create attention %s: %w", a.ID, err)
 	}
 
@@ -176,16 +176,16 @@ func (t *tx) CreateAttention(ctx context.Context, a port.Attention) error {
 
 func scanAttention(row scanner) (port.Attention, error) {
 	var (
-		a                     port.Attention
-		next, outcome, at, by sql.NullString
+		a                             port.Attention
+		lapses, next, outcome, at, by sql.NullString
 	)
 
 	if err := row.Scan(&a.ID, &a.Bot, &a.Kind, &a.Subject, &a.Title, &a.Body, &a.Stage, timeColumn(&a.RaisedAt),
-		&next, &outcome, &at, &by); err != nil {
+		&lapses, &next, &outcome, &at, &by); err != nil {
 		return port.Attention{}, err
 	}
 
-	if err := scanTimeOrNull(next, &a.NextAt); err != nil {
+	if err := errors.Join(scanTimeOrNull(lapses, &a.LapsesAt), scanTimeOrNull(next, &a.NextAt)); err != nil {
 		return port.Attention{}, err
 	}
 

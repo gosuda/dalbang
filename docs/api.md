@@ -231,8 +231,9 @@ with.
 - Request: `{"email":"ada@example.com","password":"..."}`. `password` is the
   caller's own, since the address is where the server sends its notifications.
 - 200: the account, as [`GET /v1/me`](#get-v1me-auth) answers. The address is
-  unconfirmed, whoever named the old one. The address the account has already
-  changes nothing, and its confirmation stays.
+  unconfirmed, whoever named the old one. The address the account has already,
+  in any ASCII letter case, changes nothing: the account keeps the spelling it
+  has, and its confirmation stays.
 - Errors: `invalid` for a bad email, and with field `password` for a wrong
   password, which counts as a failed sign-in: after 5 within 15 minutes,
   `rate_limited` answers every try, the right password too, until the oldest
@@ -2446,6 +2447,16 @@ owner's, not the chat's.
   lapses after 30 minutes, so the email leaves 20 to act. The email opens
   with the server's link to the bot's chat; the body, whose words a bot or
   an MCP server may have chosen, follows as one quoted line.
+
+An attention whose subject lapses by itself takes its rungs within the time
+it has. The push is due after its delay or after a third of that time,
+whichever is sooner, and the email after its delay or after two thirds of
+that time, so the last third is left to act on the email. An [MCP
+question](#mcp-questions) lapses with its call's five minutes, at the
+`expires_at` of its `mcp.elicitation_requested`: one asked as its call begins
+is pushed after 1 minute and emailed after 3 minutes 20 seconds, and one
+asked three minutes into its call, with 2 minutes left, is pushed after 40
+seconds and emailed after 80 seconds.
 
 **Whose address.** The server mails only a confirmed address (see
 [Email confirmation](#email-confirmation)): the first admin's, which the

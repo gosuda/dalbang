@@ -82,6 +82,52 @@ func TestEscalation_climbsTheLadderOnce(t *testing.T) {
 	})
 }
 
+// TestEscalation_aQuestionIsEmailedBeforeItLapses: an MCP server's question
+// lapses with its call, which has five minutes. With the delays a server has
+// by default, it is still pushed and emailed to its owner's confirmed address
+// before it lapses, whenever in the call the server asks it, and it lapses
+// at its time all the same.
+func TestEscalation_aQuestionIsEmailedBeforeItLapses(t *testing.T) {
+	for name, askAfter := range map[string]time.Duration{
+		"as the call begins":          0,
+		"three minutes into the call": 3 * time.Minute,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFakeMCP(searchTool)
+				f.askAfter = askAfter
+				n := newNoticed(t, f.agent())
+				signedIn(t, n.app, f, n.p)
+				askedOn(t, n.bots, f, repoForm)
+				time.Sleep(askAfter)
+				synctest.Wait()
+
+				q := payloads[port.MCPElicitationRequested](n.rig, port.KindMCPElicitationRequested)[0]
+				at := n.attentionOf(port.AttentionMCPQuestion)
+
+				sleepTo(q.ExpiresAt.Add(-time.Nanosecond))
+				synctest.Wait()
+
+				if got := stages(n.bots, at.ID); !slices.Equal(got, []port.AttentionStage{port.StagePushed, port.StageEmailed}) {
+					t.Errorf("attention.escalated logged %v before the question lapsed, want pushed then emailed", got)
+				}
+
+				if sent := n.mailer.emails(); len(sent) != 1 || sent[0].To != n.p.Account.Email {
+					t.Errorf("%d emails before the question lapsed, to %v; want one, to %s", len(sent), sent, n.p.Account.Email)
+				}
+
+				sleepTo(q.ExpiresAt.Add(time.Hour))
+				synctest.Wait()
+
+				closed := payloads[port.MCPElicitationClosed](n.rig, port.KindMCPElicitationClosed)
+				if len(closed) != 1 || closed[0].Outcome != port.ElicitationExpired || len(n.mailer.emails()) != 1 {
+					t.Errorf("the question closed %+v and %d emails went in all; want it expired and one email", closed, len(n.mailer.emails()))
+				}
+			})
+		})
+	}
+}
+
 // TestEscalation_emailsOnlyAnAddressSomeoneElseNamed: of the accounts a
 // server makes, the email rung reaches the admin of the setup claim and the
 // account whose invite names its address, and never an account whose holder

@@ -46,7 +46,8 @@ func TestAttentionKind_ladder(t *testing.T) {
 
 // TestEscalationOptions: the defaults are a push after a minute and an
 // email after ten, an email must come after the push, and each rung is due
-// its delay after the raise, not after the rung before.
+// its delay after the raise, not after the rung before, or sooner for an
+// attention that lapses within the delay.
 func TestEscalationOptions(t *testing.T) {
 	o, err := port.EscalationOptions{}.Resolve()
 	if err != nil || o.PushAfter != time.Minute || o.EmailAfter != 10*time.Minute {
@@ -66,19 +67,70 @@ func TestEscalationOptions(t *testing.T) {
 
 	raised := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	cases := []struct {
-		kind  port.AttentionKind
-		stage port.AttentionStage
-		want  time.Time
+		kind   port.AttentionKind
+		stage  port.AttentionStage
+		lapses time.Time
+		want   time.Time
 	}{
-		{port.AttentionApproval, port.StageNotified, raised.Add(time.Minute)},
-		{port.AttentionApproval, port.StagePushed, raised.Add(10 * time.Minute)},
-		{port.AttentionApproval, port.StageEmailed, time.Time{}},
-		{port.AttentionTaskFailed, port.StagePushed, time.Time{}},
+		{port.AttentionApproval, port.StageNotified, time.Time{}, raised.Add(time.Minute)},
+		{port.AttentionApproval, port.StagePushed, time.Time{}, raised.Add(10 * time.Minute)},
+		{port.AttentionApproval, port.StageEmailed, time.Time{}, time.Time{}},
+		{port.AttentionTaskFailed, port.StagePushed, time.Time{}, time.Time{}},
+		// A question with its call's five minutes left: the push by a third of them, the email by two thirds.
+		{port.AttentionMCPQuestion, port.StageNotified, raised.Add(5 * time.Minute), raised.Add(time.Minute)},
+		{port.AttentionMCPQuestion, port.StagePushed, raised.Add(5 * time.Minute), raised.Add(200 * time.Second)},
+		// With two minutes left, both rungs come sooner than their delays.
+		{port.AttentionMCPQuestion, port.StageNotified, raised.Add(2 * time.Minute), raised.Add(40 * time.Second)},
+		{port.AttentionMCPQuestion, port.StagePushed, raised.Add(2 * time.Minute), raised.Add(80 * time.Second)},
+		// A card with 30 minutes keeps the delays it has.
+		{port.AttentionApproval, port.StagePushed, raised.Add(30 * time.Minute), raised.Add(10 * time.Minute)},
+		{port.AttentionMCPQuestion, port.StageEmailed, raised.Add(5 * time.Minute), time.Time{}},
 	}
 	for _, c := range cases {
-		if got := o.NextAt(c.kind, c.stage, raised); !got.Equal(c.want) {
-			t.Errorf("%s at %s: next %v, want %v", c.kind, c.stage, got, c.want)
+		if got := o.NextAt(c.kind, c.stage, raised, c.lapses); !got.Equal(c.want) {
+			t.Errorf("%s at %s lapsing at %v: next %v, want %v", c.kind, c.stage, c.lapses, got, c.want)
 		}
+	}
+}
+
+// TestEscalationOptions_rungsComeBeforeTheLapse: whatever time an attention
+// has, whether a day or none, and whatever the delays, each rung is due
+// within it, the push no later than the email, neither before the raise, and
+// both before the lapse while some time is left.
+func TestEscalationOptions_rungsComeBeforeTheLapse(t *testing.T) {
+	for _, o := range []port.EscalationOptions{
+		{},
+		{PushAfter: 20 * time.Millisecond, EmailAfter: 40 * time.Millisecond},
+		{PushAfter: 4 * time.Minute, EmailAfter: 8 * time.Minute},
+	} {
+		o, err := o.Resolve()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, left := range []time.Duration{-time.Hour, 0, time.Microsecond, time.Second, 90 * time.Second, 5 * time.Minute, 30 * time.Minute, 24 * time.Hour} {
+			wantRungsWithin(t, o, left)
+		}
+	}
+}
+
+// wantRungsWithin fails the test unless the rungs of a question raised with
+// left of its time to go fall as TestEscalationOptions_rungsComeBeforeTheLapse says.
+func wantRungsWithin(t *testing.T, o port.EscalationOptions, left time.Duration) {
+	t.Helper()
+
+	raised := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	lapses := raised.Add(left)
+	push := o.NextAt(port.AttentionMCPQuestion, port.StageNotified, raised, lapses)
+	email := o.NextAt(port.AttentionMCPQuestion, port.StagePushed, raised, lapses)
+
+	switch {
+	case push.Before(raised), push.After(email):
+		t.Errorf("%+v with %v left: push at %v, email at %v; want neither before the raise at %v, the push first", o, left, push, email, raised)
+	case left > 0 && !email.Before(lapses):
+		t.Errorf("%+v with %v left: the email is due at %v, not before the lapse at %v", o, left, email, lapses)
+	case left <= 0 && !email.Equal(raised):
+		t.Errorf("%+v with %v left: the email is due at %v, want it at the raise, %v", o, left, email, raised)
 	}
 }
 

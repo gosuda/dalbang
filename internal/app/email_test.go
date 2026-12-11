@@ -386,15 +386,20 @@ func TestEmailConfirmation_aLinkForTheAddressLeftConfirmsNothing(t *testing.T) {
 }
 
 // TestEmailConfirmation_theAddressTheAccountHasChangesNothing: a change to
-// the address the account has keeps its confirmation and logs nothing.
+// the address the account has, in any ASCII letter case, since sign-in
+// reads both spellings as one address, keeps the address as stored and its
+// confirmation, and logs nothing.
 func TestEmailConfirmation_theAddressTheAccountHasChangesNothing(t *testing.T) {
 	t.Parallel()
 
 	c := newConfirming(t)
+	had := c.now(t, c.admin).Account
 
-	same, err := c.change(t, c.admin, adminEmail)
-	if err != nil || !same.EmailConfirmed || same.Email != adminEmail {
-		t.Errorf("ChangeEmail to the address it has = %+v, %v; want it kept and confirmed", same, err)
+	for _, spelling := range []string{adminEmail, strings.ToUpper(adminEmail)} {
+		same, err := c.change(t, c.admin, spelling)
+		if got := c.now(t, c.admin).Account; err != nil || !same.EmailConfirmed || same != had || got != had {
+			t.Errorf("ChangeEmail to %q = %+v, %v, and the account is %+v; want it kept as %+v, confirmed", spelling, same, err, got, had)
+		}
 	}
 
 	if slices.ContainsFunc(storedEvents(t, c.repo), func(e port.Event) bool { return e.Kind == port.KindAccountEmailChanged }) {

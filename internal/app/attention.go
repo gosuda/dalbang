@@ -16,12 +16,14 @@ import (
 var _ port.Attentions = (*App)(nil)
 
 // notice is what an attention says: its kind, the ID of its subject, its
-// title, which title gives from the bot's name, and its body.
+// title, which title gives from the bot's name, its body, and when its
+// subject lapses by itself, zero when it does not.
 type notice struct {
 	kind    port.AttentionKind
 	subject string
 	title   func(botName string) string
 	body    string
+	lapses  time.Time
 }
 
 // raise stores an open attention of bot's that says n, its title and body
@@ -55,7 +57,7 @@ func (a *agent) raise(ctx context.Context, tx port.RepoTx, bot port.BotID, n not
 	at := port.Attention{
 		ID: port.AttentionID(rand.Text()), Bot: bot, Kind: kind, Subject: subject,
 		Title: attentionTitle(s, words), Body: attentionBody(s, text),
-		Stage: port.StageNotified, RaisedAt: now, NextAt: a.notices.options.NextAt(kind, port.StageNotified, now),
+		Stage: port.StageNotified, RaisedAt: now, LapsesAt: n.lapses, NextAt: a.notices.options.NextAt(kind, port.StageNotified, now, n.lapses),
 	}
 
 	if err := tx.CreateAttention(ctx, at); err != nil {

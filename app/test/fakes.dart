@@ -977,6 +977,12 @@ final class FakeApi with FakeTeams implements Api {
 
   @override
   Future<void> signOut() async => signedOut = true;
+
+  /// Whether the session was discarded.
+  var discarded = false;
+
+  @override
+  Future<void> discard() async => discarded = true;
 }
 
 /// FakeVoiceLink is a voice socket whose server a test plays: each message

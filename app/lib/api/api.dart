@@ -452,4 +452,11 @@ abstract interface class Api
   /// Ends the session on the server; a session that has ended already
   /// counts as signed out. On any other failure the session stays usable.
   Future<void> signOut();
+
+  /// Ends a session that no screen took up, as when the person gave up a
+  /// sign-in while its code was exchanged. The device forgets it first,
+  /// unless it has kept another session since, so a failure of the request
+  /// that asks the server to end it, thrown as signOut throws it, leaves
+  /// nothing to restore.
+  Future<void> discard();
 }

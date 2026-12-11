@@ -213,7 +213,8 @@ class _SignInScreenState extends State<SignInScreen> {
 
   /// Counts the sign-ins started, so one the person cancelled while the
   /// browser had it, or one of a screen that went away, ends without a
-  /// session.
+  /// session: its code is not exchanged, and the session of an exchange
+  /// already under way is discarded.
   var _attempt = 0;
 
   /// Completes when the browser sign-in under way is given up.
@@ -277,6 +278,7 @@ class _SignInScreenState extends State<SignInScreen> {
     try {
       final api = await open();
       if (!mounted || attempt != _attempt) {
+        await api.discard();
         return;
       }
       _password.clear();

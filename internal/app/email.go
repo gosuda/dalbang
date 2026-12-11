@@ -29,7 +29,13 @@ func (a *App) ChangeEmail(ctx context.Context, p port.Principal, req port.EmailC
 		return port.Account{}, fmt.Errorf("change email: %w", port.ErrRateLimited)
 	}
 
-	_, err := a.checkPassword(ctx, port.Credentials{Email: p.Account.Email, Password: req.Password})
+	matched, err := a.checkPassword(ctx, port.Credentials{Email: p.Account.Email, Password: req.Password})
+	// p's address was read when the request was authenticated, and the
+	// request may have waited for its body since: another account can have
+	// the address by now, and its password is not the one this change needs.
+	if err == nil && matched != p.Account.ID {
+		err = port.ErrUnauthenticated
+	}
 
 	switch {
 	case errors.Is(err, port.ErrUnauthenticated):
@@ -45,8 +51,10 @@ func (a *App) ChangeEmail(ctx context.Context, p port.Principal, req port.EmailC
 	err = a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
+		// Storage reads another letter case of the address as the same
+		// address, so it changes nothing and keeps its confirmation.
 		account, err = tx.Account(ctx, p.Account.ID)
-		if err != nil || req.Email == account.Email {
+		if err != nil || asciiLower(req.Email) == asciiLower(account.Email) {
 			return err
 		}
 
