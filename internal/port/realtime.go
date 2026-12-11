@@ -18,8 +18,9 @@ type Realtime interface {
 
 	// Dial opens a session set up with setup; ctx bounds the handshake and
 	// the life of the session. It fails with an error wrapping
-	// ErrUnavailable when the provider cannot be reached, is overloaded or
-	// limits the rate, and with an internal error otherwise.
+	// ErrUnavailable when the provider cannot be reached, is overloaded,
+	// limits the rate or does not confirm the setup in time, and with an
+	// internal error otherwise.
 	Dial(ctx context.Context, setup RealtimeSetup) (RealtimeSession, error)
 }
 
