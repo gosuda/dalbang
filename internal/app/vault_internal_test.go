@@ -259,8 +259,9 @@ func TestScrubber_leavesShortValuesAlone(t *testing.T) {
 
 // TestScrubber_masksExactlyTheMaskable: a secret the port calls maskable is
 // one the scrubber masks, and one it does not is left alone, so a check of
-// Maskable, which the X settings and the tokens X gives pass, never lets a
-// value through that the scrubber would skip.
+// Maskable, which every use but a fill passes (openForUse, the X settings
+// and the tokens X gives), never lets a value through that the scrubber
+// would skip.
 func TestScrubber_masksExactlyTheMaskable(t *testing.T) {
 	for n := range 2 * port.MinMaskedBytes {
 		value := rand.Text()[:n]
