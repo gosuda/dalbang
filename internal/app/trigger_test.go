@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -434,6 +436,70 @@ func TestEmailTrigger_credentialFailures(t *testing.T) {
 			if run.Outcome != port.RunFailed || run.Failure.Cause != port.RunFailedCredentials || run.Task != "" {
 				t.Errorf("run %+v, want one failed on the credentials with no task", run)
 			}
+		}
+	})
+}
+
+// TestEmailTrigger_refusesAShortPassword: a routine that names a mailbox
+// whose password is shorter than port.MinMaskedBytes, which no mask could
+// hide when a mail server echoes it, is refused as trigger.mailbox_item.
+func TestEmailTrigger_refusesAShortPassword(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Mail: newFakeMail(), Scheduler: newScheduler(t)})
+
+		item, err := b.app.CreateVaultItem(t.Context(), b.p, mailLogin(rand.Text()[:port.MinMaskedBytes-1]))
+		if err != nil {
+			t.Fatalf("CreateVaultItem: %v", err)
+		}
+
+		_, _, err = b.app.CreateRoutine(t.Context(), b.p, b.bot.ID, mailRoutine(item.ID, "", ""))
+		if invalid, ok := errors.AsType[*port.InvalidError](err); !ok || invalid.Field != "trigger.mailbox_item" {
+			t.Errorf("a routine on a short password: %v, want an invalid trigger.mailbox_item", err)
+		}
+	})
+}
+
+// TestEmailTrigger_shortenedPasswordFailsARun: once a vault update shortens
+// a mailbox's password below port.MinMaskedBytes, its check fails one run
+// on the credentials, saying the password is too short to keep out of the
+// bot's view, and signs in nowhere with it.
+func TestEmailTrigger_shortenedPasswordFailsARun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mail := newFakeMail()
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Mail: mail, Scheduler: newScheduler(t)})
+
+		item, err := b.app.CreateVaultItem(t.Context(), b.p, mailLogin("mailbox password 1"))
+		if err != nil {
+			t.Fatalf("CreateVaultItem: %v", err)
+		}
+
+		r, _ := b.createRoutine(mailRoutine(item.ID, "", ""))
+		b.startRoutines()
+		synctest.Wait()
+
+		short := rand.Text()[:port.MinMaskedBytes-1]
+		if _, err := b.app.UpdateVaultItem(t.Context(), b.p, item.ID, mailLogin(short)); err != nil {
+			t.Fatalf("UpdateVaultItem: %v", err)
+		}
+
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+
+		runs := b.history(r.ID)
+		if len(runs) != 1 {
+			t.Fatalf("the trigger made runs %+v, want one", runs)
+		}
+
+		if run := runs[0]; run.Outcome != port.RunFailed || run.Task != "" {
+			t.Fatalf("run %+v, want one failed with no task", run)
+		}
+
+		if f := runs[0].Failure; f.Cause != port.RunFailedCredentials || !strings.Contains(f.Fix, "too short to keep out of the bot's view") {
+			t.Errorf("the run failed with %+v, want the credentials, for a password too short to mask", f)
+		}
+
+		if slices.ContainsFunc(mail.read(), func(q mailQuery) bool { return q.password == short }) {
+			t.Error("the mail reader got the short password")
 		}
 	})
 }

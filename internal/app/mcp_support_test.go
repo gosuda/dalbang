@@ -41,6 +41,10 @@ type fakeMCP struct {
 	answer func(e port.MCPEndpoint) string
 	// +checklocks:mu
 	bearer string
+	// cut, when not 0, is how many bytes every client secret and token
+	// given from then on keeps.
+	// +checklocks:mu
+	cut int
 	// +checklocks:mu
 	calls []fakeMCPCall
 	// +checklocks:mu
@@ -185,7 +189,7 @@ func (f *fakeMCP) RegisterMCPClient(_ context.Context, _ port.MCPAuthServer, red
 	defer f.mu.Unlock()
 
 	f.clients++
-	client := port.MCPOAuthClient{ID: rand.Text(), Secret: port.NewSecret([]byte(rand.Text()))}
+	client := port.MCPOAuthClient{ID: rand.Text(), Secret: port.NewSecret([]byte(f.secret()))}
 	f.redirects[client.ID] = redirectURI
 
 	return client, nil
@@ -259,11 +263,23 @@ func (f *fakeMCP) RefreshMCPTokens(_ context.Context, _ port.MCPAuthServer, _ po
 
 // +checklocks:f.mu
 func (f *fakeMCP) issue() port.MCPTokens {
-	access, refresh := rand.Text(), rand.Text()
+	access, refresh := f.secret(), f.secret()
 	f.access[access], f.refreshTokens[refresh] = true, false
 	f.issued = append(f.issued, access, refresh)
 
 	return port.MCPTokens{Access: port.NewSecret([]byte(access)), Refresh: port.NewSecret([]byte(refresh)), Expiry: time.Now().Add(time.Hour)}
+}
+
+// secret returns a new random secret, cut to f.cut bytes when that is set.
+//
+// +checklocks:f.mu
+func (f *fakeMCP) secret() string {
+	s := rand.Text()
+	if f.cut > 0 {
+		s = s[:f.cut]
+	}
+
+	return s
 }
 
 // answerWith makes each call answer what answer returns for its endpoint.

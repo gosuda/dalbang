@@ -113,7 +113,7 @@ func (a *agent) CreateMCPServer(ctx context.Context, p port.Principal, in port.M
 	setInput(&rec.Server, in)
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if err := checkTokenItem(ctx, tx, p, in); err != nil {
+		if err := a.keys.checkTokenItem(ctx, tx, p, in); err != nil {
 			return err
 		}
 
@@ -142,7 +142,7 @@ func (a *agent) UpdateMCPServer(ctx context.Context, p port.Principal, id port.M
 			return err
 		}
 
-		if err := checkTokenItem(ctx, tx, p, in); err != nil {
+		if err := a.keys.checkTokenItem(ctx, tx, p, in); err != nil {
 			return err
 		}
 
@@ -402,18 +402,20 @@ func (a *agent) bearerToken(ctx context.Context, rec port.MCPServerRecord) (port
 			return err
 		}
 
-		values, err := openValues(item.Values, key)
-		token = values[port.FieldValue]
+		if token, err = openForUse(item.Values, key, port.FieldValue); err != nil {
+			return fmt.Errorf("the server's token item: %w", err)
+		}
 
-		return err
+		return nil
 	})
 
 	return token, err
 }
 
 // checkTokenItem accepts in's token item only as a saved secure_value of
-// p's whose origins list the server URL's origin.
-func checkTokenItem(ctx context.Context, tx port.RepoTx, p port.Principal, in port.MCPServerInput) error {
+// p's whose origins list the server URL's origin, and whose value is long
+// enough to mask (openForUse).
+func (k keyring) checkTokenItem(ctx context.Context, tx port.RepoTx, p port.Principal, in port.MCPServerInput) error {
 	if in.Auth.Kind != port.AuthBearer {
 		return nil
 	}
@@ -425,7 +427,16 @@ func checkTokenItem(ctx context.Context, tx port.RepoTx, p port.Principal, in po
 	case err != nil:
 		return err
 	case item.Owner == p.Account.ID && tokenItemFits(item, in.Transport):
-		return nil
+		key, err := k.account(ctx, tx, item.Owner)
+		if err != nil {
+			return err
+		}
+
+		if _, err := openForUse(item.Values, key, port.FieldValue); !errors.Is(err, errUnmaskable) {
+			return err
+		}
+
+		return &port.InvalidError{Field: "auth.token_item", Reason: fmt.Sprintf("must hold a value of at least %d bytes; a shorter one is too short to keep out of the bot's view", port.MinMaskedBytes)}
 	}
 
 	return &port.InvalidError{Field: "auth.token_item", Reason: "must be a secure_value item of yours whose origins list the server URL's origin"}

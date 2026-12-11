@@ -189,7 +189,10 @@ const (
 // or expiry, would itself tell the value: a command that prints every
 // three-digit number gets back exactly one line masked. A command variable,
 // the one kind of value a command gets, is at least this long, so whatever
-// a command prints of it is masked (Invariant 2). A page a shorter value was
+// a command prints of it is masked (Invariant 2), and the server refuses a
+// shorter value for every other use whose answer can reach the model: a
+// mailbox password, an MCP server's token, and the client secret and tokens
+// of an OAuth sign-in. A page a shorter value was
 // filled into can show it, so the browser tool shows no page text or
 // address after such a fill until it opens a page at another site.
 const MinMaskedBytes = 8
