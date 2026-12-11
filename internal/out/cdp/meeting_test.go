@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/out/cdp"
 	"gosuda.org/dalbang/internal/port"
@@ -269,6 +270,64 @@ func TestMeeting_leaveAcceptsTheLeaveDialog(t *testing.T) {
 
 	if fc.page("session-"+meetingID) != nil {
 		t.Error("the meeting tab is still open")
+	}
+}
+
+// captionCut is how much of a caption line a read keeps, in bytes, and which
+// of its fields it says it cut.
+type captionCut struct {
+	speaker, text       int
+	speakerCut, textCut bool
+}
+
+// TestMeeting_captionCutsAreFlagged: a line's speaker and text come back whole
+// up to port.MaxCaptionReadBytes, which holds what a task is shown and the
+// margin past it, so the server can mask a line before it cuts it. One the
+// page cut, or one past that size in bytes, is cut at a character, and the
+// line says which field it cut.
+func TestMeeting_captionCutsAreFlagged(t *testing.T) {
+	limit := port.MaxCaptionReadBytes
+	hangul := strings.Repeat("한", limit/3+10)
+
+	cases := []struct {
+		name string
+		line map[string]any
+		want captionCut
+	}{
+		{"past what a task is shown", map[string]any{"speaker": strings.Repeat("a", 300), "text": strings.Repeat("a", 5000)}, captionCut{300, 5000, false, false}},
+		{"a text the page cut", map[string]any{"speaker": "Ana", "text": strings.Repeat("a", limit), "textCut": true}, captionCut{3, limit, false, true}},
+		{"a speaker the page cut", map[string]any{"speaker": strings.Repeat("a", limit), "text": "Hi", "speakerCut": true}, captionCut{limit, 2, true, false}},
+		{"a text past the cap in bytes", map[string]any{"speaker": "Ana", "text": hangul}, captionCut{3, limit / 3 * 3, false, true}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.line["seq"], tc.line["at"] = 1, 1_765_000_000_000
+			page := &fakeMeetingPage{state: "prejoin", afterJoin: "incall", kept: 1, lines: []map[string]any{tc.line}}
+			fc := newFakeMeeting(t, page)
+
+			if _, err := joinTimed(t, dialMeeting(t, fc)); err != nil {
+				t.Fatalf("JoinMeeting: %v", err)
+			}
+
+			read, err := dialMeeting(t, fc).Captions(t.Context(), 0)
+			if err != nil || len(read.Lines) != 1 {
+				t.Fatalf("Captions(0) = %+v, %v; want one line", read.Lines, err)
+			}
+
+			wantCaptionCut(t, read.Lines[0], tc.want)
+		})
+	}
+}
+
+// wantCaptionCut checks that line keeps want of its speaker and text, whole
+// characters, and says which it cut.
+func wantCaptionCut(t *testing.T, line port.Caption, want captionCut) {
+	t.Helper()
+
+	got := captionCut{len(line.Speaker), len(line.Text), line.SpeakerCut, line.TextCut}
+	if got != want || !utf8.ValidString(string(line.Speaker)) || !utf8.ValidString(string(line.Text)) {
+		t.Errorf("the line keeps %+v of its speaker and text, want %+v, whole characters", got, want)
 	}
 }
 

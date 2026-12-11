@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"context"
+	"crypto/rand"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -124,6 +126,16 @@ func (p captioningPage) FillForm(ctx context.Context, req port.FillRequest) erro
 func newCaptioningBots(t *testing.T, inFront bool) (*bots, *tabbedBrowser) {
 	t.Helper()
 
+	b, browser, _ := newCaptioningRig(t, inFront)
+
+	return b, browser
+}
+
+// newCaptioningRig is newCaptioningBots that returns the meeting too, for a
+// test that makes it say more.
+func newCaptioningRig(t *testing.T, inFront bool) (*bots, *tabbedBrowser, *channels.Meetings) {
+	t.Helper()
+
 	browser, payTab := newTabbedBrowser()
 	meetingTab := browser.open("https://meet.google.com/abc-defg-hij")
 
@@ -135,7 +147,7 @@ func newCaptioningBots(t *testing.T, inFront bool) (*bots, *tabbedBrowser) {
 	page := captioningPage{tabbedBrowser: browser, meetings: meetings, meeting: meetingTab}
 	meetings.Say("Ada", "Good morning")
 
-	return newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: page, Channels: app.Channels{Meetings: meetings}}), browser
+	return newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: page, Channels: app.Channels{Meetings: meetings}}), browser, meetings
 }
 
 var joinStandup = model.Call("call-join", "join_meeting", map[string]string{"url": "https://meet.google.com/abc-defg-hij"})
@@ -165,6 +177,53 @@ func TestReadCaptions_heldPageKeepsAShortValue(t *testing.T) {
 		}
 
 		wantModelNeverSaw(t, b, code)
+	})
+}
+
+// TestReadCaptions_masksBeforeItCuts: read_captions masks a line's speaker
+// and text and only then cuts them to the 256 and 4,096 bytes it shows, so a
+// vault value across one of those cuts shows no part of itself; a line the
+// browser cut shows nothing within the scrubber's margin of its end, where a
+// value that cut split could stand.
+func TestReadCaptions_masksBeforeItCuts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const speakerCap, textCap = 256, 4096
+
+		b, _, meetings := newCaptioningRig(t, true)
+		secret := rand.Text()
+		b.addItem(secureValue("Team password", "https://example.com", secret))
+
+		filler := func(n int) string { return strings.Repeat("a", n) }
+
+		meetings.SayLine(port.Caption{Speaker: "Ana", Text: port.UntrustedText(filler(textCap-10) + secret + " and more")})
+		meetings.SayLine(port.Caption{Speaker: port.UntrustedText(filler(speakerCap-10) + secret), Text: "Hello"})
+		meetings.SayLine(port.Caption{Speaker: "Ben", Text: port.UntrustedText(filler(1000) + secret[:len(secret)-1]), TextCut: true})
+
+		read := model.Call("call-read", "read_captions", map[string]any{})
+		b.model.Script(model.Calls(joinStandup), model.Calls(read), model.Text("Done."))
+		b.post("Join the standup and read it")
+		b.allowAsAsked()
+
+		res, _ := lastResult(b.transcript(), read.ID)
+		got := strings.Split(strings.TrimRight(resultText(res), "\n"), "\n")
+		want := []string{
+			"[1] Ada: Good morning",
+			"[2] Ana: " + filler(textCap-10),
+			"[3] " + filler(speakerCap-10) + ": Hello",
+			"[4] Ben:",
+		}
+
+		for i := range got {
+			got[i] = strings.TrimRight(got[i], " ")
+		}
+
+		if !slices.Equal(got, want) {
+			t.Errorf("read_captions shows %d lines %q, want the lines cut before the value each holds", len(got), got)
+		}
+
+		if strings.Contains(resultText(res), secret[:12]) {
+			t.Error("read_captions shows the start of the value")
+		}
 	})
 }
 

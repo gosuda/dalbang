@@ -375,6 +375,7 @@ type scriptRequest struct {
 	Keep       int       `json:"keep"`
 	MaxSpeaker int       `json:"maxSpeaker"`
 	MaxText    int       `json:"maxText"`
+	Budget     int       `json:"budget"`
 }
 
 // step runs req, with the platform's signs, in the meeting world of the
@@ -399,7 +400,7 @@ func (j *joining) step(ctx context.Context, req scriptRequest, v any) error {
 // run calls meetingScript with req in t's world and decodes its value into
 // v. What the page threw is not reported.
 func (t *tab) run(ctx context.Context, req scriptRequest, v any) error {
-	req.Keep, req.MaxSpeaker, req.MaxText = keptCaptions, maxCaptionSpeaker, maxCaptionText
+	req.Keep, req.MaxSpeaker, req.MaxText, req.Budget = keptCaptions, port.MaxCaptionReadBytes, port.MaxCaptionReadBytes, captionReadBudget
 
 	arg, err := json.Marshal(req)
 	if err != nil {

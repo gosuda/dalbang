@@ -31,6 +31,13 @@ func (a joinMeetingArgs) Validate() error {
 	return nil
 }
 
+// The most bytes read_captions shows of a caption line's speaker and of its
+// text.
+const (
+	maxCaptionSpeaker = 256
+	maxCaptionText    = 4096
+)
+
 type readCaptionsArgs struct {
 	After int `json:"after,omitempty"`
 }
@@ -140,9 +147,16 @@ var readCaptionsTool = typedTool[readCaptionsArgs]{
 			return textResult(fmt.Sprintf("No caption line after line %d yet.", a.After)), nil
 		}
 
+		// A line shows what its speaker and text hold, masked and then cut, so
+		// no cut shows the start of a value.
+		s, err := env.scrubber(ctx)
+		if err != nil {
+			return toolResult{}, err
+		}
+
 		var b strings.Builder
 		for _, c := range read.Lines {
-			fmt.Fprintf(&b, "[%d] %s: %s\n", c.Seq, c.Speaker, c.Text)
+			fmt.Fprintf(&b, "[%d] %s: %s\n", c.Seq, s.maskCut(string(c.Speaker), maxCaptionSpeaker, c.SpeakerCut), s.maskCut(string(c.Text), maxCaptionText, c.TextCut))
 		}
 
 		return textResult(b.String()), nil

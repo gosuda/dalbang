@@ -10,14 +10,17 @@ package cdp
 //     many they show;
 //   - read: the attribute attr of the one element at shows;
 //   - name: writes name into the one input at shows and reads it back;
-//   - captions: the finished caption lines after line after, at most max,
-//     and the number of the oldest line kept; null before any other call.
+//   - captions: the finished caption lines after line after, at most max and
+//     together at most budget characters of speakers and texts, and the
+//     number of the oldest line kept; null before any other call.
 //
 // Its first call in a document starts watching the captions. A line is
 // finished once a later entry follows it or it leaves the page, so the line
 // a speaker is still saying, which the platforms rewrite as they go, is
 // never read half done. Each finished line with text gets the next number;
-// the world keeps the last keep of them. The world outlives the DevTools
+// the world keeps the last keep of them, each speaker cut at maxSpeaker
+// characters and each text at maxText, with speakerCut or textCut set when
+// it cut one. The world outlives the DevTools
 // session that made it, so a later connection reads on where the last one
 // stopped.
 const meetingScript = `function (req) {
@@ -43,7 +46,14 @@ const meetingScript = `function (req) {
 				state.live.delete(entry);
 				state.done.add(entry);
 				if (!line.text) continue;
-				state.lines.push({seq: ++state.seq, speaker: line.speaker.slice(0, req.maxSpeaker), text: line.text.slice(0, req.maxText), at: Date.now()});
+				state.lines.push({
+					seq: ++state.seq,
+					speaker: line.speaker.slice(0, req.maxSpeaker),
+					text: line.text.slice(0, req.maxText),
+					speakerCut: line.speaker.length > req.maxSpeaker,
+					textCut: line.text.length > req.maxText,
+					at: Date.now(),
+				});
 				if (state.lines.length > req.keep) state.lines.shift();
 			}
 		};
@@ -53,7 +63,16 @@ const meetingScript = `function (req) {
 	};
 	if (req.op === "captions") {
 		const c = globalThis.dalbangCaptions;
-		return c ? {kept: c.lines[0]?.seq ?? c.seq + 1, lines: c.lines.filter((l) => l.seq > req.after).slice(0, req.max)} : null;
+		if (!c) return null;
+		const lines = [];
+		let size = 0;
+		for (const l of c.lines) {
+			if (l.seq <= req.after) continue;
+			size += l.speaker.length + l.text.length;
+			if (lines.length === req.max || (lines.length > 0 && size > req.budget)) break;
+			lines.push(l);
+		}
+		return {kept: c.lines[0]?.seq ?? c.seq + 1, lines};
 	}
 	globalThis.dalbangCaptions ??= watch(page.captions);
 	const found = (req.at ?? []).flatMap(shows);

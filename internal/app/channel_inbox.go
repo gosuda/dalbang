@@ -110,10 +110,8 @@ func maskInbound(s scrubber, in port.ChannelInbound) (port.ChannelInbound, error
 }
 
 // maskText masks every value of s in text and keeps at most
-// MaxChannelTextRunes of it. It cuts in text's own bytes, so a value that
-// starts before the cut is whole in text, and, when cut says the service
-// cut text at its end, it keeps nothing within scrubMargin of that end,
-// where a value the service split could stand.
+// MaxChannelTextRunes of it. It cuts in text's own bytes, as maskCut does,
+// so a value that starts before the cut is whole in text.
 func maskText(s scrubber, text string, cut bool) string {
 	limit, n := len(text), 0
 	for i := range text {
@@ -126,13 +124,7 @@ func maskText(s scrubber, text string, cut bool) string {
 		n++
 	}
 
-	if cut {
-		limit = min(limit, max(0, len(text)-scrubMargin))
-	}
-
-	masked, _ := s.scrub([]byte(text), limit)
-
-	return clipRunes(string(masked), port.MaxChannelTextRunes)
+	return clipRunes(s.maskCut(text, limit, cut), port.MaxChannelTextRunes)
 }
 
 // dispatch starts a task for the oldest message waiting on bot's channels,

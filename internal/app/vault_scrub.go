@@ -129,6 +129,20 @@ func (s scrubber) scrub(raw []byte, limit int) ([]byte, int) {
 	return append(out, raw[at:end]...), end
 }
 
+// maskCut returns text with every value masked, and at most limit bytes of
+// it, cut where scrub cuts. When cut says the service cut text at its end,
+// it keeps nothing within scrubMargin of that end, where a value the service
+// split could stand, so a part of such a value is never shown.
+func (s scrubber) maskCut(text string, limit int, cut bool) string {
+	if cut {
+		limit = min(limit, max(0, len(text)-scrubMargin))
+	}
+
+	masked, _ := s.scrub([]byte(text), limit)
+
+	return string(masked)
+}
+
 // cutAt returns where scrub cuts raw at limit: at limit, back at the start
 // of a character it would split, then back at the start of a value it would
 // split, of those in spans.

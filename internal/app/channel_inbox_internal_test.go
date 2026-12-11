@@ -143,3 +143,13 @@ func TestMaxMailTextBytes_holdsAChannelsShare(t *testing.T) {
 		t.Errorf("MaxMailTextBytes is %d, want at least %d", port.MaxMailTextBytes, need)
 	}
 }
+
+// TestMaxCaptionReadBytes_holdsALineAndTheMargin: what a read keeps of a
+// caption's speaker or text holds what read_captions shows of it and the
+// margin past it, less the bytes a cut at a character gives up, so the
+// cut of a long line keeps a line's whole share and no value split.
+func TestMaxCaptionReadBytes_holdsALineAndTheMargin(t *testing.T) {
+	if need := max(maxCaptionSpeaker, maxCaptionText) + scrubMargin + utf8.UTFMax - 1; port.MaxCaptionReadBytes < need {
+		t.Errorf("MaxCaptionReadBytes is %d, want at least %d", port.MaxCaptionReadBytes, need)
+	}
+}

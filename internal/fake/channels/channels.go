@@ -640,10 +640,17 @@ func (m *Meetings) Release() {
 
 // Say adds a caption line.
 func (m *Meetings) Say(speaker, text string) {
+	m.SayLine(port.Caption{Speaker: port.UntrustedText(speaker), Text: port.UntrustedText(text)})
+}
+
+// SayLine adds line as a caption line, numbered next, as a read of the
+// browser gives it, cut flags included.
+func (m *Meetings) SayLine(line port.Caption) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.captions = append(m.captions, port.Caption{Seq: len(m.captions) + 1, Speaker: port.UntrustedText(speaker), Text: port.UntrustedText(text)})
+	line.Seq = len(m.captions) + 1
+	m.captions = append(m.captions, line)
 }
 
 // Joined returns every join, in order.

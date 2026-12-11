@@ -37,11 +37,12 @@ const (
 	// makes one, so it marks the tab a join opened.
 	meetingWorld = "dalbang-meeting"
 	// The caps of the captions: the lines one read returns, the lines the
-	// page keeps, and the bytes of a line's speaker and text.
+	// page keeps, and the characters of speakers and texts together that one
+	// read returns: Chrome sends each outside ASCII as six bytes, so a read
+	// stays within readLimit.
 	maxCaptionsRead   = 200
 	keptCaptions      = 5000
-	maxCaptionSpeaker = 256
-	maxCaptionText    = 4096
+	captionReadBudget = 1 << 20
 )
 
 var (
@@ -125,16 +126,22 @@ func (m *meeting) JoinMeeting(ctx context.Context, address, name string) error {
 type captionRead struct {
 	Kept  int `json:"kept"`
 	Lines []struct {
-		Seq     int    `json:"seq"`
-		Speaker string `json:"speaker"`
-		Text    string `json:"text"`
-		At      int64  `json:"at"`
+		Seq        int    `json:"seq"`
+		Speaker    string `json:"speaker"`
+		Text       string `json:"text"`
+		SpeakerCut bool   `json:"speakerCut"`
+		TextCut    bool   `json:"textCut"`
+		At         int64  `json:"at"`
 	} `json:"lines"`
 }
 
 // Captions returns the finished lines after line after, at most
 // maxCaptionsRead, numbered on from it without a gap, and the meeting tab
-// they were read from.
+// they were read from. It cuts no speaker or text before
+// port.MaxCaptionReadBytes, which holds what a task is shown of a line and
+// the margin the scrubber needs past it, and a cut it makes it flags.
+// Fewer lines than are finished come back when their speakers and texts
+// would make a read too large; the next read goes on from the last.
 func (m *meeting) Captions(ctx context.Context, after int) (port.CaptionRead, error) {
 	if after < 0 {
 		return port.CaptionRead{}, &port.InvalidError{Field: "after", Reason: "must be 0 or more"}
@@ -168,15 +175,19 @@ func (m *meeting) Captions(ctx context.Context, after int) (port.CaptionRead, er
 			return port.CaptionRead{}, fmt.Errorf("%w: caption line %d where %d was due", ErrProtocol, l.Seq, after+1+i)
 		}
 
-		lines = append(lines, port.Caption{
-			Seq:     l.Seq,
-			Speaker: port.UntrustedText(truncateUTF8(l.Speaker, maxCaptionSpeaker)),
-			Text:    port.UntrustedText(truncateUTF8(l.Text, maxCaptionText)),
-			At:      time.UnixMilli(l.At),
-		})
+		line := port.Caption{Seq: l.Seq, At: time.UnixMilli(l.At)}
+		line.Speaker, line.SpeakerCut = keepCaption(l.Speaker, l.SpeakerCut)
+		line.Text, line.TextCut = keepCaption(l.Text, l.TextCut)
+		lines = append(lines, line)
 	}
 
 	return port.CaptionRead{Tab: port.TabID(t.id), Lines: lines}, nil
+}
+
+// keepCaption returns s cut to port.MaxCaptionReadBytes at a character, and
+// whether it is cut: by the page, as cut says, or here.
+func keepCaption(s string, cut bool) (port.UntrustedText, bool) {
+	return port.UntrustedText(truncateUTF8(s, port.MaxCaptionReadBytes)), cut || len(s) > port.MaxCaptionReadBytes
 }
 
 // LeaveMeeting closes the meeting tab, which leaves the meeting.

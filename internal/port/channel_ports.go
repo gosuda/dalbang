@@ -314,7 +314,8 @@ type Meeting interface {
 	JoinMeeting(ctx context.Context, url, name string) error
 
 	// Captions returns the caption lines after line after, oldest first,
-	// and the tab of the meeting they were read from.
+	// and the tab of the meeting they were read from. A speaker or a text
+	// past MaxCaptionReadBytes is cut there, and the line says so.
 	Captions(ctx context.Context, after int) (CaptionRead, error)
 
 	// LeaveMeeting leaves the meeting and closes its tab.
@@ -333,10 +334,21 @@ type CaptionRead struct {
 }
 
 // Caption is one finished line of a meeting's captions. Speaker and Text are
-// the meeting's, outside content (Invariant 5).
+// the meeting's, outside content (Invariant 5), each at most
+// MaxCaptionReadBytes.
 type Caption struct {
 	Seq     int
 	Speaker UntrustedText
 	Text    UntrustedText
-	At      time.Time
+	// SpeakerCut and TextCut say Speaker or Text ends where the read cut
+	// it, not where the meeting's line ends, so a value written across the
+	// cut is only partly in it.
+	SpeakerCut, TextCut bool
+	At                  time.Time
 }
+
+// MaxCaptionReadBytes caps the speaker and the text a read keeps of a
+// caption line. It holds what a task is shown of a line and, past it, the
+// longest form of a vault value the server masks, so the server can show a
+// line's whole share of a cut one with no value split.
+const MaxCaptionReadBytes = 80 << 10
