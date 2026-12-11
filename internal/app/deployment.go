@@ -50,19 +50,20 @@ func (a *App) emailState(account port.Account) port.EmailState {
 	}
 }
 
-// ServerStatus reports voice unavailable on every deployment: this server
-// has no speech endpoint to configure, so it can take no voice. Push is
-// available once StartEscalation made the VAPID key of a server that
-// pushes. Email is available to p when the server has a relay and p's
-// address is confirmed, and unconfirmed when p can confirm it: the server
-// can mail the link too, which takes a public origin.
+// ServerStatus reports voice and realtime conversations available when the
+// server was started with a speech endpoint and a realtime model, and
+// measures the disk on every call. Push is available once StartEscalation
+// made the VAPID key of a server that pushes. Email is available to p when
+// the server has a relay and p's address is confirmed, and unconfirmed when
+// p can confirm it: the server can mail the link too, which takes a public
+// origin.
 func (a *App) ServerStatus(ctx context.Context, p port.Principal) (port.ServerStatus, error) {
 	space, err := a.disk.Space()
 	if err != nil {
 		return port.ServerStatus{}, fmt.Errorf("server status: %w", err)
 	}
 
-	status := port.ServerStatus{Voice: port.Unavailable, Disk: space.State(), Push: port.Unavailable, Email: a.emailState(p.Account)}
+	status := port.ServerStatus{Voice: availability(a.speech != nil), Realtime: availability(a.realtime != nil), Disk: space.State(), Push: port.Unavailable, Email: a.emailState(p.Account)}
 
 	if a.notices.pusher == nil {
 		return status, nil
@@ -92,4 +93,12 @@ func (a *App) ServerStatus(ctx context.Context, p port.Principal) (port.ServerSt
 	status.Push = port.Available
 
 	return status, nil
+}
+
+func availability(configured bool) port.Availability {
+	if configured {
+		return port.Available
+	}
+
+	return port.Unavailable
 }

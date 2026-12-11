@@ -86,6 +86,7 @@ void main() {
         marks: (_) => memoryMarks(),
         local: FakeLocalFiles(),
         browser: FakeBrowser(),
+        voice: FakeVoice().devices,
         returns: null,
         ssoReturns: FakeSsoReturns(),
         page: LaunchPage(

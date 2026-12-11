@@ -123,11 +123,12 @@ type (
 	}
 
 	serverStatusBody struct {
-		Voice   port.Availability `json:"voice"`
-		Disk    port.DiskState    `json:"disk"`
-		Push    port.Availability `json:"push"`
-		PushKey string            `json:"push_key,omitempty"`
-		Email   port.EmailState   `json:"email"`
+		Voice    port.Availability `json:"voice"`
+		Realtime port.Availability `json:"realtime"`
+		Disk     port.DiskState    `json:"disk"`
+		Push     port.Availability `json:"push"`
+		PushKey  string            `json:"push_key,omitempty"`
+		Email    port.EmailState   `json:"email"`
 	}
 
 	computerStatusBody struct {

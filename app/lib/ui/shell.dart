@@ -10,6 +10,7 @@ import '../state/device_marks.dart';
 import '../state/mcp_returns.dart';
 import '../state/sso.dart';
 import '../state/workspace.dart';
+import '../voice/devices.dart';
 import 'chat.dart';
 import 'files.dart';
 import 'live_view.dart';
@@ -42,6 +43,7 @@ class Shell extends StatefulWidget {
     required this.notifier,
     required this.local,
     required this.browser,
+    required this.voice,
     required this.returns,
     required this.ssoReturns,
     required this.signOut,
@@ -59,6 +61,7 @@ class Shell extends StatefulWidget {
 
   /// How the team's sign-in page returns, for a link from Settings.
   final SsoReturns ssoReturns;
+  final VoiceDevices voice;
   final Future<void> Function() signOut;
 
   @override
@@ -222,6 +225,7 @@ class _ShellState extends State<Shell> {
                   key: ValueKey(feed.bot.id),
                   workspace: _workspace,
                   feed: feed,
+                  voice: widget.voice,
                 );
           return Scaffold(
             appBar: AppBar(

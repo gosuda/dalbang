@@ -11,6 +11,7 @@ import 'library_wire.dart';
 import 'safety_wire.dart';
 import 'screen_wire.dart';
 import 'team_wire.dart';
+import 'voice_wire.dart';
 import 'wire.dart';
 
 export 'account_wire.dart';
@@ -21,6 +22,7 @@ export 'library_wire.dart';
 export 'safety_wire.dart';
 export 'screen_wire.dart';
 export 'team_wire.dart';
+export 'voice_wire.dart';
 export 'wire.dart';
 
 /// parseServerAddress reads the address a person types, such as
@@ -369,6 +371,32 @@ abstract interface class ScreenLink {
   Future<void> close();
 }
 
+abstract interface class VoiceApi {
+  /// The words of a recording, for the person to edit before posting them.
+  Future<String> transcribe(Uint8List recording);
+
+  /// Posts the words of a recording to a bot, as postMessage posts text.
+  Future<VoiceMemo> postVoiceMemo(String botId, Uint8List recording);
+
+  /// Opens a spoken conversation with one of the caller's bots.
+  VoiceLink openVoice(String botId, VoiceMode mode);
+}
+
+/// One open voice socket.
+abstract interface class VoiceLink {
+  /// The server's frames. The stream ends when the socket closes.
+  Stream<VoiceFrame> get frames;
+
+  /// sendAudio sends the next piece of what the person says: whole
+  /// samples, at most Pcm.maxFrameBytes. Audio sent while the socket is not
+  /// open is dropped, as is a message.
+  void sendAudio(Uint8List audio);
+
+  void send(VoiceMessage message);
+
+  Future<void> close();
+}
+
 /// A signed-in session.
 abstract interface class Api
     implements
@@ -389,7 +417,8 @@ abstract interface class Api
         AttentionApi,
         PushApi,
         AppSignInApi,
-        ScreenApi {
+        ScreenApi,
+        VoiceApi {
   /// Ends the session on the server; a session that has ended already
   /// counts as signed out. On any other failure the session stays usable.
   Future<void> signOut();

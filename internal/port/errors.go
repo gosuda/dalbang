@@ -51,6 +51,27 @@ var (
 		code: CodeUnavailable,
 		text: "this server cannot mail a link that confirms an email address because it has no mail relay or no public origin; the operator must set mail.host and listen.public_origin in the server's config",
 	}
+
+	// ErrNoSpeech refuses a voice use case on a server started without a
+	// speech endpoint, and ErrNoRealtime a realtime conversation on one
+	// started without a realtime model. Like ErrNoComputerBackend, each has
+	// the code of ErrUnavailable but is not one, so its text names the fix.
+	ErrNoSpeech error = &codeError{
+		code: CodeUnavailable,
+		text: "this server takes no voice because it has no speech endpoint; the operator must set speech.base_url in the server's config",
+	}
+	ErrNoRealtime error = &codeError{
+		code: CodeUnavailable,
+		text: "this server holds no realtime conversations because it has no realtime model; the operator must set speech.realtime_model in the server's config",
+	}
+
+	// ErrVoiceBudget ends a realtime conversation once its account has used
+	// the month's token budget. It has the code of ErrUnavailable but is not
+	// one: no retry gets past it before the month turns, so its text says so.
+	ErrVoiceBudget error = &codeError{
+		code: CodeUnavailable,
+		text: "this account has used its token budget for the month, so the conversation ended; typing still works, and the bot's tasks stop at the budget too",
+	}
 )
 
 // InvalidError rejects one input field. Field names it as the API does, in

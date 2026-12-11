@@ -10,8 +10,11 @@ void main() {
 
   setUp(() => api = FakeApi());
 
-  ServerStatus statusOf(EmailState email) =>
-      ServerStatus(voice: true, diskNearlyFull: false, email: email);
+  ServerStatus statusOf(EmailState email) => ServerStatus(
+    voice: VoiceSupport.pipeline,
+    diskNearlyFull: false,
+    email: email,
+  );
 
   Future<void> open(WidgetTester tester, EmailState email) async {
     api.status = statusOf(email);

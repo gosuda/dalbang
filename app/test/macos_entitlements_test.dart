@@ -18,5 +18,24 @@ void main() {
         isTrue,
       );
     });
+
+    // record's README: a sandboxed app records only with audio input.
+    test('the sandboxed $build build may record from the microphone', () {
+      final plist = File('macos/Runner/$build.entitlements').readAsStringSync();
+      expect(grants(plist, 'com.apple.security.device.audio-input'), isTrue);
+    });
+  }
+
+  // Apple ends an app that asks for the microphone without saying why.
+  for (final platform in ['ios', 'macos']) {
+    test('the $platform app says why it asks for the microphone', () {
+      final plist = File('$platform/Runner/Info.plist').readAsStringSync();
+      expect(
+        RegExp(
+          r'<key>NSMicrophoneUsageDescription</key>\s*<string>[^<]+</string>',
+        ).hasMatch(plist),
+        isTrue,
+      );
+    });
   }
 }

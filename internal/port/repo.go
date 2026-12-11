@@ -529,8 +529,9 @@ type ApprovalStore interface {
 }
 
 // UsageStore keeps the tokens each model call used, for budgets. Each record
-// names a stored account, bot and task, and RecordUsage refuses one naming a
-// missing one with a storage failure.
+// names a stored account and bot, and exactly one of a stored task and a
+// voice session, which storage does not keep otherwise; RecordUsage refuses
+// any other record with a storage failure.
 type UsageStore interface {
 	// RecordUsage stores rec as used at at.
 	RecordUsage(ctx context.Context, at time.Time, rec UsageRecord) error

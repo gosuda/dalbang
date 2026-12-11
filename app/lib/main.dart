@@ -18,6 +18,7 @@ import 'ui/email_confirmation.dart';
 import 'ui/local_files.dart';
 import 'ui/shell.dart';
 import 'ui/sign_in.dart';
+import 'voice/devices.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -55,6 +56,7 @@ Future<void> main() async {
       marks: DeviceMarks.new,
       local: const DeviceFiles(),
       browser: platformBrowser(),
+      voice: deviceVoice(),
       returns: platformMcpReturns(),
       ssoReturns: ssoReturns,
       opened: opened,
@@ -78,6 +80,7 @@ class DalbangApp extends StatefulWidget {
     required this.marks,
     required this.local,
     required this.browser,
+    required this.voice,
     this.links = const Stream.empty(),
     this.appSignIn,
     this.page,
@@ -97,6 +100,9 @@ class DalbangApp extends StatefulWidget {
 
   /// Where sign-ins and link pages open.
   final Browser browser;
+
+  /// The microphone and speakers voice uses.
+  final VoiceDevices voice;
 
   /// The dalbang:// links the person opens.
   final Stream<Uri> links;
@@ -282,6 +288,7 @@ class _DalbangAppState extends State<DalbangApp> {
     notifier: widget.notifier,
     local: widget.local,
     browser: widget.browser,
+    voice: widget.voice,
     returns: widget.returns,
     ssoReturns: widget.ssoReturns,
     signOut: () async {

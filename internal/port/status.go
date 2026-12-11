@@ -8,8 +8,12 @@ import (
 // ServerStatus is what every signed-in client shows about the deployment
 // beside its own work.
 type ServerStatus struct {
-	// Voice says whether the deployment has a speech endpoint configured.
+	// Voice says whether the deployment has a speech endpoint configured,
+	// which every Voice use case needs.
 	Voice Availability
+	// Realtime says whether the deployment has a realtime model configured,
+	// which a VoiceRealtime conversation needs besides the speech endpoint.
+	Realtime Availability
 	// Disk is the state of the disk that holds the computers' volumes and
 	// checkpoints.
 	Disk DiskState

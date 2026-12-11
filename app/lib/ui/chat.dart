@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,19 +7,34 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api.dart';
 import '../state/bot_feed.dart';
 import '../state/surfaces.dart';
+import '../state/voice_session.dart';
 import '../state/workspace.dart';
+import '../voice/devices.dart';
+import '../voice/pcm.dart';
 import 'act.dart';
 import 'approval_card.dart';
 import 'mcp_question.dart';
 import 'secure_form.dart';
+import 'voice.dart';
+
+/// What a recording made in the composer becomes: words in the draft, or a
+/// voice memo posted to the bot.
+enum _Take { dictation, memo }
 
 /// ChatView shows a bot's chat under the banners of its state, renders
-/// each answer as Markdown as it arrives, and takes new messages.
+/// each answer as Markdown as it arrives, and takes new messages: typed,
+/// dictated, as a voice memo, or in a voice conversation.
 class ChatView extends StatefulWidget {
-  const ChatView({super.key, required this.workspace, required this.feed});
+  const ChatView({
+    super.key,
+    required this.workspace,
+    required this.feed,
+    required this.voice,
+  });
 
   final Workspace workspace;
   final BotFeed feed;
+  final VoiceDevices voice;
 
   @override
   State<ChatView> createState() => _ChatViewState();
@@ -28,10 +44,182 @@ class _ChatViewState extends State<ChatView> {
   final _draft = TextEditingController();
   var _sending = false;
 
+  /// The voice conversation open over the chat, if any.
+  VoiceSession? _talk;
+
+  /// The recording under way, its microphone, what it heard, and the end
+  /// of the microphone's audio, which holds the last of it. The microphone
+  /// is held from the tap, while it starts, so no second tap starts one.
+  _Take? _recording;
+  Microphone? _microphone;
+  StreamSubscription<Uint8List>? _heard;
+  Recording? _take;
+  Completer<void>? _heardAll;
+
+  /// The recording being ended and sent, from the tap that stops it: its
+  /// microphone stops, drains and is let go, then what it heard goes out.
+  /// It takes over from the recording above in the same step, so the voice
+  /// buttons are never idle while a microphone still has the device.
+  _Take? _ending;
+
+  /// A recording the speech service did not take, and its message, kept for
+  /// Retry.
+  ({_Take take, Uint8List audio, String message})? _refused;
+
   @override
   void dispose() {
+    _talk?.dispose();
+    unawaited(_heard?.cancel());
+    unawaited(_microphone?.dispose());
     _draft.dispose();
     super.dispose();
+  }
+
+  /// _talkWith opens a voice conversation in the chosen mode. It runs in
+  /// the person's tap, which a browser asks before a page plays sound.
+  void _talkWith(VoiceMode mode) {
+    _talk?.dispose();
+    final talk = VoiceSession(
+      feed: widget.feed,
+      api: widget.workspace.api,
+      mode: mode,
+      devices: widget.voice,
+    );
+    setState(() => _talk = talk);
+    unawaited(talk.start());
+  }
+
+  void _endTalk() {
+    _talk?.dispose();
+    setState(() => _talk = null);
+  }
+
+  /// _record starts a recording that becomes take.
+  Future<void> _record(_Take take) async {
+    final microphone = widget.voice.microphone();
+    setState(() => _microphone = microphone);
+    final Stream<Uint8List> audio;
+    try {
+      audio = await microphone.listen();
+    } on Exception catch (e) {
+      if (mounted) {
+        setState(() => _microphone = null);
+      }
+      await microphone.dispose();
+      _snack('Cannot record: $e');
+      return;
+    }
+    if (!mounted) {
+      await microphone.dispose();
+      return;
+    }
+    final recording = Recording();
+    final heardAll = Completer<void>();
+    setState(() {
+      _recording = take;
+      _microphone = microphone;
+      _take = recording;
+      _heardAll = heardAll;
+      _refused = null;
+    });
+    _heard = audio.listen(
+      (chunk) {
+        // A recording stops by itself at the most a recording may hold.
+        if (recording.add(chunk)) {
+          unawaited(_stopRecording());
+        }
+      },
+      onError: (Object e) {
+        _snack('Cannot record: $e');
+        unawaited(_stopRecording(send: false));
+      },
+      onDone: heardAll.complete,
+      cancelOnError: true,
+    );
+  }
+
+  /// _stopRecording ends the recording under way and, unless send is
+  /// false, sends what it holds. The voice buttons stay held from the tap
+  /// to the end, whichever way it ends.
+  Future<void> _stopRecording({bool send = true}) async {
+    final take = _recording;
+    final microphone = _microphone;
+    final recording = _take;
+    final heardAll = _heardAll;
+    if (take == null ||
+        microphone == null ||
+        recording == null ||
+        heardAll == null) {
+      return;
+    }
+    setState(() {
+      _recording = null;
+      _microphone = null;
+      _heard = null;
+      _take = null;
+      _heardAll = null;
+      _ending = take;
+    });
+    try {
+      // The microphone's audio ends after stop with what it still held; a
+      // failed recording has ended already.
+      await microphone.stop();
+      if (send) {
+        await heardAll.future;
+      }
+      await microphone.dispose();
+      final audio = recording.take();
+      if (!send) {
+        return;
+      }
+      if (audio.isEmpty) {
+        _snack('Nothing was recorded.');
+        return;
+      }
+      if (mounted) {
+        await _submit(take, audio);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _ending = null);
+      }
+    }
+  }
+
+  /// _submit sends a recording: its words go into the draft, for the
+  /// person to edit, or to the bot as a voice memo. A speech service that
+  /// does not answer leaves the recording for Retry, which holds the voice
+  /// buttons from here, as a stopped recording already does.
+  Future<void> _submit(_Take take, Uint8List audio) async {
+    final api = widget.workspace.api;
+    setState(() {
+      _ending = take;
+      _refused = null;
+    });
+    try {
+      switch (take) {
+        case _Take.dictation:
+          final words = await api.transcribe(audio);
+          if (mounted && words.isNotEmpty) {
+            final draft = _draft.text.trimRight();
+            _draft.text = draft.isEmpty ? words : '$draft $words';
+          }
+        case _Take.memo:
+          await api.postVoiceMemo(widget.feed.bot.id, audio);
+      }
+    } on ApiException catch (e) {
+      if (e.code == ErrorCode.unavailable) {
+        _refused = (take: take, audio: audio, message: e.message);
+      } else {
+        _snack('Not sent: $e');
+      }
+    } on Exception catch (e) {
+      _snack('Not sent: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _ending = null);
+      }
+    }
   }
 
   Future<void> _send() async {
@@ -65,7 +253,7 @@ class _ChatViewState extends State<ChatView> {
     final workspace = widget.workspace;
     final feed = widget.feed;
     return ListenableBuilder(
-      listenable: Listenable.merge([workspace, feed]),
+      listenable: Listenable.merge([workspace, feed, ?_talk]),
       builder: (context, _) {
         final task = feed.task;
         final banners = [
@@ -88,6 +276,15 @@ class _ChatViewState extends State<ChatView> {
               _BannerView(ChatBanner(_endText(ended), error: true)),
             for (final banner in banners)
               _BannerView(banner, buttons: _buttons(banner.action)),
+            if (_talk case final talk?)
+              VoicePanel(
+                session: talk,
+                realtimeOffered:
+                    workspace.server?.voice == VoiceSupport.realtime,
+                chooseRealtime: (on) =>
+                    _talkWith(on ? VoiceMode.realtime : VoiceMode.pipeline),
+                end: _endTalk,
+              ),
             if (task != null)
               ListTile(
                 dense: true,
@@ -167,34 +364,93 @@ class _ChatViewState extends State<ChatView> {
     };
   }
 
-  Widget _composer(ServerStatus? server) => Padding(
-    padding: const EdgeInsets.all(12),
-    child: Row(
-      children: [
-        Expanded(
-          child: TextField(
-            controller: _draft,
-            minLines: 1,
-            maxLines: 6,
-            decoration: const InputDecoration(labelText: 'Message'),
+  Widget _composer(ServerStatus? server) {
+    final refused = _refused;
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (refused != null)
+            _BannerView(
+              ChatBanner(refused.message, error: true),
+              buttons: [
+                (
+                  'Retry',
+                  () => unawaited(_submit(refused.take, refused.audio)),
+                ),
+              ],
+            ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _draft,
+                  minLines: 1,
+                  maxLines: 6,
+                  decoration: const InputDecoration(labelText: 'Message'),
+                ),
+              ),
+              ..._voiceButtons(server),
+              IconButton(
+                tooltip: 'Send',
+                icon: const Icon(Icons.send),
+                onPressed: _sending ? null : _send,
+              ),
+            ],
           ),
-        ),
-        // The client takes no voice, since docs/api.md has no speech route;
-        // a server without voice says so where the microphone goes.
-        if (server != null && !server.voice)
-          const IconButton(
-            tooltip: 'Voice is not set up on this server',
-            icon: Icon(Icons.mic_off_outlined),
-            onPressed: null,
-          ),
+        ],
+      ),
+    );
+  }
+
+  /// _voiceButtons are Dictate, Record a voice memo and Talk, each of which
+  /// turns into its stop while it records; a server without voice says so
+  /// where the microphone goes.
+  List<Widget> _voiceButtons(ServerStatus? server) {
+    final voice = server?.voice;
+    if (voice == null) {
+      return const [];
+    }
+    if (!voice.any) {
+      return const [
         IconButton(
-          tooltip: 'Send',
-          icon: const Icon(Icons.send),
-          onPressed: _sending ? null : _send,
+          tooltip: 'Voice is not set up on this server',
+          icon: Icon(Icons.mic_off_outlined),
+          onPressed: null,
         ),
-      ],
-    ),
-  );
+      ];
+    }
+    // One recording at a time, and none while a conversation holds the
+    // microphone.
+    final idle = _microphone == null && _ending == null && _talk == null;
+    Widget take(_Take take, String start, String stop, IconData icon) =>
+        _recording == take
+        ? IconButton(
+            tooltip: stop,
+            icon: const Icon(Icons.stop_circle_outlined),
+            onPressed: () => unawaited(_stopRecording()),
+          )
+        : IconButton(
+            tooltip: start,
+            icon: Icon(icon),
+            onPressed: idle ? () => unawaited(_record(take)) : null,
+          );
+    return [
+      take(_Take.dictation, 'Dictate', 'Stop dictating', Icons.mic),
+      take(
+        _Take.memo,
+        'Record a voice memo',
+        'Stop and send the voice memo',
+        Icons.voicemail,
+      ),
+      IconButton(
+        tooltip: 'Talk with ${widget.feed.bot.name}',
+        icon: const Icon(Icons.record_voice_over),
+        onPressed: idle ? () => _talkWith(VoiceMode.pipeline) : null,
+      ),
+    ];
+  }
 
   Widget _entryView(FeedEntry entry) => switch (entry) {
     ChatMessage(posted: MessagePosted(from: Speaker.user, :final text)) =>
@@ -220,7 +476,9 @@ class _ChatViewState extends State<ChatView> {
       key: ValueKey(card.request.approvalId),
       card: card,
       decide: (decision) => widget.feed.decide(card, decision),
+      inConversation: _talk?.open ?? false,
     ),
+    TranscriptEntry(:final line) => _transcriptView(line),
     final DeniedEntry entry => _deniedView(entry.denied),
     final FormEntry form => SecureFormPrompt(
       key: ValueKey(form.request.formId),
@@ -237,6 +495,34 @@ class _ChatViewState extends State<ChatView> {
       browser: widget.workspace.browser,
     ),
   };
+
+  /// _transcriptView shows a spoken line of a voice conversation, on the
+  /// side of who spoke it, marked when the person cut it short.
+  Widget _transcriptView(VoiceTranscript line) {
+    final user = line.from == Speaker.user;
+    final theme = Theme.of(context);
+    return Align(
+      alignment: user ? Alignment.centerRight : Alignment.centerLeft,
+      child: Card(
+        color: user ? theme.colorScheme.primaryContainer : null,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                user ? 'You said' : '${widget.feed.bot.name} said',
+                style: theme.textTheme.labelMedium,
+              ),
+              Text(line.text),
+              if (line.cut)
+                Text('Interrupted', style: theme.textTheme.labelMedium),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   /// _deniedView says a call did not run because Auto Review denied it,
   /// with the review model's reason, so the person sees why the bot was

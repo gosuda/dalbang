@@ -43,6 +43,7 @@ type config struct {
 	MonthlyTokenBudget port.TokenBudget `toml:"monthly_token_budget"`
 	Providers          providers        `toml:"providers"`
 	Media              mediaModels      `toml:"media"`
+	Speech             speechSettings   `toml:"speech"`
 	Computers          computers        `toml:"computers"`
 	Vault              vault            `toml:"vault"`
 	Telemetry          telemetry        `toml:"telemetry"`
@@ -185,34 +186,35 @@ type setting struct {
 	set func(value string) error
 }
 
+// textSetting is the setting of key, a string the variable gives as it is.
+func textSetting(key string, field *string) setting {
+	return setting{key, func(v string) error { *field = v; return nil }}
+}
+
 // settings lists every key of c but the model tables, which only the file
 // sets. A key's environment variable is envName of it, and acme_hosts takes
 // a list separated by commas or spaces there. A variable that gives a
 // provider's key replaces the way the file gives it.
 func (c *config) settings() []setting {
-	text := func(key string, field *string) setting {
-		return setting{key, func(v string) error { *field = v; return nil }}
-	}
-
 	settings := []setting{
-		text("data_dir", &c.DataDir),
+		textSetting("data_dir", &c.DataDir),
 		{"listen.mode", func(v string) error { c.Listen.Mode = httpin.Mode(v); return nil }},
-		text("listen.addr", &c.Listen.Addr),
+		textSetting("listen.addr", &c.Listen.Addr),
 		{"listen.acme_hosts", func(v string) error {
 			c.Listen.ACMEHosts = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 
 			return nil
 		}},
-		text("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
-		text("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
-		text("listen.public_origin", &c.Listen.PublicOrigin),
+		textSetting("listen.acme_cache_dir", &c.Listen.ACMECacheDir),
+		textSetting("listen.acme_http_addr", &c.Listen.ACMEHTTPAddr),
+		textSetting("listen.public_origin", &c.Listen.PublicOrigin),
 		{"listen.trusted_proxies", func(v string) error {
 			c.Listen.TrustedProxies = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 
 			return nil
 		}},
-		text("default_model", &c.DefaultModel),
-		text("auto_review_model", &c.AutoReviewModel),
+		textSetting("default_model", &c.DefaultModel),
+		textSetting("auto_review_model", &c.AutoReviewModel),
 		{"monthly_token_budget", func(v string) error {
 			budget, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {
@@ -222,10 +224,10 @@ func (c *config) settings() []setting {
 
 			return nil
 		}},
-		text("media.image", &c.Media.Image),
-		text("media.video", &c.Media.Video),
-		text("computers.image", &c.Computers.Image),
-		text("computers.platform", &c.Computers.Platform),
+		textSetting("media.image", &c.Media.Image),
+		textSetting("media.video", &c.Media.Video),
+		textSetting("computers.image", &c.Computers.Image),
+		textSetting("computers.platform", &c.Computers.Platform),
 		{"computers.lan_allowlist", func(v string) error {
 			c.Computers.LANAllowlist = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 
@@ -233,26 +235,27 @@ func (c *config) settings() []setting {
 		}},
 		{"vault.identity_file", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = v, ""; return nil }},
 		{"vault.identity_env", func(v string) error { c.Vault.IdentityFile, c.Vault.IdentityEnv = "", v; return nil }},
-		text("telemetry.endpoint", &c.Telemetry.Endpoint),
-		text("telemetry.headers_env", &c.Telemetry.HeadersEnv),
+		textSetting("telemetry.endpoint", &c.Telemetry.Endpoint),
+		textSetting("telemetry.headers_env", &c.Telemetry.HeadersEnv),
 	}
-	settings = append(settings, c.mailSettings(text)...)
+	settings = append(settings, c.Speech.settings()...)
+	settings = append(settings, c.mailSettings()...)
 
 	for _, n := range c.Providers.named() {
 		settings = append(settings,
 			setting{"providers." + n.name + ".api_key", func(v string) error { n.p.APIKey, n.p.APIKeyEnv = v, ""; return nil }},
 			setting{"providers." + n.name + ".api_key_env", func(v string) error { n.p.APIKey, n.p.APIKeyEnv = "", v; return nil }},
-			text("providers."+n.name+".base_url", &n.p.BaseURL),
+			textSetting("providers."+n.name+".base_url", &n.p.BaseURL),
 		)
 	}
 
 	return settings
 }
 
-// mailSettings lists the keys of the mail relay, built with text.
-func (c *config) mailSettings(text func(key string, field *string) setting) []setting {
+// mailSettings lists the keys of the mail relay.
+func (c *config) mailSettings() []setting {
 	return []setting{
-		text("mail.host", &c.Mail.Host),
+		textSetting("mail.host", &c.Mail.Host),
 		{"mail.port", func(v string) error {
 			port, err := strconv.Atoi(v)
 			if err != nil {
@@ -263,9 +266,9 @@ func (c *config) mailSettings(text func(key string, field *string) setting) []se
 			return nil
 		}},
 		{"mail.tls", func(v string) error { c.Mail.TLS = noticemail.TLSMode(v); return nil }},
-		text("mail.username", &c.Mail.Username),
-		text("mail.password_env", &c.Mail.PasswordEnv),
-		text("mail.from", &c.Mail.From),
+		textSetting("mail.username", &c.Mail.Username),
+		textSetting("mail.password_env", &c.Mail.PasswordEnv),
+		textSetting("mail.from", &c.Mail.From),
 	}
 }
 
@@ -358,11 +361,7 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	if err := c.Providers.readKeys(lookupEnv); err != nil {
-		return config{}, err
-	}
-
-	if err := c.Providers.checkModels(); err != nil {
+	if err := c.resolveKeys(lookupEnv); err != nil {
 		return config{}, err
 	}
 
@@ -680,12 +679,40 @@ func (ps *providers) of(p port.Provider) *provider {
 	return &provider{}
 }
 
-// checkModels refuses a provider with a key and no models, which would
-// offer nothing the key pays for. Which computer use each provider offers is
-// its model adapter's to check.
-func (ps *providers) checkModels() error {
+// resolveKeys reads the providers' keys and the speech endpoint's, and
+// checks that each provider's key pays for something.
+func (c *config) resolveKeys(lookupEnv func(string) (string, bool)) error {
+	if err := c.Providers.readKeys(lookupEnv); err != nil {
+		return err
+	}
+
+	if err := c.Speech.resolve(lookupEnv, &c.Providers); err != nil {
+		return err
+	}
+
+	return c.Providers.checkModels(c.paidOtherwise())
+}
+
+// paidOtherwise returns the providers whose key pays for something besides
+// bot models: the realtime model and the media models.
+func (c config) paidOtherwise() []port.Provider {
+	var paid []port.Provider
+
+	for _, model := range []string{c.Speech.RealtimeModel, c.Media.Image, c.Media.Video} {
+		if ref, err := parseModel(model); err == nil {
+			paid = append(paid, ref.Provider)
+		}
+	}
+
+	return paid
+}
+
+// checkModels refuses a provider with a key that pays for nothing: no
+// models, and no other use in paid. Which computer use each provider
+// offers is its model adapter's to check.
+func (ps *providers) checkModels(paid []port.Provider) error {
 	for _, n := range ps.named() {
-		if n.p.APIKey != "" && len(n.p.Models) == 0 {
+		if n.p.APIKey != "" && len(n.p.Models) == 0 && !slices.Contains(paid, port.Provider(n.name)) {
 			return fmt.Errorf("providers.%s has an API key but no models: list them under [[providers.%s.models]]", n.name, n.name)
 		}
 	}

@@ -143,7 +143,9 @@ func scanBot(row scanner) (port.Bot, error) {
 	return b, err
 }
 
-// nullable stores an empty ID as NULL, which a foreign key does not check.
+// nullable stores an empty ID as NULL, which a foreign key does not check,
+// and by which the usage table tells a record of a task from one of a
+// conversation.
 func nullable[ID ~string](id ID) any {
 	if id == "" {
 		return nil
@@ -495,12 +497,12 @@ func (t *tx) DecideApproval(ctx context.Context, id port.ApprovalID, d port.Card
 
 func (t *tx) RecordUsage(ctx context.Context, at time.Time, rec port.UsageRecord) error {
 	_, err := t.exec(ctx, `
-		INSERT INTO usage (account, bot, task, model_provider, model_id, input, cached_input, output, at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		string(rec.Account), string(rec.Bot), string(rec.Task), string(rec.Model.Provider), rec.Model.ID,
+		INSERT INTO usage (account, bot, task, voice_session, model_provider, model_id, input, cached_input, output, at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(rec.Account), string(rec.Bot), nullable(rec.Task), nullable(rec.Session), string(rec.Model.Provider), rec.Model.ID,
 		rec.Tokens.Input, rec.Tokens.CachedInput, rec.Tokens.Output, at.UnixNano())
 	if err != nil {
-		return fmt.Errorf("record usage of task %s: %w", rec.Task, err)
+		return fmt.Errorf("record usage of task %q or conversation %q: %w", rec.Task, rec.Session, err)
 	}
 
 	return nil

@@ -171,7 +171,7 @@ void main() {
     tester,
   ) async {
     api.status = const ServerStatus(
-      voice: false,
+      voice: VoiceSupport.none,
       diskNearlyFull: false,
       pushKey: 'BKey',
       email: EmailState.available,
@@ -186,7 +186,7 @@ void main() {
     tester,
   ) async {
     api.status = const ServerStatus(
-      voice: false,
+      voice: VoiceSupport.none,
       diskNearlyFull: false,
       email: EmailState.unconfirmed,
     );
@@ -215,7 +215,7 @@ void main() {
     final push = FakeWebPush();
     notifier = FakeNotifier(webPush: push);
     api.status = const ServerStatus(
-      voice: false,
+      voice: VoiceSupport.none,
       diskNearlyFull: false,
       pushKey: 'BKey',
     );
@@ -245,7 +245,7 @@ void main() {
     final push = FakeWebPush()..allows = false;
     notifier = FakeNotifier(webPush: push);
     api.status = const ServerStatus(
-      voice: false,
+      voice: VoiceSupport.none,
       diskNearlyFull: false,
       pushKey: 'BKey',
     );

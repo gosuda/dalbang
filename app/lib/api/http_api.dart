@@ -749,6 +749,31 @@ final class HttpApi implements Api {
         }),
       ).string('code');
 
+  @override
+  Future<String> transcribe(Uint8List recording) async => _object(
+    _decode(
+      await _exchange('POST', 'v1/speech/transcriptions', _Body.pcm(recording)),
+    ),
+  ).string('text');
+
+  @override
+  Future<VoiceMemo> postVoiceMemo(String botId, Uint8List recording) async =>
+      VoiceMemo.decode(
+        _object(
+          _decode(
+            await _exchange(
+              'POST',
+              'v1/bots/${_segment(botId)}/voice-memos',
+              _Body.pcm(recording),
+            ),
+          ),
+        ),
+      );
+
+  @override
+  VoiceLink openVoice(String botId, VoiceMode mode) =>
+      _VoiceSocket(this, botId, mode);
+
   /// signOut ends the session and the one the device kept. A session that
   /// has ended already counts as signed out: revoked, or past its refresh
   /// expiry, when the refresh the DELETE needs answers expired.
@@ -1054,32 +1079,41 @@ final class _EventWatch {
   }
 }
 
-/// The screen socket. An access token refused as expired is refreshed once
-/// and the socket opened again, as is one refused as unknown after another
-/// call rotated it away; every other ending ends frames.
-final class _ScreenSocket implements ScreenLink {
-  _ScreenSocket(this._api) {
+/// A socket that streams the server's frames of type F. An access token
+/// refused as expired is refreshed once and the socket opened again, as is
+/// one refused as unknown after another call rotated it away; every other
+/// ending ends frames.
+abstract class _Socket<F> {
+  _Socket(this._api, this._path, [this._query]) {
     _frames = StreamController(onListen: _run, onCancel: close);
   }
 
   final HttpApi _api;
-  late final StreamController<ScreenFrame> _frames;
+  final String _path;
+  final Map<String, String>? _query;
+  late final StreamController<F> _frames;
   WebSocketChannel? _channel;
   bool _closed = false;
 
-  @override
-  Stream<ScreenFrame> get frames => _frames.stream;
+  Stream<F> get frames => _frames.stream;
 
-  @override
-  void send(ScreenMessage message) {
+  /// decode decodes one message the server sent.
+  F decode(Object? message);
+
+  /// errorOf is the error and the reply_to of frame when it is an error
+  /// frame, and null for any other frame.
+  (ApiException, String?)? errorOf(F frame);
+
+  /// _add sends message on the open socket. A message sent while it is not
+  /// open is dropped.
+  void _add(Object message) {
     final channel = _channel;
     if (channel == null || _closed) {
       return;
     }
-    channel.sink.add(jsonEncode(message.toJson()));
+    channel.sink.add(message);
   }
 
-  @override
   Future<void> close() async {
     _closed = true;
     await _channel?.sink.close();
@@ -1089,7 +1123,7 @@ final class _ScreenSocket implements ScreenLink {
     try {
       var refreshed = false;
       while (!_closed) {
-        final (channel, sent) = await _api._openSocket('v1/computer/screen');
+        final (channel, sent) = await _api._openSocket(_path, _query);
         _channel = channel;
         if (_closed) {
           await channel.sink.close();
@@ -1099,15 +1133,16 @@ final class _ScreenSocket implements ScreenLink {
         if (refused == null) {
           break;
         }
-        if (refused.error.code == ErrorCode.unauthenticated) {
+        final (frame, error) = refused;
+        if (error.code == ErrorCode.unauthenticated) {
           if (await _api._superseded(sent)) {
             continue;
           }
-          _frames.add(refused);
+          _frames.add(frame);
           break;
         }
         if (refreshed) {
-          _frames.add(refused);
+          _frames.add(frame);
           break;
         }
         refreshed = true;
@@ -1125,28 +1160,66 @@ final class _ScreenSocket implements ScreenLink {
   }
 
   /// _read passes on frames until the socket ends. It returns the error
-  /// frame that refused the access token as expired or unknown, which it does
-  /// not pass on.
-  Future<ErrorFrame?> _read(WebSocketChannel channel) async {
+  /// frame that refused the access token as expired or unknown, with its
+  /// error, which it does not pass on.
+  Future<(F, ApiException)?> _read(WebSocketChannel channel) async {
     await for (final message in channel.stream) {
-      final ScreenFrame frame = switch (message) {
-        final Uint8List bytes => ScreenTile.decode(bytes),
-        final List<int> bytes => ScreenTile.decode(Uint8List.fromList(bytes)),
-        final String text => ScreenFrame.decodeText(text),
-        _ => throw ProtocolException(
-          'a ${message.runtimeType} on the screen socket',
-        ),
-      };
-      if (frame is ErrorFrame &&
-          frame.replyTo == 'auth' &&
-          (frame.error.code == ErrorCode.expired ||
-              frame.error.code == ErrorCode.unauthenticated)) {
-        return frame;
+      final frame = decode(message);
+      if (errorOf(frame) case (final error, 'auth')
+          when error.code == ErrorCode.expired ||
+              error.code == ErrorCode.unauthenticated) {
+        return (frame, error);
       }
       _frames.add(frame);
     }
     return null;
   }
+}
+
+final class _ScreenSocket extends _Socket<ScreenFrame> implements ScreenLink {
+  _ScreenSocket(HttpApi api) : super(api, 'v1/computer/screen');
+
+  @override
+  ScreenFrame decode(Object? message) => switch (message) {
+    final Uint8List bytes => ScreenTile.decode(bytes),
+    final List<int> bytes => ScreenTile.decode(Uint8List.fromList(bytes)),
+    final String text => ScreenFrame.decodeText(text),
+    _ => throw ProtocolException(
+      'a ${message.runtimeType} on the screen socket',
+    ),
+  };
+
+  @override
+  (ApiException, String?)? errorOf(ScreenFrame frame) => switch (frame) {
+    ErrorFrame(:final error, :final replyTo) => (error, replyTo),
+    _ => null,
+  };
+
+  @override
+  void send(ScreenMessage message) => _add(jsonEncode(message.toJson()));
+}
+
+/// The voice socket of one bot, in one mode.
+final class _VoiceSocket extends _Socket<VoiceFrame> implements VoiceLink {
+  _VoiceSocket(HttpApi api, String botId, VoiceMode mode)
+    : super(api, 'v1/bots/${_segment(botId)}/voice', {'mode': mode.name});
+
+  final _reader = VoiceFrameReader();
+
+  @override
+  VoiceFrame decode(Object? message) => _reader.read(message);
+
+  @override
+  (ApiException, String?)? errorOf(VoiceFrame frame) => switch (frame) {
+    VoiceError(:final error, :final replyTo) => (error, replyTo),
+    _ => null,
+  };
+
+  @override
+  void sendAudio(Uint8List audio) => _add(audio);
+
+  @override
+  void send(VoiceMessage message) => _add(jsonEncode(message.toJson()));
 }
 
 String _segment(String id) => Uri.encodeComponent(id);
@@ -1180,6 +1253,9 @@ final class _Body {
 
   const _Body.bytes(Uint8List bytes)
     : this._('application/octet-stream', bytes);
+
+  /// A recording, as Pcm describes it.
+  const _Body.pcm(Uint8List bytes) : this._('audio/pcm', bytes);
 
   static const none = _Body._(null, null);
 
