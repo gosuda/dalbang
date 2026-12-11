@@ -23,7 +23,7 @@ Follow the go-ultimate skill except where this list says otherwise. Both deviati
 - Pin each Go tool with `go get -tool` and run it through `go tool`.
 - gglint is pinned to the release v0.1.4, never to unreleased commits.
 - In `.github/workflows`, pin every action by its full commit SHA with the version in a comment. Give each job only the permissions it uses.
-- Every job runs on a Depot runner: `depot-ubuntu-24.04` for amd64 and `depot-ubuntu-24.04-arm` for arm64, with `-4` or `-8` after the architecture for more vCPUs. Depot's runner types page lists the labels.
+- Jobs run on Depot runners: `depot-ubuntu-24.04` for amd64 and `depot-ubuntu-24.04-arm` for arm64, with `-4` or `-8` after the architecture for more vCPUs. Depot's runner types page lists the labels. A pull request from a fork runs on the matching GitHub-hosted label (`ubuntu-24.04`, `ubuntu-24.04-arm`) instead, and so does the job that holds the publish credential. Keep both rules when you add a job. A fork can edit them in its own pull request, so they choose where an unedited run goes and are no boundary; the settings in SECURITY.md's "CI on Depot runners" are.
 - Depot presets `GOCACHEPROG` to a Go build cache that every branch shares. A step that runs `go` unsets it, sets `GOENV=off`, and fails unless `go env GOCACHEPROG` is empty. setup-go sets `cache: false`, and a job restores no cache that another branch wrote. A cache key that you add holds the ref, the operating system, the architecture, the Go version and the job.
 
 ## Publication boundary
