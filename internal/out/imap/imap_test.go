@@ -431,3 +431,38 @@ func TestReadMail_messageID(t *testing.T) {
 		}
 	}
 }
+
+// TestReadMail_marksACutText: a text past port.MaxMailTextBytes, and the
+// text of a message of one part that the fetch cut short, come cut and say
+// so; the whole text of a part that ends before the fetch was cut, and of a
+// short message, say they are whole.
+func TestReadMail_marksACutText(t *testing.T) {
+	header := "From: shop@else.example.net\r\nSubject: Long\r\nDate: Wed, 09 Dec 2026 10:00:00 +0000\r\n"
+	long := header + "Content-Type: text/plain; charset=utf-8\r\n\r\n" + strings.Repeat("x", port.MaxMailTextBytes+10) + "\r\n"
+	huge := header + "Content-Type: text/plain; charset=utf-8\r\n\r\n" + strings.Repeat("y", 2<<20) + "\r\n"
+	attached := header + "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b1\r\n\r\n" +
+		"--b1\r\nContent-Type: text/plain\r\n\r\nSee the file.\r\n" +
+		"--b1\r\nContent-Type: application/octet-stream\r\n\r\n" + strings.Repeat("z", 2<<20) + "\r\n--b1--\r\n"
+
+	s := newMailServer(t)
+	mark := s.mark(t)
+
+	for _, m := range []string{long, huge, attached, plainMail} {
+		s.Deliver(t, m)
+	}
+
+	batch, err := s.client(s.Roots, publicAddr).ReadMail(t.Context(), s.query(mark, 4))
+	if err != nil || len(batch.Messages) != 4 {
+		t.Fatalf("the read = %d messages, %v; want 4", len(batch.Messages), err)
+	}
+
+	for i, want := range []struct {
+		cut   bool
+		bytes int
+	}{{true, port.MaxMailTextBytes}, {true, -1}, {false, len("See the file.")}, {false, len("Pay invoice 42 today.")}} {
+		got := batch.Messages[i]
+		if got.Cut != want.cut || (want.bytes >= 0 && len(strings.TrimSpace(string(got.Text))) != want.bytes) {
+			t.Errorf("message %d: cut %v, %d bytes of text; want cut %v and %d bytes", i, got.Cut, len(got.Text), want.cut, want.bytes)
+		}
+	}
+}

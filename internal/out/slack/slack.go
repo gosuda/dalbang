@@ -484,7 +484,7 @@ func messageOf(payload json.RawMessage) (port.ChannelInbound, bool, error) {
 		ReceivedAt: time.Now(),
 	}
 
-	if e.User == "" || e.TS == "" || (port.ChannelMessage{ChannelInbound: in}).Check(port.ChannelSlack) != nil {
+	if e.User == "" || e.TS == "" || in.Check(port.ChannelSlack) != nil {
 		return port.ChannelInbound{}, false, errFrame
 	}
 

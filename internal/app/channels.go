@@ -140,6 +140,10 @@ func (a *agent) CreateChannel(ctx context.Context, p port.Principal, bot port.Bo
 			return err
 		}
 
+		if err := a.refuseSharedSlackApp(ctx, tx, rec); err != nil {
+			return err
+		}
+
 		return tx.CreateChannel(ctx, rec)
 	})
 	if err != nil {
@@ -148,7 +152,7 @@ func (a *agent) CreateChannel(ctx context.Context, p port.Principal, bot port.Bo
 
 	a.listen.restart(ctx, rec)
 
-	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
+	c, _, err := a.check(ctx, rec, sessionStream(p.SessionID))
 	if err != nil {
 		return port.Channel{}, fmt.Errorf("create channel: %w", err)
 	}
@@ -192,6 +196,10 @@ func (a *agent) UpdateChannel(ctx context.Context, p port.Principal, id port.Cha
 
 		rec.Channel.Spec, rec.Channel.Enabled, rec.Channel.UpdatedAt = in.Spec, in.Enabled, time.Now()
 
+		if err := a.refuseSharedSlackApp(ctx, tx, rec); err != nil {
+			return err
+		}
+
 		return tx.UpdateChannel(ctx, rec)
 	})
 	if err != nil {
@@ -200,7 +208,7 @@ func (a *agent) UpdateChannel(ctx context.Context, p port.Principal, id port.Cha
 
 	a.listen.restart(ctx, rec)
 
-	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
+	c, _, err := a.check(ctx, rec, sessionStream(p.SessionID))
 	if err != nil {
 		return port.Channel{}, fmt.Errorf("update channel: %w", err)
 	}
@@ -252,15 +260,17 @@ func (a *agent) TestChannel(ctx context.Context, p port.Principal, id port.Chann
 		return port.Channel{}, fmt.Errorf("test channel: %w", err)
 	}
 
-	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
+	c, reads, err := a.check(ctx, rec, sessionStream(p.SessionID))
 	if err != nil {
 		return port.Channel{}, fmt.Errorf("test channel: %w", err)
 	}
 
-	// A channel the check finds working gets its listener back when it
-	// stopped or failed; a running one on a channel that was ready keeps its
-	// connection, and one the check finds failing would fail again.
-	if c.State == port.ChannelReady && (rec.Channel.State == port.ChannelFailed || !a.listen.runs(id)) {
+	// A channel the check finds able to take messages gets its listener
+	// back when it stopped, or when the check cleared a failure; a running
+	// one on a channel that was ready keeps its connection, and one the
+	// check finds failing would fail again. A mailbox whose outgoing server
+	// alone fails takes messages.
+	if reads && (!a.listen.runs(id) || (c.State == port.ChannelReady && rec.Channel.State == port.ChannelFailed)) {
 		rec.Channel = c
 		a.listen.restart(ctx, rec)
 	}
@@ -285,44 +295,55 @@ func ownedChannel(ctx context.Context, tx port.RepoTx, p port.Principal, id port
 }
 
 // check checks rec's channel now and records the state the check finds.
-// It runs to its end though ctx ends, within channelCheckTimeout: the
-// change it checks is stored already, so its state must follow.
-func (a *agent) check(ctx context.Context, rec port.ChannelRecord, actor string) (port.Channel, error) {
+// It returns the channel as stored, and whether it can take messages, as
+// probe says. It runs to its end though ctx ends, within
+// channelCheckTimeout: the change it checks is stored already, so its state
+// must follow.
+func (a *agent) check(ctx context.Context, rec port.ChannelRecord, actor string) (port.Channel, bool, error) {
 	ctx = context.WithoutCancel(ctx)
 
-	problem, err := a.probe(ctx, rec)
+	problem, reads, err := a.probe(ctx, rec)
 	if err != nil {
-		return port.Channel{}, err
+		return port.Channel{}, false, err
 	}
 
-	return a.recordState(ctx, rec.Channel.ID, problem, actor)
+	c, err := a.recordState(ctx, rec.Channel.ID, problem, actor)
+
+	return c, reads, err
 }
 
 // probe checks rec's channel: its vault items, and a sign-in to its service
-// with them. It returns the problem it found, empty for none, and fails
-// only on storage.
-func (a *agent) probe(ctx context.Context, rec port.ChannelRecord) (port.ChannelProblem, error) {
+// with them. It returns the problem it found, empty for none, and whether
+// the channel can take messages with it: a mailbox whose outgoing server
+// alone fails can. It fails only on storage.
+func (a *agent) probe(ctx context.Context, rec port.ChannelRecord) (port.ChannelProblem, bool, error) {
 	creds, problem, err := a.credsOf(ctx, rec)
 	if problem != "" || err != nil {
-		return problem, err
+		return problem, false, err
 	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, channelCheckTimeout)
 	defer cancel()
 
-	problem = problemOf(a.signIn(checkCtx, rec.Channel.Spec, creds))
+	err = a.signIn(checkCtx, rec.Channel.Spec, creds)
+
+	problem = problemOf(err)
 	if problem != "" {
 		// The log quotes no error: a service's answer can echo what it was
 		// sent.
 		slog.WarnContext(ctx, "a channel's check failed", "channel", rec.Channel.ID, "kind", rec.Channel.Spec.Kind(), "problem", problem)
 	}
 
-	return problem, nil
+	return problem, err == nil || errors.Is(err, errOutgoing), nil
 }
 
 // credsOf opens the vault items of rec's channel. It returns the problem
 // that keeps the channel from signing in instead, when its service is not
-// one the server connects or an item does not fit.
+// one the server connects, an item does not fit, or the channel is a Slack
+// channel whose app another listened channel opens: a listener that starts
+// on an app that one listens with already fails, so no event of the app
+// can reach the wrong bot. Each stays failed until its owner fixes it,
+// since create and update refuse it.
 func (a *agent) credsOf(ctx context.Context, rec port.ChannelRecord) (channelCreds, port.ChannelProblem, error) {
 	if !a.serves(rec.Channel.Spec.Kind()) {
 		return channelCreds{}, port.ProblemChannelUnreachable, nil
@@ -333,7 +354,18 @@ func (a *agent) credsOf(ctx context.Context, rec port.ChannelRecord) (channelCre
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		var err error
 
-		creds, err = a.openCreds(ctx, tx, rec)
+		if creds, err = a.openCreds(ctx, tx, rec); err != nil {
+			return err
+		}
+
+		if _, ok := rec.Channel.Spec.(port.SlackChannel); !ok {
+			return nil
+		}
+
+		shared, err := a.slackAppShared(ctx, tx, rec, creds.slack.App)
+		if err == nil && shared {
+			err = errItemUnfit
+		}
 
 		return err
 	})
@@ -344,7 +376,12 @@ func (a *agent) credsOf(ctx context.Context, rec port.ChannelRecord) (channelCre
 	return creds, "", err
 }
 
-// signIn signs in to spec's service with creds, sending nothing.
+// errOutgoing marks a failure of a mailbox's outgoing server alone: the
+// channel still reads its folder, and only its replies fail.
+var errOutgoing = errors.New("the outgoing mail server failed")
+
+// signIn signs in to spec's service with creds, sending nothing. A
+// mailbox's outgoing server that fails fails with errOutgoing.
 func (a *agent) signIn(ctx context.Context, spec port.ChannelSpec, creds channelCreds) error {
 	switch s := spec.(type) {
 	case port.SlackChannel:
@@ -359,7 +396,11 @@ func (a *agent) signIn(ctx context.Context, spec port.ChannelSpec, creds channel
 			return err
 		}
 
-		return a.ch.SMTP.CheckSMTP(ctx, smtpLogin(s, creds))
+		if err := a.ch.SMTP.CheckSMTP(ctx, smtpLogin(s, creds)); err != nil {
+			return fmt.Errorf("%w: %w", errOutgoing, err)
+		}
+
+		return nil
 	case port.XChannel:
 		_, err := a.ch.X.XMentions(ctx, "")
 
@@ -420,9 +461,70 @@ func (a *agent) recordState(ctx context.Context, id port.ChannelID, problem port
 	return c, err
 }
 
-// errItemUnfit marks a channel whose vault item is gone, or no longer of
-// the kind or origins the channel needs.
-var errItemUnfit = errors.New("a vault item the channel names is gone, or no longer of the kind or origins it needs")
+// errSharedSlackApp refuses a Slack channel whose app another bot's
+// listened Slack channel opens: Slack hands each event to any one of an
+// app's open Socket Mode connections, so a message could start a task of
+// the wrong bot.
+var errSharedSlackApp = fmt.Errorf("another bot's Slack channel listens with the same app, and Slack hands each event to any one of an app's connections: %w", port.ErrConflict)
+
+// refuseSharedSlackApp fails with errSharedSlackApp when rec's channel is a
+// listened Slack channel whose app token another listened Slack channel
+// opens. A channel whose items do not fit passes: its check fails it.
+func (a *agent) refuseSharedSlackApp(ctx context.Context, tx port.RepoTx, rec port.ChannelRecord) error {
+	if _, ok := rec.Channel.Spec.(port.SlackChannel); !ok || !listened(rec.Channel) {
+		return nil
+	}
+
+	creds, err := a.openCreds(ctx, tx, rec)
+
+	switch {
+	case errors.Is(err, errItemUnfit):
+		return nil
+	case err != nil:
+		return err
+	}
+
+	shared, err := a.slackAppShared(ctx, tx, rec, creds.slack.App)
+	if err == nil && shared {
+		err = errSharedSlackApp
+	}
+
+	return err
+}
+
+// slackAppShared reports whether a listened Slack channel other than rec's,
+// of any account, opens the app token app. A Slack app is known by its app
+// token: Slack names no app in what its tokens sign in to.
+func (a *agent) slackAppShared(ctx context.Context, tx port.RepoTx, rec port.ChannelRecord, app port.Secret) (bool, error) {
+	all, err := tx.AllChannels(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	for _, other := range all {
+		c := other.Channel
+		if _, ok := c.Spec.(port.SlackChannel); !ok || c.ID == rec.Channel.ID || !listened(c) {
+			continue
+		}
+
+		creds, err := a.openCreds(ctx, tx, other)
+
+		switch {
+		case errors.Is(err, errItemUnfit):
+		case err != nil:
+			return false, err
+		case creds.slack.App.Equal(app):
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
+// errItemUnfit marks a channel whose vault item is gone, no longer of the
+// kind or origins the channel needs, or holds a value shorter than
+// port.MinMaskedBytes, which no mask could hide when a service echoes it.
+var errItemUnfit = errors.New("a vault item the channel names is gone, no longer of the kind or origins it needs, or holds a value too short to mask")
 
 // itemNeed is a vault item a channel signs in with: the spec field that
 // names it, and the kind and origins it must have.
@@ -502,8 +604,10 @@ type channelCreds struct {
 	password port.Secret
 }
 
-// openCreds opens the vault items of rec's channel. An item that is missing
-// or does not fit fails with errItemUnfit.
+// openCreds opens the vault items of rec's channel. An item that is
+// missing, does not fit or holds a value shorter than port.MinMaskedBytes
+// fails with errItemUnfit, so no channel signs in with a value the scrubber
+// leaves out (newScrubber).
 func (a *agent) openCreds(ctx context.Context, tx port.RepoTx, rec port.ChannelRecord) (channelCreds, error) {
 	items, err := channelItems(ctx, tx, rec.Owner, rec.Channel.Spec)
 
@@ -523,8 +627,19 @@ func (a *agent) openCreds(ctx context.Context, tx port.RepoTx, rec port.ChannelR
 
 	value := func(id port.VaultItemID, field port.VaultField) (port.Secret, error) {
 		values, err := openValues(items[id].Values, key)
+		if err != nil {
+			return port.Secret{}, err
+		}
 
-		return values[field], err
+		v := values[field]
+
+		return v, v.Use(func(b []byte) error {
+			if len(b) < port.MinMaskedBytes {
+				return errItemUnfit
+			}
+
+			return nil
+		})
 	}
 
 	var c channelCreds

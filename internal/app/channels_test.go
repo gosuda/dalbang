@@ -1,13 +1,16 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -447,7 +450,9 @@ func TestConfirmPost_refusalSaysSo(t *testing.T) {
 // TestMailbox_readsAfterItsCursor: a mailbox channel's first read marks
 // the folder; mail after it starts a task whose reply goes, on an allow,
 // to the sender with the subject and In-Reply-To of the mail, from the
-// mailbox, signed in with its login.
+// mailbox, signed in with its login. The reply goes to the sender's address
+// as written: its host may tell the case of its local part apart (RFC 5321
+// 2.4).
 func TestMailbox_readsAfterItsCursor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newChans(t)
@@ -463,8 +468,8 @@ func TestMailbox_readsAfterItsCursor(t *testing.T) {
 		synctest.Wait()
 
 		cards := c.cards()
-		if len(cards) != 1 || !strings.Contains(cards[0].Target, "To: carol@example.com") {
-			t.Fatalf("cards %+v, want one reply card to carol@example.com", cards)
+		if len(cards) != 1 || !strings.Contains(cards[0].Target, "To: Carol@Example.com") {
+			t.Fatalf("cards %+v, want one reply card to Carol@Example.com", cards)
 		}
 
 		c.allow(cards[0])
@@ -476,7 +481,7 @@ func TestMailbox_readsAfterItsCursor(t *testing.T) {
 		}
 
 		m := mails[0]
-		want := port.OutgoingMail{From: mailboxUser, To: "carol@example.com", Subject: "Re: Report  Bcc: everyone@example.com", InReplyTo: "<m1@example.com>", Text: replyText}
+		want := port.OutgoingMail{From: mailboxUser, To: "Carol@Example.com", Subject: "Re: Report  Bcc: everyone@example.com", InReplyTo: "<m1@example.com>", Text: replyText}
 
 		if m.OutgoingMail != want || m.Password != c.smtp.Password {
 			t.Errorf("the mail sent is %+v, want %+v with the mailbox's password", m.OutgoingMail, want)
@@ -1073,6 +1078,91 @@ func TestListener_stopsWithItsChannel(t *testing.T) {
 		if reading < 3 || disabled != reading || listened() != archived {
 			t.Errorf("listener reads: %d while enabled, %d after it was disabled, %d then %d after the bot was archived; want growth, then none",
 				reading, disabled, archived, listened())
+		}
+	})
+}
+
+// lockedBuffer is a buffer the log's handler can write to from every
+// goroutine.
+type lockedBuffer struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	b bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.b.String()
+}
+
+// TestMailbox_logsTheMailItPassesOver: a mail whose reply address no reply
+// can go to, as one whose quoted local part holds a space, which IMAP's
+// envelope hands over unquoted, is passed over, and the log says so, naming
+// the channel and the mail's UID and nothing the mail holds.
+func TestMailbox_logsTheMailItPassesOver(t *testing.T) {
+	logs := &lockedBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		ch := c.create(c.mailboxInput())
+		c.startChannels()
+		synctest.Wait()
+
+		c.mail.add("INBOX", port.MailMessage{From: "ada@example.com", ReplyTo: "john doe@example.com", Subject: "Hi", Date: time.Now(), Text: "Hi"})
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		if waiting, started := len(c.waiting()), len(c.tasksStarted()); waiting != 0 || started != 0 {
+			t.Fatalf("%d messages wait and %d tasks started on mail no reply can go to, want none", waiting, started)
+		}
+
+		var passed []string
+
+		for line := range strings.Lines(logs.String()) {
+			if strings.Contains(line, "a mail was passed over") {
+				passed = append(passed, line)
+			}
+		}
+
+		if len(passed) != 1 || !strings.Contains(passed[0], "channel="+string(ch.ID)) || !strings.Contains(passed[0], "uid=1") || strings.Contains(passed[0], "john") {
+			t.Errorf("the log says %q of the mail passed over, want one line naming the channel and UID 1 and nothing of the mail", passed)
+		}
+	})
+}
+
+// TestChannel_refusesAnUnmaskableCredential: a mailbox whose login holds a
+// password shorter than port.MinMaskedBytes, which no mask could hide when
+// a server echoes it, fails as vault_item and signs in nowhere with it.
+func TestChannel_refusesAnUnmaskableCredential(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		c.smtp.Password = rand.Text()[:port.MinMaskedBytes-1]
+
+		ch := c.create(c.mailboxInput())
+		c.startChannels()
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		if got := c.stateOf(ch.ID); got.State != port.ChannelFailed || got.Problem != port.ProblemChannelItem {
+			t.Errorf("a mailbox whose password is %d bytes is %s %q, want failed vault_item", port.MinMaskedBytes-1, got.State, got.Problem)
+		}
+
+		for _, q := range c.mail.read() {
+			if q.password == c.smtp.Password {
+				t.Fatal("the mail reader got the short password")
+			}
 		}
 	})
 }

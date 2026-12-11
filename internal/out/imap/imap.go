@@ -36,8 +36,6 @@ const (
 	readTimeout = time.Minute
 	// maxMessageBytes caps what is fetched of a message; a longer one is cut.
 	maxMessageBytes = 1 << 20
-	// maxTextBytes caps the text of a message a run gets.
-	maxTextBytes = 64 << 10
 	// readHeadroom is what a read may take from the server beyond the
 	// messages it fetches: TLS, the greeting and the answers to the
 	// sign-in, the select, the search and each message's envelope.
@@ -210,22 +208,25 @@ func message(buf *imapclient.FetchMessageBuffer) port.MailMessage {
 	}
 
 	if len(buf.BodySection) > 0 {
-		msg.Text, msg.MessageID = readMessage(buf.BodySection[0].Bytes)
+		raw := buf.BodySection[0].Bytes
+		msg.Text, msg.Cut, msg.MessageID = readMessage(raw, len(raw) >= maxMessageBytes)
 	}
 
 	return msg
 }
 
-// readMessage returns the plain text and the Message-ID of raw, a whole
-// message.
-func readMessage(raw []byte) (port.UntrustedText, string) {
+// readMessage returns the plain text of raw, a message the fetch cut short
+// when fetchCut says so, whether that text is cut, and its Message-ID.
+func readMessage(raw []byte, fetchCut bool) (port.UntrustedText, bool, string) {
 	r, err := mail.CreateReader(bytes.NewReader(raw))
 	if err != nil {
-		return "[the message could not be read]", ""
+		return "[the message could not be read]", false, ""
 	}
 	defer func() { _ = r.Close() }()
 
-	return port.UntrustedText(plainText(r)), messageID(r.Header.Get("Message-Id"))
+	text, cut := plainText(r, fetchCut)
+
+	return port.UntrustedText(text), cut, messageID(r.Header.Get("Message-Id"))
 }
 
 // maxMessageIDBytes is the longest Message-ID kept, the longest thread a
@@ -243,17 +244,27 @@ func messageID(value string) string {
 	return value
 }
 
-// plainText returns the first text/plain part of r's message, cut at
-// maxTextBytes; a message without one gives a note.
-func plainText(r *mail.Reader) string {
+// plainText returns the first text/plain part of r's message, and whether
+// it is cut: at port.MaxMailTextBytes, or by the fetch, when fetchCut says
+// the fetch cut the message short and the part ran into its end. A message
+// without one gives a note.
+func plainText(r *mail.Reader, fetchCut bool) (string, bool) {
+	media, _, _ := r.Header.ContentType()
+	single := !strings.HasPrefix(media, "multipart/")
+
 	for {
 		part, err := r.NextPart()
 		if err != nil {
-			return "[the message has no plain text]"
+			return "[the message has no plain text]", false
 		}
 
 		if inline, ok := part.Header.(*mail.InlineHeader); ok && isPlain(inline) {
-			return readText(part.Body)
+			text, cut := readText(part.Body)
+
+			// The body of a message of one part runs to the end of what
+			// was fetched; a part of a multipart message that the fetch cut
+			// fails to read on.
+			return text, cut || (fetchCut && single)
 		}
 	}
 }
@@ -264,20 +275,17 @@ func isPlain(h *mail.InlineHeader) bool {
 	return err == nil && media == "text/plain"
 }
 
-// readText reads body up to maxTextBytes, with a note of the cut when it
-// cuts, and any invalid UTF-8 replaced.
-func readText(body io.Reader) string {
-	text, err := io.ReadAll(io.LimitReader(body, maxTextBytes+1))
+// readText reads body up to port.MaxMailTextBytes, with any invalid UTF-8
+// replaced, and reports whether it cut it there or the body broke off.
+func readText(body io.Reader) (string, bool) {
+	text, err := io.ReadAll(io.LimitReader(body, port.MaxMailTextBytes+1))
 	if err != nil && len(text) == 0 {
-		return "[the message's text could not be read]"
+		return "[the message's text could not be read]", false
 	}
 
-	note := ""
-	if len(text) > maxTextBytes {
-		text, note = text[:maxTextBytes], "\n[the rest of the message was cut]"
-	}
+	cut := err != nil || len(text) > port.MaxMailTextBytes
 
-	return strings.ToValidUTF8(string(text), string(utf8.RuneError)) + note
+	return strings.ToValidUTF8(string(text[:min(len(text), port.MaxMailTextBytes)]), string(utf8.RuneError)), cut
 }
 
 // errTooMuch fails a read whose server sent more than it may.

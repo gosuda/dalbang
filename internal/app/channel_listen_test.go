@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -348,6 +349,101 @@ func TestMailbox_aReadKeepsASendFailure(t *testing.T) {
 			if change.Channel == ch.ID && change.State == port.ChannelReady {
 				t.Errorf("the mailbox went ready while its SMTP login is refused: %+v", c.stateChanges())
 			}
+		}
+	})
+}
+
+// TestMailbox_readsThoughItsOutgoingServerRefuses: reading mail needs no
+// outgoing server, so a mailbox whose SMTP login is refused reads on and
+// mail starts tasks, both on a listener that was running and on one that a
+// refused IMAP login stopped and a Test brings back once IMAP lets it in.
+func TestMailbox_readsThoughItsOutgoingServerRefuses(t *testing.T) {
+	for _, start := range []string{"running", "after a Test"} {
+		t.Run(start, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newChans(t)
+				c.model.Script(model.Hold())
+
+				if start == "after a Test" {
+					c.mail.fail(fmt.Errorf("NO [AUTHENTICATIONFAILED]: %w", port.ErrMailSignIn))
+				}
+
+				ch := c.create(c.mailboxInput())
+				c.smtp.Password = rand.Text()
+				c.startChannels()
+				synctest.Wait()
+
+				if start == "after a Test" {
+					c.mail.fail(nil)
+
+					if got, err := c.app.TestChannel(t.Context(), c.p, ch.ID); err != nil || got.Problem != port.ProblemChannelCredentials {
+						t.Fatalf("TestChannel of a mailbox whose SMTP login is refused: %+v, %v, want failed credentials", got, err)
+					}
+
+					synctest.Wait()
+				}
+
+				c.mail.deliver("carol@example.com", "Report", "Where is it?")
+				time.Sleep(5 * time.Minute)
+				synctest.Wait()
+
+				if started := len(c.tasksStarted()); started != 1 {
+					t.Errorf("%d tasks started on mail to a mailbox whose SMTP login is refused, want 1", started)
+				}
+			})
+		})
+	}
+}
+
+// TestSlackChannel_oneBotPerApp: Slack hands each event of an app to any
+// one of its open Socket Mode connections, so two bots on one app would
+// split its messages. A second bot's channel on the same app tokens, held
+// in items of its own, is refused, and one whose app token item is changed
+// to that app's later listens with none and fails as vault_item, while the
+// first channel keeps its one connection.
+func TestSlackChannel_oneBotPerApp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		c.create(c.slackInput())
+		c.startChannels()
+		synctest.Wait()
+
+		second, err := c.app.CreateBot(t.Context(), c.p, port.BotSettings{Name: "Dal 2", Model: testModel})
+		if err != nil {
+			t.Fatalf("CreateBot: %v", err)
+		}
+
+		botToken := c.addItem(secureValue("Second bot token", "https://slack.com", c.slack.BotToken))
+		sameApp := c.addItem(secureValue("Second app token", "https://slack.com", c.slack.AppToken))
+
+		_, err = c.app.CreateChannel(t.Context(), c.p, second.ID, port.ChannelInput{Spec: port.SlackChannel{AppToken: sameApp.ID, BotToken: botToken.ID}, Enabled: true})
+		wantCode(t, "a second bot's channel on the same Slack app", err, port.CodeConflict)
+
+		other := secureValue("Other app token", "https://slack.com", rand.Text())
+		appToken := c.addItem(other)
+
+		ch, err := c.app.CreateChannel(t.Context(), c.p, second.ID, port.ChannelInput{Spec: port.SlackChannel{AppToken: appToken.ID, BotToken: botToken.ID}, Enabled: true})
+		if err != nil {
+			t.Fatalf("CreateChannel on another app token: %v", err)
+		}
+
+		synctest.Wait()
+		opened := c.slack.Connections()
+
+		other.Values = port.VaultValues{port.FieldValue: port.NewSecret([]byte(c.slack.AppToken))}
+		if _, err := c.app.UpdateVaultItem(t.Context(), c.p, appToken.ID, other); err != nil {
+			t.Fatalf("UpdateVaultItem: %v", err)
+		}
+
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		if got := c.slack.Connections(); got != opened {
+			t.Errorf("%d Socket Mode connections after a second bot's app token became the first's, want %d", got, opened)
+		}
+
+		if got := c.stateOf(ch.ID); got.State != port.ChannelFailed || got.Problem != port.ProblemChannelItem {
+			t.Errorf("the second bot's channel is %s %q, want failed vault_item", got.State, got.Problem)
 		}
 	})
 }

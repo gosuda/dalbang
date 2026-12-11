@@ -48,23 +48,24 @@ func TestChannelSenderAndText_alwaysPassCheck(t *testing.T) {
 	}
 }
 
-// TestChannelText_keepsLinesAndCuts: line breaks of every platform become
-// LF, tabs stay, and a long text or sender keeps its start.
-func TestChannelText_keepsLinesAndCuts(t *testing.T) {
+// TestChannelText_keepsLinesAndLength: line breaks of every platform become
+// LF, tabs stay, and a long text or sender stays whole, for the server to
+// mask before it cuts it.
+func TestChannelText_keepsLinesAndLength(t *testing.T) {
 	if got := port.ChannelText("a\r\nb\rc\nd\te\x00f"); got != "a\nb\nc\nd\te f" {
 		t.Errorf("ChannelText = %q", got)
 	}
 
 	long := strings.Repeat("한", port.MaxChannelTextRunes+5)
-	if got := port.ChannelText(long); string(got) != strings.Repeat("한", port.MaxChannelTextRunes) {
-		t.Errorf("ChannelText kept %d characters of %d, want the first %d", utf8.RuneCountInString(string(got)), port.MaxChannelTextRunes+5, port.MaxChannelTextRunes)
+	if got := port.ChannelText(long); string(got) != long {
+		t.Errorf("ChannelText kept %d characters of %d, want all", utf8.RuneCountInString(string(got)), port.MaxChannelTextRunes+5)
 	}
 
 	if got := port.ChannelSender("Ann\nBob\xc2\x85"); got != "Ann Bob " {
 		t.Errorf("ChannelSender = %q", got)
 	}
 
-	if got := port.ChannelSender(strings.Repeat("x", port.MaxChannelSenderRunes+1)); len(got) != port.MaxChannelSenderRunes {
-		t.Errorf("ChannelSender kept %d characters, want %d", len(got), port.MaxChannelSenderRunes)
+	if got := port.ChannelSender(strings.Repeat("x", port.MaxChannelSenderRunes+1)); len(got) != port.MaxChannelSenderRunes+1 {
+		t.Errorf("ChannelSender kept %d characters, want all %d", len(got), port.MaxChannelSenderRunes+1)
 	}
 }

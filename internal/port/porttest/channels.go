@@ -18,6 +18,7 @@ var channelChecks = []check{
 	{"ChannelMessageStoredOnce", checkChannelMessageStoredOnce},
 	{"ChannelMessageTakenUpOnce", checkChannelMessageTakenUpOnce},
 	{"ChannelWaitingCapped", checkChannelWaitingCapped},
+	{"ChannelWaitingInTimeOrder", checkChannelWaitingInTimeOrder},
 	{"ChannelMessagesDropped", checkChannelMessagesDropped},
 	{"XSignInTakenOnce", checkXSignInTakenOnce},
 	{"XSignInsDropped", checkXSignInsDropped},
@@ -280,6 +281,27 @@ func checkChannelWaitingCapped(t *testing.T, repo port.Repo) {
 	commit(t, repo, createTask(task))
 	commit(t, repo, takeUp("cmsg-00", task.ID))
 	commit(t, repo, receive(newChannelMessage("cmsg-over", "chn-1", "EvOver", created)))
+}
+
+// checkChannelWaitingInTimeOrder: waiting messages come in the order of
+// their receive times, not of the text of the times, which drops trailing
+// zeros: a message received on a whole second comes before one received a
+// millisecond later, though "…:15Z" sorts after "…:15.001Z" as text, and
+// one at …:15.123 before one at …:15.1234, though "…:15.123Z" sorts after
+// "…:15.1234Z".
+func checkChannelWaitingInTimeOrder(t *testing.T, repo port.Repo) {
+	bot := addBot(t, repo)
+	commit(t, repo, createChannel(newSlackChannel("chn-1", bot)))
+
+	second := created.Truncate(time.Second)
+	onTheSecond, aMilliLater := newChannelMessage("cmsg-d", "chn-1", "Ev1", second), newChannelMessage("cmsg-c", "chn-1", "Ev2", second.Add(time.Millisecond))
+	milli, tenthOfAMilliLater := newChannelMessage("cmsg-b", "chn-1", "Ev3", second.Add(123*time.Millisecond)), newChannelMessage("cmsg-a", "chn-1", "Ev4", second.Add(123400*time.Microsecond))
+
+	for _, m := range []port.ChannelMessage{tenthOfAMilliLater, milli, aMilliLater, onTheSecond} {
+		commit(t, repo, receive(m))
+	}
+
+	deepEqual(t, "waiting messages", read(t, repo, waitingOf(bot.ID)), []port.ChannelMessage{onTheSecond, aMilliLater, milli, tenthOfAMilliLater})
 }
 
 // checkChannelMessagesDropped: DropChannelMessages removes the messages of

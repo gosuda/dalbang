@@ -96,7 +96,8 @@ func (a *agent) addChannelTools(ctx context.Context, tb *toolbox, task port.Task
 // replyMessageTool is reply_message for a task that answers m, received on
 // a channel of kind. Its card names the service, and its target the
 // recipient and the whole text; for a mailbox, rules know the recipient's
-// address.
+// address as written, and one not all lowercase, which no rule can name,
+// asks first, naming no rule (port.MatchRules).
 func replyMessageTool(m port.ChannelMessage, kind port.ChannelKind) tool {
 	t := typedTool[replyArgs]{
 		Name: port.ReplyMessageTool,

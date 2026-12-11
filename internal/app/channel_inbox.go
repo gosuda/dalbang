@@ -90,10 +90,11 @@ func (a *agent) receive(ctx context.Context, id port.ChannelID, in port.ChannelI
 }
 
 // maskInbound returns in with every secret of s masked in its sender, text
-// and subject, the parts a service may echo one into. A secret in its ID or in
-// where a reply goes fails with errUnfit: masked, that would name another
-// message or place, and a reply carries it to the service, or to the
-// sender, as an In-Reply-To or a recipient.
+// and subject, the parts a service may echo one into, and only then cut to
+// their caps, so no cut leaves the start of a secret it split. A secret in
+// its ID or in where a reply goes fails with errUnfit: masked, that would
+// name another message or place, and a reply carries it to the service, or
+// to the sender, as an In-Reply-To or a recipient.
 func maskInbound(s scrubber, in port.ChannelInbound) (port.ChannelInbound, error) {
 	for _, id := range []string{in.ExternalID, in.ReplyTo.Conversation, in.ReplyTo.Thread, in.ReplyTo.ServiceURL} {
 		if s.text(id) != id {
@@ -101,9 +102,37 @@ func maskInbound(s scrubber, in port.ChannelInbound) (port.ChannelInbound, error
 		}
 	}
 
-	in.From, in.Text, in.ReplyTo.Subject = port.UntrustedText(s.text(string(in.From))), port.UntrustedText(s.text(string(in.Text))), s.text(in.ReplyTo.Subject)
+	in.From = port.UntrustedText(clipRunes(s.text(string(in.From)), port.MaxChannelSenderRunes))
+	in.Text, in.Cut = port.UntrustedText(maskText(s, string(in.Text), in.Cut)), false
+	in.ReplyTo.Subject = clipRunes(s.text(in.ReplyTo.Subject), maxSubjectRunes)
 
 	return in, nil
+}
+
+// maskText masks every value of s in text and keeps at most
+// MaxChannelTextRunes of it. It cuts in text's own bytes, so a value that
+// starts before the cut is whole in text, and, when cut says the service
+// cut text at its end, it keeps nothing within scrubMargin of that end,
+// where a value the service split could stand.
+func maskText(s scrubber, text string, cut bool) string {
+	limit, n := len(text), 0
+	for i := range text {
+		if n == port.MaxChannelTextRunes {
+			limit = i
+
+			break
+		}
+
+		n++
+	}
+
+	if cut {
+		limit = min(limit, max(0, len(text)-scrubMargin))
+	}
+
+	masked, _ := s.scrub([]byte(text), limit)
+
+	return clipRunes(string(masked), port.MaxChannelTextRunes)
 }
 
 // dispatch starts a task for the oldest message waiting on bot's channels,

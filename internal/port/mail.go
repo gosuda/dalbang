@@ -63,6 +63,17 @@ type MailMessage struct {
 	// not one printable ASCII token.
 	MessageID string
 	Date      time.Time
-	// Text is the message's plain text, cut at a size cap.
+	// Text is the message's plain text, cut at MaxMailTextBytes, or where
+	// the fetch of a long message stopped.
 	Text UntrustedText
+	// Cut says Text ends where the read cut it, not where the message's
+	// text ends, so a value the sender wrote across the cut is only partly
+	// in it.
+	Cut bool
 }
+
+// MaxMailTextBytes caps the text a read keeps of a message. It holds a
+// channel's MaxChannelTextRunes in any script and, past them, the longest
+// form of a vault value the server masks, so the server can keep a
+// channel's whole share of a cut text with no value split.
+const MaxMailTextBytes = 256 << 10

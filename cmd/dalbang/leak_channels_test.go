@@ -16,7 +16,10 @@ import (
 
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/channels"
+	"gosuda.org/dalbang/internal/fake/mailserver"
 	"gosuda.org/dalbang/internal/fake/model"
+	"gosuda.org/dalbang/internal/out/imap"
+	"gosuda.org/dalbang/internal/out/smtp"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -87,7 +90,9 @@ type leakServices struct {
 // in with; every other sink is scanned: the model's requests, the events,
 // the API's answers, the log, the data directory and what each service was
 // sent, with the authorization code of an X link and the handoff secret its
-// landing page gave, which leaves only in that page. A refresh token X
+// landing page gave, which leaves only in that page, the start of the
+// password that mail holds across the caps of its sender, subject and text,
+// and a mailbox password too short to mask, which no service may get. A refresh token X
 // rotates to is checked in the data directory
 // alone: it is stored once the rounds are over, and no service holds it to
 // echo, since the scrubber does not mask it (SECURITY.md lists that risk).
@@ -102,9 +107,11 @@ func TestLeakOracle_channelSecretsNeverLeave(t *testing.T) {
 
 		r.slackRound(svc)
 		r.teamsRound(svc)
-		r.mailboxRound(svc)
+		login := r.mailboxRound(svc)
 		xCode, xHandoff := r.xRound(svc, cfg)
+		straddled := r.straddleRound(svc)
 		r.mailboxIDRound(svc)
+		short := r.shortPasswordRound(svc, login)
 
 		tokens := xTokens{path: filepath.Join(cfg.DataDir, xTokensFile), identity: cfg.Vault.identity, initial: cfg.X.refreshToken}
 		if err := tokens.SetPostingRefreshToken(t.Context(), port.NewSecret([]byte(rotated))); err != nil {
@@ -118,6 +125,7 @@ func TestLeakOracle_channelSecretsNeverLeave(t *testing.T) {
 		secrets := []string{
 			svc.slack.AppToken, svc.slack.BotToken, svc.teams.Secret, svc.smtp.Password,
 			reveal(cfg.X.clientSecret), reveal(cfg.X.bearerToken), reveal(cfg.X.refreshToken), rotated, xCode, xHandoff,
+			straddled, short,
 		}
 		sinks := map[string][]byte{
 			"model requests":  modelRequests(t, r.model),
@@ -240,8 +248,8 @@ func (r *leakRig) teamsRound(svc leakServices) {
 }
 
 // mailboxRound delivers mail whose sender, subject and text echo the
-// password, and allows the reply.
-func (r *leakRig) mailboxRound(svc leakServices) {
+// password, and allows the reply. It returns the mailbox's login item.
+func (r *leakRig) mailboxRound(svc leakServices) port.VaultItemID {
 	r.model.Script(replyAnswers(port.ReplyMessageTool, map[string]string{"text": "Noted."})...)
 	login := r.item(map[string]any{
 		"name": "Bot mailbox", "kind": "login", "origins": []string{"https://imap.example.com", "https://smtp.example.com"},
@@ -260,6 +268,54 @@ func (r *leakRig) mailboxRound(svc leakServices) {
 	})
 	time.Sleep(5 * time.Minute)
 	r.allowCards()
+
+	return login
+}
+
+// straddleRound delivers mail whose sender, subject and text each hold the
+// password across their cap, as a hostile mail server pads it, and has the
+// task only read it. It returns the start of the password a cut before the
+// mask would keep: all of it but its last character.
+func (r *leakRig) straddleRound(svc leakServices) string {
+	r.model.Script(model.Text("Read it."))
+
+	password := svc.smtp.Password
+	across := func(limit int) port.UntrustedText {
+		return port.UntrustedText(strings.Repeat("x", limit-(len(password)-1)) + password)
+	}
+
+	// 998 is RFC 5322's cap of a line, which a subject keeps.
+	svc.folder.Deliver(port.MailMessage{
+		From: across(port.MaxChannelSenderRunes), ReplyTo: "ada@example.com", Subject: across(998), MessageID: "<straddle@example.com>",
+		Date: time.Now(), Text: across(port.MaxChannelTextRunes),
+	})
+	time.Sleep(5 * time.Minute)
+	synctest.Wait()
+
+	return password[:len(password)-1]
+}
+
+// shortPasswordRound changes the mailbox's login item to a password shorter
+// than port.MinMaskedBytes, then delivers mail that echoes it, as a server
+// that signed in with it would. The channel must sign in nowhere with a
+// password no mask could hide, so it reads no more mail. It returns the
+// password.
+func (r *leakRig) shortPasswordRound(svc leakServices, login port.VaultItemID) string {
+	short := rand.Text()[:port.MinMaskedBytes-1]
+	item := map[string]any{
+		"name": "Bot mailbox", "kind": "login", "origins": []string{"https://imap.example.com", "https://smtp.example.com"},
+		"username": "bot@example.com", "values": map[string]string{"password": short},
+	}
+	r.send(request{method: nethttp.MethodPut, path: "/v1/vault/items/" + string(login), body: item}.as(r.ada.AccessToken), nethttp.StatusOK)
+	synctest.Wait()
+
+	svc.folder.Deliver(port.MailMessage{
+		From: "mallory@evil.example.net", Subject: "Yours", MessageID: "<short@evil.example.net>", Date: time.Now(), Text: echoed(short),
+	})
+	time.Sleep(5 * time.Minute)
+	synctest.Wait()
+
+	return short
 }
 
 // mailboxIDRound delivers mail whose Message-ID is the password, as a hostile
@@ -374,4 +430,51 @@ func eventBytes(t *testing.T, srv *server) []byte {
 	}
 
 	return b.Bytes()
+}
+
+// TestLeakOracle_mailTextCutKeepsNoSecretPart extends the leak oracle to the
+// mail reader's own cut of a message's text, through the real IMAP adapter:
+// a server that echoes the mailbox password across byte 65,536 of a text
+// led by Hangul, so that a channel's 32,768 characters reach past that
+// byte, gets no part of the password into the model's requests or the
+// events.
+func TestLeakOracle_mailTextCutKeepsNoSecretPart(t *testing.T) {
+	mail := mailserver.Start(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		dialer := mailDialer(mail)
+		r := newChannelRig(t, func(ag *app.Agent) {
+			ag.Mail, ag.Channels.SMTP = imap.New(dialer, mail.Roots), smtp.New(dialer, mail.Roots)
+		})
+		r.model.Script(model.Text("Read it."))
+		login := r.item(map[string]any{
+			"name": "Bot mailbox", "kind": "login", "origins": []string{"https://" + mailserver.Host},
+			"username": mail.Username, "values": map[string]string{"password": mail.Password},
+		})
+		r.channel(map[string]any{
+			"kind": "mailbox", "login_item": login, "address": mail.Username, "folder": "INBOX",
+			"imap_host": mailserver.Host, "imap_port": 993, "smtp_host": mailserver.Host, "smtp_port": 465,
+		})
+		synctest.Wait()
+
+		password := mail.Password
+		lead := strings.Repeat("한", 21000)
+		pad := strings.Repeat("x", 65536-(len(password)-1)-len(lead))
+		mail.Deliver(t, "From: Mallory <mallory@evil.example.net>\r\nTo: "+mail.Username+"\r\nSubject: Long\r\n"+
+			"Message-ID: <long@evil.example.net>\r\nDate: Thu, 10 Dec 2026 09:00:00 +0000\r\n"+
+			"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"+lead+pad+password+"\r\n")
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		requests := modelRequests(t, r.model)
+		if !bytes.Contains(requests, []byte(lead[:30])) {
+			t.Fatal("no task read the mail")
+		}
+
+		for name, sink := range map[string][]byte{"model requests": requests, "events": eventBytes(t, r.srv)} {
+			if form, ok := leakIn(sink, []byte(password[:len(password)-1])); ok {
+				t.Errorf("the %s give the start of the password away as %q", name, form)
+			}
+		}
+	})
 }

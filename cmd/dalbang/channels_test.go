@@ -240,8 +240,10 @@ func TestChannels_mailboxEndToEnd(t *testing.T) {
 		r.answerOnce(port.ChannelMailbox)
 
 		sent := mail.Sent()
-		if len(sent) != 1 || !slices.Equal(sent[0].To, []string{"ticket-42@example.com"}) {
-			t.Fatalf("SMTP accepted %+v, want one reply to ticket-42@example.com, the Reply-To", sent)
+		// The reply goes to the Reply-To as written: its host may tell the
+		// case of its local part apart (RFC 5321 2.4).
+		if len(sent) != 1 || !slices.Equal(sent[0].To, []string{"Ticket-42@Example.com"}) {
+			t.Fatalf("SMTP accepted %+v, want one reply to Ticket-42@Example.com, the Reply-To", sent)
 		}
 
 		msg, err := netmail.ReadMessage(strings.NewReader(sent[0].Data))
