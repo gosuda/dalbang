@@ -147,7 +147,11 @@ void main() {
     await tester.tap(find.text('Notifications'));
     await tester.pumpAndSettle();
     expect(
-      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      tester
+          .widget<SwitchListTile>(
+            find.widgetWithText(SwitchListTile, 'Notifications'),
+          )
+          .value,
       isTrue,
     );
     await tester.tap(find.text('Sign out'));
@@ -158,5 +162,97 @@ void main() {
   testWidgets('a device that cannot notify offers no switch', (tester) async {
     await open(tester, withNotifier: false);
     expect(find.text('Notifications'), findsNothing);
+  });
+
+  SwitchListTile pushSwitch(WidgetTester tester) =>
+      tester.widget(find.widgetWithText(SwitchListTile, 'Push notifications'));
+
+  testWidgets('an app gets no push switch to turn on, and says why', (
+    tester,
+  ) async {
+    api.status = const ServerStatus(
+      voice: false,
+      diskNearlyFull: false,
+      pushKey: 'BKey',
+      email: EmailState.available,
+    );
+    await open(tester);
+    expect(pushSwitch(tester).onChanged, isNull);
+    expect(find.textContaining('Push reaches browsers only'), findsOneWidget);
+    expect(find.textContaining('the server emails you'), findsOneWidget);
+  });
+
+  testWidgets('an app whose address is unconfirmed says to confirm it', (
+    tester,
+  ) async {
+    api.status = const ServerStatus(
+      voice: false,
+      diskNearlyFull: false,
+      email: EmailState.unconfirmed,
+    );
+    await open(tester);
+
+    expect(find.textContaining('Push reaches browsers only'), findsOneWidget);
+    expect(
+      find.textContaining('confirm your email address below'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Not confirmed'), findsOneWidget);
+  });
+
+  testWidgets('a server without push disables the switch, and says why', (
+    tester,
+  ) async {
+    notifier = FakeNotifier(webPush: FakeWebPush());
+    await open(tester);
+    expect(pushSwitch(tester).onChanged, isNull);
+    expect(find.textContaining('served over https'), findsOneWidget);
+    expect(notifier.webPush!.keys, isEmpty);
+  });
+
+  testWidgets("push subscribes with the server's key and sends only the "
+      'endpoint and keys; off unsubscribes', (tester) async {
+    final push = FakeWebPush();
+    notifier = FakeNotifier(webPush: push);
+    api.status = const ServerStatus(
+      voice: false,
+      diskNearlyFull: false,
+      pushKey: 'BKey',
+    );
+    await open(tester);
+    expect(pushSwitch(tester).value, isFalse);
+
+    await tester.tap(find.text('Push notifications'));
+    await tester.pumpAndSettle();
+    expect(push.keys, ['BKey']);
+    expect(api.pushSubscriptions, [
+      {
+        'endpoint': 'https://push.example/1',
+        'keys': {'p256dh': 'p256dh-1', 'auth': 'auth-1'},
+      },
+    ]);
+    expect(pushSwitch(tester).value, isTrue);
+
+    await tester.tap(find.text('Push notifications'));
+    await tester.pumpAndSettle();
+    expect(push.subscription, isNull);
+    expect(pushSwitch(tester).value, isFalse);
+  });
+
+  testWidgets('a person who refuses notifications sends nothing', (
+    tester,
+  ) async {
+    final push = FakeWebPush()..allows = false;
+    notifier = FakeNotifier(webPush: push);
+    api.status = const ServerStatus(
+      voice: false,
+      diskNearlyFull: false,
+      pushKey: 'BKey',
+    );
+    await open(tester);
+    await tester.tap(find.text('Push notifications'));
+    await tester.pumpAndSettle();
+    expect(api.pushSubscriptions, isEmpty);
+    expect(pushSwitch(tester).value, isFalse);
   });
 }

@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'api.dart';
+import 'session_keep.dart';
 
 /// The wait before the first reconnect of the events socket; each failed
 /// attempt doubles it up to _maxRetryDelay.
@@ -17,7 +18,11 @@ const _firstRetryDelay = Duration(seconds: 1);
 const _maxRetryDelay = Duration(seconds: 30);
 
 final class HttpGateway implements Gateway {
-  const HttpGateway();
+  const HttpGateway({this.keep});
+
+  /// Where a native build keeps its session between launches; null on the
+  /// web, which keeps none.
+  final SessionKeep? keep;
 
   @override
   Future<bool> setupClaimed(Uri server) async {
@@ -98,6 +103,87 @@ final class HttpGateway implements Gateway {
     required String verifier,
   }) => _open(server, 'v1/sso/exchange', {'code': code, 'verifier': verifier});
 
+  @override
+  Future<Api> exchangeAppCode(Uri server, AppCode code) async {
+    final client = http.Client();
+    try {
+      final answer = await client.post(
+        server.resolve('v1/app-sign-in/token'),
+        headers: {'Dalbang-Api': '1'},
+        body: {
+          'grant_type': 'authorization_code',
+          'code': code.code,
+          'redirect_uri': code.redirect.text,
+          'client_id': appClientId,
+          'code_verifier': code.verifier,
+        },
+      );
+      final body = _decode(answer);
+      if (answer.statusCode != 200) {
+        throw AppSignInFailed(
+          body?.optString('error') ?? 'status ${answer.statusCode}',
+        );
+      }
+      return await HttpApi._start(
+        server,
+        client,
+        Session.decode(_object(body)),
+        keep,
+      );
+    } on Object {
+      client.close();
+      rethrow;
+    }
+  }
+
+  @override
+  Future<String> confirmEmail(Uri server, String token) async {
+    final client = http.Client();
+    try {
+      final answer = await _request(
+        client,
+        'POST',
+        server.resolve('v1/email-confirmations/confirm'),
+        body: {'token': token},
+      );
+      return _object(answer).string('email');
+    } finally {
+      client.close();
+    }
+  }
+
+  /// restore signs in again with the session this device kept, by trading
+  /// its refresh token for a new session of the same server. It returns null
+  /// when the device kept none, or when the server refuses the token, which
+  /// it then forgets. A server that cannot be reached throws, and the kept
+  /// session stays for the next launch.
+  Future<(Uri, Api)?> restore() async {
+    final kept = await keep?.read();
+    if (kept == null) {
+      return null;
+    }
+    final client = http.Client();
+    try {
+      final session = await HttpApi._refreshed(
+        client,
+        kept.server,
+        kept.refreshToken,
+        keep,
+      );
+      final api = await HttpApi._start(kept.server, client, session, keep);
+      return (kept.server, api);
+    } on ApiException catch (e) {
+      client.close();
+      if (_endsSession(e)) {
+        return null;
+      }
+      rethrow;
+    } on Object {
+      client.close();
+      rethrow;
+    }
+  }
+
   Future<Api> _open(Uri server, String path, Map<String, Object?> body) async {
     final client = http.Client();
     try {
@@ -106,7 +192,7 @@ final class HttpGateway implements Gateway {
           await _request(client, 'POST', server.resolve(path), body: body),
         ),
       );
-      return HttpApi._(server, client, session);
+      return await HttpApi._start(server, client, session, keep);
     } on Object {
       client.close();
       rethrow;
@@ -116,12 +202,26 @@ final class HttpGateway implements Gateway {
 
 /// A signed-in session over HTTP. It refreshes its tokens when the server
 /// answers expired, one refresh at a time: a refresh token used twice
-/// revokes the whole session.
+/// revokes the whole session. A build with a keep saves the refresh token
+/// that each refresh brings, before any call uses the new session.
 final class HttpApi implements Api {
-  HttpApi._(this._server, this._http, this._session);
+  HttpApi._(this._server, this._http, this._session, this._keep);
+
+  /// _start is a session that has just begun, which the device keeps.
+  static Future<HttpApi> _start(
+    Uri server,
+    http.Client client,
+    Session session,
+    SessionKeep? keep,
+  ) async {
+    final api = HttpApi._(server, client, session, keep);
+    await api._keepSession(session);
+    return api;
+  }
 
   final Uri _server;
   final http.Client _http;
+  final SessionKeep? _keep;
   Session _session;
   Future<void>? _refreshing;
 
@@ -179,6 +279,25 @@ final class HttpApi implements Api {
   @override
   Future<Usage> usage() async =>
       Usage.decode(_object(await _call('GET', 'v1/usage')));
+
+  @override
+  Future<Account> me() async =>
+      Account.decode(_object(await _call('GET', 'v1/me')));
+
+  @override
+  Future<Account> changeEmail(String email, String password) async =>
+      Account.decode(
+        _object(
+          await _call('PUT', 'v1/me/email', {
+            'email': email,
+            'password': password,
+          }),
+        ),
+      );
+
+  @override
+  Future<void> sendEmailConfirmation() =>
+      _call('POST', 'v1/email-confirmations');
 
   @override
   Future<List<Rule>> rules() async => [
@@ -464,10 +583,6 @@ final class HttpApi implements Api {
       _EventWatch(this, 'v1/bots/${_segment(botId)}/events').events.stream;
 
   @override
-  Future<Account> me() async =>
-      Account.decode(_object(await _call('GET', 'v1/me')));
-
-  @override
   Future<TeamView> team() async =>
       TeamView.decode(_object(await _call('GET', 'v1/team')));
 
@@ -617,19 +732,59 @@ final class HttpApi implements Api {
   @override
   ScreenLink openScreen() => _ScreenSocket(this);
 
-  /// signOut ends the session. One that has ended already counts as signed
-  /// out: revoked, or past its refresh expiry, when the refresh the DELETE
-  /// needs answers expired.
+  @override
+  Future<void> acknowledgeAttention(String id) =>
+      _call('POST', 'v1/attentions/${_segment(id)}/acknowledge');
+
+  @override
+  Future<void> subscribePush(PushSubscriptionInput subscription) =>
+      _call('POST', 'v1/push-subscriptions', subscription.toJson());
+
+  @override
+  Future<String> createAppCode(AppRedirect redirect, String challenge) async =>
+      _object(
+        await _call('POST', 'v1/app-sign-in/codes', {
+          'redirect_uri': redirect.text,
+          'code_challenge': challenge,
+        }),
+      ).string('code');
+
+  /// signOut ends the session and the one the device kept. A session that
+  /// has ended already counts as signed out: revoked, or past its refresh
+  /// expiry, when the refresh the DELETE needs answers expired.
   @override
   Future<void> signOut() async {
+    await _revoke();
+    await _keep?.forget();
+    _http.close();
+  }
+
+  /// discard forgets the session the device kept for this one, unless the
+  /// device kept another since, before it asks the server to end it: a
+  /// request that fails then leaves nothing to restore.
+  @override
+  Future<void> discard() async {
+    final kept = await _keep?.read();
+    if (kept != null && kept.refreshToken == _session.refreshToken) {
+      await _keep?.forget();
+    }
+    try {
+      await _revoke();
+    } finally {
+      _http.close();
+    }
+  }
+
+  /// _revoke asks the server to end the session, and counts one that has
+  /// ended already as ended.
+  Future<void> _revoke() async {
     try {
       await _call('DELETE', 'v1/sessions/current');
     } on ApiException catch (e) {
-      if (e.code != ErrorCode.unauthenticated && e.code != ErrorCode.expired) {
+      if (!_endsSession(e)) {
         rethrow;
       }
     }
-    _http.close();
   }
 
   /// _call sends an authenticated request. A 410 expired is either the access
@@ -698,14 +853,45 @@ final class HttpApi implements Api {
   }
 
   Future<void> _rotate(Session stale) async {
-    final answer = await _request(
-      _http,
-      'POST',
-      _server.resolve('v1/sessions/refresh'),
-      body: {'refresh_token': stale.refreshToken},
-    );
-    _session = Session.decode(_object(answer));
+    final next = await _refreshed(_http, _server, stale.refreshToken, _keep);
+    await _keepSession(next);
+    _session = next;
   }
+
+  /// _refreshed trades refreshToken for a new session of server. A server
+  /// that refuses the token has ended the session for good, so the one the
+  /// device kept goes with it; any other failure leaves it, since the token
+  /// may still hold.
+  static Future<Session> _refreshed(
+    http.Client client,
+    Uri server,
+    String refreshToken,
+    SessionKeep? keep,
+  ) async {
+    try {
+      return Session.decode(
+        _object(
+          await _request(
+            client,
+            'POST',
+            server.resolve('v1/sessions/refresh'),
+            body: {'refresh_token': refreshToken},
+          ),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (_endsSession(e)) {
+        await keep?.forget();
+      }
+      rethrow;
+    }
+  }
+
+  /// _keepSession saves the refresh token of session, which runs before any
+  /// call uses it: the server has replaced the token it came from, and a
+  /// launch after a crash would otherwise present that dead one.
+  Future<void> _keepSession(Session session) async =>
+      _keep?.save(KeptSession(_server, session.refreshToken));
 
   /// _openSocket opens the WebSocket at path and sends the auth message.
   Future<(WebSocketChannel, Session)> _openSocket(
@@ -976,6 +1162,11 @@ Uri _providerPage(JsonObject? answer) {
   }
   return url;
 }
+
+/// _endsSession reports whether e says the session has ended for good: the
+/// server does not know its token, or the token is past its refresh expiry.
+bool _endsSession(ApiException e) =>
+    e.code == ErrorCode.unauthenticated || e.code == ErrorCode.expired;
 
 JsonObject _object(JsonObject? body) =>
     body ?? (throw const ProtocolException('an answer without a body'));

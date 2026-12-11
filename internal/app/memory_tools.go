@@ -157,7 +157,15 @@ func remember(ctx context.Context, env *taskEnv, args rememberArgs) (toolResult,
 
 		proposed := fact{botStream(mem.bot), port.MemoryProposed{Entry: e.ID, Kind: e.Kind, ProposedBy: e.ProposedBy}}
 
-		return appendEvents(ctx, tx, botStream(r.bot), proposed)
+		raised, err := r.a.raise(ctx, tx, mem.bot, notice{
+			kind: port.AttentionMemoryEntry, subject: string(e.ID), title: func(name string) string { return name + " has a memory entry to approve" },
+			body: string(e.Kind) + ": " + e.Text,
+		})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(r.bot), proposed, raised)
 	})
 	if err != nil {
 		return toolResult{}, err

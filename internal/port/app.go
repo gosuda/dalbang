@@ -47,6 +47,10 @@ type App interface {
 	MCPElicitations
 	SSOProviders
 	SSOSignIn
+	AppSignIn
+	EmailConfirmations
+	PushSubscriptions
+	Attentions
 
 	// Ready returns nil when the application can serve, which takes storage
 	// that is reachable and migrated, and fails with ErrUnavailable otherwise.

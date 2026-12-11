@@ -196,7 +196,12 @@ func (env *taskEnv) elicit(ctx context.Context, server port.MCPServerName, deadl
 
 	closed := port.MCPElicitationClosed{ID: id, Task: env.r.task, Outcome: outcome}
 	err = a.tx(context.WithoutCancel(ctx), func(ctx context.Context, tx port.RepoTx) error {
-		return appendEvents(ctx, tx, botStream(env.r.bot), fact{botStream(env.r.bot), closed})
+		ended, err := resolve(ctx, tx, about{bot: env.r.bot, kind: port.AttentionMCPQuestion, subject: string(id)})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(env.r.bot), append([]fact{{botStream(env.r.bot), closed}}, ended...)...)
 	})
 	if err == nil && ctx.Err() == nil {
 		err = env.r.move(ctx, port.TaskStatus{State: port.TaskWorking}, botStream(env.r.bot))
@@ -209,6 +214,37 @@ func (env *taskEnv) elicit(ctx context.Context, server port.MCPServerName, deadl
 	return answer
 }
 
+// closeQuestions closes, as stopped, the questions an MCP server asked the
+// task before a restart, with their attentions. A question waits only in the
+// memory of the process that asked it, so none outlives that process; its
+// attention would otherwise climb to a push and an email nobody can answer.
+// A bot runs one task at a time, so each open question of the bot's is the
+// task's.
+func (r *runner) closeQuestions(ctx context.Context, tx port.RepoTx) error {
+	open, err := tx.OpenAttentions(ctx, r.bot)
+	if err != nil {
+		return err
+	}
+
+	var facts []fact
+
+	for _, at := range open {
+		if at.Kind != port.AttentionMCPQuestion {
+			continue
+		}
+
+		ended, err := resolve(ctx, tx, about{bot: r.bot, kind: at.Kind, subject: at.Subject})
+		if err != nil {
+			return err
+		}
+
+		closed := port.MCPElicitationClosed{ID: port.MCPElicitationID(at.Subject), Task: r.task, Outcome: port.ElicitationStopped}
+		facts = append(append(facts, fact{botStream(r.bot), closed}), ended...)
+	}
+
+	return appendEvents(ctx, tx, botStream(r.bot), facts...)
+}
+
 // awaitAnswer logs requested and waits in Waiting for the answer w carries,
 // the question's lapse or the end of ctx, and returns the answer and how
 // the question closed.
@@ -216,7 +252,18 @@ func (env *taskEnv) awaitAnswer(ctx context.Context, requested port.MCPElicitati
 	cancelled := port.MCPElicitAnswer{Action: port.ElicitCancel}
 
 	err := env.r.a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		return appendEvents(ctx, tx, botStream(env.r.bot), fact{botStream(env.r.bot), requested})
+		raised, err := env.r.a.raise(ctx, tx, env.r.bot, notice{
+			kind: port.AttentionMCPQuestion, subject: string(requested.ID),
+			title: func(name string) string { return name + ": " + string(requested.Server) + " needs your answer" },
+			body:  string(requested.Server) + " asks: " + string(requested.Message),
+			// The question lapses with its call, so each rung comes due within it.
+			lapses: requested.ExpiresAt,
+		})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, botStream(env.r.bot), fact{botStream(env.r.bot), requested}, raised)
 	})
 	if err == nil {
 		err = env.r.move(ctx, port.TaskStatus{State: port.TaskWaiting}, botStream(env.r.bot))

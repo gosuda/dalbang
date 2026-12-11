@@ -77,6 +77,10 @@ func New() *Repo {
 		idents:    map[identityKey]port.SSOIdentity{},
 		flows:     map[port.TokenHash]port.SSOFlow{},
 		grants:    map[port.TokenHash]port.SSOGrant{},
+		appCodes:  map[port.TokenHash]port.AppCodeRecord{},
+		mailLinks: map[port.TokenHash]port.EmailConfirmationRecord{},
+		pushSubs:  map[port.PushSubscriptionID]port.PushSubscription{},
+		attention: map[port.AttentionID]port.Attention{},
 	}, blobs: map[port.BlobRef]storedBlob{}}
 }
 
@@ -163,6 +167,12 @@ type data struct {
 	flows     map[port.TokenHash]port.SSOFlow
 	grants    map[port.TokenHash]port.SSOGrant
 	cursor    int64
+	appCodes  map[port.TokenHash]port.AppCodeRecord
+	// mailLinks holds the links that confirm an address, by token hash.
+	mailLinks map[port.TokenHash]port.EmailConfirmationRecord
+	pushKey   []byte
+	pushSubs  map[port.PushSubscriptionID]port.PushSubscription
+	attention map[port.AttentionID]port.Attention
 }
 
 // storedMessage is a transcript message as MarshalJSON stored it, with the
@@ -222,6 +232,10 @@ func (d data) clone() data {
 	d.idents = maps.Clone(d.idents)
 	d.flows = maps.Clone(d.flows)
 	d.grants = maps.Clone(d.grants)
+	d.appCodes = maps.Clone(d.appCodes)
+	d.mailLinks = maps.Clone(d.mailLinks)
+	d.pushSubs = maps.Clone(d.pushSubs)
+	d.attention = maps.Clone(d.attention)
 
 	return d
 }
@@ -370,6 +384,14 @@ func (t *tx) CreateSession(_ context.Context, s port.SessionRecord) error {
 func (t *tx) SessionByAccess(_ context.Context, h port.TokenHash) (port.SessionRecord, error) {
 	return t.sessionBy(func(d *data) (port.SessionID, bool) {
 		id, ok := d.access[h]
+
+		return id, ok
+	})
+}
+
+func (t *tx) Session(_ context.Context, id port.SessionID) (port.SessionRecord, error) {
+	return t.sessionBy(func(d *data) (port.SessionID, bool) {
+		_, ok := d.sessions[id]
 
 		return id, ok
 	})

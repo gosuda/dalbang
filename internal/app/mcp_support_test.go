@@ -31,6 +31,8 @@ const (
 // refreshes that overlap show in maxRefreshing.
 type fakeMCP struct {
 	refreshTime time.Duration
+	// askAfter is how long a call works before it asks its question.
+	askAfter time.Duration
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -118,6 +120,10 @@ func (f *fakeMCP) CallMCPTool(ctx context.Context, e port.MCPEndpoint, tool stri
 	}
 
 	if ask != nil && e.Elicit != nil {
+		if err := f.workBeforeAsking(ctx); err != nil {
+			return port.MCPResult{}, err
+		}
+
 		told, err := e.Elicit(ctx, *ask)
 		if err != nil {
 			return port.MCPResult{}, err
@@ -134,6 +140,21 @@ func (f *fakeMCP) CallMCPTool(ctx context.Context, e port.MCPEndpoint, tool stri
 	f.calls = append(f.calls, fakeMCPCall{tool: tool, args: string(args), token: reveal(e.AccessToken)})
 
 	return port.MCPResult{Text: port.UntrustedText(f.answer(e))}, nil
+}
+
+// workBeforeAsking holds a call for askAfter, as a server that works before it
+// asks, until ctx ends.
+func (f *fakeMCP) workBeforeAsking(ctx context.Context) error {
+	if f.askAfter == 0 {
+		return nil
+	}
+
+	select {
+	case <-time.After(f.askAfter):
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
 }
 
 // asking makes each call ask the person ask first.

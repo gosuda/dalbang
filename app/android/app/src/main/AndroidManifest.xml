@@ -1,9 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- flutter_secure_storage keeps the session under a Keystore key that no
+         backup carries, so a restored backup would hold a value nothing can
+         open. -->
     <application
         android:label="dalbang"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -25,15 +29,17 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- An organisation's sign-in returns to the app at
-                 dalbang://sso, which app_links hands to the running app
-                 that holds the sign-in's verifier. Flutter's own deep
-                 linking stays off, so the link opens no route. -->
+            <!-- dalbang://open links (docs/api.md, Links) open a bot's chat, and
+                 an organisation's sign-in returns to the app at dalbang://sso,
+                 which app_links hands to the running app that holds the
+                 sign-in's verifier. app_links reads both, so Flutter's own deep
+                 linking is off and a link opens no route. -->
             <meta-data android:name="flutter_deeplinking_enabled" android:value="false" />
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dalbang" android:host="open" />
                 <data android:scheme="dalbang" android:host="sso" />
             </intent-filter>
         </activity>

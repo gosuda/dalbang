@@ -53,10 +53,7 @@ void main() {
 
   Finder screen() => find.descendant(
     of: find.byType(LiveViewScreen),
-    matching: find.descendant(
-      of: find.byType(FittedBox),
-      matching: find.byType(CustomPaint),
-    ),
+    matching: find.bySemanticsLabel('Computer screen'),
   );
 
   List<Object?> types(FakeLink link) => [for (final m in link.sent) m['type']];
@@ -375,15 +372,23 @@ void main() {
     );
   });
 
-  testWidgets('on a narrow window the chip opens the full screen', (
-    tester,
-  ) async {
-    h = ShellHarness(tester, api, FakeNotifier());
-    await h.open(width: 600);
-    await tester.tap(find.byTooltip('Open the live view'));
-    await tester.pumpAndSettle();
-    expect(find.byType(LiveViewScreen), findsOneWidget);
-    expect(api.links, hasLength(1));
-    await h.close();
-  });
+  testWidgets(
+    'on a narrow window the chip opens a sheet under the chat, whose Full '
+    'screen opens the full screen',
+    (tester) async {
+      h = ShellHarness(tester, api, FakeNotifier());
+      await h.open(width: 600);
+      await h.openPanel();
+      final sheet = tester.getRect(find.byType(LiveViewPanel));
+      final chat = tester.getRect(find.text('Choose a bot to chat with.'));
+      expect(sheet.top, greaterThan(chat.bottom));
+      expect(api.links, hasLength(1));
+
+      await tester.tap(find.byTooltip('Full screen'));
+      await tester.pumpAndSettle();
+      expect(find.byType(LiveViewScreen), findsOneWidget);
+      expect(api.links, hasLength(1));
+      await h.close();
+    },
+  );
 }

@@ -55,7 +55,7 @@ func (a *App) Setup(ctx context.Context, claim port.SetupClaim) (port.Session, e
 			return err
 		}
 
-		admin := newAccount(claim.Email, claim.Name, port.RoleAdmin)
+		admin := newAccount(claim.Email, claim.Name, port.RoleAdmin, true)
 		if err := tx.CreateAccount(ctx, admin, password); err != nil {
 			return err
 		}
@@ -176,7 +176,7 @@ func (a *App) AcceptInvite(ctx context.Context, acceptance port.InviteAcceptance
 			return err
 		}
 
-		account := newAccount(acceptance.Email, acceptance.Name, inv.Role)
+		account := newAccount(acceptance.Email, acceptance.Name, inv.Role, inv.Email != "")
 		if err := tx.CreateAccount(ctx, account, password); err != nil {
 			return err
 		}
@@ -220,8 +220,11 @@ func admittingInvite(ctx context.Context, tx port.RepoTx, presented port.TokenHa
 	}
 }
 
-func newAccount(email, name string, role port.Role) port.Account {
-	return port.Account{ID: port.AccountID(rand.Text()), Email: email, Name: name, Role: role, CreatedAt: time.Now()}
+// newAccount returns an account whose address is confirmed when someone but
+// its holder named it: the operator who claimed the instance, or an invite
+// that names it.
+func newAccount(email, name string, role port.Role, confirmed bool) port.Account {
+	return port.Account{ID: port.AccountID(rand.Text()), Email: email, Name: name, Role: role, CreatedAt: time.Now(), EmailConfirmed: confirmed}
 }
 
 // welcome logs what made a new account and its creation, and starts its

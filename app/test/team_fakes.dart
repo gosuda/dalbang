@@ -71,9 +71,6 @@ mixin FakeTeams implements TeamsApi {
   }
 
   @override
-  Future<Account> me() async => account;
-
-  @override
   Future<TeamView> team() async => teamView ?? (throw notServed);
 
   @override
