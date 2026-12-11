@@ -144,9 +144,22 @@ void main() {
         'Too many wrong passwords. Try again in a while.',
       ),
       (
-        const ApiException(ErrorCode.ssoDomain, 'no'),
-        "This address signs in with your organisation's single sign-on. Sign "
-            'in with it instead.',
+        const ApiException(
+          ErrorCode.ssoDomain,
+          'addresses in this domain belong to the single sign-on at '
+          'https://idp.example: sign in with it instead',
+        ),
+        'addresses in this domain belong to the single sign-on at '
+            'https://idp.example: sign in with it instead',
+      ),
+      (
+        const ApiException(
+          ErrorCode.ssoDomain,
+          "this account's address follows its single sign-on provider: "
+          'change it there',
+        ),
+        "this account's address follows its single sign-on provider: "
+            'change it there',
       ),
     ]) {
       api.changeFailure = refusal;
