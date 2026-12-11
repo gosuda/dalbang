@@ -216,8 +216,9 @@ var browserTool = typedTool[browserArgs]{
 }
 
 // errPageHeld refuses what the browser shows of a tab while a value a fill
-// wrote into it may be on it unmasked. It quotes nothing of the page.
-var errPageHeld = fmt.Errorf("a fill wrote a value shorter than %d bytes, which no mask can hide, into a tab this call may show, "+
+// wrote may be on it unmasked, written into it or shown in it by the fill's
+// submit. It quotes nothing of the page.
+var errPageHeld = fmt.Errorf("a fill wrote a value shorter than %d bytes, which no mask can hide, and it may be on a tab this call may show, "+
 	"so the browser shows no text, title or address of that tab until it closes; open a new tab on the screen to go on", port.MinMaskedBytes)
 
 // refuseHeld returns errPageHeld when a read of the tabs read falls on a
