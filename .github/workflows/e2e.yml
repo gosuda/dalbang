@@ -13,12 +13,15 @@ permissions: {}
 # every night and on demand, never on a pull request. gvx runs the desktop on
 # KVM when the runner offers it and on systrap, which needs no KVM, when it does
 # not; the job summary says which. The tests run without -race because gvx's KVM
-# platform cannot run under the race detector. Depot presets GOCACHEPROG to a
-# cache that every branch shares, so the go step unsets it and checks that go no
-# longer sees it.
+# platform cannot run under the race detector. The job runs on GitHub's own
+# ubuntu-24.04 runner, not on Depot: TestWave0 counts each address space of the
+# worker once with kcmp(2), and Depot's kernel is built without CONFIG_KCMP, so
+# there it answers ENOSYS. A Depot runner presets GOCACHEPROG to a cache that
+# every branch shares, so the go step unsets it and checks that go no longer
+# sees it.
 jobs:
   e2e:
-    runs-on: depot-ubuntu-24.04-4
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read
