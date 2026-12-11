@@ -11,7 +11,6 @@ import (
 	"gosuda.org/dalbang/internal/app"
 	"gosuda.org/dalbang/internal/fake/pipenet"
 	"gosuda.org/dalbang/internal/fake/xapi"
-	"gosuda.org/dalbang/internal/out/x"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -34,13 +33,7 @@ func newXLinkRig(t *testing.T) *xLinkRig {
 	network := pipenet.Serve(api)
 	t.Cleanup(network.Close)
 
-	clientSecret, bearer, refresh := port.NewSecret([]byte(api.ClientSecret)), port.NewSecret([]byte(api.BearerToken)), port.NewSecret([]byte(api.SignInAccount()))
-	tokens := xTokens{path: t.TempDir() + "/" + xTokensFile, identity: testVaultIdentity(t), initial: refresh}
-
-	r := newChannelRig(t, func(ag *app.Agent) {
-		ag.Channels.X = x.New(x.Config{AccountID: api.AccountID, ClientID: api.ClientID, ClientSecret: clientSecret, BearerToken: bearer, Tokens: tokens}, network.Transport())
-		ag.Channels.XRedirectURI, ag.Channels.Secrets = "https://dalbang.test/v1/x/oauth/callback", []port.Secret{clientSecret, bearer, refresh}
-	})
+	r := newChannelRig(t, func(ag *app.Agent) { connectX(t, ag, api, network) })
 
 	return &xLinkRig{channelRig: r, x: api}
 }

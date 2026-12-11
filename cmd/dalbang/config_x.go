@@ -78,7 +78,9 @@ func (x *xAccount) check(vault, publicOrigin bool) error {
 }
 
 // readSecrets reads the X account's secrets from the variables the config
-// names. Its errors name the variables but never quote what they hold.
+// names, each at least port.MinMaskedBytes long, as no mask could hide a
+// shorter one when X echoes it. Its errors name the variables but never
+// quote what they hold.
 func (x *xAccount) readSecrets(lookupEnv func(string) (string, bool)) error {
 	secrets := []struct {
 		key, env string
@@ -95,7 +97,12 @@ func (x *xAccount) readSecrets(lookupEnv func(string) (string, bool)) error {
 			return fmt.Errorf("%s (%s) must name a set environment variable that holds the secret", s.key, envName(s.key))
 		}
 
-		*s.dst = port.NewSecret([]byte(value))
+		secret := port.NewSecret([]byte(value))
+		if !secret.Maskable() {
+			return fmt.Errorf("%s (%s) must name an environment variable that holds at least %d bytes, since no mask could hide a shorter secret", s.key, envName(s.key), port.MinMaskedBytes)
+		}
+
+		*s.dst = secret
 	}
 
 	return nil

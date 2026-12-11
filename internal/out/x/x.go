@@ -9,7 +9,10 @@
 // an OAuth 2.0 user token, which lives two hours and comes from a refresh
 // token. The client trades the refresh token for each reply, and hands any
 // new one X gives in its place to its TokenStore: X's documents do not say
-// whether it rotates them, and RFC 6749 6 allows both.
+// whether it rotates them, and RFC 6749 6 allows both. It also holds each
+// token X gives, from the moment X gives it, for the scrubber that keeps
+// them out of what a model reads (Issued), and refuses one that scrubber
+// could not mask.
 package x
 
 import (
@@ -20,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -56,6 +60,9 @@ const (
 	// emptyMark is the mark of a timeline that held no mention when it was
 	// read: no post has ID 0, so a read after it asks for every mention.
 	emptyMark = "0"
+	// accessLifetime is how long an access token works when X's answer names
+	// no time: two hours, as X's OAuth 2.0 guide says.
+	accessLifetime = 2 * time.Hour
 )
 
 // TokenStore keeps the refresh token the deployment's account posts with,
@@ -96,13 +103,49 @@ type Client struct {
 	//
 	// +checklocks:refreshing
 	unstored port.Secret
+
+	// issuing keeps the scrubber, which asks for the tokens X gave (Issued)
+	// inside a transaction, from waiting on a trade, which holds refreshing
+	// across its call to X.
+	issuing sync.Mutex
+	// refresh is the account's refresh token as X last gave it, or as the
+	// store held it when the client began.
+	//
+	// +checklocks:issuing
+	refresh port.Secret
+	// access are the access tokens X gave that may still work.
+	//
+	// +checklocks:issuing
+	access []accessToken
+}
+
+// accessToken is an access token X gave, and when it stops working.
+type accessToken struct {
+	token port.Secret
+	until time.Time
 }
 
 var _ port.X = (*Client)(nil)
 
-// New returns a Client of api.x.com over transport.
-func New(cfg Config, transport http.RoundTripper) *Client {
-	return newClient(cfg, apiBase, authorizeURL, transport)
+// New returns a Client of api.x.com over transport. It reads the account's
+// refresh token from the store at once, so the client holds the one an
+// earlier run kept; it fails when the store cannot give it, or gives one
+// too short to mask.
+func New(cfg Config, transport http.RoundTripper) (*Client, error) {
+	c := newClient(cfg, apiBase, authorizeURL, transport)
+
+	stored, err := cfg.Tokens.PostingRefreshToken(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("x: open the account's refresh token: %w", err)
+	}
+
+	if !stored.Maskable() {
+		return nil, fmt.Errorf("x: the account's refresh token is empty or shorter than %d bytes, which no mask could hide", port.MinMaskedBytes)
+	}
+
+	c.holdRefresh(stored)
+
+	return c, nil
 }
 
 // newClient returns a Client of base and the sign-in page authorize, over
@@ -111,6 +154,57 @@ func New(cfg Config, transport http.RoundTripper) *Client {
 func newClient(cfg Config, base, authorize string, transport http.RoundTripper) *Client {
 	return &Client{cfg: cfg, base: base, authorize: authorize, transport: transport}
 }
+
+// Issued returns the tokens X gave this client that may still work: the
+// account's refresh token as X last gave it, and each access token until
+// the time X named for it ends. The scrubber masks them as it masks the
+// secrets the operator configured, so an X that echoes one hands it to no
+// model. The client holds a token before it uses or stores it, and holds
+// none shorter than port.MinMaskedBytes, which no mask could hide.
+func (c *Client) Issued() []port.Secret {
+	c.issuing.Lock()
+	defer c.issuing.Unlock()
+
+	now := time.Now()
+	c.access = slices.DeleteFunc(c.access, func(a accessToken) bool { return !now.Before(a.until) })
+
+	held := make([]port.Secret, 0, 1+len(c.access))
+	if !c.refresh.IsZero() {
+		held = append(held, c.refresh)
+	}
+
+	for _, a := range c.access {
+		held = append(held, a.token)
+	}
+
+	return held
+}
+
+// holdRefresh makes t the account's refresh token that Issued lists, in
+// place of the one before it, which X has spent.
+func (c *Client) holdRefresh(t port.Secret) {
+	c.issuing.Lock()
+	defer c.issuing.Unlock()
+
+	c.refresh = t
+}
+
+// holdAccess has Issued list got's access token until it stops working.
+func (c *Client) holdAccess(got tokens) {
+	lifetime := accessLifetime
+	if got.ExpiresIn > 0 {
+		lifetime = time.Duration(min(got.ExpiresIn, math.MaxInt32)) * time.Second
+	}
+
+	c.issuing.Lock()
+	defer c.issuing.Unlock()
+
+	c.access = append(c.access, accessToken{token: got.AccessToken, until: time.Now().Add(lifetime)})
+}
+
+// tooShort reports whether t is a token shorter than port.MinMaskedBytes.
+// A token X did not give is not.
+func tooShort(t port.Secret) bool { return !t.IsZero() && !t.Maskable() }
 
 // timeline is a page of the mentions timeline.
 type timeline struct {
@@ -273,6 +367,8 @@ func (c *Client) ReplyX(ctx context.Context, postID, text string) error {
 type tokens struct {
 	AccessToken  port.Secret `json:"access_token"`
 	RefreshToken port.Secret `json:"refresh_token"`
+	// ExpiresIn is how many seconds the access token works.
+	ExpiresIn int64 `json:"expires_in"`
 }
 
 // postingToken trades the account's refresh token for an access token,
@@ -280,7 +376,9 @@ type tokens struct {
 // store run to their end though ctx ends, since X spends the old token as
 // it answers: a reply cut short must not lose the new one. A new token
 // the store cannot keep stays in memory for the next trade, the log says
-// so, and the reply goes on.
+// so, and the reply goes on. The scrubber masks each token of the answer
+// before the store or the post uses it, and an answer with one too short to
+// mask is refused whole.
 func (c *Client) postingToken(ctx context.Context) (port.Secret, error) {
 	c.refreshing.Lock()
 	defer c.refreshing.Unlock()
@@ -310,10 +408,17 @@ func (c *Client) postingToken(ctx context.Context) (port.Secret, error) {
 		return port.Secret{}, apiError("renew the account's token", err)
 	case got.AccessToken.IsZero():
 		return port.Secret{}, fmt.Errorf("%w: X renewed the account's token without an access token", port.ErrUnavailable)
-	case got.RefreshToken.IsZero():
+	case tooShort(got.AccessToken), tooShort(got.RefreshToken):
+		return port.Secret{}, fmt.Errorf("%w: X renewed the account's token with one too short to mask", port.ErrUnavailable)
+	}
+
+	c.holdAccess(got)
+
+	if got.RefreshToken.IsZero() {
 		return got.AccessToken, nil
 	}
 
+	c.holdRefresh(got.RefreshToken)
 	c.unstored = got.RefreshToken
 
 	if err := c.cfg.Tokens.SetPostingRefreshToken(ctx, got.RefreshToken); err != nil {
@@ -337,7 +442,8 @@ func (c *Client) XSignInURL(state, challenge, redirectURI string) string {
 
 // XLinkedUser trades code and verifier for an access token, reads the
 // account it signs in as, and revokes it, whether the read worked or not.
-// A code X refuses fails with ErrForbidden.
+// A code X refuses fails with ErrForbidden, and a token too short to mask
+// reads no account.
 func (c *Client) XLinkedUser(ctx context.Context, code, verifier, redirectURI string) (port.XUser, error) {
 	var got tokens
 
@@ -354,7 +460,7 @@ func (c *Client) XLinkedUser(ctx context.Context, code, verifier, redirectURI st
 		return port.XUser{}, fmt.Errorf("%w: X traded the code for no access token", port.ErrUnavailable)
 	}
 
-	u, readErr := c.me(ctx, got.AccessToken)
+	u, readErr := c.linkedAccount(ctx, got)
 	// The revoke runs even when ctx ended, so no token of the person stays
 	// live; call bounds it with its own timeout.
 	if err := c.revokeToken(context.WithoutCancel(ctx), got.AccessToken); err != nil {
@@ -362,6 +468,18 @@ func (c *Client) XLinkedUser(ctx context.Context, code, verifier, redirectURI st
 	}
 
 	return u, readErr
+}
+
+// linkedAccount reads the account got's access token signs in as, which
+// the scrubber masks meanwhile; a token too short to mask reads none.
+func (c *Client) linkedAccount(ctx context.Context, got tokens) (port.XUser, error) {
+	if tooShort(got.AccessToken) {
+		return port.XUser{}, fmt.Errorf("%w: X traded the code for an access token too short to mask", port.ErrUnavailable)
+	}
+
+	c.holdAccess(got)
+
+	return c.me(ctx, got.AccessToken)
 }
 
 func (c *Client) me(ctx context.Context, access port.Secret) (port.XUser, error) {

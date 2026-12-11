@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	nethttp "net/http"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -83,44 +82,33 @@ type leakServices struct {
 
 // TestLeakOracle_channelSecretsNeverLeave extends the leak oracle to the
 // channels: the Slack tokens, the Teams secret, the mailbox password, and
-// the deployment's X client secret, bearer token and configured refresh
-// token. Each service echoes what it holds in every printing in the
-// messages it delivers, Slack in its errors too and the mail server in a
+// the deployment's X client secret, bearer token, configured refresh token
+// and the refresh token X rotated to, which an earlier run left sealed in
+// the data directory. Each service echoes what it holds in every printing in
+// the messages it delivers, Slack in its errors too and the mail server in a
 // Message-ID. The only place a secret may show is the credential it signs
 // in with; every other sink is scanned: the model's requests, the events,
 // the API's answers, the log, the data directory and what each service was
 // sent, with the authorization code of an X link and the handoff secret its
 // landing page gave, which leaves only in that page, the start of the
 // password that mail holds across the caps of its sender, subject and text,
-// and a mailbox password too short to mask, which no service may get. A refresh token X
-// rotates to is checked in the data directory
-// alone: it is stored once the rounds are over, and no service holds it to
-// echo, since the scrubber does not mask it (SECURITY.md lists that risk).
+// and a mailbox password too short to mask, which no service may get.
 func TestLeakOracle_channelSecretsNeverLeave(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := leakServices{
 			slack: channels.NewSlack(rand.Text(), rand.Text()), teams: &channels.BotFramework{Token: rand.Text(), AppID: "c9e8c047-2a74-40a2-b28a-b162d5f5327c", Secret: rand.Text()},
 			smtp: &channels.SMTP{Username: "bot@example.com", Password: rand.Text()}, folder: &channels.Folder{}, x: channels.NewX(),
 		}
-		r, cfg := newLeakRig(t, svc)
 		rotated := rand.Text()
+		r, cfg := newLeakRig(t, svc, rotated)
 
 		r.slackRound(svc)
 		r.teamsRound(svc)
 		login := r.mailboxRound(svc)
-		xCode, xHandoff := r.xRound(svc, cfg)
+		xCode, xHandoff := r.xRound(svc, cfg, rotated)
 		straddled := r.straddleRound(svc)
 		r.mailboxIDRound(svc)
 		short := r.shortPasswordRound(svc, login)
-
-		tokens := xTokens{path: filepath.Join(cfg.DataDir, xTokensFile), identity: cfg.Vault.identity, initial: cfg.X.refreshToken}
-		if err := tokens.SetPostingRefreshToken(t.Context(), port.NewSecret([]byte(rotated))); err != nil {
-			t.Fatalf("SetPostingRefreshToken: %v", err)
-		}
-
-		if got, err := tokens.PostingRefreshToken(t.Context()); err != nil || !got.Equal(port.NewSecret([]byte(rotated))) {
-			t.Fatalf("PostingRefreshToken gives another token than the one set, %v", err)
-		}
 
 		secrets := []string{
 			svc.slack.AppToken, svc.slack.BotToken, svc.teams.Secret, svc.smtp.Password,
@@ -148,15 +136,20 @@ func TestLeakOracle_channelSecretsNeverLeave(t *testing.T) {
 	})
 }
 
-// newLeakRig opens the server with config's X account and the hostile
+// newLeakRig opens the server with config's X account, whose data directory
+// holds rotated as the refresh token an earlier run stored, and the hostile
 // services, its log kept.
-func newLeakRig(t *testing.T, svc leakServices) (*leakRig, config) {
+func newLeakRig(t *testing.T, svc leakServices, rotated string) (*leakRig, config) {
 	t.Helper()
 
 	cfg := bubbleConfig(t)
 	cfg.Listen = listen{Mode: "loopback", Addr: "127.0.0.1:0", PublicOrigin: "https://dalbang.example.com"}
 	cfg.X = xAccount{AccountID: "1234567890", ClientID: "dalbang-app"}
 	cfg.X.clientSecret, cfg.X.bearerToken, cfg.X.refreshToken = port.NewSecret([]byte(rand.Text())), port.NewSecret([]byte(rand.Text())), port.NewSecret([]byte(rand.Text()))
+
+	if err := cfg.xTokenStore().SetPostingRefreshToken(t.Context(), port.NewSecret([]byte(rotated))); err != nil {
+		t.Fatalf("SetPostingRefreshToken: %v", err)
+	}
 
 	logs := &logBuffer{}
 	m := scripted()
@@ -336,7 +329,7 @@ func (r *leakRig) mailboxIDRound(svc leakServices) {
 // authorization code the link's redirect carried and the handoff secret its
 // landing page gave the browser. The page is where the handoff is due, so
 // the answers keep everything else but it.
-func (r *leakRig) xRound(svc leakServices, cfg config) (code, handoff string) {
+func (r *leakRig) xRound(svc leakServices, cfg config, rotated string) (code, handoff string) {
 	t := r.api.t
 	r.model.Script(replyAnswers(port.ConfirmPostTool, map[string]string{})...)
 
@@ -360,7 +353,7 @@ func (r *leakRig) xRound(svc leakServices, cfg config) (code, handoff string) {
 
 	r.send(post("/v1/x/oauth/finish", map[string]string{"state": state, "handoff": handoff}).as(r.ada.AccessToken), nethttp.StatusOK)
 
-	deployment := reveal(cfg.X.clientSecret) + " " + reveal(cfg.X.bearerToken) + " " + reveal(cfg.X.refreshToken)
+	deployment := strings.Join([]string{reveal(cfg.X.clientSecret), reveal(cfg.X.bearerToken), reveal(cfg.X.refreshToken), rotated}, " ")
 	svc.x.Mention("4242", "ada_lovelace", string(echoed(deployment)))
 	time.Sleep(time.Minute)
 	r.allowCards()

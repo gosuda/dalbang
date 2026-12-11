@@ -6,7 +6,6 @@ import (
 	"iter"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -46,7 +45,11 @@ func (c config) agent(blobs port.BlobStore, logger *slog.Logger) (app.Agent, err
 
 	ag := app.Agent{
 		Model: models, Web: fetch.New(), Mail: imap.New(egress.System(), nil), Browsers: cdp.Dialer{}, Budget: c.MonthlyTokenBudget,
-		MCP: c.mcp(), SSO: c.sso(), Channels: c.channels(),
+		MCP: c.mcp(), SSO: c.sso(),
+	}
+
+	if ag.Channels, err = c.channels(); err != nil {
+		return app.Agent{}, err
 	}
 
 	if c.Telemetry.Endpoint != "" {
@@ -125,26 +128,48 @@ func (c config) mcp() app.MCP {
 // Bot Framework reach public addresses only; Teams activities reach the
 // server at the public origin, which Bot Framework needs to be HTTPS. X is
 // on when the operator configured its account.
-func (c config) channels() app.Channels {
+func (c config) channels() (app.Channels, error) {
 	transport := mcpout.Transport(egress.System())
 	ch := app.Channels{Slack: slack.New(transport), BotFramework: botframework.New(transport), SMTP: smtp.New(egress.System(), nil), Meetings: cdp.Dialer{}}
 
 	if c.X.AccountID == "" {
-		return ch
+		return ch, nil
 	}
 
-	ch.Secrets = []port.Secret{c.X.clientSecret, c.X.bearerToken, c.X.refreshToken}
-	ch.X = x.New(x.Config{
-		AccountID: c.X.AccountID, ClientID: c.X.ClientID, ClientSecret: c.X.clientSecret, BearerToken: c.X.bearerToken,
-		Tokens: xTokens{path: filepath.Join(c.DataDir, xTokensFile), identity: c.Vault.identity, initial: c.X.refreshToken},
-	}, http.DefaultTransport)
+	var err error
+
+	if ch.X, ch.Secrets, err = c.xAdapter(http.DefaultTransport); err != nil {
+		return app.Channels{}, err
+	}
 
 	// x.resolve has required the origin, and listen.resolve has checked it.
 	if origin, err := c.Listen.http().Origin(); err == nil {
 		ch.XRedirectURI = origin + "/v1/x/oauth/callback"
 	}
 
-	return ch
+	return ch, nil
+}
+
+// xAdapter builds the adapter of the deployment's X account over transport,
+// and the secrets of the deployment's own that the scrubber asks for: the
+// three the operator set, and the tokens X has given the adapter since. It
+// fails when the adapter cannot use the account's stored refresh token.
+func (c config) xAdapter(transport http.RoundTripper) (*x.Client, func() []port.Secret, error) {
+	client, err := x.New(x.Config{
+		AccountID: c.X.AccountID, ClientID: c.X.ClientID, ClientSecret: c.X.clientSecret, BearerToken: c.X.bearerToken,
+		Tokens: c.xTokenStore(),
+	}, transport)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w; to sign the account in again, set its new refresh token and delete %s from the data directory", err, xTokensFile)
+	}
+
+	configured := []port.Secret{c.X.clientSecret, c.X.bearerToken, c.X.refreshToken}
+
+	return client, func() []port.Secret {
+		given := slices.DeleteFunc(client.Issued(), func(t port.Secret) bool { return slices.ContainsFunc(configured, t.Equal) })
+
+		return slices.Concat(configured, given)
+	}, nil
 }
 
 // sso builds the client of the providers teams sign in with, which

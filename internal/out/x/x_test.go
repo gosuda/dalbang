@@ -1,10 +1,12 @@
 package x_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -610,6 +612,192 @@ func TestReplyX_keepsATokenXDoesNotReplace(t *testing.T) {
 
 	if !store.token().Equal(first) {
 		t.Error("the store holds another refresh token, want the one X kept")
+	}
+}
+
+// answerWith returns resp, an answer of X's token endpoint, with field set
+// to value.
+func answerWith(resp *http.Response, field, value string) (*http.Response, error) {
+	var answer map[string]any
+
+	err := json.NewDecoder(resp.Body).Decode(&answer)
+	_ = resp.Body.Close()
+
+	if err != nil {
+		return nil, err
+	}
+
+	answer[field] = value
+
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return nil, err
+	}
+
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.ContentLength = int64(len(body))
+
+	return resp, nil
+}
+
+// TestReplyX_refusesATokenTooShortToMask: a trade that gives an access token
+// or a refresh token shorter than port.MinMaskedBytes, which no mask could
+// hide when X echoes it, posts nothing and stores nothing: the reply fails
+// as an X that is unavailable.
+func TestReplyX_refusesATokenTooShortToMask(t *testing.T) {
+	for _, field := range []string{"access_token", "refresh_token"} {
+		t.Run(field, func(t *testing.T) {
+			api := xapi.Start(t)
+			mention := api.Mention(api.AddUser("ada_l"), "@dalbang_bot hi")
+			cfg, store := config(api)
+			first := store.token()
+
+			c := x.NewClient(cfg, api.URL, signInPage, roundTrip(func(req *http.Request) (*http.Response, error) {
+				resp, err := api.Client.Transport.RoundTrip(req)
+				if err != nil || req.URL.Path != "/2/oauth2/token" {
+					return resp, err
+				}
+
+				return answerWith(resp, field, rand.Text()[:port.MinMaskedBytes-1])
+			}))
+
+			err := c.ReplyX(t.Context(), mention, port.XConfirmation)
+			replies := slices.DeleteFunc(api.Posts(), func(p xapi.Post) bool { return p.InReplyTo == "" })
+
+			if !errors.Is(err, port.ErrUnavailable) || len(replies) != 0 || !store.token().Equal(first) {
+				t.Errorf("a short %s: %v with %d replies posted; want ErrUnavailable, none posted and the stored refresh token kept", field, err, len(replies))
+			}
+		})
+	}
+}
+
+// TestXLinkedUser_refusesATokenTooShortToMask: an access token shorter than
+// port.MinMaskedBytes reads no account: the link fails as an X that is
+// unavailable, X is not asked whom the token signs in as, and the token is
+// revoked all the same.
+func TestXLinkedUser_refusesATokenTooShortToMask(t *testing.T) {
+	api := xapi.Start(t)
+	ada := api.AddUser("ada_l")
+	short := rand.Text()[:port.MinMaskedBytes-1]
+	cfg, _ := config(api)
+
+	c := x.NewClient(cfg, api.URL, signInPage, roundTrip(func(req *http.Request) (*http.Response, error) {
+		resp, err := api.Client.Transport.RoundTrip(req)
+		if err != nil || req.URL.Path != "/2/oauth2/token" {
+			return resp, err
+		}
+
+		return answerWith(resp, "access_token", short)
+	}))
+	code, verifier := link(t, api, c, ada)
+
+	_, err := c.XLinkedUser(t.Context(), code, verifier, redirectURI)
+
+	asked := slices.ContainsFunc(api.Requests(), func(r xapi.Request) bool { return r.Path == "/2/users/me" })
+	if revoked := api.Revoked(); !errors.Is(err, port.ErrUnavailable) || asked || len(revoked) != 1 || revoked[0] != short {
+		t.Errorf("a short access token: %v, X asked who it is: %t, revoked %d; want ErrUnavailable, no ask and the token revoked", err, asked, len(api.Revoked()))
+	}
+}
+
+// holds reports whether issued lists token.
+func holds(issued []port.Secret, token string) bool {
+	return slices.ContainsFunc(issued, port.NewSecret([]byte(token)).Equal)
+}
+
+// TestIssued_holdsATokenUntilItLapses: after a reply, Issued lists the
+// refresh token X gave and the access token the reply posted with. The
+// access token goes when the time X named for it ends, or two hours after
+// when X named none, and the refresh token stays until X replaces it.
+func TestIssued_holdsATokenUntilItLapses(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		expiresIn int
+		lapses    time.Duration
+	}{{"named", 600, 10 * time.Minute}, {"unnamed", 0, 2 * time.Hour}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				access, refresh := rand.Text(), rand.Text()
+				answer := map[string]any{"access_token": access, "refresh_token": refresh}
+
+				if tc.expiresIn > 0 {
+					answer["expires_in"] = tc.expiresIn
+				}
+
+				token, err := json.Marshal(answer)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				transport := roundTrip(func(req *http.Request) (*http.Response, error) {
+					status, body := http.StatusCreated, `{"data":{"id":"1"}}`
+					if req.URL.Path == "/2/oauth2/token" {
+						status, body = http.StatusOK, string(token)
+					}
+
+					return &http.Response{
+						StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
+						Body: io.NopCloser(strings.NewReader(body)), Request: req,
+					}, nil
+				})
+
+				cfg := x.Config{
+					AccountID: "1", ClientID: "app", ClientSecret: port.NewSecret([]byte(rand.Text())), BearerToken: port.NewSecret([]byte(rand.Text())),
+					Tokens: &tokenStore{t: port.NewSecret([]byte(rand.Text()))},
+				}
+				c := x.NewClient(cfg, "https://api.x.example", signInPage, transport)
+
+				if err := c.ReplyX(t.Context(), "1800000000000000000", port.XConfirmation); err != nil {
+					t.Fatalf("ReplyX: %v", err)
+				}
+
+				time.Sleep(tc.lapses - time.Second)
+
+				if issued := c.Issued(); !holds(issued, refresh) || !holds(issued, access) {
+					t.Errorf("a second before the access token lapses Issued lists %d tokens, want the refresh token and the access token", len(issued))
+				}
+
+				time.Sleep(2 * time.Second)
+
+				if issued := c.Issued(); !holds(issued, refresh) || holds(issued, access) {
+					t.Errorf("after the access token lapses Issued lists %d tokens, want the refresh token alone", len(issued))
+				}
+			})
+		})
+	}
+}
+
+// unreadableStore is a store whose refresh token cannot be opened, as one
+// sealed to another identity cannot.
+type unreadableStore struct{}
+
+func (unreadableStore) PostingRefreshToken(context.Context) (port.Secret, error) {
+	return port.Secret{}, errors.New("open the X refresh token: no identity matched")
+}
+
+func (unreadableStore) SetPostingRefreshToken(context.Context, port.Secret) error { return nil }
+
+// TestNew_readsTheAccountsToken: a client begins by reading the account's
+// refresh token from its store, so Issued lists the token an earlier run
+// kept, and it is not made over a store that cannot give one, or gives none
+// or one too short to mask, whose error quotes no token.
+func TestNew_readsTheAccountsToken(t *testing.T) {
+	kept := rand.Text()
+
+	c, err := x.New(x.Config{Tokens: &tokenStore{t: port.NewSecret([]byte(kept))}}, nil)
+	if err != nil || !holds(c.Issued(), kept) {
+		t.Fatalf("New over a store that holds a token: %v, want a client whose Issued lists it", err)
+	}
+
+	short := rand.Text()[:port.MinMaskedBytes-1]
+
+	for name, store := range map[string]x.TokenStore{
+		"a token too short": &tokenStore{t: port.NewSecret([]byte(short))},
+		"no token":          &tokenStore{},
+		"an unreadable one": unreadableStore{},
+	} {
+		if _, err := x.New(x.Config{Tokens: store}, nil); err == nil || strings.Contains(err.Error(), short) {
+			t.Errorf("New over a store with %s: %v, want an error that quotes no token", name, err)
+		}
 	}
 }
 

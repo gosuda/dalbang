@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -13,7 +14,6 @@ import (
 	netmail "net/mail"
 	"net/netip"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -32,7 +32,6 @@ import (
 	"gosuda.org/dalbang/internal/out/imap"
 	"gosuda.org/dalbang/internal/out/slack"
 	"gosuda.org/dalbang/internal/out/smtp"
-	"gosuda.org/dalbang/internal/out/x"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -291,15 +290,9 @@ func TestChannels_xEndToEnd(t *testing.T) {
 		network := pipenet.Serve(api)
 		defer network.Close()
 
-		const redirect = "https://dalbang.test/v1/x/oauth/callback"
+		var cfg config
 
-		clientSecret, bearer, refresh := port.NewSecret([]byte(api.ClientSecret)), port.NewSecret([]byte(api.BearerToken)), port.NewSecret([]byte(api.SignInAccount()))
-		tokens := xTokens{path: filepath.Join(t.TempDir(), xTokensFile), identity: testVaultIdentity(t), initial: refresh}
-
-		r := newChannelRig(t, func(ag *app.Agent) {
-			ag.Channels.X = x.New(x.Config{AccountID: api.AccountID, ClientID: api.ClientID, ClientSecret: clientSecret, BearerToken: bearer, Tokens: tokens}, network.Transport())
-			ag.Channels.XRedirectURI, ag.Channels.Secrets = redirect, []port.Secret{clientSecret, bearer, refresh}
-		})
+		r := newChannelRig(t, func(ag *app.Agent) { cfg = connectX(t, ag, api, network) })
 		r.model.Script(model.Calls(model.Call("call-1", "confirm_post", map[string]string{})), model.Text("Answered."))
 
 		ada := r.linkX(api)
@@ -316,8 +309,80 @@ func TestChannels_xEndToEnd(t *testing.T) {
 			t.Errorf("the deployment's account posted %+v, want the confirmation in reply to post %s", replies, mention)
 		}
 
-		if stored, err := tokens.PostingRefreshToken(t.Context()); err != nil || stored.Equal(refresh) {
+		if stored, err := cfg.xTokenStore().PostingRefreshToken(t.Context()); err != nil || stored.Equal(cfg.X.refreshToken) {
 			t.Errorf("the token file keeps the spent refresh token (%v), want the one X rotated it to", err)
+		}
+	})
+}
+
+// connectX gives ag the X adapter and the secrets for the scrubber that
+// serve builds for a deployment account on api, over network, and returns
+// the config that holds the account, whose data directory keeps its token
+// file.
+func connectX(t *testing.T, ag *app.Agent, api *xapi.Server, network *pipenet.Network) config {
+	t.Helper()
+
+	cfg := bubbleConfig(t)
+	cfg.X = xAccount{AccountID: api.AccountID, ClientID: api.ClientID}
+	cfg.X.clientSecret, cfg.X.bearerToken, cfg.X.refreshToken = port.NewSecret([]byte(api.ClientSecret)), port.NewSecret([]byte(api.BearerToken)), port.NewSecret([]byte(api.SignInAccount()))
+
+	var err error
+	if ag.Channels.X, ag.Channels.Secrets, err = cfg.xAdapter(network.Transport()); err != nil {
+		t.Fatalf("the X adapter: %v", err)
+	}
+
+	ag.Channels.XRedirectURI = "https://dalbang.test/v1/x/oauth/callback"
+
+	return cfg
+}
+
+// TestChannels_xTokensAreMasked: the tokens X gives the server while it runs,
+// the refresh token a reply rotates it to and the access token the reply
+// posts with, are masked in the mention that an X which echoes them delivers
+// next, so neither reaches the events or the model.
+func TestChannels_xTokensAreMasked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := xapi.New()
+		network := pipenet.Serve(api)
+		defer network.Close()
+
+		var cfg config
+
+		r := newChannelRig(t, func(ag *app.Agent) { cfg = connectX(t, ag, api, network) })
+		r.model.Script(slices.Concat(replyAnswers(port.ConfirmPostTool, map[string]string{}), replyAnswers(port.ConfirmPostTool, map[string]string{}))...)
+		ada := r.linkX(api)
+
+		// The reader's first read only marks the timeline.
+		synctest.Wait()
+
+		api.Mention(ada, "@dalbang_bot first")
+		time.Sleep(time.Minute)
+		r.answerOnce(port.ChannelX)
+
+		rotated, err := cfg.xTokenStore().PostingRefreshToken(t.Context())
+
+		access := api.LiveAccessTokens()
+		if err != nil || rotated.Equal(cfg.X.refreshToken) || len(access) != 1 {
+			t.Fatalf("after a reply the token file holds the configured token (%v) or %d access tokens work, want X's new refresh token and the reply's access token", err, len(access))
+		}
+
+		given := map[string]string{"refresh token": reveal(rotated), "access token": access[0]}
+
+		api.Mention(ada, string(echoed(given["refresh token"]+" "+given["access token"])))
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		sinks := map[string][]byte{"model requests": modelRequests(t, r.model), "events": eventBytes(t, r.srv)}
+		if !bytes.Contains(sinks["model requests"], []byte("Yours:")) {
+			t.Fatal("the model never read the mention that echoes the tokens")
+		}
+
+		for name, sink := range sinks {
+			for what, token := range given {
+				if form, ok := leakIn(sink, []byte(token)); ok {
+					t.Errorf("the %s give the %s X gave away as %q", name, what, form)
+				}
+			}
 		}
 	})
 }

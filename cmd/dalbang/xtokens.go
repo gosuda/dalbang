@@ -29,6 +29,11 @@ type xTokens struct {
 	initial  port.Secret
 }
 
+// xTokenStore is where c's X account keeps its refresh token.
+func (c config) xTokenStore() xTokens {
+	return xTokens{path: filepath.Join(c.DataDir, xTokensFile), identity: c.Vault.identity, initial: c.X.refreshToken}
+}
+
 func (t xTokens) PostingRefreshToken(context.Context) (port.Secret, error) {
 	sealed, err := os.ReadFile(filepath.Clean(t.path))
 

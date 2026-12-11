@@ -257,6 +257,23 @@ func TestScrubber_leavesShortValuesAlone(t *testing.T) {
 	}
 }
 
+// TestScrubber_masksExactlyTheMaskable: a secret the port calls maskable is
+// one the scrubber masks, and one it does not is left alone, so a check of
+// Maskable, which the X settings and the tokens X gives pass, never lets a
+// value through that the scrubber would skip.
+func TestScrubber_masksExactlyTheMaskable(t *testing.T) {
+	for n := range 2 * port.MinMaskedBytes {
+		value := rand.Text()[:n]
+		secret := port.NewSecret([]byte(value))
+		text := []byte("a " + value + " b")
+
+		out, _ := newScrubber([]port.Secret{secret}).scrub(text, len(text))
+		if masked := !bytes.Equal(out, text); masked != secret.Maskable() {
+			t.Errorf("a secret of %d bytes: the scrubber masks it: %t, Maskable: %t", n, masked, secret.Maskable())
+		}
+	}
+}
+
 // TestCommandVariable_isAlwaysMasked: every command variable the vault
 // accepts is one the scrubber masks in whatever encoding a command prints
 // it, and every one it refuses is refused as an invalid value, so no command

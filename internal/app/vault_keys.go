@@ -24,9 +24,18 @@ var errNoVault = fmt.Errorf("the server has no vault identity: %w", port.ErrUnav
 // and checkpoints sealed to it open only on a server that holds this one.
 type keyring struct {
 	server *age.HybridIdentity
-	// deployment are the secrets of the deployment's own that every
+	// deployment returns the secrets of the deployment's own that every
 	// account's scrubber masks: Channels.Secrets.
-	deployment []port.Secret
+	deployment func() []port.Secret
+}
+
+// deployed returns the secrets of the deployment's own as they are now.
+func (k keyring) deployed() []port.Secret {
+	if k.deployment == nil {
+		return nil
+	}
+
+	return k.deployment()
 }
 
 // account returns account's identity, made and stored, wrapped, on first

@@ -950,6 +950,39 @@ func wantTokensOut(t *testing.T, c *chans) {
 	}
 }
 
+// TestMentions_maskATokenXGaveWhileRunning: the deployment's own secrets are
+// asked for each time a message is masked, not once when the server starts,
+// so a token X gives the server while it runs is masked in the mentions
+// that follow, in the events and in the model's requests.
+func TestMentions_maskATokenXGaveWhileRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		c.model.Script(model.Hold())
+		c.linkX(c.p, c.bot.ID)
+		c.startChannels()
+		synctest.Wait()
+
+		given := rand.Text()
+		c.deployment.Store(&[]port.Secret{port.NewSecret([]byte(given))})
+		c.x.Mention("4242", "ada_lovelace", "Is "+given+" the token?")
+		time.Sleep(time.Minute)
+		synctest.Wait()
+
+		requests, err := json.Marshal(c.model.Requests())
+		if err != nil || len(c.tasksStarted()) != 1 || !strings.Contains(string(requests), "Is [secret] the token?") {
+			t.Fatalf("%d tasks started and the model read %s (%v), want one task that read the mention with the token masked", len(c.tasksStarted()), requests, err)
+		}
+
+		wantNoSecrets(t, storedEvents(t, c.repo), []string{given})
+
+		for _, form := range leakForms(given) {
+			if strings.Contains(string(requests), form) {
+				t.Errorf("a model request holds the token X gave as %q", form)
+			}
+		}
+	})
+}
+
 // TestMentions_backOffThenMoveOn: a read of the mentions that X fails is
 // tried again after a wait that doubles, from a minute, with the since_id
 // of the last read that worked, and so is the first read once X answers;

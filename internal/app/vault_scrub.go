@@ -504,12 +504,12 @@ func (a *agent) scrubberOf(ctx context.Context, owner port.AccountID) (scrubber,
 // deployment's to scrub.
 func (k keyring) ownerScrubber(ctx context.Context, tx port.RepoTx, owner port.AccountID) (scrubber, error) {
 	if k.server == nil {
-		return newScrubber(k.deployment), nil
+		return newScrubber(k.deployed()), nil
 	}
 
 	values, err := k.secretsOf(ctx, tx, owner)
 
-	return newScrubber(append(values, k.deployment...)), err
+	return newScrubber(append(values, k.deployed()...)), err
 }
 
 // secretsOf returns owner's secrets: the values of every vault item of

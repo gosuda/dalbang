@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"gosuda.org/dalbang/internal/app"
@@ -30,6 +31,9 @@ type chans struct {
 	x        *channels.X
 	mail     *fakeMail
 	meetings *channels.Meetings
+	// deployment is what Channels.Secrets gives, which a test sets while the
+	// server runs, as the tokens X gives appear.
+	deployment atomic.Pointer[[]port.Secret]
 }
 
 // newChans returns a chans rig. Make it inside a synctest bubble.
@@ -46,10 +50,18 @@ func newChans(t *testing.T) *chans {
 	}
 
 	c.bots = newBotsOn(t, echoExec, port.ComputerFunctions, app.Agent{Mail: c.mail, Channels: app.Channels{
-		Slack: c.slack, BotFramework: c.teams, SMTP: c.smtp, X: c.x, XRedirectURI: xRedirect, Meetings: c.meetings,
+		Slack: c.slack, BotFramework: c.teams, SMTP: c.smtp, X: c.x, XRedirectURI: xRedirect, Meetings: c.meetings, Secrets: c.deployed,
 	}})
 
 	return c
+}
+
+func (c *chans) deployed() []port.Secret {
+	if secrets := c.deployment.Load(); secrets != nil {
+		return *secrets
+	}
+
+	return nil
 }
 
 func secureValue(name port.VaultItemName, origin port.Origin, value string) port.VaultItemInput {
