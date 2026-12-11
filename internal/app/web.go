@@ -21,6 +21,13 @@ const (
 	// its DevTools. Chromium serves them within seconds of its start.
 	browserStart = 30 * time.Second
 	browserPoll  = 250 * time.Millisecond
+	// browserStartPage is the page a browser the tool opens shows. The
+	// browser's own first page, the New Tab Page, swaps its document for the
+	// search engine's a few seconds into the start, and a DevTools call that
+	// attached before the swap fails with "Cannot find context with
+	// specified id": the tool's first call does. A blank page never moves,
+	// and loads nothing before navigate does.
+	browserStartPage = "about:blank"
 )
 
 type browserAction string
@@ -318,11 +325,11 @@ func (env *taskEnv) browser(ctx context.Context, comp port.Computer) (port.Brows
 	}
 }
 
-// openBrowser starts the browser wrapper as the desktop user. The launch
-// detaches from its command, since a command still running would block a
-// checkpoint.
+// openBrowser starts the browser wrapper as the desktop user, on
+// browserStartPage. The launch detaches from its command, since a command
+// still running would block a checkpoint.
 func openBrowser(ctx context.Context, comp port.Computer) error {
-	launch := port.ExecSpec{Argv: []string{"sh", "-c", `setsid -f "$@" </dev/null >/dev/null 2>&1`, "sh", port.GuestBrowserCommand}}
+	launch := port.ExecSpec{Argv: []string{"sh", "-c", `setsid -f "$@" </dev/null >/dev/null 2>&1`, "sh", port.GuestBrowserCommand, browserStartPage}}
 
 	status, err := comp.Exec(ctx, launch)
 	if err == nil && status != 0 {
