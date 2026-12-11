@@ -124,7 +124,7 @@ void main() {
     expect(gateway.calls.join(), isNot(contains(verifier)));
   });
 
-  testWidgets('a refused return says why, as row 41 does, and exchanges '
+  testWidgets('a refused return says why, as row 33 does, and exchanges '
       'nothing', (tester) async {
     await start(tester);
     returns.arrive(

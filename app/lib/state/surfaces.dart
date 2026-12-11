@@ -29,7 +29,7 @@ enum BotBadge {
 /// card, form, MCP question or memory entry that waits for the person, then a failed task
 /// or routine run, then a stuck task, then a failed channel, then a routine
 /// a limit paused, then an unread answer, then a chat whose Team Bot its team
-/// no longer shares (unshared, row 38).
+/// no longer shares (unshared, row 30).
 BotBadge? botBadge(BotFeed feed, {bool unshared = false}) => switch (feed) {
   _
       when feed.openCards.isNotEmpty ||
@@ -62,7 +62,7 @@ final class ComputerChip {
   /// The server's disk is nearly full.
   final bool diskWarning;
 
-  /// The team's policy limits the computer (row 39).
+  /// The team's policy limits the computer (row 31).
   final bool policyMark;
 }
 
@@ -107,17 +107,17 @@ final class DismissColdBoot extends DismissBanner {
   const DismissColdBoot();
 }
 
-/// Close row 37's banner.
+/// Close row 29's banner.
 final class DismissLostTeam extends DismissBanner {
   const DismissLostTeam();
 }
 
-/// Close row 39's banner until the policy's limits change.
+/// Close row 31's banner until the policy's limits change.
 final class DismissLimits extends DismissBanner {
   const DismissLimits();
 }
 
-/// Close row 40's banner until the retention changes.
+/// Close row 32's banner until the retention changes.
 final class DismissRetention extends DismissBanner {
   const DismissRetention();
 }
@@ -279,14 +279,14 @@ List<ChatBanner> routineBanners(BotFeed feed) => [
     ),
 ];
 
-/// lostTeamBanner is row 37's: the account is no longer in team.
+/// lostTeamBanner is row 29's: the account is no longer in team.
 ChatBanner lostTeamBanner(String team) => ChatBanner(
   'You are no longer in $team. Your shared bots and skills are private '
   'again, and your chats with its Team Bots are archived.',
   action: const DismissLostTeam(),
 );
 
-/// limitsBanner is row 39's, or null for a policy that limits nothing.
+/// limitsBanner is row 31's, or null for a policy that limits nothing.
 ChatBanner? limitsBanner(TeamPolicy policy) {
   final network = switch (policy.network.mode) {
     NetworkMode.allowAll => null,
@@ -307,7 +307,7 @@ ChatBanner? limitsBanner(TeamPolicy policy) {
       : ChatBanner(lines.join(' '), action: const DismissLimits());
 }
 
-/// retentionBanner is row 40's, or null for a team that keeps everything.
+/// retentionBanner is row 32's, or null for a team that keeps everything.
 ChatBanner? retentionBanner(Retention retention) {
   final lines = [
     if (retention.messagesDays > 0)
@@ -321,7 +321,7 @@ ChatBanner? retentionBanner(Retention retention) {
       : ChatBanner(lines.join(' '), action: const DismissRetention());
 }
 
-/// unsharedBanner is row 38's, on a chat whose Team Bot its team no longer
+/// unsharedBanner is row 30's, on a chat whose Team Bot its team no longer
 /// shares; a chat bears its Team Bot's name.
 ChatBanner unsharedBanner(Bot chat) => ChatBanner(
   '${chat.name} is no longer shared with your team, so this chat is '
@@ -362,7 +362,7 @@ String memoryKindWords(MemoryKind kind) => switch (kind) {
   MemoryKind.workLog => 'work log',
 };
 
-/// The service words of rows 34 to 36 for each kind of channel.
+/// The service words of rows 44 to 46 for each kind of channel.
 String serviceWords(ChannelKind kind) => switch (kind) {
   ChannelKind.slack => 'Slack',
   ChannelKind.teams => 'Teams',
@@ -370,7 +370,7 @@ String serviceWords(ChannelKind kind) => switch (kind) {
   ChannelKind.x => 'X',
 };
 
-/// The problem words of row 34, which a Test press shows too.
+/// The problem words of row 44, which a Test press shows too.
 String problemWords(ChannelProblem problem) => switch (problem) {
   ChannelProblem.credentials => 'the service refused its credentials',
   ChannelProblem.vaultItem => 'a vault item it uses is gone or changed',
@@ -390,7 +390,7 @@ List<ChatBanner> channelBanners(BotFeed feed) => [
       ),
 ];
 
-/// channelTaskText is the note of row 36 above a task a channel's message
+/// channelTaskText is the note of row 46 above a task a channel's message
 /// started.
 String channelTaskText(ChannelTaskStarted started) {
   final service = serviceWords(started.kind);

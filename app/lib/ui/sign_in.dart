@@ -33,7 +33,7 @@ class SignInScreen extends StatefulWidget {
   final Browser browser;
   final SsoReturns ssoReturns;
 
-  /// The sign-in return the client opened on, if any (row 41).
+  /// The sign-in return the client opened on, if any (row 33).
   final SsoResult? opened;
   final String initialServer;
 
@@ -428,7 +428,7 @@ class _SignInScreenState extends State<SignInScreen> {
   );
 }
 
-/// ssoErrorText is row 41's words for why an organisation's sign-in failed.
+/// ssoErrorText is row 33's words for why an organisation's sign-in failed.
 String ssoErrorText(SsoError error) => switch (error) {
   SsoError.unauthenticated =>
     "Your organisation's sign-in did not let you in. Ask your team's owner to "

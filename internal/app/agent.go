@@ -150,9 +150,9 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		browsers:    ag.Browsers,
 		budget:      ag.Budget,
 		mcp:         mcpLink{MCP: ag.MCP},
+		ch:          ag.Channels,
 		speech:      ag.Speech,
 		realtime:    ag.Realtime,
-		ch:          ag.Channels,
 		keys:        keyring{server: ag.VaultIdentity, deployment: ag.Channels.Secrets},
 		digestKey:   []byte(rand.Text()),
 		bell:        newBell(),
@@ -310,11 +310,12 @@ func (a *agent) settled(ctx context.Context, bot port.BotID) error {
 	}
 }
 
-// Shutdown stops the routines' scheduler and the channels' listeners, so
-// no trigger fires and no message comes in after it, then the bots'
-// runners, then hibernates every Ready computer as computers.Shutdown does.
+// Shutdown stops the routines' scheduler, the channels' listeners and the
+// escalation of attentions, so no trigger fires, no message comes in and no
+// notice goes out after it, then the bots' runners, then hibernates every
+// Ready computer as computers.Shutdown does.
 func (a *App) Shutdown(ctx context.Context) error {
-	return errors.Join(a.watch.stop(ctx), a.notices.stopEscalation(ctx), a.listen.stop(ctx), a.agent.shutdown(ctx), a.computers.Shutdown(ctx))
+	return errors.Join(a.watch.stop(ctx), a.listen.stop(ctx), a.notices.stopEscalation(ctx), a.agent.shutdown(ctx), a.computers.Shutdown(ctx))
 }
 
 // bell wakes every waiter at once each time it rings.

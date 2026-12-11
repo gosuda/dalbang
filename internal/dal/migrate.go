@@ -3,13 +3,8 @@ package dal
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
-	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
-	"time"
 )
 
 // step is one forward-only schema change. Its name is what the database
@@ -21,14 +16,13 @@ type step struct {
 }
 
 // Times are stored as RFC 3339 text in UTC, which keeps every nanosecond of
-// every time.Time and reads in a database shell. The steps come in the order
-// their waves merged: the core steps, those of the native apps, then each wave
-// that has not shipped, appended in turn: the voice steps and the channel
-// steps.
+// every time.Time and reads in a database shell. The steps of the native apps
+// come after every core step, those of voice after them, and those of the
+// channels after those.
 var schema = slices.Concat(coreSteps, nativeSteps, voiceSteps, channelSteps)
 
-// coreSteps are every step but those of the waves that follow them in schema.
-// A step that has shipped is never edited.
+// coreSteps are every step but those of the native apps, of voice and of the
+// channels.
 var coreSteps = []step{
 	{name: "create-setup", sql: `
 		CREATE TABLE setup (
@@ -710,30 +704,6 @@ func apply(ctx context.Context, db *sql.DB, steps []step) error {
 	}
 
 	return tx.Commit()
-}
-
-// backup copies the database next to its file before the step named before
-// runs, so an operator can go back to the copy if the migration goes wrong.
-func backup(ctx context.Context, db *sql.DB, path, before string) error {
-	name := filepath.Clean(fmt.Sprintf("%s.%s.before-%s.bak", path, time.Now().UTC().Format("20060102T150405Z"), before))
-
-	// VACUUM INTO accepts an empty file, and creating it here keeps the copy
-	// of the password hashes as private as the database.
-	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("create backup: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("create backup: %w", err)
-	}
-
-	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, name); err != nil {
-		return fmt.Errorf("back up %s to %s: %w", path, name, errors.Join(err, os.Remove(name)))
-	}
-
-	slog.InfoContext(ctx, "backed up the database before migrating it", "backup", name, "next_step", before)
-
-	return nil
 }
 
 type querier interface {

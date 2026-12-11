@@ -155,7 +155,7 @@ func launchBrowser(ctx context.Context, t *testing.T, comp *gvx.Computer) {
 	t.Helper()
 
 	launch := port.ExecSpec{Argv: []string{
-		"sh", "-c", `setsid -f "$@" </dev/null >/dev/null 2>&1`, "sh", port.GuestBrowserCommand,
+		"sh", "-c", `setsid -f "$@" </dev/null >/dev/null 2>&1`, "sh", port.GuestBrowserCommand, "about:blank",
 	}}
 	if status, err := comp.Exec(ctx, launch); err != nil || status != 0 {
 		t.Fatalf("launch the browser: status %d, %v", status, err)

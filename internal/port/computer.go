@@ -104,10 +104,8 @@ type Computer interface {
 
 	// Checkpoint saves the computer's whole state and, when the save
 	// succeeds, ends the computer. The save ends every connection from
-	// DialGuest. It fails while an Exec runs, and the backend can refuse it
-	// for reasons of its own, such as the guest's recently closed network
-	// connections. Call Stop
-	// afterwards either way, to release the computer or to end it.
+	// DialGuest, and fails while an Exec runs. Call Stop afterwards either
+	// way, to release the computer or to end it.
 	Checkpoint(ctx context.Context) (CheckpointRef, error)
 
 	// Stop ends the computer without saving it: the guest gets a grace

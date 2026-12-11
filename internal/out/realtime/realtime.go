@@ -201,7 +201,9 @@ func (r *Realtime) Model() port.ModelRef { return r.cfg.Model }
 
 // Dial opens a session, sets it up with setup, and returns once the
 // provider confirms the setup: a provider that refused it would keep its
-// defaults, and with them tools the session must not offer.
+// defaults, and with them tools the session must not offer. A provider that
+// does not confirm within setupTimeout fails Dial as unavailable. The
+// session lasts until ctx ends.
 func (r *Realtime) Dial(ctx context.Context, setup port.RealtimeSetup) (port.RealtimeSession, error) {
 	update, err := r.dialect.sessionUpdate(setup, r.cfg)
 	if err != nil {

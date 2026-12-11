@@ -7,9 +7,9 @@ environment:
   sdk: ^3.14.2
 
 dependencies:
-  app_links: ^7.2.2
+  app_links: 7.2.2
   clock: ^1.1.3
-  crypto: ^3.0.8
+  crypto: 3.0.8
   file_selector: ^1.1.0
   flutter:
     sdk: flutter
@@ -42,13 +42,14 @@ flutter:
   assets:
     - assets/tray.png
 
-# Voice plays raw PCM only, so flutter_soloud builds without the Ogg, Opus,
-# Vorbis and FLAC libraries, which its build hook would otherwise download
-# prebuilt. tray_manager's nativeapi builds its C++ core for the tray and window
-# of the desktop builds; the phone builds have neither, so they skip it.
 hooks:
   user_defines:
-    flutter_soloud:
-      no_xiph_libs: true
+    # tray_manager's nativeapi builds its C++ core for the tray and window of
+    # the desktop builds; the phone builds have neither, so they skip it.
     cnativeapi:
       skip_platforms: [android, ios]
+    # Voice plays raw PCM only, so flutter_soloud builds without the Ogg,
+    # Opus, Vorbis and FLAC libraries, which its build hook would otherwise
+    # download prebuilt.
+    flutter_soloud:
+      no_xiph_libs: true

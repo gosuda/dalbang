@@ -74,16 +74,6 @@ final class ComputerStatus {
   final ComputerFailure? failure;
 }
 
-/// The voice a deployment offers: none, without a speech endpoint; the
-/// pipeline through its speech endpoint; or a realtime model on top of it.
-enum VoiceSupport {
-  none,
-  pipeline,
-  realtime;
-
-  bool get any => this != none;
-}
-
 /// What the server does about notification email for the caller, as
 /// docs/api.md defines it.
 enum EmailState {
@@ -98,6 +88,47 @@ enum EmailState {
   unavailable,
 }
 
+/// The caller's account, from GET /v1/me.
+final class Account {
+  const Account({
+    required this.id,
+    required this.email,
+    required this.name,
+    required this.admin,
+  });
+
+  factory Account.decode(JsonObject o) => Account(
+    id: o.string('id'),
+    email: o.string('email'),
+    name: o.string('name'),
+    admin: switch (o.string('role')) {
+      'admin' => true,
+      'member' => false,
+      final other => throw ProtocolException('account role $other'),
+    },
+  );
+
+  final String id;
+
+  /// The address the caller signs in with and the server mails.
+  final String email;
+  final String name;
+
+  /// Whether the account is the instance admin, who creates teams and sets
+  /// their sign-in providers.
+  final bool admin;
+}
+
+/// The voice a deployment offers: none, without a speech endpoint; the
+/// pipeline through its speech endpoint; or a realtime model on top of it.
+enum VoiceSupport {
+  none,
+  pipeline,
+  realtime;
+
+  bool get any => this != none;
+}
+
 /// What a deployment offers, and the health of its disk.
 final class ServerStatus {
   const ServerStatus({
@@ -107,10 +138,10 @@ final class ServerStatus {
     this.email = EmailState.unavailable,
   });
 
-  /// decode reads voice and realtime together: the server refuses a
+  /// decode reads the status; push_key is present exactly when push is
+  /// available. It reads voice and realtime together: the server refuses a
   /// realtime model without a speech endpoint, so realtime without voice
-  /// breaks docs/api.md. push_key is present exactly when push is
-  /// available.
+  /// breaks docs/api.md.
   factory ServerStatus.decode(JsonObject o) {
     final push = _available(o, 'push');
     if (push != o.has('push_key')) {
@@ -135,12 +166,6 @@ final class ServerStatus {
     );
   }
 
-  static bool _available(JsonObject o, String key) => switch (o.string(key)) {
-    'available' => true,
-    'unavailable' => false,
-    final other => throw ProtocolException('$key $other'),
-  };
-
   final VoiceSupport voice;
   final bool diskNearlyFull;
 
@@ -152,6 +177,12 @@ final class ServerStatus {
   /// caller, or could once the caller confirmed the address.
   final EmailState email;
 }
+
+bool _available(JsonObject o, String key) => switch (o.string(key)) {
+  'available' => true,
+  'unavailable' => false,
+  final other => throw ProtocolException('$key $other'),
+};
 
 /// A browser's push subscription as the server takes it: the fields of
 /// PushSubscription.toJSON() without its expirationTime.

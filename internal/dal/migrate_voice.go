@@ -1,7 +1,7 @@
 package dal
 
-// voiceSteps are the steps of the voice wave. They follow every step of
-// nativeSteps in schema.
+// voiceSteps are the steps of voice. They follow every step of nativeSteps in
+// schema.
 var voiceSteps = []step{
 	// usage is rebuilt because SQLite cannot drop a NOT NULL in place: a
 	// realtime voice conversation spends tokens before it hands any task

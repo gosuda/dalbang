@@ -70,6 +70,14 @@ abstract interface class Gateway {
     required String password,
   });
 
+  /// Exchanges the code of an app sign-in in the system browser for a
+  /// session. It is the one request that carries the code's verifier.
+  Future<Api> exchangeAppCode(Uri server, AppCode code);
+
+  /// Follows the link of a confirmation email, which needs no session, and
+  /// returns the address it confirmed.
+  Future<String> confirmEmail(Uri server, String token);
+
   /// Starts a sign-in at the provider of email's domain, bound to the
   /// client's S256 challenge, and returns the provider's page to open.
   Future<Uri> startSso(
@@ -86,14 +94,6 @@ abstract interface class Gateway {
     required String code,
     required String verifier,
   });
-
-  /// Exchanges the code of an app sign-in in the system browser for a
-  /// session. It is the one request that carries the code's verifier.
-  Future<Api> exchangeAppCode(Uri server, AppCode code);
-
-  /// Follows the link of a confirmation email, which needs no session, and
-  /// returns the address it confirmed.
-  Future<String> confirmEmail(Uri server, String token);
 }
 
 abstract interface class BotsApi {
@@ -303,6 +303,24 @@ abstract interface class PagesApi {
   Uri pageAddress(String id);
 }
 
+abstract interface class AttentionApi {
+  /// Tells the server the person saw the attention's subject, which ends
+  /// its escalation on every device. It decides nothing.
+  Future<void> acknowledgeAttention(String id);
+}
+
+abstract interface class PushApi {
+  /// Subscribes this session to Web Push; a subscription with the same
+  /// endpoint is replaced.
+  Future<void> subscribePush(PushSubscriptionInput subscription);
+}
+
+abstract interface class AppSignInApi {
+  /// Approves the app sign-in the browser shows, for the caller's account,
+  /// and returns the code the browser takes back to the app.
+  Future<String> createAppCode(AppRedirect redirect, String challenge);
+}
+
 /// How many audit events one read asks for, the server's default.
 const auditPage = 50;
 
@@ -367,24 +385,6 @@ abstract interface class TeamsApi {
   /// Starts linking the caller to its identity at its team's provider and
   /// returns the provider's page to open.
   Future<Uri> linkSso(String challenge, SsoReturnTo returnTo);
-}
-
-abstract interface class AttentionApi {
-  /// Tells the server the person saw the attention's subject, which ends
-  /// its escalation on every device. It decides nothing.
-  Future<void> acknowledgeAttention(String id);
-}
-
-abstract interface class PushApi {
-  /// Subscribes this session to Web Push; a subscription with the same
-  /// endpoint is replaced.
-  Future<void> subscribePush(PushSubscriptionInput subscription);
-}
-
-abstract interface class AppSignInApi {
-  /// Approves the app sign-in the browser shows, for the caller's account,
-  /// and returns the code the browser takes back to the app.
-  Future<String> createAppCode(AppRedirect redirect, String challenge);
 }
 
 abstract interface class ScreenApi {

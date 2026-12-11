@@ -1,4 +1,4 @@
-// The team rows of docs/state-table.md, 25 for a Team Bot and 37 to 41,
+// The team rows of docs/state-table.md, 25 for a Team Bot and 29 to 33,
 // one test each. Each feeds the row's server signal through the fake API
 // into the real client, and checks the four surfaces: the sidebar badge,
 // the chat banner, the live-view overlay at all three sizes, and the
@@ -108,7 +108,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('37 removed from the team: a dismissible banner on every chat '
+  testWidgets('29 removed from the team: a dismissible banner on every chat '
       'and a notice; no badge or overlay', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
@@ -141,7 +141,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('37 an account that was in no team was removed from none', (
+  testWidgets('29 an account that was in no team was removed from none', (
     tester,
   ) async {
     api.teamView = null;
@@ -153,7 +153,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('38 Team Bot no longer shared: the chat its owner stops '
+  testWidgets('30 Team Bot no longer shared: the chat its owner stops '
       'sharing is archived, says so, and keeps its history', (tester) async {
     const teamBot = Bot(
       id: 'tb-1',
@@ -205,8 +205,8 @@ void main() {
     await h.close();
   });
 
-  testWidgets('38 an archived chat whose Team Bot is still shared is not '
-      'row 38', (tester) async {
+  testWidgets('30 an archived chat whose Team Bot is still shared is not '
+      'row 30', (tester) async {
     const teamBot = Bot(
       id: 'tb-1',
       name: 'Helper',
@@ -235,7 +235,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('39 team policy limits the computer: the policy mark, the '
+  testWidgets('31 team policy limits the computer: the policy mark, the '
       'words of each mode and of root commands, dismissible until the '
       'policy changes', (tester) async {
     final texts = {
@@ -295,7 +295,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('40 team deletes old data: each period on every chat, '
+  testWidgets('32 team deletes old data: each period on every chat, '
       'dismissible until the retention changes', (tester) async {
     withPolicy(
       const TeamPolicy(
@@ -344,7 +344,7 @@ void main() {
       "Your organisation's sign-in could not be reached. Try again later.",
     ),
   ]) {
-    testWidgets('41 single sign-on failed, ${error.name}: the sign-in screen '
+    testWidgets('33 single sign-on failed, ${error.name}: the sign-in screen '
         'says why, in place of the app', (tester) async {
       await tester.pumpWidget(
         DalbangApp(

@@ -61,9 +61,9 @@ type ComputerRecord struct {
 	Status     ComputerStatus
 	Checkpoint CheckpointRef
 	// HeldTabs are the tabs of the checkpoint's browser that a fill wrote a
-	// value too short to mask into, so the computer it restores holds them
-	// back as the saved one did. The browser is restored as a process, so
-	// its tabs keep their IDs.
+	// value too short to mask into, or whose submit may have shown it in, so
+	// the computer it restores holds them back as the saved one did. The
+	// browser is restored as a process, so its tabs keep their IDs.
 	HeldTabs []TabID
 	// HeldSites are the sites a filled value too short to mask went to, once
 	// for each such fill, where the checkpoint cannot name the tabs that hold

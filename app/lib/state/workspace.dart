@@ -117,11 +117,11 @@ final class Workspace extends ChangeNotifier {
   List<Bot>? teamBots;
 
   /// The name of the team the server stopped answering for the account,
-  /// which removed it (row 37), until the person dismisses it.
+  /// which removed it (row 29), until the person dismisses it.
   String? lostTeam;
 
-  /// The policy limits and retention the person dismissed (rows 39 and
-  /// 40); a change of them shows their banner again.
+  /// The policy limits and retention the person dismissed (rows 31 and
+  /// 32); a change of them shows their banner again.
   (NetworkPolicy, bool)? limitsSeen;
   Retention? retentionSeen;
 

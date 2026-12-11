@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -140,9 +141,24 @@ func (s *session) abort() {
 	_ = s.conn.CloseNow()
 }
 
+// setupTimeout bounds the wait for the provider to confirm a session's
+// setup. A provider that takes the socket and the session.update and never
+// answers would otherwise leave the conversation connecting for as long as
+// it lives, with the person's audio piling up behind it. The session that
+// follows is not bound by it.
+const setupTimeout = 10 * time.Second
+
+// errSetupTimeout ends a setup that the provider does not confirm within
+// setupTimeout. It is unavailable, so that the person's client offers Retry.
+var errSetupTimeout = fmt.Errorf("realtime: the provider did not confirm the setup within %v: %w", setupTimeout, port.ErrUnavailable)
+
 // awaitSetup consumes the events of a new session until the provider
-// confirms its setup, and fails on an error event or anything else.
+// confirms its setup, and fails on an error event or anything else. It
+// gives up after setupTimeout, unless ctx ends first.
 func (s *session) awaitSetup(ctx context.Context) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, setupTimeout, errSetupTimeout)
+	defer cancel()
+
 	for {
 		kind, data, err := s.read(ctx)
 		if err != nil {

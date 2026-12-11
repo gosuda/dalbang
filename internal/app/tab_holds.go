@@ -14,9 +14,10 @@ import (
 var errNoTab = errors.New("the browser named no tab for the page in front, so the fill's value could not be held back")
 
 // tabHolds is the set of tabs that a fill wrote a value too short to mask
-// (port.MinMaskedBytes) into or opened, and the one owner of it. A held tab
-// shows the model nothing, neither text, title nor address, since a value on
-// the tab can leave by any of them and no mask can hide it there.
+// (port.MinMaskedBytes) into, or whose submit may have shown it in, and the one
+// owner of it. A held tab shows the model nothing, neither text, title nor
+// address, since a value on the tab can leave by any of them and no mask can
+// hide it there.
 //
 // A tab leaves the set only when it closes. A navigation of the tab, of
 // another tab or of the whole browser is no way out: a page that shows the
@@ -65,9 +66,9 @@ func (h *tabHolds) hold(tab port.TabID) (release func(), err error) {
 	return func() { h.release(tab) }, nil
 }
 
-// holdOpened holds each of tabs until it closes, as the tabs that a fill
-// opened, which no fill gives back.
-func (h *tabHolds) holdOpened(tabs []port.TabID) {
+// holdReachable holds each of tabs until it closes, as the tabs that a fill's
+// submit could have shown its value in, which no fill gives back.
+func (h *tabHolds) holdReachable(tabs []port.TabID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 

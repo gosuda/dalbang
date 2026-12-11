@@ -17,15 +17,19 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// dnsServer answers A and AAAA queries over UDP and TCP on one loopback
-// port, from zone, in the real wire format. With truncate set, every UDP
-// answer comes truncated and empty, so only TCP gets the records.
+// dnsServer answers A and AAAA queries over UDP and TCP, from zone, in the
+// real wire format. With truncate set, every UDP answer comes truncated and
+// empty, so only TCP gets the records. A resolver names a server by one
+// address for both networks, but a port that is free for UDP can be taken for
+// TCP, so each network listens on a port of its own, and dial sends a TCP
+// connection to the server's address to the TCP listener.
 type dnsServer struct {
 	zone     map[string][]netip.Addr
 	truncate bool
-	addr     netip.AddrPort
+	udp, tcp string // the listeners' addresses
 }
 
+// startDNS starts s and returns the address a resolver names it by.
 func startDNS(t *testing.T, s *dnsServer) netip.AddrPort {
 	t.Helper()
 
@@ -34,7 +38,7 @@ func startDNS(t *testing.T, s *dnsServer) netip.AddrPort {
 		t.Fatal(err)
 	}
 
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,9 +53,19 @@ func startDNS(t *testing.T, s *dnsServer) netip.AddrPort {
 	serving.Go(func() { s.serveUDP(pc) })
 	serving.Go(func() { s.serveTCP(ln) })
 
-	s.addr = netip.MustParseAddrPort(pc.LocalAddr().String())
+	s.udp, s.tcp = pc.LocalAddr().String(), ln.Addr().String()
 
-	return s.addr
+	return netip.MustParseAddrPort(s.udp)
+}
+
+// dial is the dial of a resolver whose servers include the one s was started
+// as: it dials every other address as it stands.
+func (s *dnsServer) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	if network == "tcp" && address == s.udp {
+		address = s.tcp
+	}
+
+	return dialNet(ctx, network, address)
 }
 
 func (s *dnsServer) serveUDP(pc net.PacketConn) {
@@ -160,9 +174,10 @@ func dialNet(ctx context.Context, network, address string) (net.Conn, error) {
 // TestResolver_looksUpBothFamilies: a name's IPv4 and IPv6 addresses both
 // count, or a guest that connects over IPv6 to an allowed name is refused.
 func TestResolver_looksUpBothFamilies(t *testing.T) {
-	srv := startDNS(t, &dnsServer{zone: zone})
+	s := &dnsServer{zone: zone}
+	srv := startDNS(t, s)
 
-	got, err := resolver{servers: []netip.AddrPort{srv}, dial: dialNet}.lookup(t.Context(), "example.com")
+	got, err := resolver{servers: []netip.AddrPort{srv}, dial: s.dial}.lookup(t.Context(), "example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,9 +191,10 @@ func TestResolver_looksUpBothFamilies(t *testing.T) {
 // can outgrow a UDP answer; the lookup must not take the truncated list for
 // the whole one.
 func TestResolver_retriesATruncatedAnswerOverTCP(t *testing.T) {
-	srv := startDNS(t, &dnsServer{zone: zone, truncate: true})
+	s := &dnsServer{zone: zone, truncate: true}
+	srv := startDNS(t, s)
 
-	got, err := resolver{servers: []netip.AddrPort{srv}, dial: dialNet}.lookup(t.Context(), "example.com.")
+	got, err := resolver{servers: []netip.AddrPort{srv}, dial: s.dial}.lookup(t.Context(), "example.com.")
 	if err != nil || len(got) != 2 {
 		t.Errorf("lookup = %v, %v, want both addresses over TCP", got, err)
 	}
@@ -193,8 +209,9 @@ func TestResolver_movesToTheNextServer(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = dead.Close() })
 
-	srv := startDNS(t, &dnsServer{zone: zone})
-	r := resolver{servers: []netip.AddrPort{netip.MustParseAddrPort(dead.LocalAddr().String()), srv}, dial: dialNet}
+	s := &dnsServer{zone: zone}
+	srv := startDNS(t, s)
+	r := resolver{servers: []netip.AddrPort{netip.MustParseAddrPort(dead.LocalAddr().String()), srv}, dial: s.dial}
 
 	if got, err := r.lookup(t.Context(), "example.com"); err != nil || len(got) != 2 {
 		t.Errorf("lookup = %v, %v, want the second server's answer", got, err)
@@ -206,9 +223,10 @@ func TestResolver_movesToTheNextServer(t *testing.T) {
 // the standard library's lookup does, with IsNotFound, which the DNS hook
 // answers to the guest as NXDOMAIN.
 func TestResolver_failsForAnUnknownName(t *testing.T) {
-	srv := startDNS(t, &dnsServer{zone: zone})
+	s := &dnsServer{zone: zone}
+	srv := startDNS(t, s)
 
-	got, err := (resolver{servers: []netip.AddrPort{srv}, dial: dialNet}).lookup(t.Context(), "unlisted.example.net")
+	got, err := (resolver{servers: []netip.AddrPort{srv}, dial: s.dial}).lookup(t.Context(), "unlisted.example.net")
 
 	var dnsErr *net.DNSError
 	if !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {

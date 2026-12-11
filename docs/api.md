@@ -17,10 +17,10 @@ A server started without its vault identity answers every
 
 - **Bodies.** Every request and response body is one JSON object in UTF-8,
   except the bytes of [images](#images) and [files](#files), the
-  recordings of [voice](#voice), a webhook's
-  request body, the HTML of pages and of the
-  [MCP sign-in landing page](#get-v1mcpoauthcallback-no-auth), and the
-  form body and OAuth answers of
+  recordings of [voice](#voice), a webhook's request body, the HTML of
+  pages and of the
+  [MCP sign-in landing page](#get-v1mcpoauthcallback-no-auth), and the form
+  body and OAuth answers of
   [`POST /v1/app-sign-in/token`](#post-v1app-sign-intoken), with
   `Content-Type: application/json`. A request body must be one object
   with only the documented fields, at most 1 MiB. Field names are snake_case.
@@ -162,10 +162,6 @@ or manager invites into its team.
   caller's team with that role; it needs `role` `member`. The holder
   joins on `POST /v1/invites/accept`, or with an account it has already
   through `POST /v1/teams/join`.
-  The email also decides notification email: an invite confirms the address
-  it names, and the holder of an invite that names none chooses an address
-  that stays unconfirmed until its holder confirms it (see
-  [Email confirmation](#email-confirmation)).
 - 201:
   `{"id":"...","code":"...","email":"bo@example.com","role":"member","expires_at":"...","created_by":"<account id>"}`.
   `email` is absent when none was given. A team invite adds
@@ -1464,7 +1460,7 @@ A **member** answer:
 - `retention.messages_days` deletes, once a day, from every bot of the
   team's members, chats with Team Bots included, the transcript messages,
   the bot's events, the messages its channels received, whether a task took
-  one up or it still waits, and its [attentions](#attention) that ended,
+  them up or they still wait, and its [attentions](#attention) that ended,
   whose words repeat those of its answers and cards, older than the period.
   A bot with a task under way
   waits for the next day; a task waits on a card 30 days at most, since a
@@ -2056,135 +2052,114 @@ header and showing the document in a sandboxed frame.
 - 410 `expired` for an expired access token, whatever the page: refresh
   and retry. An unknown or revoked token counts as none.
 
-## Voice
+## Attention
 
-A person can talk with any bot. Voice needs a **speech endpoint**, which the
-operator sets in the server's config: any API that serves OpenAI's audio
-routes, or xAI's `/v1/stt` and `/v1/tts`, by its base URL, a local server
-included. A **realtime model** (`grok-voice-3.0` or `gpt-realtime-2.1`) is
-an opt-in on top of it. [`GET /v1/server/status`](#get-v1serverstatus-auth)
-reports both. A server without a speech endpoint answers every voice route
-with 503 `unavailable` and a message that names the fix; a realtime
-conversation on a server without a realtime model is refused the same way.
+An **attention** is one thing a person is asked to notice about a bot, as
+the [state table](state-table.md) lists them in its Notification column. The
+server raises it and escalates it rung by rung until a device acknowledges
+it or what it was about ends.
 
-**Audio.** Every recording, audio frame and spoken reply is 16-bit signed
-little-endian PCM, one channel, 24000 samples a second: 48000 bytes a
-second. Clients record and play it as it is.
+| `kind` | State-table row | `subject_id` | Ladder |
+|---|---|---|---|
+| `approval` | 5 | the approval card | notified, pushed, emailed |
+| `secure_form` | 8 | the Secure Form | notified, pushed, emailed |
+| `mcp_question` | 27 | the MCP question | notified, pushed, emailed |
+| `memory_entry` | 25 | the memory entry | notified, pushed, emailed |
+| `task_failed` | 11, 13 to 16 | the task | notified, pushed |
+| `routine_paused` | 22 | the routine | notified, pushed |
+| `routine_failed` | 23 | the routine run | notified, pushed |
+| `message` | 20 | the task the message answers | notified, pushed |
 
-**Vault values.** The words the server makes of speech, a dictation, a
-voice memo, an utterance, a hand-off of the realtime model or a line of
-its transcript, have the caller's vault values masked as `[secret]` before
-they are returned, posted or logged, and a reply is spoken from text so
-masked. Audio is not masked: what the person says reaches the speech
-endpoint or the realtime model as they said it.
+A failed computer (row 17) belongs to the account, not to a bot, so only
+the clients that are connected notify of it. So do a channel that stopped
+(row 44), a task that a channel's message started (row 46) and a removal from
+the team (row 29): the server raises no attention for them, and their words go
+on by neither Web Push nor email. A memory entry waits (row 25) when a member's
+chat with a Team Bot proposes it, so its attention is the Team Bot's and its
+owner's, not the chat's.
 
-**Voice may deny or stop, never allow.** Saying to stop stops the bot's task
-as [`POST /v1/tasks/{id}/stop`](#post-v1tasksidstop-auth) does. Saying to
-deny denies the card the task waits on, logged as `approval.decided` with
-`source` `person`. Nothing said allows a card: Allow takes a tap, through
-[`POST /v1/approvals/{id}/decision`](#post-v1approvalsiddecision-auth).
+**The rungs.**
 
-### `POST /v1/speech/transcriptions` (auth)
+- **notified**: at the raise, `attention.raised` reaches every connected
+  client. A client notifies from the row's own signal, as the
+  [state table](state-table.md) says, keyed by `subject_id`;
+  `attention.raised` tells it which attention that notification is, so it
+  can acknowledge it and dismiss it on `attention.ended`.
+- **pushed**: 1 minute after the raise, a Web Push to every subscription of
+  the account whose session is still live (see [Web Push](#web-push)). A
+  subscription of a revoked or lapsed session is deleted and gets nothing.
+- **emailed**: 10 minutes after the raise, an email to the account's own
+  address, for the kinds that wait on a person, when that address is
+  confirmed. A card a background task raised
+  lapses after 30 minutes, so the email leaves 20 to act. The email opens
+  with the server's link to the bot's chat; the body, whose words a bot or
+  an MCP server may have chosen, follows as one quoted line.
 
-Dictation: the words of a recording, for the person to edit before posting
-them. The server logs and keeps nothing.
+An attention whose subject lapses by itself takes its rungs within the time
+it has. The push is due after its delay or after a third of that time,
+whichever is sooner, and the email after its delay or after two thirds of
+that time, so the last third is left to act on the email. An [MCP
+question](#mcp-questions) lapses with its call's five minutes, at the
+`expires_at` of its `mcp.elicitation_requested`: one asked as its call begins
+is pushed after 1 minute and emailed after 3 minutes 20 seconds, and one
+asked three minutes into its call, with 2 minutes left, is pushed after 40
+seconds and emailed after 80 seconds.
 
-- Request: the recording, with `Content-Type: audio/pcm`. It holds whole
-  samples and lasts at most 5 minutes, 14,400,000 bytes.
-- 200: `{"text":"..."}`, empty when the recording holds no words.
-- Errors: `invalid` (field `audio`, or `content_type` for another type),
-  `unavailable`.
+**Whose address.** The server mails only a confirmed address (see
+[Email confirmation](#email-confirmation)): the first admin's, which the
+operator gave with the setup token, the address of an invite that names one,
+which whoever accepts must type, in any letter case, and any address whose
+holder opened the link the server mailed to it. The holder of an invite that
+names none chooses an address that nothing confirms, which could be anyone's,
+so the server mails it only that link: for that account the ladder ends at
+`pushed`, the server never takes its `emailed` rung and logs none, and
+`GET /v1/server/status` answers it `"email":"unconfirmed"`. The ladder is
+settled when the push goes out, and the address is checked again when the
+email would, so a card that waits when its holder confirms keeps the ladder
+it has, and one that waits when the address changes takes its rung and is
+mailed nothing. An account that a server made before it kept this mark is
+mailed only if the event log shows that the operator or an invite named its
+address.
 
-### `POST /v1/bots/{id}/voice-memos` (auth)
+Each rung is taken once, logged as `attention.escalated` before the push or
+email goes out: a server that stops between the two loses that one send
+rather than repeating it. A rung due while the server was down is sent when
+it starts, after the tasks the stop cut short have settled their cards,
+forms and questions. Each account's rungs go out in order, apart from every
+other account's, so a push service or mailbox that is slow to answer delays
+only the rungs of the account that named it. A server that stops drops the
+rungs it took and has not sent. A server without Web Push or email skips that rung and goes on to
+the next. The title and body of every rung are the state table's
+Notification words, scrubbed of the owner's vault values. When the server's
+vault identity cannot open the owner's vault, so nothing can be scrubbed,
+they are only the server's own words for the kind, such as "A bot needs
+your approval", with no body.
 
-A voice memo: the words of a recording, posted to the bot as
-[`POST /v1/bots/{id}/messages`](#post-v1botsidmessages-auth) posts text.
-The audio is not kept.
+**The end.** The first of these ends an attention, and later ones change
+nothing:
 
-- Request: the recording, as for dictation.
-- 201: `{"task_id":"...","text":"..."}`: the task the words joined or
-  started, and the words.
-- Errors: `not_found`, `conflict` (archived bot), `invalid` (field
-  `audio`, also for a recording that holds no words, or `content_type`),
-  `unavailable`.
+- **acknowledged**: a device called
+  [`POST /v1/attentions/{id}/acknowledge`](#post-v1attentionsidacknowledge-auth).
+- **resolved**: what it was about ended: a card was decided or lapsed, a
+  form or question closed, as one a restart cut short does when its task
+  resumes, a memory entry was decided or deleted, a routine's pause ended or the
+  routine was deleted, or a newer message of the bot replaced an unread
+  one.
 
-### `GET /v1/bots/{id}/voice` (WebSocket)
+Either way the server logs `attention.ended`, and every device dismisses
+the notification it showed. An acknowledgement decides nothing: a card still
+waits for Allow or Deny, and Allow takes a tap on the card in the app.
 
-One spoken conversation with one of the caller's bots. Its origin rule, auth
-message, session lifetime, error frames, pings and close statuses are those
-of the screen socket.
+**When a client acknowledges.** A client acknowledges an attention when the
+person sees its subject: when the bot's chat that shows it is in front of an
+app in the foreground, or when the person taps its notification, or acts on
+it. Receiving or showing a notification is not an acknowledgement.
 
-**Modes.** Open `GET /v1/bots/{id}/voice?mode=<mode>`. A missing or unknown
-`mode` answers 400 `invalid`, field `mode`, before the upgrade.
+### `POST /v1/attentions/{id}/acknowledge` (auth)
 
-- `pipeline`: the speech endpoint transcribes each utterance, which is
-  posted to the bot as a message, so it joins or starts the bot's task.
-  Each answer of the bot is spoken sentence by sentence as it is posted.
-  The chat shows both as `message.posted`. While the bot's task is under
-  way, the bot's model first checks whether the words say to stop the task
-  or to deny the card it waits on; words that do are not posted. Its tokens
-  are logged as `usage.recorded` with the conversation's `session_id`,
-  and count toward the monthly budget but not toward the task's steps.
-- `realtime`: the realtime model talks with the person, starting from the
-  bot's instructions and memory. It hands every task to the bot as a message
-  of the person's, and speaks the bot's answers. Each line it or the person
-  speaks is logged as `voice.transcript`; a line the person interrupted is
-  cut at what they heard. Its tokens are logged as `usage.recorded` with
-  the realtime model and the conversation's `session_id`, and count toward
-  the monthly budget.
-
-Either way the bot's own agent does the work, under every rule a typed
-message's task runs under.
-
-**Client frames.** After the auth message:
-
-- A binary frame is the next piece of what the person says: 2 to 48000
-  bytes, whole samples.
-- `{"type":"end_of_speech"}` ends an utterance in `pipeline`. Push to
-  talk sends it when the person is done talking. One utterance holds at
-  most 5 minutes, 14,400,000 bytes, as a recording does; the client ends it
-  there. Audio past that gets an error frame with code `invalid`, field
-  `audio`, and a close. `realtime` finds the ends itself and ignores
-  it.
-- `{"type":"barge_in","reply_id":"...","played_ms":1200}` stops the
-  reply being spoken: the person spoke over it or tapped. The task goes on.
-- `{"type":"played","reply_id":"...","played_ms":5400}` says the client
-  played that much of a reply and stopped, at its end or after a
-  `silence`.
-
-`played_ms` is 0 or more. A reply heard is the lesser of what the client
-played and what the server sent. A text frame longer than 4 KiB closes the
-socket with status 1009. A frame of another shape gets an error frame with
-code `invalid` and a close. While the server is busy with what came before,
-such as a transcription, it holds what the client sends after it: up to
-14,400,000 bytes in up to 16,384 frames. A frame past that gets an error
-frame with code `rate_limited` and a close.
-
-**Server frames.**
-
-- `{"type":"state","state":"listening","task_id":"..."}`: `state` is
-  `listening`, `thinking` or `speaking`. `task_id` is the bot's task
-  the conversation follows, absent before its first: the bot's open task,
-  whether the conversation, a typed message or a routine started it.
-- `{"type":"reply","reply_id":"..."}` starts a reply. The binary frames
-  after it are its audio, to play in order.
-- `{"type":"reply_end","reply_id":"..."}`: every piece of the reply was
-  sent. Answer `played` once it has played.
-- `{"type":"silence","reply_id":"..."}`: stop playing the reply now and
-  drop what is held of it. Answer `played`. It names only the reply
-  started last; a reply whose `reply_end` came gets none.
-- `{"type":"denied","approval_id":"..."}`: the person denied that card by
-  voice in this conversation. The events socket carries its
-  `approval.decided` as for any person's deny.
-
-**Endings.** These are those of the events socket. A server without a speech
-endpoint, or without a realtime model for `realtime`, sends an error frame
-with code `unavailable` and a message that names the fix, then closes with
-status 1013. So does a speech endpoint or realtime model that stops
-answering, and a realtime conversation whose account has used up the
-month's token budget. A speech endpoint that sends nothing for 15 seconds
-while it speaks a sentence, before its audio or within it, or for 2
-minutes while it transcribes, has stopped answering.
+- 204, with no body, also for an attention that ended already.
+- Errors: `not_found` for an attention that is unknown or not of the
+  caller's bots.
 
 ## Channels
 
@@ -2459,115 +2434,6 @@ a join cut short, as when its task stops, closes the tab it opened.
 Meetings run captions-only: the computer has no WebRTC, so the bot neither
 hears nor speaks.
 
-## Attention
-
-An **attention** is one thing a person is asked to notice about a bot, as
-the [state table](state-table.md) lists them in its Notification column. The
-server raises it and escalates it rung by rung until a device acknowledges
-it or what it was about ends.
-
-| `kind` | State-table row | `subject_id` | Ladder |
-|---|---|---|---|
-| `approval` | 5 | the approval card | notified, pushed, emailed |
-| `secure_form` | 8 | the Secure Form | notified, pushed, emailed |
-| `mcp_question` | 27 | the MCP question | notified, pushed, emailed |
-| `memory_entry` | 25 | the memory entry | notified, pushed, emailed |
-| `task_failed` | 11, 13 to 16 | the task | notified, pushed |
-| `routine_paused` | 22 | the routine | notified, pushed |
-| `routine_failed` | 23 | the routine run | notified, pushed |
-| `message` | 20 | the task the message answers | notified, pushed |
-
-A failed computer (row 17) belongs to the account, not to a bot, so only
-the clients that are connected notify of it. So do a channel that stopped
-(row 34), a task that a channel's message started (row 36) and a removal from
-the team (row 37): the server raises no attention for them, and their words go
-on by neither Web Push nor email. A memory entry waits (row 25) when a member's
-chat with a Team Bot proposes it, so its attention is the Team Bot's and its
-owner's, not the chat's.
-
-**The rungs.**
-
-- **notified**: at the raise, `attention.raised` reaches every connected
-  client. A client notifies from the row's own signal, as the
-  [state table](state-table.md) says, keyed by `subject_id`;
-  `attention.raised` tells it which attention that notification is, so it
-  can acknowledge it and dismiss it on `attention.ended`.
-- **pushed**: 1 minute after the raise, a Web Push to every subscription of
-  the account whose session is still live (see [Web Push](#web-push)). A
-  subscription of a revoked or lapsed session is deleted and gets nothing.
-- **emailed**: 10 minutes after the raise, an email to the account's own
-  address, for the kinds that wait on a person, when that address is
-  confirmed. A card a background task raised
-  lapses after 30 minutes, so the email leaves 20 to act. The email opens
-  with the server's link to the bot's chat; the body, whose words a bot or
-  an MCP server may have chosen, follows as one quoted line.
-
-An attention whose subject lapses by itself takes its rungs within the time
-it has. The push is due after its delay or after a third of that time,
-whichever is sooner, and the email after its delay or after two thirds of
-that time, so the last third is left to act on the email. An [MCP
-question](#mcp-questions) lapses with its call's five minutes, at the
-`expires_at` of its `mcp.elicitation_requested`: one asked as its call begins
-is pushed after 1 minute and emailed after 3 minutes 20 seconds, and one
-asked three minutes into its call, with 2 minutes left, is pushed after 40
-seconds and emailed after 80 seconds.
-
-**Whose address.** The server mails only a confirmed address (see
-[Email confirmation](#email-confirmation)): the first admin's, which the
-operator gave with the setup token, the address of an invite that names one,
-which whoever accepts must type, in any letter case, and any address whose
-holder opened the link the server mailed to it. The holder of an invite that
-names none chooses an address that nothing confirms, which could be anyone's,
-so the server mails it only that link: for that account the ladder ends at
-`pushed`, the server never takes its `emailed` rung and logs none, and
-`GET /v1/server/status` answers it `"email":"unconfirmed"`. The ladder is
-settled when the push goes out, and the address is checked again when the
-email would, so a card that waits when its holder confirms keeps the ladder
-it has, and one that waits when the address changes takes its rung and is
-mailed nothing. An account that a server made before it kept this mark is
-mailed only if the event log shows that the operator or an invite named its
-address.
-
-Each rung is taken once, logged as `attention.escalated` before the push or
-email goes out: a server that stops between the two loses that one send
-rather than repeating it. A rung due while the server was down is sent when
-it starts, after the tasks the stop cut short have settled their cards,
-forms and questions. Each account's rungs go out in order, apart from every
-other account's, so a push service or mailbox that is slow to answer delays
-only the rungs of the account that named it. A server that stops drops the
-rungs it took and has not sent. A server without Web Push or email skips that rung and goes on to
-the next. The title and body of every rung are the state table's
-Notification words, scrubbed of the owner's vault values. When the server's
-vault identity cannot open the owner's vault, so nothing can be scrubbed,
-they are only the server's own words for the kind, such as "A bot needs
-your approval", with no body.
-
-**The end.** The first of these ends an attention, and later ones change
-nothing:
-
-- **acknowledged**: a device called
-  [`POST /v1/attentions/{id}/acknowledge`](#post-v1attentionsidacknowledge-auth).
-- **resolved**: what it was about ended: a card was decided or lapsed, a
-  form or question closed, as one a restart cut short does when its task
-  resumes, a memory entry was decided or deleted, a routine's pause ended or the
-  routine was deleted, or a newer message of the bot replaced an unread
-  one.
-
-Either way the server logs `attention.ended`, and every device dismisses
-the notification it showed. An acknowledgement decides nothing: a card still
-waits for Allow or Deny, and Allow takes a tap on the card in the app.
-
-**When a client acknowledges.** A client acknowledges an attention when the
-person sees its subject: when the bot's chat that shows it is in front of an
-app in the foreground, or when the person taps its notification, or acts on
-it. Receiving or showing a notification is not an acknowledgement.
-
-### `POST /v1/attentions/{id}/acknowledge` (auth)
-
-- 204, with no body, also for an attention that ended already.
-- Errors: `not_found` for an attention that is unknown or not of the
-  caller's bots.
-
 ## Web Push
 
 The web app subscribes through its service worker; the desktop apps notify
@@ -2638,6 +2504,136 @@ A link never changes the app's server address or signs in by itself. A
 asks first: "Open <host>? This app is connected to <other host>.", with
 Switch and Cancel; Switch shows that server's sign-in. A link with any other
 path or parameter, or a `server` that is no origin, opens nothing.
+
+## Voice
+
+A person can talk with any bot. Voice needs a **speech endpoint**, which the
+operator sets in the server's config: any API that serves OpenAI's audio
+routes, or xAI's `/v1/stt` and `/v1/tts`, by its base URL, a local server
+included. A **realtime model** (`grok-voice-3.0` or `gpt-realtime-2.1`) is
+an opt-in on top of it. [`GET /v1/server/status`](#get-v1serverstatus-auth)
+reports both. A server without a speech endpoint answers every voice route
+with 503 `unavailable` and a message that names the fix; a realtime
+conversation on a server without a realtime model is refused the same way.
+
+**Audio.** Every recording, audio frame and spoken reply is 16-bit signed
+little-endian PCM, one channel, 24000 samples a second: 48000 bytes a
+second. Clients record and play it as it is.
+
+**Vault values.** The words the server makes of speech, a dictation, a
+voice memo, an utterance, a hand-off of the realtime model or a line of
+its transcript, have the caller's vault values masked as `[secret]` before
+they are returned, posted or logged, and a reply is spoken from text so
+masked. Audio is not masked: what the person says reaches the speech
+endpoint or the realtime model as they said it.
+
+**Voice may deny or stop, never allow.** Saying to stop stops the bot's task
+as [`POST /v1/tasks/{id}/stop`](#post-v1tasksidstop-auth) does. Saying to
+deny denies the card the task waits on, logged as `approval.decided` with
+`source` `person`. Nothing said allows a card: Allow takes a tap, through
+[`POST /v1/approvals/{id}/decision`](#post-v1approvalsiddecision-auth).
+
+### `POST /v1/speech/transcriptions` (auth)
+
+Dictation: the words of a recording, for the person to edit before posting
+them. The server logs and keeps nothing.
+
+- Request: the recording, with `Content-Type: audio/pcm`. It holds whole
+  samples and lasts at most 5 minutes, 14,400,000 bytes.
+- 200: `{"text":"..."}`, empty when the recording holds no words.
+- Errors: `invalid` (field `audio`, or `content_type` for another type),
+  `unavailable`.
+
+### `POST /v1/bots/{id}/voice-memos` (auth)
+
+A voice memo: the words of a recording, posted to the bot as
+[`POST /v1/bots/{id}/messages`](#post-v1botsidmessages-auth) posts text.
+The audio is not kept.
+
+- Request: the recording, as for dictation.
+- 201: `{"task_id":"...","text":"..."}`: the task the words joined or
+  started, and the words.
+- Errors: `not_found`, `conflict` (archived bot), `invalid` (field
+  `audio`, also for a recording that holds no words, or `content_type`),
+  `unavailable`.
+
+### `GET /v1/bots/{id}/voice` (WebSocket)
+
+One spoken conversation with one of the caller's bots. Its origin rule, auth
+message, session lifetime, error frames, pings and close statuses are those
+of the screen socket.
+
+**Modes.** Open `GET /v1/bots/{id}/voice?mode=<mode>`. A missing or unknown
+`mode` answers 400 `invalid`, field `mode`, before the upgrade.
+
+- `pipeline`: the speech endpoint transcribes each utterance, which is
+  posted to the bot as a message, so it joins or starts the bot's task.
+  Each answer of the bot is spoken sentence by sentence as it is posted.
+  The chat shows both as `message.posted`. While the bot's task is under
+  way, the bot's model first checks whether the words say to stop the task
+  or to deny the card it waits on; words that do are not posted. Its tokens
+  are logged as `usage.recorded` with the conversation's `session_id`,
+  and count toward the monthly budget but not toward the task's steps.
+- `realtime`: the realtime model talks with the person, starting from the
+  bot's instructions and memory. It hands every task to the bot as a message
+  of the person's, and speaks the bot's answers. Each line it or the person
+  speaks is logged as `voice.transcript`; a line the person interrupted is
+  cut at what they heard. Its tokens are logged as `usage.recorded` with
+  the realtime model and the conversation's `session_id`, and count toward
+  the monthly budget.
+
+Either way the bot's own agent does the work, under every rule a typed
+message's task runs under.
+
+**Client frames.** After the auth message:
+
+- A binary frame is the next piece of what the person says: 2 to 48000
+  bytes, whole samples.
+- `{"type":"end_of_speech"}` ends an utterance in `pipeline`. Push to
+  talk sends it when the person is done talking. One utterance holds at
+  most 5 minutes, 14,400,000 bytes, as a recording does; the client ends it
+  there. Audio past that gets an error frame with code `invalid`, field
+  `audio`, and a close. `realtime` finds the ends itself and ignores
+  it.
+- `{"type":"barge_in","reply_id":"...","played_ms":1200}` stops the
+  reply being spoken: the person spoke over it or tapped. The task goes on.
+- `{"type":"played","reply_id":"...","played_ms":5400}` says the client
+  played that much of a reply and stopped, at its end or after a
+  `silence`.
+
+`played_ms` is 0 or more. A reply heard is the lesser of what the client
+played and what the server sent. A text frame longer than 4 KiB closes the
+socket with status 1009. A frame of another shape gets an error frame with
+code `invalid` and a close. While the server is busy with what came before,
+such as a transcription, it holds what the client sends after it: up to
+14,400,000 bytes in up to 16,384 frames. A frame past that gets an error
+frame with code `rate_limited` and a close.
+
+**Server frames.**
+
+- `{"type":"state","state":"listening","task_id":"..."}`: `state` is
+  `listening`, `thinking` or `speaking`. `task_id` is the bot's task
+  the conversation follows, absent before its first: the bot's open task,
+  whether the conversation, a typed message or a routine started it.
+- `{"type":"reply","reply_id":"..."}` starts a reply. The binary frames
+  after it are its audio, to play in order.
+- `{"type":"reply_end","reply_id":"..."}`: every piece of the reply was
+  sent. Answer `played` once it has played.
+- `{"type":"silence","reply_id":"..."}`: stop playing the reply now and
+  drop what is held of it. Answer `played`. It names only the reply
+  started last; a reply whose `reply_end` came gets none.
+- `{"type":"denied","approval_id":"..."}`: the person denied that card by
+  voice in this conversation. The events socket carries its
+  `approval.decided` as for any person's deny.
+
+**Endings.** These are those of the events socket. A server without a speech
+endpoint, or without a realtime model for `realtime`, sends an error frame
+with code `unavailable` and a message that names the fix, then closes with
+status 1013. So does a speech endpoint or realtime model that stops
+answering, and a realtime conversation whose account has used up the
+month's token budget. A speech endpoint that sends nothing for 15 seconds
+while it speaks a sentence, before its audio or within it, or for 2
+minutes while it transcribes, has stopped answering.
 
 ## `GET /v1/bots/{id}/events` (WebSocket)
 
@@ -2711,12 +2707,12 @@ client must not rely on any one kind arriving.
 | `memory.decided` | `{"entry_id","state"}`: `state` is `active` (approved) or `rejected`. |
 | `mcp.elicitation_requested` | See [MCP questions](#mcp-questions). |
 | `mcp.elicitation_closed` | See [MCP questions](#mcp-questions). |
-| `voice.transcript` | `{"session_id","from","text","cut"?}`: one line of a `realtime` [voice](#voice) conversation. `from` is `user` (the person said it) or `assistant` (the realtime model spoke it). `cut` is `true` on a line the person interrupted, whose `text` holds only what they heard. Vault values in `text` are masked. |
 | `channel.state_changed` | `{"channel_id","kind","state","problem"?}`: a check or a connection moved the channel to `state`, with `problem` exactly for `failed`, as the channel answer of [Channels](#channels) has them. |
 | `channel.task_started` | `{"channel_id","kind","message_id","task_id","from"}`: a message the channel received started the task. `from` is the sender as the service names them: outside content, never the person's words. |
 | `attention.raised` | `{"attention_id","kind","subject_id","title","body"}`. See [Attention](#attention). |
 | `attention.escalated` | `{"attention_id","stage"}`: `stage` is `pushed` or `emailed`, the rung taken. |
 | `attention.ended` | `{"attention_id","subject_id","outcome"}`: `outcome` is `acknowledged` or `resolved`. |
+| `voice.transcript` | `{"session_id","from","text","cut"?}`: one line of a `realtime` [voice](#voice) conversation. `from` is `user` (the person said it) or `assistant` (the realtime model spoke it). `cut` is `true` on a line the person interrupted, whose `text` holds only what they heard. Vault values in `text` are masked. |
 
 #### `task.state_changed`
 

@@ -83,10 +83,10 @@ func newFakeApp() *fakeApp {
 		fakeSSO:      newFakeSSO(),
 		fakeMemory:   newFakeMemory(),
 		fakeRoutines: newFakeRoutines(),
-		fakeVoice:    newFakeVoice(),
-		fakeTeams:    newFakeTeams(),
 		fakeNotices:  newFakeNotices(),
 		fakeEmail:    newFakeEmail(),
+		fakeTeams:    newFakeTeams(),
+		fakeVoice:    newFakeVoice(),
 		accessToken:  rand.Text(),
 		principal: port.Principal{
 			Account: port.Account{
