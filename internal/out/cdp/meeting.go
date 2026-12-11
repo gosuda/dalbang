@@ -133,38 +133,39 @@ type captionRead struct {
 }
 
 // Captions returns the finished lines after line after, at most
-// maxCaptionsRead, numbered on from it without a gap.
-func (m *meeting) Captions(ctx context.Context, after int) ([]port.Caption, error) {
+// maxCaptionsRead, numbered on from it without a gap, and the meeting tab
+// they were read from.
+func (m *meeting) Captions(ctx context.Context, after int) (port.CaptionRead, error) {
 	if after < 0 {
-		return nil, &port.InvalidError{Field: "after", Reason: "must be 0 or more"}
+		return port.CaptionRead{}, &port.InvalidError{Field: "after", Reason: "must be 0 or more"}
 	}
 
 	t, err := m.find(ctx)
 	if err != nil {
-		return nil, err
+		return port.CaptionRead{}, err
 	}
 
 	defer m.b.detach(ctx, t)
 
 	var read *captionRead
 	if err := t.run(ctx, scriptRequest{Op: "captions", After: after, Max: maxCaptionsRead}, &read); err != nil {
-		return nil, err
+		return port.CaptionRead{}, err
 	}
 
 	switch {
 	case read == nil:
-		return nil, fmt.Errorf("%w: the meeting world does not watch the captions", ErrProtocol)
+		return port.CaptionRead{}, fmt.Errorf("%w: the meeting world does not watch the captions", ErrProtocol)
 	case read.Kept > after+1:
-		return nil, fmt.Errorf("%w: the oldest line kept is %d", ErrCaptionsLost, read.Kept)
+		return port.CaptionRead{}, fmt.Errorf("%w: the oldest line kept is %d", ErrCaptionsLost, read.Kept)
 	case len(read.Lines) > maxCaptionsRead:
-		return nil, fmt.Errorf("%w: %d caption lines in one read", ErrProtocol, len(read.Lines))
+		return port.CaptionRead{}, fmt.Errorf("%w: %d caption lines in one read", ErrProtocol, len(read.Lines))
 	}
 
 	lines := make([]port.Caption, 0, len(read.Lines))
 
 	for i, l := range read.Lines {
 		if l.Seq != after+1+i {
-			return nil, fmt.Errorf("%w: caption line %d where %d was due", ErrProtocol, l.Seq, after+1+i)
+			return port.CaptionRead{}, fmt.Errorf("%w: caption line %d where %d was due", ErrProtocol, l.Seq, after+1+i)
 		}
 
 		lines = append(lines, port.Caption{
@@ -175,7 +176,7 @@ func (m *meeting) Captions(ctx context.Context, after int) ([]port.Caption, erro
 		})
 	}
 
-	return lines, nil
+	return port.CaptionRead{Tab: port.TabID(t.id), Lines: lines}, nil
 }
 
 // LeaveMeeting closes the meeting tab, which leaves the meeting.

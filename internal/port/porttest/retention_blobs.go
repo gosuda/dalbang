@@ -32,7 +32,6 @@ var retentionChecks = []check{
 	{"DropStreamEventsStopsAtANewerEvent", checkDropStreamEventsStopsAtANewerEvent},
 	{"KeepTaintOutlivesUpdates", checkKeepTaintOutlivesUpdates},
 	{"EventsKeepTheirTeamStamp", checkEventsKeepTheirTeamStamp},
-	{"DropChannelMessagesKeepsWhatWaitsAndWhatIsNew", checkDropChannelMessages},
 	{"DropAttentionsTakesTheEndedAndOld", checkDropAttentionsTakesTheEndedAndOld},
 }
 

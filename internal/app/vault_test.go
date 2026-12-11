@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -75,7 +74,7 @@ func (f *fillingBrowser) ReadPage(context.Context) (port.BrowserPage, error) {
 		}
 	}
 
-	return port.BrowserPage{URL: shownTab.URL, Text: port.UntrustedText(b.String())}, nil
+	return port.BrowserPage{Tab: shownTab.ID, URL: shownTab.URL, Text: port.UntrustedText(b.String())}, nil
 }
 
 func (f *fillingBrowser) recorded() []filled {
@@ -353,7 +352,7 @@ func (b addressedBrowser) DialBrowser(context.Context, port.GuestDialer) (port.B
 }
 
 func (b addressedBrowser) ActiveTab(context.Context) (port.BrowserTab, error) {
-	return port.BrowserTab{URL: b.url}, nil
+	return port.BrowserTab{ID: shownTab.ID, URL: b.url}, nil
 }
 
 // TestFillForm_cardMasksTheValuesInThePageAddress: a page that put a vault
@@ -378,63 +377,191 @@ func TestFillForm_cardMasksTheValuesInThePageAddress(t *testing.T) {
 	})
 }
 
-// paymentPage is a fillingBrowser whose tab in front is the card's payment
-// page at https://pay.example.com, which echoes what was filled into it, as
-// a page that confirms the code it took does, and puts the expiry into its
-// address, as a form that sends its fields in the query does. Its own
-// server shows the values on every page of its origin; navigate to another
-// origin leaves it.
-type paymentPage struct {
+// tabbedBrowser is a fillingBrowser with tabs, which a person opens, brings
+// to the front and closes between the model's turns. A page at payOrigin
+// shows what was filled into its tab, as a page that confirms the code it
+// took does, and puts the expiry into its address, as a form that sends its
+// fields in the query does. Its own server shows both on every page of its
+// origin in that tab; no other page, in this tab or another, shows either.
+type tabbedBrowser struct {
 	*fillingBrowser
 
 	mu sync.Mutex
 	// +checklocks:mu
-	at string
+	tabs []*pageTab // the last one is in front
+	// +checklocks:mu
+	opened int
 }
 
-const paymentURL = "https://pay.example.com/checkout"
-
-func (p *paymentPage) DialBrowser(context.Context, port.GuestDialer) (port.Browser, error) {
-	return p, nil
+// pageTab is one tab of a tabbedBrowser.
+type pageTab struct {
+	id    port.TabID
+	url   string
+	loads int
+	typed []string
 }
 
-func (p *paymentPage) url() string {
-	p.mu.Lock()
-	at := p.at
-	p.mu.Unlock()
+const (
+	payOrigin  = "https://pay.example.com/"
+	paymentURL = payOrigin + "checkout"
+)
 
-	if fills := p.recorded(); at == "" && len(fills) > 0 {
-		return paymentURL + "?expiry=" + fills[0].fields["#exp"]
+// newTabbedBrowser returns a browser with one tab, at the payment page, and
+// the ID of that tab.
+func newTabbedBrowser() (*tabbedBrowser, port.TabID) {
+	b := &tabbedBrowser{fillingBrowser: &fillingBrowser{}}
+
+	return b, b.open(paymentURL)
+}
+
+func (b *tabbedBrowser) DialBrowser(context.Context, port.GuestDialer) (port.Browser, error) {
+	return b, nil
+}
+
+// open opens a tab at url, which comes to the front, and returns its ID.
+func (b *tabbedBrowser) open(url string) port.TabID {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.opened++
+	tab := &pageTab{id: port.TabID(fmt.Sprintf("tab-%d", b.opened)), url: url, loads: 1}
+	b.tabs = append(b.tabs, tab)
+
+	return tab.id
+}
+
+// show brings the tab id to the front.
+func (b *tabbedBrowser) show(id port.TabID) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	i := slices.IndexFunc(b.tabs, func(t *pageTab) bool { return t.id == id })
+	tab := b.tabs[i]
+	b.tabs = append(slices.Delete(b.tabs, i, i+1), tab)
+}
+
+// closeTab closes the tab id; the one behind it comes to the front.
+func (b *tabbedBrowser) closeTab(id port.TabID) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.tabs = slices.DeleteFunc(b.tabs, func(t *pageTab) bool { return t.id == id })
+}
+
+// front returns the tab in front.
+// +checklocks:b.mu
+func (b *tabbedBrowser) front() (*pageTab, error) {
+	if len(b.tabs) == 0 {
+		return nil, fmt.Errorf("no page is in front: %w", port.ErrNotFound)
 	}
 
-	return cmp.Or(at, paymentURL)
+	return b.tabs[len(b.tabs)-1], nil
 }
 
-// echo is the page's text, and its title, at url.
-func (p *paymentPage) echo(ctx context.Context, url string) port.UntrustedText {
-	if !strings.HasPrefix(url, "https://pay.example.com/") {
+// echo is the text of the tab's page: a page of the payment origin shows
+// what was filled into the tab.
+func (t *pageTab) echo() port.UntrustedText {
+	if !strings.HasPrefix(t.url, payOrigin) {
 		return "Another site"
 	}
 
-	page, _ := p.fillingBrowser.ReadPage(ctx)
+	var shown strings.Builder
 
-	return page.Text
+	shown.WriteString("Pay here. ")
+
+	for _, v := range t.typed {
+		fmt.Fprintf(&shown, "You typed %s. ", v)
+	}
+
+	return port.UntrustedText(shown.String())
 }
 
-func (p *paymentPage) ActiveTab(ctx context.Context) (port.BrowserTab, error) {
-	return port.BrowserTab{URL: p.url(), Title: p.echo(ctx, p.url())}, nil
+func (t *pageTab) info() port.BrowserTab {
+	return port.BrowserTab{ID: t.id, URL: t.url, Title: t.echo(), Document: fmt.Sprintf("%s/%d", t.id, t.loads)}
 }
 
-func (p *paymentPage) Navigate(ctx context.Context, url string) (port.BrowserTab, error) {
-	p.mu.Lock()
-	p.at = url
-	p.mu.Unlock()
+func (b *tabbedBrowser) ActiveTab(context.Context) (port.BrowserTab, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 
-	return p.ActiveTab(ctx)
+	tab, err := b.front()
+	if err != nil {
+		return port.BrowserTab{}, err
+	}
+
+	return tab.info(), nil
 }
 
-func (p *paymentPage) ReadPage(ctx context.Context) (port.BrowserPage, error) {
-	return port.BrowserPage{URL: p.url(), Text: p.echo(ctx, p.url())}, nil
+func (b *tabbedBrowser) Navigate(_ context.Context, url string) (port.BrowserTab, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	tab, err := b.front()
+	if err != nil {
+		return port.BrowserTab{}, err
+	}
+
+	tab.url, tab.loads = url, tab.loads+1
+
+	return tab.info(), nil
+}
+
+func (b *tabbedBrowser) ReadPage(context.Context) (port.BrowserPage, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	tab, err := b.front()
+	if err != nil {
+		return port.BrowserPage{}, err
+	}
+
+	return port.BrowserPage{Tab: tab.id, URL: tab.url, Text: tab.echo()}, nil
+}
+
+func (b *tabbedBrowser) Tabs(context.Context) ([]port.TabID, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	ids := make([]port.TabID, len(b.tabs))
+	for i, t := range b.tabs {
+		ids[i] = t.id
+	}
+
+	return ids, nil
+}
+
+// FillForm writes into the tab in front, once it shows req.Document, as a
+// browser does.
+func (b *tabbedBrowser) FillForm(ctx context.Context, req port.FillRequest) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	tab, err := b.front()
+	if err != nil {
+		return err
+	}
+
+	if tab.info().Document != req.Document {
+		return port.ErrFillNavigated
+	}
+
+	if err := b.fillingBrowser.FillForm(ctx, req); err != nil {
+		return err
+	}
+
+	for _, f := range req.Fields {
+		_ = f.Value.Use(func(v []byte) error {
+			tab.typed = append(tab.typed, string(v))
+
+			if base, _, _ := strings.Cut(tab.url, "?"); f.Selector == "#exp" && strings.HasPrefix(base, payOrigin) {
+				tab.url = base + "?expiry=" + string(v)
+			}
+
+			return nil
+		})
+	}
+
+	return nil
 }
 
 func visa(code, expiry string) port.VaultItemInput {
@@ -449,14 +576,14 @@ func visa(code, expiry string) port.VaultItemInput {
 
 var fillVisa = map[string]any{"item": "Visa", "fields": map[string]string{"security_code": "#cvc", "expiry": "#exp"}, "submit": "#pay"}
 
-// TestFillForm_heldPageKeepsAShortValue: a card code and expiry are too
-// short to mask, so once a fill writes them, the browser shows the model no
-// page and no address, the payment origin's included, and a fill's card
-// shows no address, until navigate opens a page at another origin; that
-// page it reads again.
-func TestFillForm_heldPageKeepsAShortValue(t *testing.T) {
+// TestFillForm_heldTabKeepsAShortValue: a card code and expiry are too
+// short to mask, so once a fill writes them into a tab, the browser shows
+// the model no page text, title or address of that tab, whichever page it
+// goes to, the payment origin's or another site's, and a fill's card shows
+// no address, until the tab closes.
+func TestFillForm_heldTabKeepsAShortValue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		browser := &paymentPage{fillingBrowser: &fillingBrowser{}}
+		browser, _ := newTabbedBrowser()
 		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
 		code, expiry := "980", "12/30"
 		b.addItem(visa(code, expiry))
@@ -482,14 +609,11 @@ func TestFillForm_heldPageKeepsAShortValue(t *testing.T) {
 			t.Errorf("cards %+v, want the second fill's to withhold the page address", cards)
 		}
 
-		for _, id := range []port.ToolCallID{read.ID, tab.ID, receipt.ID} {
+		for _, id := range []port.ToolCallID{read.ID, tab.ID, receipt.ID, away.ID, again.ID} {
 			if res, _ := lastResult(b.transcript(), id); !res.Failed {
-				t.Errorf("call %s answered %q, want it refused while the fill's page may show the code", id, resultText(res))
+				t.Errorf("call %s answered %q, want it refused while the tab the fill wrote into is held", id, resultText(res))
 			}
 		}
-
-		wantResult(t, b, away.ID, "URL: https://example.org/")
-		wantResult(t, b, again.ID, "Another site")
 
 		// Three digits turn up by chance in the hex call digests that events
 		// carry, so the code is looked for where the model reads, and the
@@ -499,69 +623,230 @@ func TestFillForm_heldPageKeepsAShortValue(t *testing.T) {
 	})
 }
 
-// TestFillForm_heldPageOutlivesARestart: a server that stops saves the
-// computer with the page a fill wrote a value too short to mask into, so
-// the next server holds that page back as the first did: no page text or
-// address, a page of the fill's site included, until navigate opens a page
-// at another site.
-func TestFillForm_heldPageOutlivesARestart(t *testing.T) {
+// TestFillForm_heldTabStaysHeldWhenAnotherTabNavigates: a tab the fill never
+// reached navigates to another site as usual, with the filled tab behind it,
+// and that lifts nothing: once the filled tab is in front again, the browser
+// still shows the model nothing of it.
+func TestFillForm_heldTabStaysHeldWhenAnotherTabNavigates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		browser := &paymentPage{fillingBrowser: &fillingBrowser{}}
+		browser, filled := newTabbedBrowser()
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		code, expiry := "189", "01/29"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Filled."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		browser.open("https://example.com/")
+
+		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
+		b.model.Script(model.Calls(away), model.Text("Opened."))
+		b.post("Open example.org")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		browser.show(filled)
+
+		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
+		tab := model.Call("call-tab", "browser", map[string]string{"action": "active_tab"})
+		b.model.Script(model.Calls(read, tab), model.Text("Done."))
+		b.post("What does the page show?")
+		b.allowAsAskedAfter(decided)
+
+		wantResult(t, b, away.ID, "URL: https://example.org/")
+
+		for _, id := range []port.ToolCallID{read.ID, tab.ID} {
+			if res, _ := lastResult(b.transcript(), id); !res.Failed {
+				t.Errorf("call %s answered %q, want it refused: the tab in front is the filled one", id, resultText(res))
+			}
+		}
+
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// TestFillForm_tabsTheFillMissedReadWhileAnotherIsHeld: only the tab a fill
+// wrote into is held. A tab at another site reads as usual, and so does one
+// at the filled site that never saw the fill.
+func TestFillForm_tabsTheFillMissedReadWhileAnotherIsHeld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, _ := newTabbedBrowser()
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		code, expiry := "901", "09/31"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Filled."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		browser.open("https://example.com/")
+
+		other := model.Call("call-other", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(other), model.Text("Read."))
+		b.post("What does the other tab show?")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		browser.open(paymentURL)
+
+		sameSite := model.Call("call-same-site", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(sameSite), model.Text("Read."))
+		b.post("What does the new payment tab show?")
+		b.allowAsAskedAfter(decided)
+
+		wantResult(t, b, other.ID, "Another site")
+		wantResult(t, b, sameSite.ID, "Pay here.")
+
+		if res, _ := lastResult(b.transcript(), sameSite.ID); strings.Contains(resultText(res), "You typed") {
+			t.Errorf("the new tab at the filled site answered %q, want a page that never saw the fill", resultText(res))
+		}
+
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// TestFillForm_closingTheHeldTabEndsItsHold: a hold ends with its tab and
+// not sooner. With the tab closed, a read that fails for want of a page says
+// that and not that a fill holds it, and a new tab at the filled site reads
+// as usual.
+func TestFillForm_closingTheHeldTabEndsItsHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, filled := newTabbedBrowser()
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		code, expiry := "108", "10/28"
+		b.addItem(visa(code, expiry))
+
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Filled."))
+		b.post("Pay with the Visa")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		browser.closeTab(filled)
+
+		bare := model.Call("call-bare", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(bare), model.Text("No page."))
+		b.post("What does the page show?")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		browser.open(paymentURL)
+
+		fresh := model.Call("call-fresh", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(fresh), model.Text("Read."))
+		b.post("What does the new tab show?")
+		b.allowAsAskedAfter(decided)
+
+		if res, _ := lastResult(b.transcript(), bare.ID); !res.Failed || !strings.Contains(resultText(res), "no page is in front") {
+			t.Errorf("a read with no tab open answered %+v, want the failure that no page is in front", resultText(res))
+		}
+
+		wantResult(t, b, fresh.ID, "Pay here.")
+		wantModelNeverSaw(t, b, code)
+		wantNothingHolds(t, b, expiry)
+	})
+}
+
+// TestFillForm_heldTabOutlivesARestart: a server that stops saves the
+// computer with the tab a fill wrote a short value into, so the next server
+// holds that tab back as the first did, wherever it has gone since, and no
+// other: a tab the fill missed reads as usual.
+func TestFillForm_heldTabOutlivesARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		browser, filled := newTabbedBrowser()
 		b, restart := newRestartingBots(t, browser)
-		code, expiry := "980", "12/30"
+		code, expiry := "819", "08/32"
 		b.addItem(visa(code, expiry))
 
 		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Paid."))
 		b.post("Pay with the Visa")
 		b.allowAsAsked()
+
 		decided := len(b.cards())
 
+		browser.open("https://example.com/")
 		restart()
+
+		other := model.Call("call-other", "browser", map[string]string{"action": "read_page"})
+		b.model.Script(model.Calls(other), model.Text("Read."))
+		b.post("What does the other tab show?")
+		b.allowAsAskedAfter(decided)
+
+		decided = len(b.cards())
+
+		browser.show(filled)
 
 		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
 		receipt := model.Call("call-receipt", "browser", map[string]string{"action": "navigate", "url": "https://pay.example.com/receipt"})
 		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
 		again := model.Call("call-again", "browser", map[string]string{"action": "read_page"})
 		b.model.Script(model.Calls(read, receipt), model.Calls(away), model.Calls(again), model.Text("Done."))
-
 		b.post("Show me the receipt")
 		b.allowAsAskedAfter(decided)
 
-		for _, id := range []port.ToolCallID{read.ID, receipt.ID} {
+		wantResult(t, b, other.ID, "Another site")
+
+		for _, id := range []port.ToolCallID{read.ID, receipt.ID, away.ID, again.ID} {
 			if res, _ := lastResult(b.transcript(), id); !res.Failed {
-				t.Errorf("call %s after the restart answered %q, want it refused while the fill's page may show the code", id, resultText(res))
+				t.Errorf("call %s after the restart answered %q, want it refused while the filled tab is held", id, resultText(res))
 			}
 		}
 
-		wantResult(t, b, away.ID, "URL: https://example.org/")
-		wantResult(t, b, again.ID, "Another site")
 		wantModelNeverSaw(t, b, code)
 		wantNothingHolds(t, b, expiry)
 	})
 }
 
-// TestFillForm_liftedHoldStaysLiftedAfterARestart: a hold that navigate
-// ended before the server stopped does not come back with the restored
-// computer, so its pages read as before.
-func TestFillForm_liftedHoldStaysLiftedAfterARestart(t *testing.T) {
+// TestFillForm_checkpointKeepsTheHeldTabsThatAreOpen: the checkpoint names
+// each tab a fill wrote a short value into once, however many fills did, and
+// not a tab that closed since.
+func TestFillForm_checkpointKeepsTheHeldTabsThatAreOpen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, restart := newRestartingBots(t, &paymentPage{fillingBrowser: &fillingBrowser{}})
-		b.addItem(visa("4417", "07/31"))
+		browser, filled := newTabbedBrowser()
+		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: browser})
+		b.addItem(visa("091", "11/27"))
 
-		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
-		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Calls(away), model.Text("Paid."))
-		b.post("Pay with the Visa")
+		b.model.Script(model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Calls(model.Call("call-refill", "fill_form", fillVisa)), model.Text("Paid."))
+		b.post("Pay with the Visa twice")
 		b.allowAsAsked()
+
 		decided := len(b.cards())
 
-		restart()
-
-		read := model.Call("call-read", "browser", map[string]string{"action": "read_page"})
-		b.model.Script(model.Calls(read), model.Text("Done."))
-		b.post("What is on the page?")
+		browser.open(payOrigin + "second")
+		b.model.Script(model.Calls(model.Call("call-second", "fill_form", fillVisa)), model.Text("Paid."))
+		b.post("Pay with the Visa in the new tab")
 		b.allowAsAskedAfter(decided)
 
-		wantResult(t, b, read.ID, "Another site")
+		decided = len(b.cards())
+
+		secondTab, err := browser.Tabs(t.Context())
+		if err != nil || len(secondTab) != 2 {
+			t.Fatalf("Tabs = %q, %v; want two", secondTab, err)
+		}
+
+		browser.closeTab(secondTab[1])
+		b.model.Script(model.Calls(model.Call("call-read", "browser", map[string]string{"action": "read_page"})), model.Text("Held."))
+		b.post("What does the page show?")
+		b.allowAsAskedAfter(decided)
+
+		if err := b.app.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		rec := b.record(b.p.Account.ID)
+		if rec.Checkpoint == "" || !slices.Equal(rec.HeldTabs, []port.TabID{filled}) {
+			t.Errorf("the saved computer is %+v, want a checkpoint that holds the open filled tab %q alone", rec, filled)
+		}
 	})
 }
 
@@ -1083,7 +1368,7 @@ func (p *cutPages) next() port.UntrustedText {
 }
 
 func (p *cutPages) ReadPage(context.Context) (port.BrowserPage, error) {
-	return port.BrowserPage{URL: shownTab.URL, Text: p.next()}, nil
+	return port.BrowserPage{Tab: shownTab.ID, URL: shownTab.URL, Text: p.next()}, nil
 }
 
 func (p *cutPages) Fetch(_ context.Context, url string) (port.WebPage, error) {

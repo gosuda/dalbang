@@ -132,6 +132,15 @@ func (fc *fakeChrome) on(method string, handle func(*devtools, command)) {
 	fc.handlers[method] = handle
 }
 
+// closePage removes the page id from /json/list, as Chrome does when its tab
+// closes.
+func (fc *fakeChrome) closePage(id string) {
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+
+	fc.pages = slices.DeleteFunc(fc.pages, func(p *fakePage) bool { return p.id == id })
+}
+
 // openConnections is how many guest connections the adapter has not closed.
 func (fc *fakeChrome) openConnections() int {
 	fc.mu.Lock()

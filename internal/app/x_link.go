@@ -36,7 +36,7 @@ func (a *agent) StartXLink(ctx context.Context, p port.Principal, bot port.BotID
 	state, verifier := rand.Text(), rand.Text()+rand.Text()
 
 	err := a.repo.Tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
-		if _, err := changeableBot(ctx, tx, p, bot); err != nil {
+		if err := holdsChannel(ctx, tx, p, bot); err != nil {
 			return err
 		}
 

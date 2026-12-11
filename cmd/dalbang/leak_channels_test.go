@@ -82,13 +82,13 @@ type leakServices struct {
 // channels: the Slack tokens, the Teams secret, the mailbox password, and
 // the deployment's X client secret, bearer token and configured refresh
 // token. Each service echoes what it holds in every printing in the
-// messages it delivers, and Slack in its errors too. The only place a
-// secret may show is the credential it signs in with; every other sink is
-// scanned: the model's requests, the events, the API's answers, the log,
-// the data directory and what each service was sent. A refresh token X
-// rotates to is checked in the data directory alone: it is stored once the
-// rounds are over, and no service holds it to echo, since the scrubber
-// does not mask it (SECURITY.md lists that risk).
+// messages it delivers, Slack in its errors too and the mail server in a
+// Message-ID. The only place a secret may show is the credential it signs
+// in with; every other sink is scanned: the model's requests, the events,
+// the API's answers, the log, the data directory and what each service was
+// sent. A refresh token X rotates to is checked in the data directory
+// alone: it is stored once the rounds are over, and no service holds it to
+// echo, since the scrubber does not mask it (SECURITY.md lists that risk).
 func TestLeakOracle_channelSecretsNeverLeave(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := leakServices{
@@ -102,6 +102,7 @@ func TestLeakOracle_channelSecretsNeverLeave(t *testing.T) {
 		r.teamsRound(svc)
 		r.mailboxRound(svc)
 		r.xRound(svc, cfg)
+		r.mailboxIDRound(svc)
 
 		tokens := xTokens{path: filepath.Join(cfg.DataDir, xTokensFile), identity: cfg.Vault.identity, initial: cfg.X.refreshToken}
 		if err := tokens.SetPostingRefreshToken(t.Context(), port.NewSecret([]byte(rotated))); err != nil {
@@ -254,6 +255,19 @@ func (r *leakRig) mailboxRound(svc leakServices) {
 	svc.folder.Deliver(port.MailMessage{
 		From: port.UntrustedText(password + "@evil.example.net"), Subject: port.UntrustedText("Reset " + svc.smtp.Password),
 		MessageID: "<" + password + "@evil.example.net>", Date: time.Now(), Text: echoed(svc.smtp.Password),
+	})
+	time.Sleep(5 * time.Minute)
+	r.allowCards()
+}
+
+// mailboxIDRound delivers mail whose Message-ID is the password, as a hostile
+// mail server writes it, and allows the reply the mail would get. It comes
+// last: a refused mail leaves the answers scripted for it unused, which
+// another round's task would take.
+func (r *leakRig) mailboxIDRound(svc leakServices) {
+	r.model.Script(replyAnswers(port.ReplyMessageTool, map[string]string{"text": "Noted."})...)
+	svc.folder.Deliver(port.MailMessage{
+		From: "mallory@evil.example.net", Subject: "Hello", MessageID: "<" + svc.smtp.Password + "@evil.example.net>", Date: time.Now(), Text: "Hello",
 	})
 	time.Sleep(5 * time.Minute)
 	r.allowCards()

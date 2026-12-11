@@ -483,25 +483,6 @@ func (t *tx) DropStreamEvents(_ context.Context, stream string, before time.Time
 	return dropped, nil
 }
 
-func (t *tx) DropChannelMessages(_ context.Context, bot port.BotID, before time.Time) (int, error) {
-	d, err := t.live()
-	if err != nil {
-		return 0, err
-	}
-
-	dropped := 0
-
-	for id, m := range d.inbox {
-		if m.Task != "" && m.ReceivedAt.Before(before) && d.channels[m.Channel].Channel.Bot == bot {
-			delete(d.inbox, id)
-
-			dropped++
-		}
-	}
-
-	return dropped, nil
-}
-
 func (t *tx) DropAttentions(_ context.Context, bot port.BotID, before time.Time) (int, error) {
 	d, err := t.live()
 	if err != nil {

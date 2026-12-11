@@ -109,7 +109,7 @@ func (a *agent) SetMemberRole(ctx context.Context, p port.Principal, to port.Mem
 // it, so no state has a member gone and its sharing left. Storage refuses
 // the last owner's removal, which rolls the withdrawal back with it.
 func (a *agent) RemoveMember(ctx context.Context, p port.Principal, team port.TeamID, account port.AccountID) error {
-	var gone []archived
+	var open []openTask
 
 	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
 		action := port.ManageMembers
@@ -133,7 +133,7 @@ func (a *agent) RemoveMember(ctx context.Context, p port.Principal, team port.Te
 			}
 		}
 
-		if gone, err = withdraw(ctx, tx, p, m); err != nil {
+		if open, err = withdraw(ctx, tx, p, m); err != nil {
 			return err
 		}
 
@@ -147,7 +147,7 @@ func (a *agent) RemoveMember(ctx context.Context, p port.Principal, team port.Te
 		return fmt.Errorf("remove member: %w", err)
 	}
 
-	if err := a.stopAll(ctx, gone, accountStream(p.Account.ID)); err != nil {
+	if err := a.stopAll(ctx, open, accountStream(p.Account.ID)); err != nil {
 		return fmt.Errorf("remove member: %w", err)
 	}
 

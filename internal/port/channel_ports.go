@@ -301,14 +301,23 @@ type Meeting interface {
 	// in, and fails with ErrMeetingNotAdmitted when it did not.
 	JoinMeeting(ctx context.Context, url, name string) error
 
-	// Captions returns the caption lines after line after, oldest first.
-	Captions(ctx context.Context, after int) ([]Caption, error)
+	// Captions returns the caption lines after line after, oldest first,
+	// and the tab of the meeting they were read from.
+	Captions(ctx context.Context, after int) (CaptionRead, error)
 
 	// LeaveMeeting leaves the meeting and closes its tab.
 	LeaveMeeting(ctx context.Context) error
 
 	// Close ends the connection; a meeting joined stays joined.
 	Close() error
+}
+
+// CaptionRead is what one read of a meeting's captions returned: the lines,
+// and the tab they came from, which a hold on the tab refuses. A read that
+// failed names no tab.
+type CaptionRead struct {
+	Tab   TabID
+	Lines []Caption
 }
 
 // Caption is one finished line of a meeting's captions. Speaker and Text are

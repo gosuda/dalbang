@@ -19,7 +19,8 @@ import (
 const channelMessageTool port.ToolName = "channel_message"
 
 // errUnfit refuses a received message that does not pass
-// port.ChannelMessage.Check for its channel, which it never will.
+// port.ChannelMessage.Check for its channel, or whose ID or reply address
+// holds a secret (maskInbound), which it never will.
 var errUnfit = &port.InvalidError{Field: "message", Reason: "must be a message its channel can keep: a sender, text and reply address of the channel's shape"}
 
 // errChannelOff refuses a message of a disabled channel, which receives
@@ -28,12 +29,12 @@ var errChannelOff = errors.New("the channel is disabled")
 
 // receive stores in, received on channel id, as a waiting message with
 // every secret the scrubber knows masked in its sender, text and subject,
-// and
-// starts a task for the bot's oldest waiting message when the bot has none
-// open. A message stored before fails with ErrConflict, one past the
+// and starts a task for the bot's oldest waiting message when the bot has
+// none open. A message stored before fails with ErrConflict, one past the
 // channel's MaxWaitingChannelMessages with ErrRateLimited, one that does
-// not fit the channel with errUnfit, one of a disabled channel with
-// errChannelOff, and one of an archived bot with errArchived.
+// not fit the channel, or holds a secret in its ID or reply address, with
+// errUnfit, one of a disabled channel with errChannelOff, and one of an
+// archived bot with errArchived.
 func (a *agent) receive(ctx context.Context, id port.ChannelID, in port.ChannelInbound) error {
 	var bot port.BotID
 
@@ -54,9 +55,12 @@ func (a *agent) receive(ctx context.Context, id port.ChannelID, in port.ChannelI
 			return err
 		}
 
-		in.From, in.Text, in.ReplyTo.Subject = port.UntrustedText(s.text(string(in.From))), port.UntrustedText(s.text(string(in.Text))), s.text(in.ReplyTo.Subject)
+		masked, err := maskInbound(s, in)
+		if err != nil {
+			return err
+		}
 
-		m := port.ChannelMessage{ID: port.ChannelMessageID(rand.Text()), Channel: id, ChannelInbound: in}
+		m := port.ChannelMessage{ID: port.ChannelMessageID(rand.Text()), Channel: id, ChannelInbound: masked}
 		if m.Check(rec.Channel.Spec.Kind()) != nil {
 			return errUnfit
 		}
@@ -83,6 +87,23 @@ func (a *agent) receive(ctx context.Context, id port.ChannelID, in port.ChannelI
 	logDispatch(ctx, bot, a.dispatch(ctx, bot))
 
 	return nil
+}
+
+// maskInbound returns in with every secret of s masked in its sender, text
+// and subject, the parts a service may echo one into. A secret in its ID or in
+// where a reply goes fails with errUnfit: masked, that would name another
+// message or place, and a reply carries it to the service, or to the
+// sender, as an In-Reply-To or a recipient.
+func maskInbound(s scrubber, in port.ChannelInbound) (port.ChannelInbound, error) {
+	for _, id := range []string{in.ExternalID, in.ReplyTo.Conversation, in.ReplyTo.Thread, in.ReplyTo.ServiceURL} {
+		if s.text(id) != id {
+			return port.ChannelInbound{}, errUnfit
+		}
+	}
+
+	in.From, in.Text, in.ReplyTo.Subject = port.UntrustedText(s.text(string(in.From))), port.UntrustedText(s.text(string(in.Text))), s.text(in.ReplyTo.Subject)
+
+	return in, nil
 }
 
 // dispatch starts a task for the oldest message waiting on bot's channels,

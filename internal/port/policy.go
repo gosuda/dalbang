@@ -299,8 +299,8 @@ func PublicAddr(a netip.Addr) bool {
 // it for good. Each period is MinRetentionDays to MaxRetentionDays.
 type RetentionPolicy struct {
 	// MessagesDays sweeps, every day, the transcript messages of the team's
-	// members' bots, the messages their channels received that a task took
-	// up, the images only they named, the events of the bots' streams and
+	// members' bots, the messages their channels received, taken up or
+	// waiting, the images only they named, the events of the bots' streams and
 	// their ended attentions, older than the period.
 	MessagesDays int `json:"messages_days"`
 	// ComputersDays destroys a member's computer and its files once no task

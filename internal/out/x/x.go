@@ -27,7 +27,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"gosuda.org/dalbang/internal/port"
 )
@@ -238,8 +237,8 @@ func mentionsOf(page timeline) ([]port.XMention, error) {
 
 		mentions = append(mentions, port.XMention{
 			PostID: p.ID, AuthorID: p.AuthorID,
-			Author: port.UntrustedText(cleanLine(usernames[p.AuthorID], port.MaxChannelSenderRunes)),
-			Text:   port.UntrustedText(cleanText(p.Text, port.MaxChannelTextRunes)),
+			Author: port.ChannelSender(usernames[p.AuthorID]),
+			Text:   port.ChannelText(p.Text),
 			At:     p.CreatedAt,
 		})
 	}
@@ -520,43 +519,4 @@ func (c *Client) newRequest(ctx context.Context, r request) (*http.Request, erro
 // isID reports whether s is an X post or user ID: 1 to 19 decimal digits.
 func isID(s string) bool {
 	return s != "" && len(s) <= maxPostIDBytes && !strings.ContainsFunc(s, func(r rune) bool { return r < '0' || r > '9' })
-}
-
-// cleanLine cuts s to maxRunes and puts a space for each control
-// character, so it is one line.
-func cleanLine(s string, maxRunes int) string {
-	return cut(strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
-			return ' '
-		}
-
-		return r
-	}, strings.ToValidUTF8(s, string(utf8.RuneError))), maxRunes)
-}
-
-// cleanText cuts s to maxRunes, turns CR LF and a lone CR into LF, and puts
-// a space for each other control character but tab and LF.
-func cleanText(s string, maxRunes int) string {
-	s = strings.ReplaceAll(strings.ToValidUTF8(s, string(utf8.RuneError)), "\r\n", "\n")
-
-	return cut(strings.Map(func(r rune) rune {
-		switch {
-		case r == '\r':
-			return '\n'
-		case r == '\t', r == '\n':
-			return r
-		case r < ' ' || r == 0x7f:
-			return ' '
-		default:
-			return r
-		}
-	}, s), maxRunes)
-}
-
-func cut(s string, maxRunes int) string {
-	if utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-
-	return string([]rune(s)[:maxRunes])
 }

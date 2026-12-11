@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -242,6 +243,53 @@ func TestBrowser_activeTabIsTheVisiblePageShownLast(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestBrowser_tabsNameThePagesAndEveryReadNamesItsTab: Tabs lists the pages
+// Chrome has open and no other target, the tab in front, a page read from it
+// and a navigation of it all name the tab by the ID of its page, and a page
+// that closes is no longer listed.
+func TestBrowser_tabsNameThePagesAndEveryReadNamesItsTab(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fc := newFakeChrome(t,
+			&fakePage{id: "worker", kind: "service_worker", url: "https://front.example/sw.js"},
+			&fakePage{id: "background", kind: "page", url: "https://background.example/"},
+			frontPage())
+		fc.on("Page.navigate", loadBeforeReply)
+
+		b := dial(t, fc)
+
+		wantTabs(t, b, "background", "front")
+
+		page, err := b.ReadPage(t.Context())
+		wantFront(t, "ReadPage", page.Tab, err)
+		wantFront(t, "ActiveTab", activeTab(t, b).ID, nil)
+
+		moved, err := b.Navigate(t.Context(), nextURL)
+		wantFront(t, "Navigate", moved.ID, err)
+
+		fc.closePage("background")
+		wantTabs(t, b, "front")
+	})
+}
+
+// wantFront fails the test unless a call named from, which returned the tab
+// got and err, named tab front.
+func wantFront(t *testing.T, from string, got port.TabID, err error) {
+	t.Helper()
+
+	if err != nil || got != "front" {
+		t.Errorf("%s named tab %q, %v; want front", from, got, err)
+	}
+}
+
+// wantTabs fails the test unless b lists the tabs want, in this order.
+func wantTabs(t *testing.T, b port.Browser, want ...port.TabID) {
+	t.Helper()
+
+	if tabs, err := b.Tabs(t.Context()); err != nil || !slices.Equal(tabs, want) {
+		t.Errorf("Tabs = %q, %v; want %q", tabs, err, want)
 	}
 }
 

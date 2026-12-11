@@ -1462,8 +1462,10 @@ A **member** answer:
   commands runs none until it starts again.
 - `retention.messages_days` deletes, once a day, from every bot of the
   team's members, chats with Team Bots included, the transcript messages,
-  the bot's events and its [attentions](#attention) that ended, whose words
-  repeat those of its answers and cards, older than the period. A bot with a task under way
+  the bot's events, the messages its channels received, whether a task took
+  one up or it still waits, and its [attentions](#attention) that ended,
+  whose words repeat those of its answers and cards, older than the period.
+  A bot with a task under way
   waits for the next day; a task waits on a card 30 days at most, since a
   card lapses by then. A deletion ends just before a user message, so a
   conversation never opens with an answer or a tool result, and a few
@@ -2214,8 +2216,11 @@ public, so the bot's answers stay in its chat.
 
 Tokens, secrets and passwords live in the account's vault, as items the
 channel names, and reach no model; the vault scrubber masks every value
-of them in what tasks read. An X link keeps no token of the person's: it
-keeps their X user ID and username alone.
+of them in what tasks read. A message whose ID or reply address holds one
+is refused and kept nowhere, since a masked ID would name another message.
+An X link keeps no token of the person's: it keeps their X user ID and
+username alone. A team's `retention.messages_days` deletes a channel's
+messages with its bot's transcript.
 
 A **channel** answer:
 
@@ -2289,8 +2294,8 @@ This adds a channel to the bot and checks it, as Test does.
 - Request: channel input.
 - 201: the channel. A check that fails is no error: the channel comes back
   `failed`.
-- Errors: `not_found`, `conflict` (the bot has a channel of the kind, or
-  is archived), `invalid`.
+- Errors: `not_found`, `conflict` (the bot has a channel of the kind, is
+  archived, or is a chat with a Team Bot, which holds none), `invalid`.
 
 ### `PUT /v1/channels/{id}` (auth)
 
@@ -2366,7 +2371,8 @@ On a server whose operator configured no X account, both routes answer
 This starts a link of the caller's X account to the bot, their main bot.
 
 - 200: `{"sign_in_url":"..."}`: open it in a browser.
-- Errors: `not_found`, `conflict` (the bot is archived).
+- Errors: `not_found`, `conflict` (the bot is archived, or is a chat with a
+  Team Bot, which holds no channel).
 
 ### `GET /v1/x/oauth/callback?state=<state>&code=<code>`
 

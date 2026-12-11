@@ -82,12 +82,15 @@ func TestJoinMeeting_oneJoinAtATime(t *testing.T) {
 	})
 }
 
-// captioningPage is a meeting tab that a fill reached, as when a person
-// brought it to the front: its captions show each value filled into it.
+// captioningPage is a browser one of whose tabs is the meeting's, which a
+// fill reaches when a person has brought that tab to the front: the captions
+// show each value filled into the meeting tab, and a tab beside it, which the
+// fill reaches instead, leaves them alone.
 type captioningPage struct {
-	*fillingBrowser
+	*tabbedBrowser
 
 	meetings *channels.Meetings
+	meeting  port.TabID
 }
 
 func (p captioningPage) DialBrowser(context.Context, port.GuestDialer) (port.Browser, error) {
@@ -95,7 +98,12 @@ func (p captioningPage) DialBrowser(context.Context, port.GuestDialer) (port.Bro
 }
 
 func (p captioningPage) FillForm(ctx context.Context, req port.FillRequest) error {
-	if err := p.fillingBrowser.FillForm(ctx, req); err != nil {
+	tab, err := p.ActiveTab(ctx)
+	if err != nil {
+		return err
+	}
+
+	if err := p.tabbedBrowser.FillForm(ctx, req); err != nil || tab.ID != p.meeting {
 		return err
 	}
 
@@ -110,24 +118,42 @@ func (p captioningPage) FillForm(ctx context.Context, req port.FillRequest) erro
 	return nil
 }
 
+// newCaptioningBots returns bots whose browser has the payment tab, in
+// front, and the meeting's tab behind it unless inFront, and whose meeting
+// says Good morning. It returns the browser too, for a person's moves.
+func newCaptioningBots(t *testing.T, inFront bool) (*bots, *tabbedBrowser) {
+	t.Helper()
+
+	browser, payTab := newTabbedBrowser()
+	meetingTab := browser.open("https://meet.google.com/abc-defg-hij")
+
+	if !inFront {
+		browser.show(payTab)
+	}
+
+	meetings := &channels.Meetings{Tab: meetingTab}
+	page := captioningPage{tabbedBrowser: browser, meetings: meetings, meeting: meetingTab}
+	meetings.Say("Ada", "Good morning")
+
+	return newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: page, Channels: app.Channels{Meetings: meetings}}), browser
+}
+
+var joinStandup = model.Call("call-join", "join_meeting", map[string]string{"url": "https://meet.google.com/abc-defg-hij"})
+
 // TestReadCaptions_heldPageKeepsAShortValue: the captions are page text,
 // so they read as usual before a fill, and once a fill writes a value too
-// short to mask, read_captions refuses as the browser tool does, and the
-// model never sees the value the captions echo.
+// short to mask into the meeting tab, read_captions refuses as the browser
+// tool does, and the model never sees the value the captions echo.
 func TestReadCaptions_heldPageKeepsAShortValue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		meetings := &channels.Meetings{}
-		page := captioningPage{fillingBrowser: &fillingBrowser{}, meetings: meetings}
-		b := newBotsOn(t, nil, port.ComputerFunctions, app.Agent{Browsers: page, Channels: app.Channels{Meetings: meetings}})
+		b, _ := newCaptioningBots(t, true)
 		code := "980"
 		b.addItem(visa(code, "12/30"))
-		meetings.Say("Ada", "Good morning")
 
-		join := model.Call("call-join", "join_meeting", map[string]string{"url": "https://meet.google.com/abc-defg-hij"})
 		before := model.Call("call-before", "read_captions", map[string]any{})
 		fill := model.Call("call-fill", "fill_form", fillVisa)
 		after := model.Call("call-after", "read_captions", map[string]any{})
-		b.model.Script(model.Calls(join), model.Calls(before), model.Calls(fill), model.Calls(after), model.Text("Done."))
+		b.model.Script(model.Calls(joinStandup), model.Calls(before), model.Calls(fill), model.Calls(after), model.Text("Done."))
 
 		b.post("Join the standup and pay with the Visa")
 		b.allowAsAsked()
@@ -138,6 +164,61 @@ func TestReadCaptions_heldPageKeepsAShortValue(t *testing.T) {
 			t.Errorf("read_captions after the fill answered %q, want it refused while the captions may show the code", resultText(res))
 		}
 
+		wantModelNeverSaw(t, b, code)
+	})
+}
+
+// TestReadCaptions_heldMeetingTabStaysHeldWhenAnotherTabNavigates: the
+// captions are those of the meeting tab, so a fill that reached it holds
+// them until the tab closes. A tab beside it that navigates to another site,
+// with the meeting tab behind it, lifts nothing.
+func TestReadCaptions_heldMeetingTabStaysHeldWhenAnotherTabNavigates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, browser := newCaptioningBots(t, true)
+		code := "189"
+		b.addItem(visa(code, "01/29"))
+
+		b.model.Script(model.Calls(joinStandup), model.Calls(model.Call("call-fill", "fill_form", fillVisa)), model.Text("Joined and paid."))
+		b.post("Join the standup and pay with the Visa")
+		b.allowAsAsked()
+
+		decided := len(b.cards())
+
+		browser.open("https://example.com/")
+
+		away := model.Call("call-away", "browser", map[string]string{"action": "navigate", "url": "https://example.org/"})
+		after := model.Call("call-after", "read_captions", map[string]any{})
+		b.model.Script(model.Calls(away), model.Calls(after), model.Text("Done."))
+		b.post("Open example.org, then read the captions")
+		b.allowAsAskedAfter(decided)
+
+		wantResult(t, b, away.ID, "URL: https://example.org/")
+
+		if res, _ := lastResult(b.transcript(), after.ID); !res.Failed {
+			t.Errorf("read_captions after another tab navigated answered %q, want it refused: the meeting tab is held", resultText(res))
+		}
+
+		wantModelNeverSaw(t, b, code)
+	})
+}
+
+// TestReadCaptions_readWhileAnotherTabIsHeld: the captions are held with the
+// tab they come from and no other: a fill that reached the payment tab, with
+// the meeting tab behind it, leaves them readable.
+func TestReadCaptions_readWhileAnotherTabIsHeld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, _ := newCaptioningBots(t, false)
+		code := "901"
+		b.addItem(visa(code, "09/31"))
+
+		fill := model.Call("call-fill", "fill_form", fillVisa)
+		after := model.Call("call-after", "read_captions", map[string]any{})
+		b.model.Script(model.Calls(joinStandup), model.Calls(fill), model.Calls(after), model.Text("Done."))
+
+		b.post("Join the standup and pay with the Visa")
+		b.allowAsAsked()
+
+		wantResult(t, b, after.ID, "Ada: Good morning")
 		wantModelNeverSaw(t, b, code)
 	})
 }

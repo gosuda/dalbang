@@ -116,18 +116,19 @@ var readCaptionsTool = typedTool[readCaptionsArgs]{
 	Effect:      port.EffectRead,
 	Untrusted:   true,
 	run: func(ctx context.Context, env *taskEnv, a readCaptionsArgs) (toolResult, error) {
-		var lines []port.Caption
+		var read port.CaptionRead
 
 		err := env.meeting(ctx, false, func(ctx context.Context, m port.Meeting) error {
 			var err error
 
-			lines, err = m.Captions(ctx, a.After)
+			read, err = m.Captions(ctx, a.After)
 
 			return err
 		})
-		// The captions are page text, read through the browser a fill may
-		// have reached, so the browser tool's hold applies after the read.
-		if env.r.a.computers.machine(env.owner).pageHeld() {
+		// The captions are page text, read from a tab a fill may have
+		// reached, so the hold of that tab applies after the read. A read
+		// that failed names no tab, and is refused while any tab is held.
+		if env.r.a.computers.machine(env.owner).holds.refuses(read.Tab) {
 			return toolResult{}, errPageHeld
 		}
 
@@ -135,12 +136,12 @@ var readCaptionsTool = typedTool[readCaptionsArgs]{
 			return toolResult{}, err
 		}
 
-		if len(lines) == 0 {
+		if len(read.Lines) == 0 {
 			return textResult(fmt.Sprintf("No caption line after line %d yet.", a.After)), nil
 		}
 
 		var b strings.Builder
-		for _, c := range lines {
+		for _, c := range read.Lines {
 			fmt.Fprintf(&b, "[%d] %s: %s\n", c.Seq, c.Speaker, c.Text)
 		}
 

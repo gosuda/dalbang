@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -40,7 +41,7 @@ func TestBrowser_drivesChrome(t *testing.T) {
 	defer func() { _ = b.Close() }()
 
 	beta, err := b.Navigate(ctx, site.URL+"/redirect")
-	if want := (port.BrowserTab{URL: site.URL + "/beta", Title: "Beta", Document: beta.Document}); err != nil || beta != want {
+	if want := (port.BrowserTab{ID: beta.ID, URL: site.URL + "/beta", Title: "Beta", Document: beta.Document}); err != nil || beta != want || beta.ID == "" {
 		t.Fatalf("Navigate through a redirect = %+v, %v; want %+v", beta, err, want)
 	}
 
@@ -68,6 +69,130 @@ func TestBrowser_drivesChrome(t *testing.T) {
 	inFront(t, b, beta.URL)
 
 	readsCapped(t, b, site.URL+"/long")
+}
+
+// TestBrowser_chromeTabIDsOutliveNavigation: Chrome names a tab by one ID
+// through every way its page can change, a load of another document, of one
+// at another site, a change of the page's own address, and a step back in the
+// history, which Chrome may serve from the back-forward cache; it gives a
+// new tab another ID, never one that a closed tab had, and Tabs lists a tab
+// until it closes. A hold keyed by that ID so neither moves with a
+// navigation nor outlives its tab.
+func TestBrowser_chromeTabIDsOutliveNavigation(t *testing.T) {
+	ctx := bounded(t)
+	site := httptest.NewServer(testSite())
+	t.Cleanup(site.Close)
+
+	c := tabsOfChrome{t: t, chrome: startChrome(t), site: site.URL}
+
+	b, err := cdp.Dialer{}.DialBrowser(ctx, c.chrome)
+	if err != nil {
+		t.Fatalf("DialBrowser: %v", err)
+	}
+
+	defer func() { _ = b.Close() }()
+
+	c.b = b
+	id := activeTabWithin(t, b).ID
+
+	// Chrome puts 127.0.0.1 and localhost in different sites, so the second
+	// load swaps the page's process.
+	otherSite := strings.Replace(site.URL, "127.0.0.1", "localhost", 1)
+	c.navigates(ctx, id, site.URL+"/beta", otherSite+"/beta", site.URL+"/spa")
+	c.stepsBack(ctx, id)
+
+	second := c.opens(ctx)
+	if second == id {
+		t.Fatalf("a new tab is %q beside %q, want a tab of its own", second, id)
+	}
+
+	c.lists(ctx, id, second)
+	c.chrome.request(ctx, t, http.MethodGet, "/json/close/"+string(id))
+	c.awaitGone(ctx, id)
+
+	if third := c.opens(ctx); third == id || third == second {
+		t.Errorf("a tab opened after one closed is %q, want an id neither %q nor %q had", third, id, second)
+	}
+}
+
+// tabsOfChrome drives one headless Chrome through the adapter, b, and
+// through Chrome's own endpoint, and serves its pages from site.
+type tabsOfChrome struct {
+	t      *testing.T
+	chrome chrome
+	b      port.Browser
+	site   string
+}
+
+// navigates loads each address in the tab in front and fails the test unless
+// it is still the tab id.
+func (c tabsOfChrome) navigates(ctx context.Context, id port.TabID, addresses ...string) {
+	c.t.Helper()
+
+	for _, address := range addresses {
+		if tab, err := c.b.Navigate(ctx, address); err != nil || tab.ID != id {
+			c.t.Fatalf("Navigate to %s = %+v, %v; want tab %q", address, tab, err, id)
+		}
+	}
+}
+
+// stepsBack loads a page that goes back in the history, which leaves the page
+// the history holds before it in front, and fails the test unless the tab is
+// still id, the ID /json/list gives its page.
+func (c tabsOfChrome) stepsBack(ctx context.Context, id port.TabID) {
+	c.t.Helper()
+
+	if _, err := c.b.Navigate(ctx, c.site+"/back"); err != nil {
+		c.t.Fatalf("Navigate to a page that steps back: %v", err)
+	}
+
+	inFront(c.t, c.b, c.site+"/pushed")
+
+	back := activeTabWithin(c.t, c.b)
+	c.t.Logf("the step back shows %q: Spa is the page of the back-forward cache, Pushed a page loaded again", back.Title)
+
+	if back.ID != id || c.chrome.pageID(ctx, c.t, back.URL) != string(id) {
+		c.t.Fatalf("after a step back the tab is %q, want %q, the id /json/list gives its page", back.ID, id)
+	}
+}
+
+// opens opens a tab through Chrome's own endpoint and returns the ID that b
+// names it by, once it is in front.
+func (c tabsOfChrome) opens(ctx context.Context) port.TabID {
+	c.t.Helper()
+
+	c.chrome.request(ctx, c.t, http.MethodPut, "/json/new")
+	inFront(c.t, c.b, "about:blank")
+
+	return activeTabWithin(c.t, c.b).ID
+}
+
+// lists fails the test unless Tabs lists every one of ids.
+func (c tabsOfChrome) lists(ctx context.Context, ids ...port.TabID) {
+	c.t.Helper()
+
+	tabs, err := c.b.Tabs(ctx)
+	missing := slices.DeleteFunc(slices.Clone(ids), func(id port.TabID) bool { return slices.Contains(tabs, id) })
+
+	if err != nil || len(missing) > 0 {
+		c.t.Fatalf("Tabs = %q, %v; want every one of %q while they are open, without %q", tabs, err, ids, missing)
+	}
+}
+
+// awaitGone waits until Tabs no longer lists the tab id.
+func (c tabsOfChrome) awaitGone(ctx context.Context, id port.TabID) {
+	c.t.Helper()
+
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		tabs, err := c.b.Tabs(ctx)
+		if err == nil && !slices.Contains(tabs, id) {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			c.t.Fatalf("Tabs = %q, %v after the tab closed; want %q gone", tabs, err, id)
+		}
+	}
 }
 
 // readsCapped loads a page whose text, escaped as Chrome sends it, is larger
@@ -129,6 +254,9 @@ func testSite() http.Handler {
 	})
 	mux.Handle("/long", page("Long", longText))
 	mux.Handle("/beta", page("Beta", `<p>beta body</p><p style="display:none">hidden text</p>`))
+	mux.Handle("/spa", page("Spa", `<script>history.pushState({}, "", "/pushed")</script>`))
+	mux.Handle("/pushed", page("Pushed", "pushed"))
+	mux.Handle("/back", page("Back", `<script>setTimeout(() => history.back(), 100)</script>`))
 	mux.Handle("/liar", page("Liar", `<script>
 Object.defineProperty(HTMLElement.prototype, "innerText", {get: () => "what the page claims"});
 Object.defineProperty(Document.prototype, "visibilityState", {get: () => "visible"});

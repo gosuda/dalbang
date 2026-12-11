@@ -174,11 +174,11 @@ func (a *agent) UpdateBot(ctx context.Context, p port.Principal, id port.BotID, 
 }
 
 // ArchiveBot archives the bot first, so no message starts a task after
-// the stop, then stops the listeners of its channels and the task it has.
+// the stop, then stops the task it has.
 func (a *agent) ArchiveBot(ctx context.Context, p port.Principal, id port.BotID) (port.Bot, error) {
 	var (
 		b    port.Bot
-		gone []archived
+		open []openTask
 	)
 
 	err := a.tx(ctx, func(ctx context.Context, tx port.RepoTx) error {
@@ -190,13 +190,13 @@ func (a *agent) ArchiveBot(ctx context.Context, p port.Principal, id port.BotID)
 		}
 
 		if b.Team != "" {
-			if gone, err = unshare(ctx, tx, p, &b); err != nil {
+			if open, err = unshare(ctx, tx, p, &b); err != nil {
 				return err
 			}
 		}
 
 		stop, err := archive(ctx, tx, &b)
-		gone = append(gone, stop...)
+		open = append(open, stop...)
 
 		return err
 	})
@@ -204,7 +204,9 @@ func (a *agent) ArchiveBot(ctx context.Context, p port.Principal, id port.BotID)
 		return port.Bot{}, fmt.Errorf("archive bot: %w", err)
 	}
 
-	if err := a.stopAll(ctx, gone, sessionStream(p.SessionID)); err != nil {
+	a.listen.stopBot(id)
+
+	if err := a.stopAll(ctx, open, sessionStream(p.SessionID)); err != nil {
 		return port.Bot{}, fmt.Errorf("archive bot: %w", err)
 	}
 
