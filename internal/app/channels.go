@@ -148,7 +148,7 @@ func (a *agent) CreateChannel(ctx context.Context, p port.Principal, bot port.Bo
 
 	a.listen.restart(ctx, rec)
 
-	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
+	c, _, err := a.check(ctx, rec, sessionStream(p.SessionID))
 	if err != nil {
 		return port.Channel{}, fmt.Errorf("create channel: %w", err)
 	}
@@ -200,7 +200,7 @@ func (a *agent) UpdateChannel(ctx context.Context, p port.Principal, id port.Cha
 
 	a.listen.restart(ctx, rec)
 
-	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
+	c, _, err := a.check(ctx, rec, sessionStream(p.SessionID))
 	if err != nil {
 		return port.Channel{}, fmt.Errorf("update channel: %w", err)
 	}
@@ -252,15 +252,17 @@ func (a *agent) TestChannel(ctx context.Context, p port.Principal, id port.Chann
 		return port.Channel{}, fmt.Errorf("test channel: %w", err)
 	}
 
-	c, err := a.check(ctx, rec, sessionStream(p.SessionID))
+	c, reads, err := a.check(ctx, rec, sessionStream(p.SessionID))
 	if err != nil {
 		return port.Channel{}, fmt.Errorf("test channel: %w", err)
 	}
 
-	// A channel the check finds working gets its listener back when it
-	// stopped or failed; a running one on a channel that was ready keeps its
-	// connection, and one the check finds failing would fail again.
-	if c.State == port.ChannelReady && (rec.Channel.State == port.ChannelFailed || !a.listen.runs(id)) {
+	// A channel the check finds able to take messages gets its listener
+	// back when it stopped, or when the check cleared a failure; a running
+	// one on a channel that was ready keeps its connection, and one the
+	// check finds failing would fail again. A mailbox whose outgoing server
+	// alone fails takes messages.
+	if reads && (!a.listen.runs(id) || (c.State == port.ChannelReady && rec.Channel.State == port.ChannelFailed)) {
 		rec.Channel = c
 		a.listen.restart(ctx, rec)
 	}
@@ -285,39 +287,46 @@ func ownedChannel(ctx context.Context, tx port.RepoTx, p port.Principal, id port
 }
 
 // check checks rec's channel now and records the state the check finds.
-// It runs to its end though ctx ends, within channelCheckTimeout: the
-// change it checks is stored already, so its state must follow.
-func (a *agent) check(ctx context.Context, rec port.ChannelRecord, actor string) (port.Channel, error) {
+// It returns the channel as stored, and whether it can take messages, as
+// probe says. It runs to its end though ctx ends, within
+// channelCheckTimeout: the change it checks is stored already, so its state
+// must follow.
+func (a *agent) check(ctx context.Context, rec port.ChannelRecord, actor string) (port.Channel, bool, error) {
 	ctx = context.WithoutCancel(ctx)
 
-	problem, err := a.probe(ctx, rec)
+	problem, reads, err := a.probe(ctx, rec)
 	if err != nil {
-		return port.Channel{}, err
+		return port.Channel{}, false, err
 	}
 
-	return a.recordState(ctx, rec.Channel.ID, problem, actor)
+	c, err := a.recordState(ctx, rec.Channel.ID, problem, actor)
+
+	return c, reads, err
 }
 
 // probe checks rec's channel: its vault items, and a sign-in to its service
-// with them. It returns the problem it found, empty for none, and fails
-// only on storage.
-func (a *agent) probe(ctx context.Context, rec port.ChannelRecord) (port.ChannelProblem, error) {
+// with them. It returns the problem it found, empty for none, and whether
+// the channel can take messages with it: a mailbox whose outgoing server
+// alone fails can. It fails only on storage.
+func (a *agent) probe(ctx context.Context, rec port.ChannelRecord) (port.ChannelProblem, bool, error) {
 	creds, problem, err := a.credsOf(ctx, rec)
 	if problem != "" || err != nil {
-		return problem, err
+		return problem, false, err
 	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, channelCheckTimeout)
 	defer cancel()
 
-	problem = problemOf(a.signIn(checkCtx, rec.Channel.Spec, creds))
+	err = a.signIn(checkCtx, rec.Channel.Spec, creds)
+
+	problem = problemOf(err)
 	if problem != "" {
 		// The log quotes no error: a service's answer can echo what it was
 		// sent.
 		slog.WarnContext(ctx, "a channel's check failed", "channel", rec.Channel.ID, "kind", rec.Channel.Spec.Kind(), "problem", problem)
 	}
 
-	return problem, nil
+	return problem, err == nil || errors.Is(err, errOutgoing), nil
 }
 
 // credsOf opens the vault items of rec's channel. It returns the problem
@@ -344,7 +353,12 @@ func (a *agent) credsOf(ctx context.Context, rec port.ChannelRecord) (channelCre
 	return creds, "", err
 }
 
-// signIn signs in to spec's service with creds, sending nothing.
+// errOutgoing marks a failure of a mailbox's outgoing server alone: the
+// channel still reads its folder, and only its replies fail.
+var errOutgoing = errors.New("the outgoing mail server failed")
+
+// signIn signs in to spec's service with creds, sending nothing. A
+// mailbox's outgoing server that fails fails with errOutgoing.
 func (a *agent) signIn(ctx context.Context, spec port.ChannelSpec, creds channelCreds) error {
 	switch s := spec.(type) {
 	case port.SlackChannel:
@@ -359,7 +373,11 @@ func (a *agent) signIn(ctx context.Context, spec port.ChannelSpec, creds channel
 			return err
 		}
 
-		return a.ch.SMTP.CheckSMTP(ctx, smtpLogin(s, creds))
+		if err := a.ch.SMTP.CheckSMTP(ctx, smtpLogin(s, creds)); err != nil {
+			return fmt.Errorf("%w: %w", errOutgoing, err)
+		}
+
+		return nil
 	case port.XChannel:
 		_, err := a.ch.X.XMentions(ctx, "")
 

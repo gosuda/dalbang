@@ -279,9 +279,11 @@ func (a *agent) listenOn(ctx context.Context, id port.ChannelID) {
 
 // listenRound runs one round on rec's channel and records the state it
 // found. It returns the failures in a row so far, and whether the listener
-// stops: ctx ended, or the channel's items or credentials failed.
+// stops: ctx ended, or the channel's items or credentials failed. A round
+// that read its folder neither stops the listener nor slows it, whatever
+// the outgoing server said, since reading needs no outgoing server.
 func (a *agent) listenRound(ctx context.Context, rec port.ChannelRecord, failures int) (int, bool) {
-	problem, err := a.round(ctx, rec)
+	problem, read, err := a.round(ctx, rec)
 	if ctx.Err() != nil {
 		return failures, true
 	}
@@ -295,6 +297,8 @@ func (a *agent) listenRound(ctx context.Context, rec port.ChannelRecord, failure
 		slog.WarnContext(ctx, "a channel's listener failed and tries again", "channel", rec.Channel.ID, "failures", failures+1, "err", err)
 
 		return failures + 1, false
+	case read:
+		return 0, false
 	case problem == port.ProblemChannelItem, problem == port.ProblemChannelCredentials:
 		return failures, true
 	case problem != "":
@@ -348,32 +352,32 @@ func (a *agent) stillListened(ctx context.Context, id port.ChannelID) (port.Chan
 	return rec, err == nil && listened(rec.Channel) && b.Status != port.BotArchived, err
 }
 
-// round listens on rec's channel once and returns the problem it found. A
-// Slack round holds the connection, marked ready once the tokens sign in,
-// until it fails; a mailbox round reads the folder once and signs in to the
-// outgoing server.
-func (a *agent) round(ctx context.Context, rec port.ChannelRecord) (port.ChannelProblem, error) {
+// round listens on rec's channel once and returns the problem it found,
+// and whether it read its folder. A Slack round holds the connection,
+// marked ready once the tokens sign in, until it fails; a mailbox round
+// reads the folder once and signs in to the outgoing server.
+func (a *agent) round(ctx context.Context, rec port.ChannelRecord) (port.ChannelProblem, bool, error) {
 	creds, problem, err := a.credsOf(ctx, rec)
 	if problem != "" || err != nil {
-		return problem, err
+		return problem, false, err
 	}
 
 	switch s := rec.Channel.Spec.(type) {
 	case port.SlackChannel:
-		return a.holdSlack(ctx, rec, creds.slack)
+		return a.holdSlack(ctx, rec, creds.slack), false, nil
 	case port.MailboxChannel:
 		return a.readChannelMailbox(ctx, rec, s, creds)
 	default:
-		return "", fmt.Errorf("no listener reads %s channels", rec.Channel.Spec.Kind())
+		return "", false, fmt.Errorf("no listener reads %s channels", rec.Channel.Spec.Kind())
 	}
 }
 
 // holdSlack signs in with tokens and holds the channel's Socket Mode
 // connection, storing each message delivered. The channel is ready while a
 // connection is open, and failed while none can open.
-func (a *agent) holdSlack(ctx context.Context, rec port.ChannelRecord, tokens port.SlackTokens) (port.ChannelProblem, error) {
+func (a *agent) holdSlack(ctx context.Context, rec port.ChannelRecord, tokens port.SlackTokens) port.ChannelProblem {
 	if problem := problemOf(a.ch.Slack.CheckSlack(ctx, tokens)); problem != "" {
-		return problem, nil
+		return problem
 	}
 
 	id := rec.Channel.ID
@@ -393,7 +397,7 @@ func (a *agent) holdSlack(ctx context.Context, rec port.ChannelRecord, tokens po
 		return err
 	})
 
-	return problemOf(err), nil
+	return problemOf(err)
 }
 
 // passedOver reports whether err, from receive, refuses a message for good:
@@ -447,20 +451,21 @@ func mailCursorOf(cursor, source string) (mailCursor, error) {
 // MaxWaitingChannelMessages, holds the cursor before it, so the next read
 // gets it again. A read that stored what it could then signs in to the
 // outgoing server, sending nothing, so the state it records covers the
-// replies, as a Test's does.
-func (a *agent) readChannelMailbox(ctx context.Context, rec port.ChannelRecord, s port.MailboxChannel, creds channelCreds) (port.ChannelProblem, error) {
+// replies, as a Test's does; it reports that it read, so the listener
+// reads on whatever that server says.
+func (a *agent) readChannelMailbox(ctx context.Context, rec port.ChannelRecord, s port.MailboxChannel, creds channelCreds) (port.ChannelProblem, bool, error) {
 	source := mailSource(s, creds.username)
 
 	after, err := mailCursorOf(rec.Cursor, source)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	batch, err := a.mail.ReadMail(ctx, port.MailQuery{
 		Host: s.IMAPHost, Port: s.IMAPPort, Username: creds.username, Password: creds.password, Folder: s.Folder, After: after.MailMark, Max: mailBatch,
 	})
 	if err != nil {
-		return problemOf(err), nil
+		return problemOf(err), false, nil
 	}
 
 	next, held := a.storeMail(ctx, rec.Channel.ID, after, batch)
@@ -481,13 +486,13 @@ func (a *agent) readChannelMailbox(ctx context.Context, rec port.ChannelRecord, 
 	}
 
 	if held != nil {
-		return "", held
+		return "", false, held
 	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, channelCheckTimeout)
 	defer cancel()
 
-	return problemOf(a.ch.SMTP.CheckSMTP(checkCtx, smtpLogin(s, creds))), nil
+	return problemOf(a.ch.SMTP.CheckSMTP(checkCtx, smtpLogin(s, creds))), true, nil
 }
 
 // storeMail stores the messages of batch, read after after, oldest first,

@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -350,4 +351,46 @@ func TestMailbox_aReadKeepsASendFailure(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestMailbox_readsThoughItsOutgoingServerRefuses: reading mail needs no
+// outgoing server, so a mailbox whose SMTP login is refused reads on and
+// mail starts tasks, both on a listener that was running and on one that a
+// refused IMAP login stopped and a Test brings back once IMAP lets it in.
+func TestMailbox_readsThoughItsOutgoingServerRefuses(t *testing.T) {
+	for _, start := range []string{"running", "after a Test"} {
+		t.Run(start, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newChans(t)
+				c.model.Script(model.Hold())
+
+				if start == "after a Test" {
+					c.mail.fail(fmt.Errorf("NO [AUTHENTICATIONFAILED]: %w", port.ErrMailSignIn))
+				}
+
+				ch := c.create(c.mailboxInput())
+				c.smtp.Password = rand.Text()
+				c.startChannels()
+				synctest.Wait()
+
+				if start == "after a Test" {
+					c.mail.fail(nil)
+
+					if got, err := c.app.TestChannel(t.Context(), c.p, ch.ID); err != nil || got.Problem != port.ProblemChannelCredentials {
+						t.Fatalf("TestChannel of a mailbox whose SMTP login is refused: %+v, %v, want failed credentials", got, err)
+					}
+
+					synctest.Wait()
+				}
+
+				c.mail.deliver("carol@example.com", "Report", "Where is it?")
+				time.Sleep(5 * time.Minute)
+				synctest.Wait()
+
+				if started := len(c.tasksStarted()); started != 1 {
+					t.Errorf("%d tasks started on mail to a mailbox whose SMTP login is refused, want 1", started)
+				}
+			})
+		})
+	}
 }
