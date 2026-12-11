@@ -88,6 +88,23 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// saveSlack picks the app-level token and the bot token in the open Slack
+  /// dialog, and saves it.
+  Future<void> saveSlack(WidgetTester tester, String app, String bot) async {
+    for (final (label, name) in [
+      ('App-level token', app),
+      ('Bot token', bot),
+    ]) {
+      await tester.tap(
+        find.widgetWithText(DropdownButtonFormField<String>, label),
+      );
+      await tester.pumpAndSettle();
+      await choose(tester, name);
+    }
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+  }
+
   FilledButton save(WidgetTester tester) =>
       tester.widget(find.widgetWithText(FilledButton, 'Save'));
 
@@ -297,6 +314,66 @@ void main() {
       'spec': slack.toJson(),
       'enabled': false,
     });
+  });
+
+  testWidgets('a read of the channels begun before a save leaves the saved '
+      'settings standing, and the switch sends them', (tester) async {
+    api.items = [
+      item('app', VaultKind.secureValue, ['https://slack.com']),
+      item('bot', VaultKind.secureValue, ['https://slack.com']),
+      item('app2', VaultKind.secureValue, ['https://slack.com']),
+      item('bot2', VaultKind.secureValue, ['https://slack.com']),
+    ];
+    api.channelList = [channelOf(slack)];
+    await open(tester);
+
+    // A read that begins before the save, and answers after it.
+    api.channelGate = Completer();
+    final stale = workspace.readChannels();
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Edit the Slack channel'));
+    await tester.pumpAndSettle();
+    await saveSlack(tester, 'Item app2', 'Item bot2');
+    expect(api.channelCalls, ['update ch-1 slack']);
+
+    api.channelGate!.complete();
+    await stale;
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(api.channelInputs.last.toJson(), {
+      'spec': {
+        'kind': 'slack',
+        'app_token_item': 'app2',
+        'bot_token_item': 'bot2',
+      },
+      'enabled': false,
+    });
+  });
+
+  testWidgets('a read of the channels begun before a save keeps the channel '
+      'the save made', (tester) async {
+    api.items = [
+      item('app', VaultKind.secureValue, ['https://slack.com']),
+      item('bot', VaultKind.secureValue, ['https://slack.com']),
+    ];
+    await open(tester);
+
+    // A read that begins before the save, and answers after it.
+    api.channelGate = Completer();
+    final stale = workspace.readChannels();
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Add Slack'));
+    await tester.pumpAndSettle();
+    await saveSlack(tester, 'Item app', 'Item bot');
+    api.channelGate!.complete();
+    await stale;
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Edit the Slack channel'), findsOneWidget);
   });
 
   testWidgets('Link X account opens X sign-in in the browser, and its return '

@@ -86,6 +86,12 @@ final class Workspace extends ChangeNotifier {
   /// place in the order of all of them and the bot whose stream gave it, so
   /// a read begun before a change does not undo it.
   final _channelChanges = <String, (int, String, ChannelStateChanged)>{};
+
+  /// The channel each change or Test the person saved answered, with its
+  /// place in the same order, so a read begun before a save does not undo
+  /// it: the saved channel stands whole over what the read lists, as the
+  /// state of a stream's change does.
+  final _channelSaves = <String, (int, Channel)>{};
   var _channelChangeCount = 0;
   final _channelRead = Reread();
 
@@ -682,28 +688,45 @@ final class Workspace extends ChangeNotifier {
     }
   }
 
-  /// readChannels reads the account's channels. A state change the streams
-  /// gave after the read began stands over what it answers. A failed read
-  /// keeps the last list shown; the next poll reads it again.
+  /// readChannels reads the account's channels. A channel the person saved,
+  /// and a state change the streams gave, after the read began stand over
+  /// what it answers. A failed read keeps the last list shown; the next
+  /// poll reads it again.
   Future<void> readChannels() => _channelRead.run(() async {
     final begun = _channelChangeCount;
     try {
-      final read = await api.channels();
-      channels = [
-        for (final channel in read)
-          switch (_channelChanges[channel.id]) {
-            (final at, final botId, final change)
-                when at > begun && botId == channel.botId =>
-              channel.withState(change.state, change.problem),
-            _ => channel,
-          },
-      ];
+      channels = _standing(await api.channels(), begun);
       channelsError = null;
     } on Exception catch (e) {
       channelsError = e.toString();
     }
     _spreadChannels();
   });
+
+  /// _standing is read, the channels a read begun at begun listed, with
+  /// what came after it: each channel saved since stands whole, listed or
+  /// not, and the state a change gave since stands on it.
+  List<Channel> _standing(List<Channel> read, int begun) {
+    Channel newest(Channel channel) {
+      var standing = channel;
+      if (_channelSaves[channel.id] case (final at, final saved)
+          when at > begun && saved.botId == channel.botId) {
+        standing = saved;
+      }
+      if (_channelChanges[channel.id] case (final at, final botId, final change)
+          when at > begun && botId == standing.botId) {
+        standing = standing.withState(change.state, change.problem);
+      }
+      return standing;
+    }
+
+    final listed = {for (final channel in read) channel.id};
+    return [
+      for (final channel in read) newest(channel),
+      for (final MapEntry(value: (at, saved)) in _channelSaves.entries)
+        if (at > begun && !listed.contains(saved.id)) newest(saved),
+    ];
+  }
 
   /// _channelChanged moves a listed channel of botId to its new state, and
   /// reads the channels again for one the list does not hold yet. A change
@@ -728,11 +751,14 @@ final class Workspace extends ChangeNotifier {
     _spreadChannels();
   }
 
-  /// putChannel keeps the channel a change or a Test answered. Its state
-  /// stands over a read begun before it, as a stream's change does.
+  /// putChannel keeps the channel a change or a Test answered. The whole
+  /// channel stands over a read begun before it, as a stream's change does
+  /// its state.
   void putChannel(Channel channel) {
+    final at = ++_channelChangeCount;
+    _channelSaves[channel.id] = (at, channel);
     _channelChanges[channel.id] = (
-      ++_channelChangeCount,
+      at,
       channel.botId,
       ChannelStateChanged(
         channelId: channel.id,
