@@ -105,24 +105,56 @@ func TestClient_closeStopsReader(t *testing.T) {
 	}
 }
 
-// TestClient_serverHangUp: when the server goes away the Client stops with the
-// stream's error, and sending fails instead of hanging.
+// TestClient_serverHangUp: when the server goes away while the Client waits
+// for it, the Client stops with the end of the stream, io.EOF, and sending
+// fails instead of hanging.
 func TestClient_serverHangUp(t *testing.T) {
 	ctx, hangUp := context.WithCancel(t.Context())
 	defer hangUp()
 
 	end, _, _ := serve(ctx, t, rfbserver.Config{Image: testImage(8, 8)})
+	events := newEvents()
 
-	c, err := connect(t, end, rfb.Config{})
+	c, err := connect(t, end, rfb.Config{OnEvent: events.on})
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
+
+	// The Client reports an update once it has sent its request for the next
+	// one, so from here on it only reads.
+	await(t, events, func(rfb.Update) bool { return true })
 
 	hangUp()
 	wait(t, c.Done(), "the reader to stop")
 
 	if err := c.Err(); !errors.Is(err, io.EOF) {
 		t.Errorf("Err() = %v, want io.EOF", err)
+	}
+
+	if err := c.Key(rfb.KeyReturn, true); err == nil {
+		t.Error("Key after the server hung up returned no error")
+	}
+}
+
+// TestClient_serverGoneBeforeTheNextRequest: a server that hangs up before it
+// takes the request for the next update ends the stream at the Client's
+// write, so the Client stops with that write's error and sending fails
+// instead of hanging.
+func TestClient_serverGoneBeforeTheNextRequest(t *testing.T) {
+	end := scripted(t, flow(noneHandshake(), []step{
+		say(fbUpdate(rawRect(rect{0, 0, 1, 1}, [3]byte{1, 2, 3}))),
+		leave(),
+	})...)
+
+	c, err := connect(t, end, rfb.Config{})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	wait(t, c.Done(), "the reader to stop")
+
+	if err := c.Err(); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("Err() = %v, want io.ErrClosedPipe, the pipe's error for a write after its far end closed", err)
 	}
 
 	if err := c.Key(rfb.KeyReturn, true); err == nil {

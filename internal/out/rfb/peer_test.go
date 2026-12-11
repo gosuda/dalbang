@@ -28,16 +28,18 @@ const (
 )
 
 // step is one line of a scripted server: bytes it sends, bytes it expects to
-// read from the client, or a pause.
+// read from the client, a pause, or its leaving, which closes its end.
 type step struct {
 	send   []byte
 	expect []byte
 	pause  time.Duration
+	leave  bool
 }
 
 func say(b ...[]byte) step       { return step{send: bytes.Join(b, nil)} }
 func hear(b ...[]byte) step      { return step{expect: bytes.Join(b, nil)} }
 func pause(d time.Duration) step { return step{pause: d} }
+func leave() step                { return step{leave: true} }
 
 // lit makes a byte slice out of the values, for readable wire bytes.
 func lit(b ...byte) []byte { return b }
@@ -60,26 +62,38 @@ func be16(v int) []byte {
 // play runs the script against conn and reports the first mismatch.
 func play(conn net.Conn, steps []step) error {
 	for i, s := range steps {
-		if s.pause > 0 {
-			time.Sleep(s.pause)
+		if err := s.perform(conn); err != nil {
+			return fmt.Errorf("step %d: %w", i, err)
+		}
+	}
+
+	return nil
+}
+
+// perform does one step of a script on conn.
+func (s step) perform(conn net.Conn) error {
+	if s.pause > 0 {
+		time.Sleep(s.pause)
+	}
+
+	switch {
+	case s.leave:
+		return conn.Close()
+	case len(s.send) > 0:
+		if _, err := conn.Write(s.send); err != nil {
+			return fmt.Errorf("send: %w", err)
 		}
 
-		if len(s.send) > 0 {
-			if _, err := conn.Write(s.send); err != nil {
-				return fmt.Errorf("step %d: send: %w", i, err)
-			}
+		return nil
+	}
 
-			continue
-		}
+	got := make([]byte, len(s.expect))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
 
-		got := make([]byte, len(s.expect))
-		if _, err := io.ReadFull(conn, got); err != nil {
-			return fmt.Errorf("step %d: read: %w", i, err)
-		}
-
-		if !bytes.Equal(got, s.expect) {
-			return fmt.Errorf("step %d: client sent % x, want % x", i, got, s.expect)
-		}
+	if !bytes.Equal(got, s.expect) {
+		return fmt.Errorf("client sent % x, want % x", got, s.expect)
 	}
 
 	return nil
