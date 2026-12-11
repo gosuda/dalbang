@@ -1,5 +1,7 @@
 package dal
 
+import "slices"
+
 // step is one forward-only schema change. Its name is what the database
 // records, so a released step keeps its name and its SQL for good; a change
 // to the schema is a new step at the end of the list.
@@ -9,8 +11,12 @@ type step struct {
 }
 
 // Times are stored as RFC 3339 text in UTC, which keeps every nanosecond of
-// every time.Time and reads in a database shell.
-var schema = []step{
+// every time.Time and reads in a database shell. The steps of the native apps
+// come after every other step.
+var schema = slices.Concat(coreSteps, nativeSteps)
+
+// coreSteps are every step but those of the native apps.
+var coreSteps = []step{
 	{name: "create-setup", sql: `
 		CREATE TABLE setup (
 			id INTEGER PRIMARY KEY CHECK (id = 1),

@@ -118,6 +118,7 @@ type RepoTx interface {
 	SetupStore
 	AccountStore
 	SessionStore
+	SessionLookup
 	InviteStore
 	ComputerStore
 	EventLog
@@ -156,6 +157,11 @@ type RepoTx interface {
 	SSOFlowStore
 	RetentionStore
 	ExportCursorStore
+	AppCodeStore
+	EmailConfirmationStore
+	PushStore
+	AttentionStore
+	EscalationStore
 }
 
 // SetupStore keeps the setup token hash until the instance is claimed.
@@ -187,10 +193,21 @@ type AccountStore interface {
 	// AccountByEmail returns the account whose email matches, ignoring ASCII
 	// letter case, with its password hash.
 	AccountByEmail(ctx context.Context, email string) (Account, PasswordHash, error)
+
+	// ChangeAccountEmail replaces the email of the account id and clears
+	// Account.EmailConfirmed. It fails with ErrNotFound for an unknown id,
+	// and with ErrConflict when another account has the email, ignoring
+	// ASCII letter case: the account's own email in another letter case is
+	// no other account's.
+	ChangeAccountEmail(ctx context.Context, id AccountID, email string) error
+
+	// ConfirmAccountEmail sets Account.EmailConfirmed of the account id. It
+	// fails with ErrNotFound for an unknown id.
+	ConfirmAccountEmail(ctx context.Context, id AccountID) error
 }
 
-// SessionStore keeps sessions, found by the hashes of their tokens. Each
-// session names a stored account, and CreateSession refuses a session for a
+// SessionStore keeps sessions, which SessionLookup finds. Each session
+// names a stored account, and CreateSession refuses a session for a
 // missing one with a storage failure.
 type SessionStore interface {
 	// CreateSession stores s. It fails with ErrConflict when the ID or a
@@ -198,15 +215,6 @@ type SessionStore interface {
 	// hash stays taken for as long as SessionByRefresh finds it, rotated away
 	// or not, so one refresh token never names two sessions.
 	CreateSession(ctx context.Context, s SessionRecord) error
-
-	// SessionByAccess returns the session whose current access hash is h,
-	// revoked or not.
-	SessionByAccess(ctx context.Context, h TokenHash) (SessionRecord, error)
-
-	// SessionByRefresh returns the session whose refresh hash is h now or was
-	// h before a rotation, revoked or not. A result whose
-	// Current.RefreshHash differs from h means h was rotated away: a reuse.
-	SessionByRefresh(ctx context.Context, h TokenHash) (SessionRecord, error)
 
 	// RotateSession replaces the current hashes and expiries of session id
 	// with next. The refresh hash it replaces stays findable through
@@ -219,6 +227,23 @@ type SessionStore interface {
 	// with ErrConflict when the session was revoked before, so one session
 	// gets one revocation.
 	RevokeSession(ctx context.Context, id SessionID) error
+}
+
+// SessionLookup finds stored sessions, revoked or not: by the hashes of
+// their tokens, and by ID.
+type SessionLookup interface {
+	// SessionByAccess returns the session whose current access hash is h,
+	// revoked or not.
+	SessionByAccess(ctx context.Context, h TokenHash) (SessionRecord, error)
+
+	// SessionByRefresh returns the session whose refresh hash is h now or was
+	// h before a rotation, revoked or not. A result whose
+	// Current.RefreshHash differs from h means h was rotated away: a reuse.
+	SessionByRefresh(ctx context.Context, h TokenHash) (SessionRecord, error)
+
+	// Session returns session id, revoked or not, so the push rung can skip
+	// the subscriptions of a session that ended.
+	Session(ctx context.Context, id SessionID) (SessionRecord, error)
 }
 
 // InviteStore keeps invites, found by the hashes of their codes. Each invite

@@ -59,7 +59,7 @@ func (a *agent) DecideApproval(ctx context.Context, p port.Principal, id port.Ap
 			return err
 		}
 
-		return appendEvents(ctx, tx, sessionStream(p.SessionID), decidedFact(bot, rec.Card, decision))
+		return cardDecided{bot, rec.Card, decision}.log(ctx, tx, sessionStream(p.SessionID))
 	})
 	if err != nil {
 		return fmt.Errorf("decide approval: %w", err)
@@ -160,10 +160,32 @@ func (r *runner) denyCard(ctx context.Context, tx port.RepoTx, id port.ApprovalI
 	case err != nil:
 		return nil, err
 	default:
-		return []fact{decidedFact(r.bot, rec.Card, d)}, nil
+		return cardDecided{r.bot, rec.Card, d}.facts(ctx, tx)
 	}
 }
 
-func decidedFact(bot port.BotID, card port.ApprovalCard, d port.CardDecision) fact {
-	return fact{botStream(bot), port.ApprovalDecided{Approval: card.ID, Digest: card.Digest, Verdict: d.Verdict, Source: d.Source, Rule: d.Rule}}
+// cardDecided is the decision d on card, of bot's.
+type cardDecided struct {
+	bot  port.BotID
+	card port.ApprovalCard
+	d    port.CardDecision
+}
+
+// facts resolves the card's attention and returns approval.decided and
+// attention.ended to log.
+func (c cardDecided) facts(ctx context.Context, tx port.RepoTx) ([]fact, error) {
+	decided := fact{botStream(c.bot), port.ApprovalDecided{Approval: c.card.ID, Digest: c.card.Digest, Verdict: c.d.Verdict, Source: c.d.Source, Rule: c.d.Rule}}
+	ended, err := resolve(ctx, tx, about{bot: c.bot, kind: port.AttentionApproval, subject: string(c.card.ID)})
+
+	return append([]fact{decided}, ended...), err
+}
+
+// log logs the decision as actor's doing, as facts returns it.
+func (c cardDecided) log(ctx context.Context, tx port.RepoTx, actor string) error {
+	facts, err := c.facts(ctx, tx)
+	if err != nil {
+		return err
+	}
+
+	return appendEvents(ctx, tx, actor, facts...)
 }

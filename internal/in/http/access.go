@@ -134,6 +134,14 @@ var routeAccess = map[string]access{
 	"POST /v1/sso/link":                          {who: ownAccount},
 	"GET /v1/sso/callback":                       {who: anyone},
 	"POST /v1/sso/exchange":                      {who: anyone},
+	"POST /v1/app-sign-in/codes":                 {who: ownAccount},
+	"POST /v1/app-sign-in/token":                 {who: anyone},
+	"PUT /v1/me/email":                           {who: ownAccount},
+	"POST /v1/email-confirmations":               {who: ownAccount},
+	"POST /v1/email-confirmations/confirm":       {who: anyone},
+	"POST /v1/push-subscriptions":                {who: ownAccount},
+	"DELETE /v1/push-subscriptions/{id}":         {who: ownAccount},
+	"POST /v1/attentions/{id}/acknowledge":       {who: ownAccount},
 }
 
 // checkAccess fails unless routeAccess has a row for each route and a route

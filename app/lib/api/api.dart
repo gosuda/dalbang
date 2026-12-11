@@ -5,6 +5,7 @@ library;
 import 'dart:typed_data';
 
 import 'account_wire.dart';
+import 'app_sign_in.dart';
 import 'automation_wire.dart';
 import 'channel_wire.dart';
 import 'library_wire.dart';
@@ -14,8 +15,10 @@ import 'team_wire.dart';
 import 'wire.dart';
 
 export 'account_wire.dart';
+export 'app_sign_in.dart';
 export 'automation_wire.dart';
 export 'channel_wire.dart';
+export 'email_confirmation.dart';
 export 'library_wire.dart';
 export 'safety_wire.dart';
 export 'screen_wire.dart';
@@ -64,6 +67,14 @@ abstract interface class Gateway {
     required String name,
     required String password,
   });
+
+  /// Exchanges the code of an app sign-in in the system browser for a
+  /// session. It is the one request that carries the code's verifier.
+  Future<Api> exchangeAppCode(Uri server, AppCode code);
+
+  /// Follows the link of a confirmation email, which needs no session, and
+  /// returns the address it confirmed.
+  Future<String> confirmEmail(Uri server, String token);
 
   /// Starts a sign-in at the provider of email's domain, bound to the
   /// client's S256 challenge, and returns the provider's page to open.
@@ -122,6 +133,18 @@ abstract interface class ServerApi {
   Future<ServerStatus> serverStatus();
 
   Future<Usage> usage();
+}
+
+abstract interface class AccountApi {
+  /// The caller's account.
+  Future<Account> me();
+
+  /// Replaces the caller's address, which is also what the caller signs in
+  /// with, given the caller's password. The new address is unconfirmed.
+  Future<Account> changeEmail(String email, String password);
+
+  /// Mails the caller's address the link that confirms it.
+  Future<void> sendEmailConfirmation();
 }
 
 abstract interface class RulesApi {
@@ -278,12 +301,28 @@ abstract interface class PagesApi {
   Uri pageAddress(String id);
 }
 
+abstract interface class AttentionApi {
+  /// Tells the server the person saw the attention's subject, which ends
+  /// its escalation on every device. It decides nothing.
+  Future<void> acknowledgeAttention(String id);
+}
+
+abstract interface class PushApi {
+  /// Subscribes this session to Web Push; a subscription with the same
+  /// endpoint is replaced.
+  Future<void> subscribePush(PushSubscriptionInput subscription);
+}
+
+abstract interface class AppSignInApi {
+  /// Approves the app sign-in the browser shows, for the caller's account,
+  /// and returns the code the browser takes back to the app.
+  Future<String> createAppCode(AppRedirect redirect, String challenge);
+}
+
 /// How many audit events one read asks for, the server's default.
 const auditPage = 50;
 
 abstract interface class TeamsApi {
-  Future<Account> me();
-
   /// The caller's team and membership; ApiException not_found when the
   /// caller is in no team.
   Future<TeamView> team();
@@ -370,6 +409,7 @@ abstract interface class Api
         ChatApi,
         ComputerApi,
         ServerApi,
+        AccountApi,
         RulesApi,
         VaultApi,
         FilesApi,
@@ -380,8 +420,18 @@ abstract interface class Api
         ChannelsApi,
         PagesApi,
         TeamsApi,
+        AttentionApi,
+        PushApi,
+        AppSignInApi,
         ScreenApi {
   /// Ends the session on the server; a session that has ended already
   /// counts as signed out. On any other failure the session stays usable.
   Future<void> signOut();
+
+  /// Ends a session that no screen took up, as when the person gave up a
+  /// sign-in while its code was exchanged. The device forgets it first,
+  /// unless it has kept another session since, so a failure of the request
+  /// that asks the server to end it, thrown as signOut throws it, leaves
+  /// nothing to restore.
+  Future<void> discard();
 }

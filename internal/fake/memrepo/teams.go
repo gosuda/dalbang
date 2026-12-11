@@ -483,6 +483,20 @@ func (t *tx) DropStreamEvents(_ context.Context, stream string, before time.Time
 	return dropped, nil
 }
 
+func (t *tx) DropAttentions(_ context.Context, bot port.BotID, before time.Time) (int, error) {
+	d, err := t.live()
+	if err != nil {
+		return 0, err
+	}
+
+	dropped := len(d.attention)
+	maps.DeleteFunc(d.attention, func(_ port.AttentionID, a port.Attention) bool {
+		return a.Bot == bot && a.End != nil && a.RaisedAt.Before(before)
+	})
+
+	return dropped - len(d.attention), nil
+}
+
 func (t *tx) LastTaskStart(_ context.Context, owner port.AccountID) (time.Time, error) {
 	d, err := t.live()
 	if err != nil {

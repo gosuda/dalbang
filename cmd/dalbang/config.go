@@ -20,6 +20,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	httpin "gosuda.org/dalbang/internal/in/http"
+	"gosuda.org/dalbang/internal/out/noticemail"
 	"gosuda.org/dalbang/internal/port"
 )
 
@@ -46,29 +47,24 @@ type config struct {
 	Vault              vault            `toml:"vault"`
 	X                  xAccount         `toml:"x"`
 	Telemetry          telemetry        `toml:"telemetry"`
+	Mail               mailRelay        `toml:"mail"`
 }
 
-// xAccount is the deployment's own X account and X app: posts that mention
-// the account reach the bots of the people who linked their X accounts
-// through the app. They are the deployment's, not an account's, so they
-// come from the operator, as the provider keys do; the config names the
-// environment variables of the secrets and never holds them. Without
-// account_id the server reads no X.
-type xAccount struct {
-	// AccountID is the X user ID of the deployment's account.
-	AccountID string `toml:"account_id"`
-	// ClientID is the X app's OAuth 2.0 client ID.
-	ClientID        string `toml:"client_id"`
-	ClientSecretEnv string `toml:"client_secret_env"`
-	// BearerTokenEnv names the app-only token that reads the mentions.
-	BearerTokenEnv string `toml:"bearer_token_env"`
-	// RefreshTokenEnv names the refresh token of the account's OAuth 2.0
-	// sign-in, which posts the replies. X replaces it on every reply, and
-	// the server keeps the newest in the data directory.
-	RefreshTokenEnv string `toml:"refresh_token_env"`
-
-	// The secrets resolve read from the environment.
-	clientSecret, bearerToken, refreshToken port.Secret
+// mailRelay is the SMTP submission relay that sends notification email,
+// the last rung of an escalation; without a host the server sends none. The
+// config never holds the password: password_env names the variable that
+// does.
+type mailRelay struct {
+	Host string `toml:"host"`
+	// Port is the relay's port; 0 takes the TLS mode's default, 465 or 587.
+	Port int `toml:"port"`
+	// TLS is implicit, the default (RFC 8314), or starttls.
+	TLS         noticemail.TLSMode `toml:"tls"`
+	Username    string             `toml:"username"`
+	PasswordEnv string             `toml:"password_env"`
+	From        string             `toml:"from"`
+	// mailer is what resolve built, nil without a host.
+	mailer *noticemail.Mailer
 }
 
 // telemetry turns on the export of the audit log and Action Recording to
@@ -241,6 +237,7 @@ func (c *config) settings() []setting {
 		text("telemetry.endpoint", &c.Telemetry.Endpoint),
 		text("telemetry.headers_env", &c.Telemetry.HeadersEnv),
 	}
+	settings = append(settings, c.mailSettings(text)...)
 
 	for _, n := range c.Providers.named() {
 		settings = append(settings,
@@ -251,6 +248,26 @@ func (c *config) settings() []setting {
 	}
 
 	return settings
+}
+
+// mailSettings lists the keys of the mail relay, built with text.
+func (c *config) mailSettings(text func(key string, field *string) setting) []setting {
+	return []setting{
+		text("mail.host", &c.Mail.Host),
+		{"mail.port", func(v string) error {
+			port, err := strconv.Atoi(v)
+			if err != nil {
+				return fmt.Errorf("mail.port (%s) must be a port number", envName("mail.port"))
+			}
+			c.Mail.Port = port
+
+			return nil
+		}},
+		{"mail.tls", func(v string) error { c.Mail.TLS = noticemail.TLSMode(v); return nil }},
+		text("mail.username", &c.Mail.Username),
+		text("mail.password_env", &c.Mail.PasswordEnv),
+		text("mail.from", &c.Mail.From),
+	}
 }
 
 // envName is the environment variable that overrides key.
@@ -358,7 +375,7 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 		return config{}, err
 	}
 
-	if err := c.Vault.resolve(lookupEnv, c.Computers.Image != ""); err != nil {
+	if err := errors.Join(c.Vault.resolve(lookupEnv, c.Computers.Image != ""), c.Mail.resolve(lookupEnv)); err != nil {
 		return config{}, err
 	}
 
@@ -369,66 +386,6 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 	err := errors.Join(c.Media.check(), c.resolveX(lookupEnv))
 
 	return c, err
-}
-
-// resolveX resolves the X account, which needs the vault identity and the
-// public origin resolve has settled.
-func (c *config) resolveX(lookupEnv func(string) (string, bool)) error {
-	origin, err := c.Listen.http().Origin()
-	if err != nil {
-		return err
-	}
-
-	if err := c.X.check(c.Vault.identity != nil, origin != ""); err != nil || c.X.AccountID == "" {
-		return err
-	}
-
-	return c.X.readSecrets(lookupEnv)
-}
-
-// check refuses an X account the server cannot serve: one without its
-// app's client ID, or on a server without the vault identity, which seals
-// the refresh token X hands back, or without the public origin, where X
-// sends a person back after a link. Its errors name what to set.
-func (x *xAccount) check(vault, publicOrigin bool) error {
-	switch {
-	case x.AccountID == "" && x.ClientID+x.ClientSecretEnv+x.BearerTokenEnv+x.RefreshTokenEnv != "":
-		return fmt.Errorf("x sets keys but not x.account_id (%s), the deployment's X user ID; set it, or remove the [x] keys", envName("x.account_id"))
-	case x.AccountID == "":
-		return nil
-	case x.ClientID == "":
-		return fmt.Errorf("x.client_id (%s) is not set; set it to the X app's OAuth 2.0 client ID", envName("x.client_id"))
-	case !vault:
-		return errors.New("x needs the vault identity, which seals the account's refresh token: set vault.identity_file or vault.identity_env")
-	case !publicOrigin:
-		return fmt.Errorf("x needs listen.public_origin (%s), where X sends a person back after a link", envName("listen.public_origin"))
-	default:
-		return nil
-	}
-}
-
-// readSecrets reads the X account's secrets from the variables the config
-// names. Its errors name the variables but never quote what they hold.
-func (x *xAccount) readSecrets(lookupEnv func(string) (string, bool)) error {
-	secrets := []struct {
-		key, env string
-		dst      *port.Secret
-	}{
-		{"x.client_secret_env", x.ClientSecretEnv, &x.clientSecret},
-		{"x.bearer_token_env", x.BearerTokenEnv, &x.bearerToken},
-		{"x.refresh_token_env", x.RefreshTokenEnv, &x.refreshToken},
-	}
-
-	for _, s := range secrets {
-		value, ok := lookupEnv(s.env)
-		if s.env == "" || !ok || value == "" {
-			return fmt.Errorf("%s (%s) must name a set environment variable that holds the secret", s.key, envName(s.key))
-		}
-
-		*s.dst = port.NewSecret([]byte(value))
-	}
-
-	return nil
 }
 
 // resolve defaults the platform to kvm when computers are on, refuses a
@@ -476,6 +433,42 @@ func (v *vault) resolve(lookupEnv func(string) (string, bool), computers bool) e
 	if v.identity, err = parseVaultIdentity(text); err != nil {
 		return fmt.Errorf("%s %w", source, err)
 	}
+
+	return nil
+}
+
+// resolve builds the relay's mailer, reading the password from the
+// variable password_env names. Its errors never quote the password.
+func (m *mailRelay) resolve(lookupEnv func(string) (string, bool)) error {
+	if m.Host == "" {
+		if *m != (mailRelay{}) {
+			return fmt.Errorf("mail sets a relay without its host: set mail.host (%s)", envName("mail.host"))
+		}
+
+		return nil
+	}
+
+	var password string
+
+	if m.PasswordEnv != "" {
+		value, ok := lookupEnv(m.PasswordEnv)
+		if !ok || value == "" {
+			return fmt.Errorf("mail.password_env names %s, which is not set; set it to the relay's password", m.PasswordEnv)
+		}
+
+		password = value
+	}
+
+	if m.TLS == "" {
+		m.TLS = noticemail.ImplicitTLS
+	}
+
+	mailer, err := noticemail.New(noticemail.Config{Host: m.Host, Port: m.Port, TLS: m.TLS, Username: m.Username, Password: password, From: m.From})
+	if err != nil {
+		return err
+	}
+
+	m.mailer = mailer
 
 	return nil
 }

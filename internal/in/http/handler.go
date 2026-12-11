@@ -64,7 +64,8 @@ func New(app port.App, cfg Config, b Build, logger *slog.Logger) (nethttp.Handle
 	}
 
 	routes := slices.Concat(h.appRoutes(), h.agentRoutes(), h.vaultRoutes(), h.fileRoutes(), h.memoryRoutes(), h.routineRoutes(),
-		h.skillRoutes(), h.pageRoutes(), h.mcpRoutes(), h.channelRoutes(), h.ssoRoutes(), h.teamRoutes(), h.teamBotRoutes())
+		h.skillRoutes(), h.pageRoutes(), h.mcpRoutes(), h.channelRoutes(), h.ssoRoutes(), h.teamRoutes(), h.teamBotRoutes(),
+		h.appSignInRoutes(), h.emailRoutes(), h.attentionRoutes(), h.pushRoutes())
 	if err := checkAccess(routes); err != nil {
 		return nil, err
 	}
@@ -325,7 +326,7 @@ func (h *handler) signOut(w nethttp.ResponseWriter, r *nethttp.Request, p port.P
 }
 
 func (h *handler) me(w nethttp.ResponseWriter, _ *nethttp.Request, p port.Principal) {
-	writeJSON(w, nethttp.StatusOK, accountBody(p.Account))
+	writeJSON(w, nethttp.StatusOK, accountBodyOf(p.Account))
 }
 
 func (h *handler) createInvite(w nethttp.ResponseWriter, r *nethttp.Request, p port.Principal) {

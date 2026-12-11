@@ -13,7 +13,34 @@ type ServerStatus struct {
 	// Disk is the state of the disk that holds the computers' volumes and
 	// checkpoints.
 	Disk DiskState
+	// Push says whether browsers may subscribe to Web Push, which takes an
+	// https origin.
+	Push Availability
+	// PushKey is the server's VAPID public key (PushKey.Public), set
+	// exactly when Push is Available.
+	PushKey string
+	// Email says whether the server mails the account the status is for.
+	Email EmailState
 }
+
+// EmailState says what the server does about notification email for one
+// account.
+type EmailState string
+
+const (
+	// EmailAvailable: the operator configured an SMTP relay, and the address
+	// of the account is confirmed (Account.EmailConfirmed), so the server
+	// mails the attentions no device acknowledged.
+	EmailAvailable EmailState = "available"
+	// EmailUnconfirmed: the server has a relay and a public origin to link
+	// to, and mails the account nothing until its holder confirms the
+	// address with the link the server mails to it.
+	EmailUnconfirmed EmailState = "unconfirmed"
+	// EmailUnavailable: the server mails the account nothing, and has no
+	// way to confirm its address: it has no relay, or the address is
+	// unconfirmed and there is no public origin to link to.
+	EmailUnavailable EmailState = "unavailable"
+)
 
 // Availability says whether a deployment capability can serve.
 type Availability string

@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import '../api/api.dart';
+import 'view.dart';
 
 /// keysymOf returns the X11 keysym (keysymdef.h) of the key event, or null
 /// for a key the desktop has no keysym for.
@@ -159,6 +160,96 @@ final class PointerPacer {
     _waiting = null;
   }
 }
+
+/// TouchMouse turns one finger into the desktop's left button. A finger
+/// that lands sends nothing until it moves past the touch slop or lifts,
+/// since a second finger may yet make the touch a pinch, which the desktop
+/// never sees. A tap clicks where the finger landed.
+final class TouchMouse {
+  TouchMouse({required this.press, required this.move});
+
+  final void Function(PointerInput) press;
+  final void Function(PointerInput) move;
+  _Touch? _touch;
+
+  /// land starts a touch at point at of the view, over pixel on.
+  void land(Offset at, Pixel on) => _touch = _Landed(at, on);
+
+  /// slide follows the finger to point at, over pixel on.
+  void slide(Offset at, Pixel on) {
+    switch (_touch) {
+      case _Landed(at: final landedAt, on: final landed)
+          when (at - landedAt).distance > kTouchSlop:
+        press(_input(landed, PointerButtons.left));
+        move(_input(on, PointerButtons.left));
+        _touch = _Pressed(on);
+      case _Pressed():
+        move(_input(on, PointerButtons.left));
+        _touch = _Pressed(on);
+      case _Landed() || null:
+    }
+  }
+
+  /// lift ends the touch with the finger over pixel on.
+  void lift(Pixel on) {
+    switch (_touch) {
+      case _Landed(on: final landed):
+        press(_input(landed, PointerButtons.left));
+        press(_input(landed, 0));
+      case _Pressed():
+        press(_input(on, 0));
+      case null:
+    }
+    _touch = null;
+  }
+
+  /// abandon ends the touch without a click, as a second finger does; a
+  /// button already pressed is let go where it last was.
+  void abandon() {
+    if (_touch case _Pressed(:final on)) {
+      press(_input(on, 0));
+    }
+    _touch = null;
+  }
+
+  static PointerInput _input(Pixel on, int buttons) =>
+      PointerInput(on.x, on.y, buttons);
+}
+
+sealed class _Touch {}
+
+final class _Landed extends _Touch {
+  _Landed(this.at, this.on);
+
+  final Offset at;
+  final Pixel on;
+}
+
+final class _Pressed extends _Touch {
+  _Pressed(this.on);
+
+  final Pixel on;
+}
+
+/// typableText is what a type-text field holding value sends: null while
+/// an input method is composing, since a Korean syllable mid-composition is
+/// not yet the person's text, and otherwise the text without the control
+/// characters the server refuses, all but newline and tab, or null when
+/// nothing is left.
+String? typableText(TextEditingValue value) {
+  if (value.composing.isValid && !value.composing.isCollapsed) {
+    return null;
+  }
+  final text = String.fromCharCodes(value.text.runes.where(_typable));
+  return text.isEmpty ? null : text;
+}
+
+/// _typable is false for the Unicode control characters (C0, DEL and C1),
+/// as Go's unicode.IsControl reads them, except newline and tab.
+bool _typable(int rune) =>
+    rune == 0x0a ||
+    rune == 0x09 ||
+    !(rune < 0x20 || (rune >= 0x7f && rune <= 0x9f));
 
 /// textChunks splits text into messages the server accepts, each at most
 /// TypedText.maxRunes characters.

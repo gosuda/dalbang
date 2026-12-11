@@ -234,12 +234,13 @@ func (r *Retention) sweepMember(ctx context.Context, account port.AccountID, in 
 }
 
 // sweepBot drops what TranscriptCut allows of bot's transcript, bot's events
-// within in, and the messages its channels received before in.before, which
-// keep the senders and texts the transcript holds a copy of, and returns how
-// many messages and events it dropped, those channel messages among the
-// messages. It skips a bot with an open task, whose runner reads the
-// transcript. A cut that drops outside content keeps the bot tainted, since
-// what it keeps may repeat that content (Invariant 5).
+// within in, the attentions of bot's that ended before in, and the messages
+// its channels received before in.before, which keep the senders and texts
+// the transcript holds a copy of, and returns how many messages and events it
+// dropped, those channel messages among the messages. It skips a bot with an
+// open task, whose runner reads the transcript. A cut that drops outside
+// content keeps the bot tainted, since what it keeps may repeat that content
+// (Invariant 5).
 func sweepBot(ctx context.Context, tx port.RepoTx, bot port.BotID, in reach) (messages, events int, err error) {
 	switch _, err := tx.OpenTask(ctx, bot); {
 	case err == nil:
@@ -253,6 +254,10 @@ func sweepBot(ctx context.Context, tx port.RepoTx, bot port.BotID, in reach) (me
 	}
 
 	if events, err = tx.DropStreamEvents(ctx, botStream(bot), in.before, in.upTo); err != nil {
+		return 0, 0, err
+	}
+
+	if _, err = tx.DropAttentions(ctx, bot, in.before); err != nil {
 		return 0, 0, err
 	}
 

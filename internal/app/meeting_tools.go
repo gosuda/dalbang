@@ -232,5 +232,5 @@ func (env *taskEnv) meetingName(ctx context.Context) (string, error) {
 		return err
 	})
 
-	return strings.TrimSpace(cutRunes(strings.TrimSpace(b.Name), port.MaxMeetingNameRunes)), err
+	return strings.TrimSpace(clipRunes(strings.TrimSpace(b.Name), port.MaxMeetingNameRunes)), err
 }

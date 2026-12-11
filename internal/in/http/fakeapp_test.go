@@ -24,6 +24,8 @@ type fakeApp struct {
 	*fakeChannels
 	*fakeSSO
 	*fakeTeams
+	*fakeNotices
+	*fakeEmail
 
 	accessToken string
 	principal   port.Principal
@@ -80,6 +82,8 @@ func newFakeApp() *fakeApp {
 		fakeSSO:      newFakeSSO(),
 		fakeMemory:   newFakeMemory(),
 		fakeRoutines: newFakeRoutines(),
+		fakeNotices:  newFakeNotices(),
+		fakeEmail:    newFakeEmail(),
 		fakeTeams:    newFakeTeams(),
 		accessToken:  rand.Text(),
 		principal: port.Principal{
@@ -114,7 +118,7 @@ func newFakeApp() *fakeApp {
 			Reached: true,
 		},
 		claimed: true,
-		status:  port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskNearlyFull},
+		status:  port.ServerStatus{Voice: port.Unavailable, Disk: port.DiskNearlyFull, Push: port.Unavailable, Email: port.EmailUnavailable},
 	}
 }
 

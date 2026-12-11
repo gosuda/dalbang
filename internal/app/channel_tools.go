@@ -170,7 +170,7 @@ func replySubject(subject string) string {
 		return subject
 	}
 
-	return cutRunes("Re: "+subject, maxSubjectRunes)
+	return clipRunes("Re: "+subject, maxSubjectRunes)
 }
 
 // reply sends text as the reply to the message the task answers, on its

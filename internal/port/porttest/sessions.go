@@ -16,22 +16,30 @@ func byAccess(h port.TokenHash) sessionLookup {
 	}
 }
 
+func byID(id port.SessionID) sessionLookup {
+	return func(ctx context.Context, tx port.RepoTx) (port.SessionRecord, error) {
+		return tx.Session(ctx, id)
+	}
+}
+
 func byRefresh(h port.TokenHash) sessionLookup {
 	return func(ctx context.Context, tx port.RepoTx) (port.SessionRecord, error) {
 		return tx.SessionByRefresh(ctx, h)
 	}
 }
 
-// checkSessionsByTokenHashes: a session is found by the hash of either of
-// its tokens, and an unknown hash finds nothing.
+// checkSessionsByTokenHashes: a session is found by its ID and by the hash
+// of either of its tokens, and an unknown ID or hash finds nothing.
 func checkSessionsByTokenHashes(t *testing.T, repo port.Repo) {
 	s := addSession(t, repo)
 
 	equalSession(t, "session by access hash", read(t, repo, byAccess(s.Current.AccessHash)), s)
 	equalSession(t, "session by refresh hash", read(t, repo, byRefresh(s.Current.RefreshHash)), s)
+	equalSession(t, "session by ID", read(t, repo, byID(s.ID)), s)
 
 	failsWith(t, repo, port.ErrNotFound, onlyErr(byAccess(newHash())))
 	failsWith(t, repo, port.ErrNotFound, onlyErr(byRefresh(newHash())))
+	failsWith(t, repo, port.ErrNotFound, onlyErr(byID("ses-missing")))
 }
 
 // checkSessionConflicts: a session ID and each token hash belong to one

@@ -23,6 +23,7 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"SetupTokenLatestPutWins", checkSetupTokenLatestPutWins},
 		{"SetupClaimOnce", checkSetupClaimOnce},
 		{"AccountsByIDAndEmail", checkAccountsByIDAndEmail},
+		{"AccountEmailConfirmed", checkAccountEmailConfirmed},
 		{"AccountConflicts", checkAccountConflicts},
 		{"AccountEmailFoldsASCIIOnly", checkAccountEmailFoldsASCIIOnly},
 		{"AccountNeedsPasswordHash", checkAccountNeedsPasswordHash},
@@ -54,7 +55,7 @@ func Run(t *testing.T, open func(t *testing.T) port.Repo) {
 		{"RaceToClaimSetup", checkRaceToClaimSetup},
 		{"RaceToAcceptInvite", checkRaceToAcceptInvite},
 		{"SerializableReadThenWrite", checkSerializableReadThenWrite},
-	}, agentChecks, blobChecks, safetyChecks, memoryChecks, routineChecks, libraryChecks, channelChecks, teamChecks, retentionChecks)
+	}, agentChecks, blobChecks, safetyChecks, memoryChecks, routineChecks, libraryChecks, channelChecks, teamChecks, retentionChecks, nativeChecks, emailChecks)
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

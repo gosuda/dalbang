@@ -149,6 +149,8 @@ curl -sS http://127.0.0.1:8080/v1/invites -H "Authorization: Bearer $ACCESS" \
 
 The invite lasts 7 days. Give the person the `code`; they accept it on the web client's sign-in screen, or with `POST /v1/invites/accept`, which takes `code`, `email`, `name` and `password` and answers with their session.
 
+Name the address when the person should get notification email at once. The server mails only a confirmed address: the first admin's, and the one an invite names, which whoever accepts must type. An account made from an invite without an email chooses its own address, which nothing confirms, so its notifications end at Web Push until its holder confirms the address in Settings: that mails the address a link, which works once and for an hour and needs the mail relay and `listen.public_origin`.
+
 ## TLS
 
 The server speaks plain HTTP only on loopback. It refuses any other address before it opens its data:
@@ -207,6 +209,27 @@ refresh_token_env = "X_REFRESH_TOKEN"
 `account_id` is the X user ID of the deployment's account, and `client_id` the app's OAuth 2.0 client ID. The bearer token is the app's, which reads the account's mentions. The refresh token is that of the account's own OAuth 2.0 sign-in to the app, with the `tweet.read`, `tweet.write`, `users.read` and `offline.access` scopes, which posts the replies. X replaces the refresh token on every reply, so the server keeps the newest in `<data_dir>/x-refresh-token.age`, sealed to the vault identity, and uses the configured one only until that file exists. To sign the account in again, set the new refresh token and delete that file before the start. The server reads the mentions once a minute, after the newest it read; X bills each read.
 
 Each of these is an `[x]` key with its `DALBANG_X_` environment variable, as the other keys have.
+
+## Notifications
+
+Each thing a bot asks a person to notice, such as a card waiting for Allow or Deny, notifies the person's connected apps at once. When nobody acknowledges it, the server sends it on: by Web Push one minute after, and by email ten minutes after for the kinds that wait on a person, to a confirmed address. [Attention](api.md#attention) in the API lists the kinds and their rungs. A server without one of the two channels skips that rung. An account whose address is unconfirmed has no email rung: its notifications end at Web Push until its holder confirms the address ([Email confirmation](api.md#email-confirmation)).
+
+**Web Push** is on when `listen.public_origin` is an `https` origin, as with a reverse proxy or acme mode, since browsers offer Web Push only to secure origins. There is nothing else to set: on its first start the server makes its VAPID key, keeps it in the database, and names it to browsers. Keep the key with the database: a new one would orphan every subscription. The server reaches push services at public addresses only, outbound on port 443.
+
+**Email** needs an SMTP submission relay. The relay's password comes from the environment variable `password_env` names:
+
+```toml
+[mail]
+host = "smtp.example.com"
+tls = "starttls"
+username = "dalbang@example.com"
+password_env = "DALBANG_SMTP_PASSWORD"
+from = "dalbang@example.com"
+```
+
+`from` is one address, bare or with a display name such as `"dalbang <dalbang@example.com>"`; the server refuses to start with anything else, and sends the bare address to the relay as the sender. `tls = "implicit"`, the default, opens TLS on port 465 before any SMTP; `starttls` upgrades on port 587 and refuses a relay that does not offer STARTTLS. The server verifies the relay's certificate against the host's roots and signs in only over TLS. Each email goes to the account's own address, carries the notification's words with the account's vault values masked, and links to the bot's chat at `public_origin`. A server that upgrades from a version that mailed every account mails an existing account only if its event log shows that the setup claim or an invite named its address; the upgrade makes that mark from the log, after the backup it takes first (see [Upgrades](#upgrades)). The same relay mails the one email an unconfirmed address gets, the link that confirms it: its words are the server's own, and at most 3 links wait for one account and for one address. A relay that answers 4xx or cannot be reached loses that one email; the log says so, without quoting the relay.
+
+`GET /v1/server/status` answers `"push"` as `available` or `unavailable`, and `"email"` as `available`, `unconfirmed` or `unavailable`, so a client can say which rungs this server has. `"email"` is `available` only to an account the server mails, and `unconfirmed` to one it would mail once its holder confirmed the address, which takes the relay and `public_origin`.
 
 ## Upgrades
 

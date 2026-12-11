@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -248,4 +249,56 @@ func TestRoutineRun_endsWithItsTask(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestRoutineRun_failsAfterItsRoutineIsDeleted: a run under way when its
+// owner deletes the routine goes on to its end, as port.Routines says. The
+// task that then fails stores its failure and the run's end, and its own
+// attention tells the owner, since no routine is left for one to name.
+func TestRoutineRun_failsAfterItsRoutineIsDeleted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBots(t, nil, 0)
+		refusal := model.Answer{Events: []port.ModelEvent{model.Usage, port.StopRefusal}}
+		b.model.Script(model.Calls(sendToBob), refusal)
+
+		r, keys := b.createRoutine(webhookOnly("Hook"))
+		run := b.fire(keys[0], "go")
+		synctest.Wait()
+
+		cards := b.cards()
+		if len(cards) != 1 {
+			t.Fatalf("the run's task raised %d cards, want the one it waits on", len(cards))
+		}
+
+		if err := b.app.DeleteRoutine(t.Context(), b.p, r.ID); err != nil {
+			t.Fatalf("DeleteRoutine: %v", err)
+		}
+
+		deny := port.ApprovalDecision{Verdict: port.VerdictDeny}
+		if err := b.app.DecideApproval(t.Context(), b.p, cards[0].ID, deny); err != nil {
+			t.Fatalf("DecideApproval: %v", err)
+		}
+
+		synctest.Wait()
+
+		if got := b.status(run.Task); got.State != port.TaskFailed || got.Problem != port.ProblemModel {
+			t.Fatalf("the task is %+v, want failed on the model", got)
+		}
+
+		var ended port.RoutineRun
+
+		b.read(func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+
+			ended, err = tx.RoutineRunByTask(ctx, run.Task)
+
+			return err
+		})
+		wantRunEnd(t, b, ended, runEnd{port.RunFailed, port.RunFailedModel})
+		wantRaised(t, b, port.AttentionRaised{Kind: port.AttentionTaskFailed, Subject: string(run.Task), Title: "Dal could not finish"})
+
+		if got := raised(b, port.AttentionRoutineFailed); len(got) != 0 {
+			t.Errorf("raised %+v about a routine that is deleted, want none", got)
+		}
+	})
 }
