@@ -308,12 +308,16 @@ func (a *agent) checkMailbox(ctx context.Context, tx port.RepoTx, d draft, s por
 		return errNoMail
 	}
 
-	_, err := mailboxItem(ctx, tx, d.owner, s)
-	if errors.Is(err, errNotMailbox) {
-		return &port.InvalidError{Field: "trigger.mailbox_item", Reason: "must be a login vault item of yours whose origins list https://" + s.Host}
-	}
+	_, _, err := a.keys.mailboxLogin(ctx, tx, d.owner, s)
 
-	return err
+	switch {
+	case errors.Is(err, errNotMailbox):
+		return &port.InvalidError{Field: "trigger.mailbox_item", Reason: "must be a login vault item of yours whose origins list https://" + s.Host}
+	case errors.Is(err, errUnmaskable):
+		return &port.InvalidError{Field: "trigger.mailbox_item", Reason: fmt.Sprintf("must hold a password of at least %d bytes; a shorter one is too short to keep out of the bot's view", port.MinMaskedBytes)}
+	default:
+		return err
+	}
 }
 
 func pauseChanged(r port.Routine) fact {

@@ -187,6 +187,10 @@ func (a *agent) clientAt(ctx context.Context, rec port.MCPServerRecord, as port.
 		return nil, port.MCPOAuthClient{}, err
 	}
 
+	if err := maskable(client.Secret); err != nil {
+		return nil, port.MCPOAuthClient{}, fmt.Errorf("the authorization server's client secret: %w", err)
+	}
+
 	grant := &port.MCPOAuthGrant{Issuer: as.Issuer, ClientID: client.ID, RedirectURI: a.mcp.RedirectURI}
 
 	err = client.Secret.Use(func(v []byte) error {
@@ -341,6 +345,10 @@ func (a *agent) renew(ctx context.Context, g openedGrant) (port.MCPTokens, error
 		tokens, err = a.mcp.OAuth.RefreshMCPTokens(ctx, as, g.client, g.tokens.Refresh)
 	}
 
+	if err == nil {
+		err = issuedMaskable(tokens)
+	}
+
 	switch {
 	case errors.Is(err, port.ErrMCPGrantRefused):
 		return port.MCPTokens{}, errors.Join(a.dropGrant(ctx, g.rec), errSignInNeeded)
@@ -480,6 +488,17 @@ func sealTokens(t port.MCPTokens, key *age.HybridIdentity) (port.Sealed, error) 
 	defer clear(b)
 
 	return seal(b, key.Recipient())
+}
+
+// issuedMaskable fails with errUnmaskable when tokens an authorization
+// server issued hold one too short to mask: an MCP server that echoed it
+// would hand it to the bot unmasked.
+func issuedMaskable(tokens port.MCPTokens) error {
+	if err := maskable(tokens.Access, tokens.Refresh); err != nil {
+		return fmt.Errorf("the authorization server's tokens: %w", err)
+	}
+
+	return nil
 }
 
 func openTokens(s port.Sealed, key *age.HybridIdentity) (port.MCPTokens, error) {

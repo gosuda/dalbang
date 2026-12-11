@@ -513,3 +513,132 @@ func decide(t *testing.T, b *bots, id port.ApprovalID, verdict port.Verdict) {
 
 	synctest.Wait()
 }
+
+// TestMCP_refusesAShortBearerToken: a token item whose value is shorter
+// than port.MinMaskedBytes, which no mask could hide when the server echoes
+// it, is refused as auth.token_item when a server names it, and once a vault
+// update shortens it, a connection fails saying so and sends it nowhere.
+func TestMCP_refusesAShortBearerToken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeMCP(searchTool)
+		r, p := mcpOwner(t, f)
+		short := rand.Text()[:port.MinMaskedBytes-1]
+		token := func(value string) port.VaultItemInput {
+			return port.VaultItemInput{
+				Name: "token", Kind: port.VaultSecureValue, Origins: []port.Origin{"https://mcp.example.com"},
+				Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(value))},
+			}
+		}
+
+		item, err := r.app.CreateVaultItem(t.Context(), p, token(short))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		in := oauthInput
+		in.Auth = port.MCPAuth{Kind: port.AuthBearer, Token: item.ID}
+
+		if _, err := r.app.CreateMCPServer(t.Context(), p, in); !errors.As(err, new(*port.InvalidError)) || !strings.Contains(err.Error(), "auth.token_item") {
+			t.Errorf("a server on a %d-byte token: %v, want an invalid auth.token_item", len(short), err)
+		}
+
+		long := rand.Text()
+		if _, err := r.app.UpdateVaultItem(t.Context(), p, item.ID, token(long)); err != nil {
+			t.Fatal(err)
+		}
+
+		f.mu.Lock()
+		f.bearer = long
+		f.mu.Unlock()
+
+		conn, err := r.app.CreateMCPServer(t.Context(), p, in)
+		wantReady(t, "CreateMCPServer on a long token", conn.Server, err)
+
+		if _, err := r.app.UpdateVaultItem(t.Context(), p, item.ID, token(short)); err != nil {
+			t.Fatal(err)
+		}
+
+		f.mu.Lock()
+		f.bearer = short
+		f.mu.Unlock()
+
+		conn, err = r.app.ConnectMCPServer(t.Context(), p, conn.Server.ID, port.MCPReturnWeb)
+		if err != nil || conn.Server.State != port.MCPFailed || !strings.Contains(conn.Server.Problem, "too short to keep out of the bot's view") {
+			t.Errorf("a connection on the shortened token = %+v, %v; want it failed for a value too short to mask", conn.Server, err)
+		}
+	})
+}
+
+// TestMCP_refusesShortSignInSecrets: a client secret or tokens shorter than
+// port.MinMaskedBytes, which no mask could hide when the server echoes
+// them, are refused as the authorization server gives them. A short client
+// secret leaves the server failed, saying so, with no sign-in to open, and
+// short tokens fail the sign-in as forbidden and are never stored, and a
+// refresh that gives them fails the connection, saying so.
+func TestMCP_refusesShortSignInSecrets(t *testing.T) {
+	t.Run("client secret", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFakeMCP(searchTool)
+			f.mu.Lock()
+			f.cut = port.MinMaskedBytes - 1
+			f.mu.Unlock()
+
+			r, p := mcpOwner(t, f)
+
+			conn, err := r.app.CreateMCPServer(t.Context(), p, oauthInput)
+			if err != nil || conn.SignInURL != "" || conn.Server.State != port.MCPFailed || !strings.Contains(conn.Server.Problem, "too short to keep out of the bot's view") {
+				t.Errorf("CreateMCPServer with a short client secret = %+v, %v; want it failed for a value too short to mask, with no sign-in", conn, err)
+			}
+		})
+	})
+
+	t.Run("tokens", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFakeMCP(searchTool)
+			r, p := mcpOwner(t, f)
+			id, state, code := firstLanding(t, r, f, p)
+
+			f.mu.Lock()
+			f.cut = port.MinMaskedBytes - 1
+			f.mu.Unlock()
+
+			h, _, err := r.app.LandMCPSignIn(t.Context(), state, secretOf(code))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = r.app.FinishMCPSignIn(t.Context(), p, h)
+			wantCode(t, "a sign-in given short tokens", err, port.CodeForbidden)
+
+			err = r.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+				rec, err := tx.MCPServer(ctx, id)
+				if err == nil && rec.OAuth != nil && len(rec.OAuth.Tokens) > 0 {
+					t.Error("the server stored the short tokens")
+				}
+
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("refresh", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFakeMCP(searchTool)
+			r, p := mcpOwner(t, f)
+			server := signedIn(t, r.app, f, p)
+
+			f.revokeAccess()
+			f.mu.Lock()
+			f.cut = port.MinMaskedBytes - 1
+			f.mu.Unlock()
+
+			conn, err := r.app.ConnectMCPServer(t.Context(), p, server.ID, port.MCPReturnWeb)
+			if err != nil || conn.Server.State != port.MCPFailed || !strings.Contains(conn.Server.Problem, "too short to keep out of the bot's view") {
+				t.Errorf("a connection refreshed to short tokens = %+v, %v; want it failed for a value too short to mask", conn.Server, err)
+			}
+		})
+	})
+}

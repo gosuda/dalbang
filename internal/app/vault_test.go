@@ -2262,3 +2262,61 @@ func commonRun(a, b []byte) int {
 
 	return longest
 }
+
+// TestShellVariable_refusesAShortValue: a command variable shorter than
+// port.MinMaskedBytes, as the vault kept one before it refused them, reaches
+// no command, since no mask could hide what the command prints of it: the
+// call fails saying so.
+func TestShellVariable_refusesAShortValue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu   sync.Mutex
+			runs [][]port.SecretVar
+		)
+
+		short := rand.Text()[:port.MinMaskedBytes-1]
+		b := newVaultBots(t, echoKey(short, &runs, &mu), &fillingBrowser{})
+		variable := b.addItem(port.VaultItemInput{
+			Name: "OpenAI key", Kind: port.VaultCommandVariable, EnvName: "API_KEY",
+			Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(rand.Text()))},
+		})
+		old := b.addItem(port.VaultItemInput{
+			Name: "Old key", Kind: port.VaultSecureValue, Origins: []port.Origin{"https://shop.example.com"},
+			Values: port.VaultValues{port.FieldValue: port.NewSecret([]byte(short))},
+		})
+
+		// The command variable takes the short value as an older vault kept it.
+		err := b.repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			rec, err := tx.VaultItem(ctx, variable.ID)
+			if err != nil {
+				return err
+			}
+
+			sealed, err := tx.VaultItem(ctx, old.ID)
+			rec.Values = sealed.Values
+
+			return errors.Join(err, tx.UpdateVaultItem(ctx, rec))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		call := model.Call("call-key", "shell", map[string]any{"command": "echo $API_KEY", "variable": "OpenAI key"})
+		b.model.Script(model.Calls(call), model.Text("Done."))
+
+		b.post("Check the key")
+		synctest.Wait()
+		b.allow(b.cards()[0])
+		synctest.Wait()
+
+		mu.Lock()
+		ran := len(runs)
+		mu.Unlock()
+
+		if ran != 0 {
+			t.Errorf("%d commands ran with the short command variable", ran)
+		}
+
+		wantResult(t, b, call.ID, "too short to keep out of the bot's view")
+	})
+}

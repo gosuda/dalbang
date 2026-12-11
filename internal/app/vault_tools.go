@@ -380,6 +380,12 @@ func (env *taskEnv) commandVariable(ctx context.Context, name port.VaultItemName
 		return port.SecretVar{}, fmt.Errorf("%q is a %s, not a command variable", name, item.Kind)
 	}
 
+	// A command variable saved before the vault refused short ones can
+	// still be short.
+	if err := maskable(values[port.FieldValue]); err != nil {
+		return port.SecretVar{}, fmt.Errorf("%q: %w", name, err)
+	}
+
 	return port.SecretVar{Name: item.EnvName, Value: values[port.FieldValue]}, nil
 }
 
