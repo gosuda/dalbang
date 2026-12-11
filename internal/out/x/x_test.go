@@ -260,26 +260,26 @@ func checkStorable(t *testing.T, posts []port.XMention) {
 	t.Helper()
 
 	for _, p := range posts {
-		m := port.ChannelMessage{
+		in := port.ChannelInbound{
 			ExternalID: p.PostID, From: p.Author, Text: p.Text, ReplyTo: port.ChannelAddress{Conversation: p.PostID}, ReceivedAt: p.At,
 		}
-		if err := m.Check(port.ChannelX); err != nil {
-			t.Errorf("mention %s is no storable channel message: %v", p.PostID, err)
+		if err := in.Check(port.ChannelX); err != nil {
+			t.Errorf("mention %s is no message an adapter may hand over: %v", p.PostID, err)
 		}
 	}
 }
 
-// TestXMentions_cutsLongText: a post longer than the channel text cap
-// comes cut to it.
-func TestXMentions_cutsLongText(t *testing.T) {
+// TestXMentions_keepsLongText: a post longer than the channel text cap
+// comes whole, for the server to mask before it cuts it.
+func TestXMentions_keepsLongText(t *testing.T) {
 	api := xapi.Start(t)
 	ada := api.AddUser("ada_l")
 	mark := api.Mention(ada, "mark")
 	api.Mention(ada, strings.Repeat("é", port.MaxChannelTextRunes+10))
 
 	got, err := newClient(api).XMentions(t.Context(), mark)
-	if err != nil || len(got.Posts) != 1 || utf8.RuneCountInString(string(got.Posts[0].Text)) != port.MaxChannelTextRunes {
-		t.Fatalf("a long post = %d posts, %v; want one cut to %d characters", len(got.Posts), err, port.MaxChannelTextRunes)
+	if err != nil || len(got.Posts) != 1 || utf8.RuneCountInString(string(got.Posts[0].Text)) != port.MaxChannelTextRunes+10 {
+		t.Fatalf("a long post = %d posts, %v; want one of all %d characters", len(got.Posts), err, port.MaxChannelTextRunes+10)
 	}
 
 	checkStorable(t, got.Posts)

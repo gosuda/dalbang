@@ -438,9 +438,10 @@ func (a *agent) recordState(ctx context.Context, id port.ChannelID, problem port
 	return c, err
 }
 
-// errItemUnfit marks a channel whose vault item is gone, or no longer of
-// the kind or origins the channel needs.
-var errItemUnfit = errors.New("a vault item the channel names is gone, or no longer of the kind or origins it needs")
+// errItemUnfit marks a channel whose vault item is gone, no longer of the
+// kind or origins the channel needs, or holds a value shorter than
+// port.MinMaskedBytes, which no mask could hide when a service echoes it.
+var errItemUnfit = errors.New("a vault item the channel names is gone, no longer of the kind or origins it needs, or holds a value too short to mask")
 
 // itemNeed is a vault item a channel signs in with: the spec field that
 // names it, and the kind and origins it must have.
@@ -520,8 +521,10 @@ type channelCreds struct {
 	password port.Secret
 }
 
-// openCreds opens the vault items of rec's channel. An item that is missing
-// or does not fit fails with errItemUnfit.
+// openCreds opens the vault items of rec's channel. An item that is
+// missing, does not fit or holds a value shorter than port.MinMaskedBytes
+// fails with errItemUnfit, so no channel signs in with a value the scrubber
+// leaves out (newScrubber).
 func (a *agent) openCreds(ctx context.Context, tx port.RepoTx, rec port.ChannelRecord) (channelCreds, error) {
 	items, err := channelItems(ctx, tx, rec.Owner, rec.Channel.Spec)
 
@@ -541,8 +544,19 @@ func (a *agent) openCreds(ctx context.Context, tx port.RepoTx, rec port.ChannelR
 
 	value := func(id port.VaultItemID, field port.VaultField) (port.Secret, error) {
 		values, err := openValues(items[id].Values, key)
+		if err != nil {
+			return port.Secret{}, err
+		}
 
-		return values[field], err
+		v := values[field]
+
+		return v, v.Use(func(b []byte) error {
+			if len(b) < port.MinMaskedBytes {
+				return errItemUnfit
+			}
+
+			return nil
+		})
 	}
 
 	var c channelCreds

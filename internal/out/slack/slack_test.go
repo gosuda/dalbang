@@ -403,7 +403,8 @@ func TestPostSlack_postsToTheThread(t *testing.T) {
 }
 
 // TestListenSlack_cleansText: a message with control characters and past
-// the cap arrives as cut text that storage keeps.
+// the cap arrives cleaned and whole, for the server to mask before it cuts
+// it.
 func TestListenSlack_cleansText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -427,12 +428,12 @@ func TestListenSlack_cleansText(t *testing.T) {
 			t.Fatalf("delivered %d messages, want 1", len(got))
 		}
 
-		if err := (port.ChannelMessage{ChannelInbound: got[0]}).Check(port.ChannelSlack); err != nil {
+		if err := got[0].Check(port.ChannelSlack); err != nil {
 			t.Fatal(err)
 		}
 
-		if !strings.HasPrefix(string(got[0].Text), "first\nsecond ") {
-			t.Fatalf("text %.20q", got[0].Text)
+		if want := "first\nsecond " + strings.Repeat("x", port.MaxChannelTextRunes); string(got[0].Text) != want {
+			t.Fatalf("text %.20q of %d bytes, want %.20q of %d", got[0].Text, len(got[0].Text), want, len(want))
 		}
 	})
 }

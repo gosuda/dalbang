@@ -165,7 +165,7 @@ func (a activity) inbound() (port.ChannelInbound, error) {
 		ReceivedAt: time.Now(),
 	}
 
-	if a.From.ID == "" || (port.ChannelMessage{ChannelInbound: in}).Check(port.ChannelTeams) != nil {
+	if a.From.ID == "" || in.Check(port.ChannelTeams) != nil {
 		return port.ChannelInbound{}, &port.InvalidError{Field: "body", Reason: "must be a message activity with an ID, a sender, a conversation and an https serviceUrl"}
 	}
 

@@ -564,17 +564,17 @@ func mailAddress(address port.UntrustedText) string {
 // maxSubjectRunes is RFC 5322's cap of a line, which a subject must keep.
 const maxSubjectRunes = 998
 
-// subjectLine returns a mail's subject as one line of at most
-// maxSubjectRunes characters: each control character a space, as a reply's
-// Subject header must be.
+// subjectLine returns a mail's subject as one line, each control character
+// a space, as a reply's Subject header must be. maskInbound cuts it at
+// maxSubjectRunes once it has masked it.
 func subjectLine(s string) string {
-	return clipRunes(strings.Map(func(r rune) rune {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
 		}
 
 		return r
-	}, strings.ToValidUTF8(s, string(utf8.RuneError))), maxSubjectRunes)
+	}, strings.ToValidUTF8(s, string(utf8.RuneError)))
 }
 
 // clipRunes cuts s to at most maxRunes runes, with no mark where it cut.

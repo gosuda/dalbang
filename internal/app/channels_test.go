@@ -1141,3 +1141,28 @@ func TestMailbox_logsTheMailItPassesOver(t *testing.T) {
 		}
 	})
 }
+
+// TestChannel_refusesAnUnmaskableCredential: a mailbox whose login holds a
+// password shorter than port.MinMaskedBytes, which no mask could hide when
+// a server echoes it, fails as vault_item and signs in nowhere with it.
+func TestChannel_refusesAnUnmaskableCredential(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChans(t)
+		c.smtp.Password = rand.Text()[:port.MinMaskedBytes-1]
+
+		ch := c.create(c.mailboxInput())
+		c.startChannels()
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		if got := c.stateOf(ch.ID); got.State != port.ChannelFailed || got.Problem != port.ProblemChannelItem {
+			t.Errorf("a mailbox whose password is %d bytes is %s %q, want failed vault_item", port.MinMaskedBytes-1, got.State, got.Problem)
+		}
+
+		for _, q := range c.mail.read() {
+			if q.password == c.smtp.Password {
+				t.Fatal("the mail reader got the short password")
+			}
+		}
+	})
+}

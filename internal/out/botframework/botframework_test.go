@@ -418,7 +418,8 @@ func audienceOf(t *testing.T, token string) string {
 }
 
 // TestReadActivity_cleansText: a sender and text with control characters
-// and past the caps arrive as one line and cut text that storage keeps.
+// and past the caps arrive as one line and text, cleaned and whole, for the
+// server to mask before it cuts them.
 func TestReadActivity_cleansText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -430,12 +431,13 @@ func TestReadActivity_cleansText(t *testing.T) {
 			t.Fatalf("ok %v, %v", ok, err)
 		}
 
-		if err := (port.ChannelMessage{ChannelInbound: in}).Check(port.ChannelTeams); err != nil {
+		if err := in.Check(port.ChannelTeams); err != nil {
 			t.Fatal(err)
 		}
 
-		if !strings.HasPrefix(string(in.Text), "first\nsecond ") || !strings.HasPrefix(string(in.From), "Ann Bob ") {
-			t.Fatalf("from %.20q, text %.20q", in.From, in.Text)
+		from, text := "Ann Bob "+strings.Repeat("y", port.MaxChannelSenderRunes), "first\nsecond "+strings.Repeat("x", port.MaxChannelTextRunes)
+		if string(in.From) != from || string(in.Text) != text {
+			t.Fatalf("from %.20q, text %.20q, want %.20q and %.20q whole", in.From, in.Text, from, text)
 		}
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -397,9 +398,9 @@ const (
 	maxChannelIDBytes = 512
 )
 
-// The caps of what a received message carries. An adapter makes the sender
-// with ChannelSender and the text with ChannelText, which cut them to these,
-// so a message it hands over passes ChannelMessage.Check.
+// The caps of what a stored message carries. The server cuts a received
+// message's sender and text to them once it has masked the secrets in them,
+// so a message it stores passes ChannelMessage.Check.
 const (
 	MaxChannelSenderRunes = 200
 	MaxChannelTextRunes   = maxChatRunes
@@ -415,8 +416,10 @@ type ChannelInbound struct {
 	// ExternalID is the service's own ID of the message, so a message the
 	// service delivers twice is stored once.
 	ExternalID string
+	// From is the message's sender as ChannelSender makes it, and Text its
+	// text as ChannelText makes it, both whole: the server masks the
+	// secrets in them before it cuts them to their caps.
 	From       UntrustedText
-	// Text is the message's text, cut at MaxChannelTextRunes.
 	Text       UntrustedText
 	ReplyTo    ChannelAddress
 	ReceivedAt time.Time
@@ -435,21 +438,39 @@ type ChannelMessage struct {
 	Task TaskID
 }
 
-// Check reports whether m, received on a channel of kind, is a message
-// storage may keep: an external ID, a one-line sender, text within the cap
-// and a reply address that passes Validate for kind.
-func (m ChannelMessage) Check(kind ChannelKind) error {
+// Check reports whether in, received on a channel of kind, is a message an
+// adapter may hand over: an external ID, a one-line sender, text without
+// control characters but LF and tab, a receive time and a reply address
+// that passes Validate for kind. Its sender and text may run past their
+// caps, which ChannelMessage.Check holds them to.
+func (in ChannelInbound) Check(kind ChannelKind) error {
 	switch {
-	case !wireToken(m.ExternalID) || len(m.ExternalID) > maxChannelIDBytes:
-		return fmt.Errorf("channel message %s has no external ID, or one that is not a token", m.ID)
-	case checkLine("from", string(m.From), MaxChannelSenderRunes) != nil:
-		return fmt.Errorf("channel message %s has a sender that is not one short line", m.ID)
-	case checkText("text", string(m.Text), MaxChannelTextRunes) != nil:
-		return fmt.Errorf("channel message %s has text past the cap or with control characters", m.ID)
-	case m.ReceivedAt.IsZero():
-		return fmt.Errorf("channel message %s has no receive time", m.ID)
-	case m.ReplyTo.Validate(kind) != nil:
-		return fmt.Errorf("channel message %s has a reply address that fails ChannelAddress.Validate for a %s channel", m.ID, kind)
+	case !wireToken(in.ExternalID) || len(in.ExternalID) > maxChannelIDBytes:
+		return errors.New("no external ID, or one that is not a token")
+	case checkLine("from", string(in.From), math.MaxInt) != nil:
+		return errors.New("a sender that is not one line")
+	case checkText("text", string(in.Text), math.MaxInt) != nil:
+		return errors.New("text with control characters")
+	case in.ReceivedAt.IsZero():
+		return errors.New("no receive time")
+	case in.ReplyTo.Validate(kind) != nil:
+		return fmt.Errorf("a reply address that fails ChannelAddress.Validate for a %s channel", kind)
+	default:
+		return nil
+	}
+}
+
+// Check reports whether m, received on a channel of kind, is a message
+// storage may keep: one ChannelInbound.Check accepts, its sender and text
+// within their caps.
+func (m ChannelMessage) Check(kind ChannelKind) error {
+	switch err := m.ChannelInbound.Check(kind); {
+	case err != nil:
+		return fmt.Errorf("channel message %s has %w", m.ID, err)
+	case utf8.RuneCountInString(string(m.From)) > MaxChannelSenderRunes:
+		return fmt.Errorf("channel message %s has a sender past %d characters", m.ID, MaxChannelSenderRunes)
+	case utf8.RuneCountInString(string(m.Text)) > MaxChannelTextRunes:
+		return fmt.Errorf("channel message %s has text past %d characters", m.ID, MaxChannelTextRunes)
 	default:
 		return nil
 	}
