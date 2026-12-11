@@ -202,10 +202,12 @@ func TestReadCaptions_heldMeetingTabStaysHeldWhenAnotherTabNavigates(t *testing.
 	})
 }
 
-// TestReadCaptions_readWhileAnotherTabIsHeld: the captions are held with the
-// tab they come from and no other: a fill that reached the payment tab, with
-// the meeting tab behind it, leaves them readable.
-func TestReadCaptions_readWhileAnotherTabIsHeld(t *testing.T) {
+// TestReadCaptions_meetingTabBehindTheFilledTabIsHeld: the captions are those
+// of the meeting tab, and a fill of a short value into the payment tab holds
+// every tab the browser lists after it, since its submit could have shown the
+// value in any of them. The meeting tab behind the payment tab is held too, so
+// read_captions is refused although the fill never wrote into that tab.
+func TestReadCaptions_meetingTabBehindTheFilledTabIsHeld(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, _ := newCaptioningBots(t, false)
 		code := "901"
@@ -218,7 +220,10 @@ func TestReadCaptions_readWhileAnotherTabIsHeld(t *testing.T) {
 		b.post("Join the standup and pay with the Visa")
 		b.allowAsAsked()
 
-		wantResult(t, b, after.ID, "Ada: Good morning")
+		if res, _ := lastResult(b.transcript(), after.ID); !res.Failed {
+			t.Errorf("read_captions after the fill answered %q, want it refused: the meeting tab was open when the fill returned", resultText(res))
+		}
+
 		wantModelNeverSaw(t, b, code)
 	})
 }

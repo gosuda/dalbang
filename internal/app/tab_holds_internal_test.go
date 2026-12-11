@@ -19,7 +19,7 @@ type holdsModel struct {
 	open map[port.TabID]bool
 	// fills are the releases of the fills whose hold of each tab stands, and
 	// kept the tabs held that no fill gives back: those a checkpoint held,
-	// a fill opened, or a listing named while sites held every tab.
+	// a fill's listing showed, or a listing named while sites held every tab.
 	fills map[port.TabID][]func()
 	kept  map[port.TabID]bool
 	// closed are the held tabs that a listing that began while they were held
@@ -79,19 +79,20 @@ func (m *holdsModel) giveBack(rng *rand.Rand, tab port.TabID) {
 	}
 }
 
-// holdOpened holds the tabs a fill opened, which no fill gives back.
-func (m *holdsModel) holdOpened(rng *rand.Rand) {
-	var opened []port.TabID
+// holdReachable holds the tabs a fill's listing showed, which no fill gives
+// back.
+func (m *holdsModel) holdReachable(rng *rand.Rand) {
+	var listed []port.TabID
 
 	for _, tab := range m.tabs {
 		if m.open[tab] && rng.IntN(2) == 0 {
-			opened = append(opened, tab)
+			listed = append(listed, tab)
 		}
 	}
 
-	m.h.holdOpened(opened)
+	m.h.holdReachable(listed)
 
-	for _, tab := range opened {
+	for _, tab := range listed {
 		m.kept[tab] = true
 
 		delete(m.closed, tab)
@@ -262,7 +263,7 @@ func (m *holdsModel) step(t *testing.T, rng *rand.Rand) {
 		func() { m.list(t, rng) },
 		func() { m.checkpoint(t) },
 		func() { m.restoreUnnamed(rng) },
-		func() { m.holdOpened(rng) },
+		func() { m.holdReachable(rng) },
 		func() { m.holdUnlisted(rng) },
 	}
 
@@ -358,19 +359,18 @@ func TestTabHolds_zeroTabIsNoTab(t *testing.T) {
 
 // stoppedFill is a browser whose fill the task's stop ends: FillForm stops the
 // task, as a person does, and a listing fails once the context it gets has
-// ended. A tab opens while the fill runs.
+// ended. It lists the tabs that were open before the fill and a tab that
+// opened while the fill ran.
 type stoppedFill struct {
 	port.Browser
 
 	stop   context.CancelFunc
 	before []port.TabID
 	opened port.TabID
-	filled bool
 }
 
 func (b *stoppedFill) FillForm(ctx context.Context, _ port.FillRequest) error {
 	b.stop()
-	b.filled = true
 
 	return ctx.Err()
 }
@@ -380,18 +380,15 @@ func (b *stoppedFill) Tabs(ctx context.Context) ([]port.TabID, error) {
 		return nil, err
 	}
 
-	if b.filled {
-		return append(slices.Clone(b.before), b.opened), nil
-	}
-
-	return b.before, nil
+	return append(slices.Clone(b.before), b.opened), nil
 }
 
-// TestFillHeld_stopOfTheTaskDuringAFillStillHoldsTheTabItOpened: a fill that
-// a stop of its task ended may have written, so the tab it opened is held as
-// well as the tab it filled, found by a listing that the stop does not end,
-// and a tab that was open and not filled is not held, nor is every tab.
-func TestFillHeld_stopOfTheTaskDuringAFillStillHoldsTheTabItOpened(t *testing.T) {
+// TestFillHeld_stopOfTheTaskDuringAFillStillHoldsEveryTabItListed: a fill that
+// a stop of its task ended may have written, so every tab the browser lists
+// after it is held, the tab it filled, the tab it opened and the tab that was
+// open beside, found by a listing that the stop does not end. A tab the
+// browser never listed is not held.
+func TestFillHeld_stopOfTheTaskDuringAFillStillHoldsEveryTabItListed(t *testing.T) {
 	var m machine
 
 	ctx, stop := context.WithCancel(t.Context())
@@ -407,7 +404,7 @@ func TestFillHeld_stopOfTheTaskDuringAFillStillHoldsTheTabItOpened(t *testing.T)
 		t.Fatalf("fillHeld = %v, want the stop", err)
 	}
 
-	for tab, want := range map[port.TabID]bool{"filled": true, "opened": true, "beside": false} {
+	for tab, want := range map[port.TabID]bool{"filled": true, "opened": true, "beside": true, "later": false} {
 		if got := m.holds.refuses(tab); got != want {
 			t.Errorf("refuses(%q) = %v, want %v", tab, got, want)
 		}
