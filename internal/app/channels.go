@@ -526,8 +526,8 @@ func (a *agent) slackAppShared(ctx context.Context, tx port.RepoTx, rec port.Cha
 }
 
 // errItemUnfit marks a channel whose vault item is gone, no longer of the
-// kind or origins the channel needs, or holds a value shorter than
-// port.MinMaskedBytes, which no mask could hide when a service echoes it.
+// kind or origins the channel needs, or holds a value openForUse refuses as
+// too short to mask, which no mask could hide when a service echoes it.
 var errItemUnfit = errors.New("a vault item the channel names is gone, no longer of the kind or origins it needs, or holds a value too short to mask")
 
 // itemNeed is a vault item a channel signs in with: the spec field that
@@ -608,8 +608,8 @@ type channelCreds struct {
 	password port.Secret
 }
 
-// openCreds opens the vault items of rec's channel. An item that is
-// missing, does not fit or holds a value shorter than port.MinMaskedBytes
+// openCreds opens the vault items of rec's channel through openForUse. An
+// item that is missing, does not fit or holds a value too short to mask
 // fails with errItemUnfit, so no channel signs in with a value the scrubber
 // leaves out (newScrubber).
 func (a *agent) openCreds(ctx context.Context, tx port.RepoTx, rec port.ChannelRecord) (channelCreds, error) {
@@ -630,17 +630,12 @@ func (a *agent) openCreds(ctx context.Context, tx port.RepoTx, rec port.ChannelR
 	}
 
 	value := func(id port.VaultItemID, field port.VaultField) (port.Secret, error) {
-		values, err := openValues(items[id].Values, key)
-		if err != nil {
-			return port.Secret{}, err
+		v, err := openForUse(items[id].Values, key, field)
+		if errors.Is(err, errUnmaskable) {
+			return port.Secret{}, errItemUnfit
 		}
 
-		v := values[field]
-		if !v.Maskable() {
-			return v, errItemUnfit
-		}
-
-		return v, nil
+		return v, err
 	}
 
 	var c channelCreds
