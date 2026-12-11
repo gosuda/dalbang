@@ -549,7 +549,8 @@ const (
 	// RunFailedSource: the watched page or the mailbox could not be read.
 	RunFailedSource RunFailureCause = "source"
 	// RunFailedCredentials: the mailbox's vault item is gone, is not a login
-	// for the host, or the server refused its sign-in.
+	// for the host, holds a password shorter than MinMaskedBytes, or the
+	// server refused its sign-in.
 	RunFailedCredentials RunFailureCause = "credentials"
 )
 
@@ -742,8 +743,8 @@ type RoutineRunStore interface {
 // archived bot's routines are read but not changed, which fails with
 // ErrConflict. A schedule rule the scheduler cannot read fails with an
 // *InvalidError for trigger.rule; an email trigger whose mailbox item is not
-// a login of p's that lists https://<host>, with one for
-// trigger.mailbox_item. On a server without its vault identity, a routine
+// a login of p's that lists https://<host>, or holds a password shorter than
+// MinMaskedBytes, with one for trigger.mailbox_item. On a server without its vault identity, a routine
 // with an email trigger fails with ErrUnavailable.
 type Routines interface {
 	// ListRoutines returns the routines of p's bot, oldest first.
