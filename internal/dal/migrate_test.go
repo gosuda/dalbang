@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -96,6 +97,276 @@ func writeOldApproval(t *testing.T, path string) {
 	)
 }
 
+// TestRepo_Migrate_marksTheEmailsSomeoneNamed: the step that records whether
+// an account's email was named reads the log of a database an older dalbang
+// filled. The admin of the setup claim and the account of an invite that
+// named an email come out named, so an upgrade keeps their email. The account
+// of an open invite does not, nor one the log does not explain.
+func TestRepo_Migrate_marksTheEmailsSomeoneNamed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	writeOldAccounts(t, path)
+
+	repo := openRepo(t, path)
+
+	backups, err := filepath.Glob(path + ".*.before-add-account-email-named.bak")
+	if err != nil || len(backups) != 1 {
+		t.Errorf("backups before the step: %v, %v; want one", backups, err)
+	}
+
+	for id, want := range map[port.AccountID]bool{"acc-admin": true, "acc-named": true, "acc-open": false, "acc-unlogged": false} {
+		var got port.Account
+		if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+
+			got, err = tx.Account(ctx, id)
+
+			return err
+		}); err != nil {
+			t.Fatalf("read %s after the migration: %v", id, err)
+		}
+
+		if got.EmailConfirmed != want {
+			t.Errorf("after the migration %s has a confirmed email: %v, want %v", id, got.EmailConfirmed, want)
+		}
+	}
+}
+
+// writeOldAccounts migrates path to the steps before the one that records
+// who named an email, and stores what the dalbang released before it would
+// have: an admin who claimed the instance, an account whose invite named its
+// email, one whose invite did not, and one no event explains.
+func writeOldAccounts(t *testing.T, path string) {
+	t.Helper()
+
+	old, err := dal.OpenBefore(path, "add-account-email-named")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, a := range []port.Account{
+		{ID: "acc-admin", Email: "ada@example.com", Name: "Ada", Role: port.RoleAdmin, CreatedAt: oldDecided},
+		{ID: "acc-named", Email: "bob@example.com", Name: "Bob", Role: port.RoleMember, CreatedAt: oldDecided},
+		{ID: "acc-open", Email: "cy@example.com", Name: "Cy", Role: port.RoleMember, CreatedAt: oldDecided},
+		{ID: "acc-unlogged", Email: "di@example.com", Name: "Di", Role: port.RoleMember, CreatedAt: oldDecided},
+	} {
+		addOldAccount(t, path, a)
+	}
+
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	at := oldDecided.Format(time.RFC3339Nano)
+	expires := oldExpiry.Format(time.RFC3339Nano)
+
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{
+			`INSERT INTO invites (id, code_hash, email, role, expires_at, created_by, accepted)
+			VALUES ('inv-named', X'01', 'bob@example.com', 'member', ?, 'acc-admin', 1)`,
+			[]any{expires},
+		},
+		{
+			`INSERT INTO invites (id, code_hash, email, role, expires_at, created_by, accepted)
+			VALUES ('inv-open', X'02', '', 'member', ?, 'acc-admin', 1)`,
+			[]any{expires},
+		},
+		{
+			`INSERT INTO events (id, stream, kind, kind_version, time, actor, payload)
+			VALUES ('evt-1', 'instance', 'setup.claimed', 1, ?, '', '{"account_id":"acc-admin"}')`,
+			[]any{at},
+		},
+		{
+			`INSERT INTO events (id, stream, kind, kind_version, time, actor, payload)
+			VALUES ('evt-2', 'invite/inv-named', 'invite.accepted', 1, ?, '', '{"invite_id":"inv-named","account_id":"acc-named"}')`,
+			[]any{at},
+		},
+		{
+			`INSERT INTO events (id, stream, kind, kind_version, time, actor, payload)
+			VALUES ('evt-3', 'invite/inv-open', 'invite.accepted', 1, ?, '', '{"invite_id":"inv-open","account_id":"acc-open"}')`,
+			[]any{at},
+		},
+	} {
+		if _, err := db.ExecContext(t.Context(), q.sql, q.args...); err != nil {
+			t.Fatalf("%s: %v", q.sql, err)
+		}
+	}
+}
+
+// TestRepo_Migrate_keepsTheConfirmedEmailsUnderTheirNewName: the step that
+// lets a holder confirm an address renames the column that recorded who named
+// it, and keeps its values: an address the operator or an invite named stays
+// confirmed and any other stays unconfirmed. Its table takes a link of each.
+func TestRepo_Migrate_keepsTheConfirmedEmailsUnderTheirNewName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	writeNamedAccounts(t, path)
+
+	repo := openRepo(t, path)
+
+	backups, err := filepath.Glob(path + ".*.before-add-email-confirmations.bak")
+	if err != nil || len(backups) != 1 {
+		t.Errorf("backups before the step: %v, %v; want one", backups, err)
+	}
+
+	for id, want := range map[port.AccountID]bool{"acc-named": true, "acc-chosen": false} {
+		var got port.Account
+		if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+			var err error
+
+			got, err = tx.Account(ctx, id)
+
+			return err
+		}); err != nil {
+			t.Fatalf("read %s after the migration: %v", id, err)
+		}
+
+		if got.EmailConfirmed != want {
+			t.Errorf("after the migration %s has a confirmed email: %v, want %v", id, got.EmailConfirmed, want)
+		}
+	}
+
+	rec := port.EmailConfirmationRecord{Hash: port.TokenHash{1}, Account: "acc-chosen", Email: "cy@example.com", ExpiresAt: oldExpiry}
+
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.CreateEmailConfirmation(ctx, rec); err != nil {
+			return err
+		}
+
+		got, err := tx.TakeEmailConfirmation(ctx, rec.Hash)
+		if got != rec {
+			t.Errorf("took %+v, want %+v", got, rec)
+		}
+
+		return err
+	}); err != nil {
+		t.Errorf("a link in the table of the step: %v", err)
+	}
+}
+
+// writeNamedAccounts migrates path to the steps before the one that lets a
+// holder confirm an address, and stores what the dalbang released before it
+// would have: an account whose email was named, and one whose was not.
+func writeNamedAccounts(t *testing.T, path string) {
+	t.Helper()
+
+	old, err := dal.OpenBefore(path, "add-email-confirmations")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	at := oldDecided.Format(time.RFC3339Nano)
+
+	for _, q := range []string{
+		`INSERT INTO accounts (id, email, name, role, password_hash, created_at, email_named) VALUES ('acc-named', 'bob@example.com', 'Bob', 'member', 'hash', ?, 1)`,
+		`INSERT INTO accounts (id, email, name, role, password_hash, created_at, email_named) VALUES ('acc-chosen', 'cy@example.com', 'Cy', 'member', 'hash', ?, 0)`,
+	} {
+		if _, err := db.ExecContext(t.Context(), q, at); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+// addOldAccount stores a in the database at path as a dalbang before the step
+// add-account-email-named would have. That step adds a column, so
+// CreateAccount cannot write an account into a database that lacks it.
+func addOldAccount(t *testing.T, path string, a port.Account) {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO accounts VALUES (?, ?, ?, ?, 'hash', ?)`,
+		string(a.ID), a.Email, a.Name, string(a.Role), a.CreatedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("store account %s in the older database: %v", a.ID, err)
+	}
+}
+
+// TestRepo_Migrate_addsNativeAttentionToAFilledDatabase: the step of the
+// native apps lands on a database an older dalbang filled, after a backup,
+// and its tables take records of the sessions and bots that were there.
+func TestRepo_Migrate_addsNativeAttentionToAFilledDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+
+	old, err := dal.OpenBefore(path, "create-native-attention")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := old.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	account := port.Account{ID: "acc-1", Email: "ada@example.com", Name: "Ada", Role: port.RoleAdmin, CreatedAt: oldDecided}
+	bot := port.Bot{
+		ID: "bot-1", Owner: account.ID, Name: "Scout", Model: port.ModelRef{Provider: port.ProviderXAI, ID: "grok-4.7"},
+		Status: port.BotActive, CreatedAt: oldDecided,
+	}
+	session := port.SessionRecord{ID: "ses-1", AccountID: account.ID, Current: port.SessionHashes{
+		AccessHash: port.TokenHash{1}, AccessExpiresAt: oldExpiry, RefreshHash: port.TokenHash{2}, RefreshExpiresAt: oldExpiry,
+	}}
+	addOldAccount(t, path, account)
+
+	if err := old.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return errors.Join(tx.CreateBot(ctx, bot), tx.CreateSession(ctx, session))
+	}); err != nil {
+		t.Fatalf("fill the older database: %v", err)
+	}
+
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := openRepo(t, path)
+
+	backups, err := filepath.Glob(path + ".*.before-create-native-attention.bak")
+	if err != nil || len(backups) != 1 {
+		t.Errorf("backups before the step: %v, %v; want one", backups, err)
+	}
+
+	attention := port.Attention{
+		ID: "att-1", Bot: bot.ID, Kind: port.AttentionApproval, Subject: "apr-1", Title: "Scout needs your approval: Send an email",
+		Stage: port.StageNotified, RaisedAt: oldDecided, NextAt: oldDecided.Add(time.Minute),
+	}
+	code := port.AppCodeRecord{
+		Hash: port.TokenHash{3}, Account: account.ID, Redirect: port.AppSchemeRedirect,
+		Challenge: port.CodeVerifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").Challenge(), ExpiresAt: oldExpiry,
+	}
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		return errors.Join(tx.CreateAttention(ctx, attention), tx.CreateAppCode(ctx, code))
+	}); err != nil {
+		t.Errorf("use the migrated database: %v", err)
+	}
+}
+
 // TestRepo_Migrate_addsAutomationToAFilledDatabase: the automation step
 // lands on a database an older dalbang filled, after a backup, and its
 // tables take records of the bots that were there.
@@ -154,7 +425,7 @@ func TestRepo_Migrate_keepsUsage(t *testing.T) {
 
 	used := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	writeOld(t, path,
-		oldRow{`INSERT INTO accounts VALUES ('acc-1', 'ada@example.com', 'Ada', 'member', 'hash', ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
+		oldRow{`INSERT INTO accounts (id, email, name, role, password_hash, created_at) VALUES ('acc-1', 'ada@example.com', 'Ada', 'member', 'hash', ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
 		oldRow{`INSERT INTO bots (id, owner, name, avatar, model_provider, model_id, instructions, status, created_at) VALUES ('bot-1', 'acc-1', 'Scout', '', 'xai', 'grok-4.7', '', 'active', ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
 		oldRow{`INSERT INTO tasks (id, bot, state, problem, stopped, created_at) VALUES ('task-1', 'bot-1', 'done', '', 0, ?)`, []any{oldDecided.Format(time.RFC3339Nano)}},
 		oldRow{`INSERT INTO usage VALUES ('acc-1', 'bot-1', 'task-1', 'xai', 'grok-4.7', 120, 100, 30, ?)`, []any{used.UnixNano()}},
@@ -226,6 +497,26 @@ func fillBefore(t *testing.T, path, before string, queries ...query) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	migrateAndRun(t, path, old, queries)
+}
+
+// fillNamed migrates path to the steps that names lists and no others, as
+// the dalbang that had those steps would, and runs queries on it in that
+// dalbang's schema.
+func fillNamed(t *testing.T, path string, names []string, queries ...query) {
+	t.Helper()
+
+	old, err := dal.OpenNamed(path, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	migrateAndRun(t, path, old, queries)
+}
+
+func migrateAndRun(t *testing.T, path string, old *dal.Repo, queries []query) {
+	t.Helper()
 
 	if err := errors.Join(old.Migrate(t.Context()), old.Close()); err != nil {
 		t.Fatal(err)
@@ -432,5 +723,80 @@ func TestRepo_Migrate_holdsTheBlobsOfOpenTasks(t *testing.T) {
 
 	if n := sweep(); n != 1 {
 		t.Errorf("a sweep once the open task ended deleted %d blobs, want the one it held", n)
+	}
+}
+
+// mainSteps are the migration steps main ships, in its order. A database
+// records the name of each step it applied, and pendingSteps refuses one that
+// records a name its binary lacks, as a database that a newer dalbang
+// migrated, so a step that main ships keeps its name and its SQL.
+var mainSteps = []string{
+	"create-setup",
+	"create-accounts",
+	"create-sessions",
+	"create-invites",
+	"create-event-log",
+	"create-computers",
+	"create-blobs",
+	"create-bots",
+	"create-tasks",
+	"create-transcripts",
+	"create-tool-calls",
+	"create-approvals",
+	"create-usage",
+	"create-account-images",
+	"create-held-messages",
+	"index-events-by-stream",
+	"rebuild-approvals-for-rules-and-review",
+	"create-rules",
+	"create-vault",
+	"create-secure-forms",
+	"create-vault-retired",
+	"add-task-origin",
+	"create-automation",
+	"add-computer-held-sites",
+	"create-teams",
+	"add-blob-put-and-image-kept-times",
+	"add-bot-read-outside",
+	"index-message-images",
+	"add-event-team-and-recording",
+	"keep-archived-bots-private",
+	"create-task-blobs",
+	"park-mcp-sign-in-landings",
+}
+
+// TestRepo_Migrate_startsADatabaseMainMigrated: a database that main's steps
+// and no others migrated, whose computer is a checkpoint that main saved,
+// starts under this dalbang, which applies the steps main lacks and keeps the
+// checkpoint with the sites it held, and names no tab.
+func TestRepo_Migrate_startsADatabaseMainMigrated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dalbang.db")
+	at := oldDecided.Format(time.RFC3339Nano)
+
+	fillNamed(t, path, mainSteps,
+		query{`INSERT INTO accounts VALUES ('acc-1', 'ada@example.com', 'Ada', 'admin', 'hash', ?)`, []any{at}},
+		query{
+			`INSERT INTO computers (owner, state, since, detail, checkpoint, held_sites) VALUES ('acc-1', 'hibernated', ?, '', 'ckpt-1', ?)`,
+			[]any{at, `["pay.example.com","shop.example.com"]`},
+		})
+
+	repo := openRepo(t, path)
+
+	var rec port.ComputerRecord
+	if err := repo.Tx(t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		var err error
+		rec, err = tx.Computer(ctx, "acc-1")
+
+		return err
+	}); err != nil {
+		t.Fatalf("read the computer after the migration: %v", err)
+	}
+
+	if rec.Status.State != port.StateHibernated || rec.Checkpoint != "ckpt-1" {
+		t.Errorf("after the migration the computer is %+v, want the hibernated one with checkpoint ckpt-1", rec)
+	}
+
+	if want := []string{"pay.example.com", "shop.example.com"}; !slices.Equal(rec.HeldSites, want) || len(rec.HeldTabs) != 0 {
+		t.Errorf("after the migration the checkpoint holds sites %q and tabs %q, want the sites %q and no tab", rec.HeldSites, rec.HeldTabs, want)
 	}
 }

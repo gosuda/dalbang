@@ -5,6 +5,7 @@ import 'package:clock/clock.dart';
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/state/workspace.dart';
 import 'package:dalbang/ui/files.dart';
+import 'package:dalbang/ui/live_view.dart';
 import 'package:dalbang/ui/mcp.dart';
 import 'package:dalbang/ui/memory.dart';
 import 'package:dalbang/ui/pages.dart';
@@ -268,18 +269,93 @@ void main() {
     await tester.pump();
     expect(
       tester.getSemantics(
-        find
-            .descendant(
-              of: find.byType(Focus),
-              matching: find.byType(FittedBox),
-            )
-            .first,
+        find.descendant(
+          of: find.byType(LiveViewScreen),
+          matching: find.bySemanticsLabel('Computer screen'),
+        ),
       ),
       isSemantics(
         label: 'Computer screen',
         hint: 'Your keys go to the computer. Press F8 to leave the screen.',
       ),
     );
+    await meetsGuidelines(tester);
+    await h.close();
+    semantics.dispose();
+  });
+
+  testWidgets('the phone: the chip bar and the sheet, with a card waiting', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final h = ShellHarness(tester, api, FakeNotifier());
+    await h.open(width: 390, height: 844);
+    await h.openPanel();
+    api.links.single.server.add(const ScreenResize(1280, 800));
+    await tester.pump();
+    await h.emit(
+      const ApprovalRequested(
+        approvalId: 'ap-1',
+        taskId: 'task-1',
+        tool: 'browser',
+        action: 'Submit the order form',
+        target: 'shop.example.com',
+        review: AutoReview(ReviewVerdict.ask, 'It spends money.'),
+      ),
+    );
+    expect(
+      find.descendant(
+        of: find.byType(LiveViewChip),
+        matching: find.bySemanticsLabel('Watching'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel(RegExp('^Live view')), findsOneWidget);
+    for (final control in ['Full screen', 'Close the live view']) {
+      expect(find.byTooltip(control), findsOneWidget, reason: control);
+    }
+    await meetsGuidelines(tester);
+    await h.close();
+    semantics.dispose();
+  });
+
+  testWidgets('the phone held sideways: the takeover under control', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final h = ShellHarness(tester, api, FakeNotifier());
+    await h.open(width: 844, height: 390);
+    await h.openPanel();
+    await tester.tap(find.byTooltip('Full screen'));
+    await h.settleRoute();
+    final link = api.links.single;
+    link.server.add(const ScreenResize(1280, 800));
+    await tester.pump();
+    await tester.tap(find.text('Take control'));
+    link.server.add(
+      LeaseFrame(
+        held: true,
+        expiresAt: clock.now().add(const Duration(seconds: 15)),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Type text'));
+    await tester.pump();
+
+    expect(find.byType(AppBar), findsNothing);
+    for (final tooltip in ['Back', 'Type text', 'Type']) {
+      expect(find.byTooltip(tooltip), findsOneWidget, reason: tooltip);
+    }
+    for (final label in ["I'm done", 'Type text into the computer']) {
+      expect(
+        find.descendant(
+          of: find.byType(LiveViewScreen),
+          matching: find.bySemanticsLabel(label),
+        ),
+        findsOneWidget,
+        reason: label,
+      );
+    }
     await meetsGuidelines(tester);
     await h.close();
     semantics.dispose();

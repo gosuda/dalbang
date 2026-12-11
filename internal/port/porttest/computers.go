@@ -26,7 +26,8 @@ func putComputer(rec port.ComputerRecord) txFunc {
 }
 
 // failedComputer is a record with every field set: a failure, a detail, a
-// checkpoint and held sites, one of them twice as two fills hold it.
+// checkpoint, held sites, one of them twice as two fills hold it, and held
+// tabs.
 func failedComputer(owner port.AccountID) port.ComputerRecord {
 	return port.ComputerRecord{
 		Owner: owner,
@@ -38,6 +39,18 @@ func failedComputer(owner port.AccountID) port.ComputerRecord {
 		},
 		Checkpoint: "ckpt-" + port.CheckpointRef(owner),
 		HeldSites:  []string{"pay.example.com", "shop.example.com", "pay.example.com"},
+		HeldTabs:   []port.TabID{"tab-pay", "tab-shop"},
+	}
+}
+
+// legacyComputer is a hibernated computer whose checkpoint was saved before
+// held tabs were kept: it has held sites and no held tabs.
+func legacyComputer(owner port.AccountID) port.ComputerRecord {
+	return port.ComputerRecord{
+		Owner:      owner,
+		Status:     port.ComputerStatus{State: port.StateHibernated, Since: created.Add(2 * time.Minute)},
+		Checkpoint: "ckpt-" + port.CheckpointRef(owner),
+		HeldSites:  []string{"pay.example.com", "shop.example.com"},
 	}
 }
 
@@ -46,24 +59,31 @@ func readyComputer(owner port.AccountID) port.ComputerRecord {
 }
 
 // checkComputerRoundTrip: a record comes back with every field it was put
-// with, a failure and held sites and their absence alike, and changing the
-// failure or the sites that were put or got afterwards changes nothing
-// stored.
+// with, a failure, held sites and held tabs and their absence alike, and
+// changing the failure, the sites or the tabs that were put or got afterwards
+// changes nothing stored. A record with held sites and no held tabs, as a
+// checkpoint saved before tabs were kept leaves, comes back as it was put:
+// the sites stay stored, and no tab appears.
 func checkComputerRoundTrip(t *testing.T, repo port.Repo) {
 	failed := failedComputer(addAccount(t, repo, "acc-ada", "ada@example.com").ID)
 	ready := readyComputer(addAccount(t, repo, "acc-bob", "bob@example.com").ID)
+	legacy := legacyComputer(addAccount(t, repo, "acc-cyd", "cyd@example.com").ID)
 	commit(t, repo, putComputer(failed))
 	commit(t, repo, putComputer(ready))
+	commit(t, repo, putComputer(legacy))
 
 	want := failedComputer(failed.Owner)
 	failed.Status.Failure.Fix = "changed after the put"
 	failed.HeldSites[0] = "changed.example.com"
+	failed.HeldTabs[0] = "tab-changed"
 	got := read(t, repo, computerOf(failed.Owner))
 	got.Status.Failure.Fix = "changed after the get"
 	got.HeldSites[0] = "changed.example.com"
+	got.HeldTabs[0] = "tab-changed"
 
 	equalComputer(t, "failed computer", read(t, repo, computerOf(failed.Owner)), want)
 	equalComputer(t, "ready computer", read(t, repo, computerOf(ready.Owner)), ready)
+	equalComputer(t, "computer of a checkpoint that names sites and no tab", read(t, repo, computerOf(legacy.Owner)), legacyComputer(legacy.Owner))
 }
 
 // checkComputerPutReplaces: a put replaces the owner's record whole, so a
@@ -123,8 +143,8 @@ func checkComputersInOwnerOrder(t *testing.T, repo port.Repo) {
 	}
 }
 
-// equalComputer compares Since in UTC and the failure and the held sites by
-// value.
+// equalComputer compares Since in UTC and the failure, the held sites and
+// the held tabs by value.
 func equalComputer(t *testing.T, what string, got, want port.ComputerRecord) {
 	t.Helper()
 
@@ -135,9 +155,10 @@ func equalComputer(t *testing.T, what string, got, want port.ComputerRecord) {
 		failure    port.ComputerFailure
 		failed     bool
 		sites      string
+		tabs       string
 	}
 	flatten := func(r port.ComputerRecord) flat {
-		f := flat{owner: r.Owner, status: r.Status, checkpoint: r.Checkpoint, sites: fmt.Sprintf("%q", r.HeldSites)}
+		f := flat{owner: r.Owner, status: r.Status, checkpoint: r.Checkpoint, sites: fmt.Sprintf("%q", r.HeldSites), tabs: fmt.Sprintf("%q", r.HeldTabs)}
 		if r.Status.Failure != nil {
 			f.failure, f.failed = *r.Status.Failure, true
 		}

@@ -75,8 +75,8 @@ func (t *tx) ClaimSetup(ctx context.Context) error {
 
 func (t *tx) CreateAccount(ctx context.Context, a port.Account, h port.PasswordHash) error {
 	_, err := t.exec(ctx, `
-		INSERT INTO accounts (id, email, name, role, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		string(a.ID), a.Email, a.Name, string(a.Role), string(h), timeText(a.CreatedAt))
+		INSERT INTO accounts (id, email, name, role, password_hash, created_at, email_confirmed) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		string(a.ID), a.Email, a.Name, string(a.Role), string(h), timeText(a.CreatedAt), a.EmailConfirmed)
 	if err != nil {
 		return fmt.Errorf("create account %s: %w", a.ID, err)
 	}
@@ -86,8 +86,8 @@ func (t *tx) CreateAccount(ctx context.Context, a port.Account, h port.PasswordH
 
 func (t *tx) Account(ctx context.Context, id port.AccountID) (port.Account, error) {
 	var a port.Account
-	err := t.sql.QueryRowContext(ctx, `SELECT id, email, name, role, created_at FROM accounts WHERE id = ?`, string(id)).
-		Scan(&a.ID, &a.Email, &a.Name, &a.Role, timeColumn(&a.CreatedAt))
+	err := t.sql.QueryRowContext(ctx, `SELECT id, email, name, role, created_at, email_confirmed FROM accounts WHERE id = ?`, string(id)).
+		Scan(&a.ID, &a.Email, &a.Name, &a.Role, timeColumn(&a.CreatedAt), &a.EmailConfirmed)
 	if err != nil {
 		return port.Account{}, fmt.Errorf("account %s: %w", id, classify(err))
 	}
@@ -99,8 +99,8 @@ func (t *tx) AccountByEmail(ctx context.Context, email string) (port.Account, po
 	var a port.Account
 	var h port.PasswordHash
 	err := t.sql.QueryRowContext(ctx, `
-		SELECT id, email, name, role, created_at, password_hash FROM accounts WHERE email = ?`, email).
-		Scan(&a.ID, &a.Email, &a.Name, &a.Role, timeColumn(&a.CreatedAt), &h)
+		SELECT id, email, name, role, created_at, email_confirmed, password_hash FROM accounts WHERE email = ?`, email).
+		Scan(&a.ID, &a.Email, &a.Name, &a.Role, timeColumn(&a.CreatedAt), &a.EmailConfirmed, &h)
 	if err != nil {
 		return port.Account{}, "", fmt.Errorf("account by email: %w", classify(err))
 	}
@@ -130,6 +130,16 @@ func (t *tx) SessionByAccess(ctx context.Context, h port.TokenHash) (port.Sessio
 		SELECT `+sessionColumns+` FROM sessions s WHERE s.access_hash = ?`, h[:]))
 	if err != nil {
 		return port.SessionRecord{}, fmt.Errorf("session by access token: %w", err)
+	}
+
+	return s, nil
+}
+
+func (t *tx) Session(ctx context.Context, id port.SessionID) (port.SessionRecord, error) {
+	s, err := scanSession(t.sql.QueryRowContext(ctx, `
+		SELECT `+sessionColumns+` FROM sessions s WHERE s.id = ?`, string(id)))
+	if err != nil {
+		return port.SessionRecord{}, fmt.Errorf("session %s: %w", id, err)
 	}
 
 	return s, nil
@@ -250,7 +260,7 @@ func (t *tx) AcceptInvite(ctx context.Context, id port.InviteID) error {
 	return nil
 }
 
-const computerColumns = `owner, state, since, detail, failure_cause, failure_fix, checkpoint, held_sites`
+const computerColumns = `owner, state, since, detail, failure_cause, failure_fix, checkpoint, held_sites, held_tabs`
 
 func (t *tx) Computer(ctx context.Context, owner port.AccountID) (port.ComputerRecord, error) {
 	rec, err := scanComputer(t.sql.QueryRowContext(ctx, `SELECT `+computerColumns+` FROM computers WHERE owner = ?`, string(owner)))
@@ -268,18 +278,23 @@ func (t *tx) PutComputer(ctx context.Context, rec port.ComputerRecord) error {
 		fix = sql.NullString{String: f.Fix, Valid: true}
 	}
 
-	held, err := json.Marshal(append([]string{}, rec.HeldSites...))
+	sites, err := json.Marshal(append([]string{}, rec.HeldSites...))
+	if err != nil {
+		return fmt.Errorf("put computer of %s: %w", rec.Owner, err)
+	}
+
+	tabs, err := json.Marshal(append([]port.TabID{}, rec.HeldTabs...))
 	if err != nil {
 		return fmt.Errorf("put computer of %s: %w", rec.Owner, err)
 	}
 
 	_, err = t.exec(ctx, `
-		INSERT INTO computers (`+computerColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO computers (`+computerColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (owner) DO UPDATE SET state = excluded.state, since = excluded.since, detail = excluded.detail,
 			failure_cause = excluded.failure_cause, failure_fix = excluded.failure_fix, checkpoint = excluded.checkpoint,
-			held_sites = excluded.held_sites`,
+			held_sites = excluded.held_sites, held_tabs = excluded.held_tabs`,
 		string(rec.Owner), string(rec.Status.State), timeText(rec.Status.Since), string(rec.Status.Detail),
-		cause, fix, string(rec.Checkpoint), string(held))
+		cause, fix, string(rec.Checkpoint), string(sites), string(tabs))
 	if err != nil {
 		return fmt.Errorf("put computer of %s: %w", rec.Owner, err)
 	}
@@ -311,20 +326,26 @@ func (t *tx) Computers(ctx context.Context) ([]port.ComputerRecord, error) {
 
 func scanComputer(row interface{ Scan(dest ...any) error }) (port.ComputerRecord, error) {
 	var (
-		rec        port.ComputerRecord
-		cause, fix sql.NullString
-		held       string
+		rec         port.ComputerRecord
+		cause, fix  sql.NullString
+		sites, tabs string
 	)
 	err := row.Scan(&rec.Owner, &rec.Status.State, timeColumn(&rec.Status.Since), &rec.Status.Detail, &cause, &fix,
-		&rec.Checkpoint, &held)
+		&rec.Checkpoint, &sites, &tabs)
 	if err != nil {
 		return port.ComputerRecord{}, err
 	}
-	if err := json.Unmarshal([]byte(held), &rec.HeldSites); err != nil {
+	if err := json.Unmarshal([]byte(sites), &rec.HeldSites); err != nil {
 		return port.ComputerRecord{}, fmt.Errorf("held sites of %s: %w", rec.Owner, err)
 	}
 	if len(rec.HeldSites) == 0 {
 		rec.HeldSites = nil
+	}
+	if err := json.Unmarshal([]byte(tabs), &rec.HeldTabs); err != nil {
+		return port.ComputerRecord{}, fmt.Errorf("held tabs of %s: %w", rec.Owner, err)
+	}
+	if len(rec.HeldTabs) == 0 {
+		rec.HeldTabs = nil
 	}
 	if cause.Valid {
 		rec.Status.Failure = &port.ComputerFailure{Cause: port.FailureCause(cause.String), Fix: fix.String}

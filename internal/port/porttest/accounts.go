@@ -2,6 +2,7 @@ package porttest
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"gosuda.org/dalbang/internal/port"
@@ -45,6 +46,24 @@ func checkAccountsByIDAndEmail(t *testing.T, repo port.Repo) {
 
 	failsWith(t, repo, port.ErrNotFound, onlyErr(accountByID("acc-nobody")))
 	failsWith(t, repo, port.ErrNotFound, onlyErr(accountByEmail("nobody@example.com")))
+}
+
+// checkAccountEmailConfirmed: an account keeps whether its email is
+// confirmed, read by ID and by email, since the server mails only a
+// confirmed address.
+func checkAccountEmailConfirmed(t *testing.T, repo port.Repo) {
+	confirmed := newAccount("acc-confirmed", "confirmed@example.com")
+	confirmed.EmailConfirmed = true
+	chosen := newAccount("acc-chosen", "chosen@example.com")
+
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		return errors.Join(tx.CreateAccount(ctx, confirmed, newPasswordHash()), tx.CreateAccount(ctx, chosen, newPasswordHash()))
+	})
+
+	for _, want := range []port.Account{confirmed, chosen} {
+		equalAccount(t, "account by ID", read(t, repo, accountByID(want.ID)), want)
+		equalAccount(t, "account by email", read(t, repo, accountByEmail(want.Email)), want)
+	}
 }
 
 // checkAccountConflicts: an account ID, and an email ignoring ASCII letter

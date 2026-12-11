@@ -387,10 +387,12 @@ type (
 		} `json:"models"`
 	}
 	eventFrame struct {
-		Type    string          `json:"type"`
-		Seq     int64           `json:"seq"`
-		Kind    port.EventKind  `json:"kind"`
-		Payload json.RawMessage `json:"payload"`
+		Type        string          `json:"type"`
+		Seq         int64           `json:"seq"`
+		Time        *string         `json:"time,omitempty"`
+		Kind        port.EventKind  `json:"kind"`
+		KindVersion int             `json:"kind_version"`
+		Payload     json.RawMessage `json:"payload"`
 	}
 )
 

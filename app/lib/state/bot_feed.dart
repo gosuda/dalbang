@@ -362,6 +362,8 @@ final class BotFeed extends ChangeNotifier {
       case VoiceTranscript():
         entries.add(TranscriptEntry(payload));
       case MemoryProposed():
+      // The workspace keeps the attentions, which span the account.
+      case AttentionRaised() || AttentionEnded():
     }
     _lastSeq = event.seq;
     final unseen = !_inFront && event.seq > _shownSeq;

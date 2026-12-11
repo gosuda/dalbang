@@ -25,6 +25,8 @@ type EventKind string
 const (
 	KindSetupClaimed            EventKind = "setup.claimed"
 	KindAccountCreated          EventKind = "account.created"
+	KindAccountEmailChanged     EventKind = "account.email_changed"
+	KindAccountEmailConfirmed   EventKind = "account.email_confirmed"
 	KindSessionStarted          EventKind = "session.started"
 	KindSessionRevoked          EventKind = "session.revoked"
 	KindInviteCreated           EventKind = "invite.created"
@@ -122,6 +124,22 @@ type AccountCreated struct {
 	Email     string    `json:"email"`
 	Name      string    `json:"name"`
 	Role      Role      `json:"role"`
+}
+
+// AccountEmailChanged is the payload of account.email_changed: the address
+// an account has from now on, which nobody has confirmed yet.
+type AccountEmailChanged struct {
+	AccountID AccountID `json:"account_id"`
+	Email     string    `json:"email"`
+}
+
+// AccountEmailConfirmed is the payload of account.email_confirmed: the
+// address of an account whose holder opened the link the server mailed to it.
+// The setup claim and an invite that names an address confirm it too, and
+// log setup.claimed and invite.accepted instead.
+type AccountEmailConfirmed struct {
+	AccountID AccountID `json:"account_id"`
+	Email     string    `json:"email"`
 }
 
 // SessionStarted is the payload of session.started, whether a sign-in, the
@@ -270,20 +288,22 @@ type ReviewDenied struct {
 	Reason string     `json:"reason"`
 }
 
-func (SetupClaimed) kindVersion() (EventKind, int)         { return KindSetupClaimed, 1 }
-func (AccountCreated) kindVersion() (EventKind, int)       { return KindAccountCreated, 1 }
-func (SessionStarted) kindVersion() (EventKind, int)       { return KindSessionStarted, 1 }
-func (SessionRevoked) kindVersion() (EventKind, int)       { return KindSessionRevoked, 1 }
-func (InviteCreated) kindVersion() (EventKind, int)        { return KindInviteCreated, 1 }
-func (InviteAccepted) kindVersion() (EventKind, int)       { return KindInviteAccepted, 1 }
-func (ComputerStateChanged) kindVersion() (EventKind, int) { return KindComputerStateChanged, 1 }
-func (ScreenLeaseAcquired) kindVersion() (EventKind, int)  { return KindScreenLeaseAcquired, 1 }
-func (ScreenLeaseReleased) kindVersion() (EventKind, int)  { return KindScreenLeaseReleased, 1 }
-func (ScreenHumanChanged) kindVersion() (EventKind, int)   { return KindScreenHumanChanged, 1 }
-func (MessagePosted) kindVersion() (EventKind, int)        { return KindMessagePosted, 1 }
-func (TaskStateChanged) kindVersion() (EventKind, int)     { return KindTaskStateChanged, 1 }
-func (ToolCalled) kindVersion() (EventKind, int)           { return KindToolCalled, 1 }
-func (ToolFinished) kindVersion() (EventKind, int)         { return KindToolFinished, 1 }
+func (SetupClaimed) kindVersion() (EventKind, int)          { return KindSetupClaimed, 1 }
+func (AccountCreated) kindVersion() (EventKind, int)        { return KindAccountCreated, 1 }
+func (AccountEmailChanged) kindVersion() (EventKind, int)   { return KindAccountEmailChanged, 1 }
+func (AccountEmailConfirmed) kindVersion() (EventKind, int) { return KindAccountEmailConfirmed, 1 }
+func (SessionStarted) kindVersion() (EventKind, int)        { return KindSessionStarted, 1 }
+func (SessionRevoked) kindVersion() (EventKind, int)        { return KindSessionRevoked, 1 }
+func (InviteCreated) kindVersion() (EventKind, int)         { return KindInviteCreated, 1 }
+func (InviteAccepted) kindVersion() (EventKind, int)        { return KindInviteAccepted, 1 }
+func (ComputerStateChanged) kindVersion() (EventKind, int)  { return KindComputerStateChanged, 1 }
+func (ScreenLeaseAcquired) kindVersion() (EventKind, int)   { return KindScreenLeaseAcquired, 1 }
+func (ScreenLeaseReleased) kindVersion() (EventKind, int)   { return KindScreenLeaseReleased, 1 }
+func (ScreenHumanChanged) kindVersion() (EventKind, int)    { return KindScreenHumanChanged, 1 }
+func (MessagePosted) kindVersion() (EventKind, int)         { return KindMessagePosted, 1 }
+func (TaskStateChanged) kindVersion() (EventKind, int)      { return KindTaskStateChanged, 1 }
+func (ToolCalled) kindVersion() (EventKind, int)            { return KindToolCalled, 1 }
+func (ToolFinished) kindVersion() (EventKind, int)          { return KindToolFinished, 1 }
 
 // RoutineRunStarted is the payload of routine.run_started, logged on the
 // stream of the routine's bot when a run starts its task. Trigger is empty

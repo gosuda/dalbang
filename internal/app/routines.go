@@ -135,7 +135,7 @@ func (a *agent) UpdateRoutine(ctx context.Context, p port.Principal, id port.Rou
 			return nil
 		}
 
-		return appendEvents(ctx, tx, sessionStream(p.SessionID), pauseChanged(r))
+		return a.logPaused(ctx, tx, sessionStream(p.SessionID), r)
 	})
 	if err != nil {
 		return port.Routine{}, nil, fmt.Errorf("update routine: %w", err)
@@ -163,7 +163,16 @@ func (a *agent) DeleteRoutine(ctx context.Context, p port.Principal, id port.Rou
 			return errArchived
 		}
 
-		return tx.DeleteRoutine(ctx, id)
+		if err := tx.DeleteRoutine(ctx, id); err != nil {
+			return err
+		}
+
+		ended, err := resolve(ctx, tx, about{bot: r.Bot, kind: port.AttentionRoutinePaused, subject: string(id)})
+		if err != nil {
+			return err
+		}
+
+		return appendEvents(ctx, tx, sessionStream(p.SessionID), ended...)
 	})
 	if err != nil {
 		return fmt.Errorf("delete routine: %w", err)

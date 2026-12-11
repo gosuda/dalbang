@@ -317,6 +317,72 @@ func TestRetention_sweepsDaily(t *testing.T) {
 	})
 }
 
+// attend stores an attention of bot's raised at raised, ended as resolved at
+// that time when ended is set, and open otherwise.
+func (w retentionWorld) attend(bot port.BotID, id port.AttentionID, raised time.Time, ended bool) {
+	w.t.Helper()
+
+	a := port.Attention{
+		ID: id, Bot: bot, Kind: port.AttentionApproval, Subject: "apr-" + string(id), Title: string(bot) + " needs your approval: Send an email",
+		Body: "To ada@example.com", Stage: port.StageNotified, RaisedAt: raised, NextAt: raised.Add(time.Minute),
+	}
+
+	w.commit(func(ctx context.Context, tx port.RepoTx) error {
+		if err := tx.CreateAttention(ctx, a); err != nil || !ended {
+			return err
+		}
+
+		return tx.EndAttention(ctx, id, port.AttentionEnd{Outcome: port.AttentionResolved, At: raised})
+	})
+}
+
+// attention reports whether storage still holds attention id.
+func (w retentionWorld) attention(id port.AttentionID) bool {
+	w.t.Helper()
+
+	err := w.repo.Tx(w.t.Context(), func(ctx context.Context, tx port.RepoTx) error {
+		_, err := tx.Attention(ctx, id)
+
+		return err
+	})
+	if err != nil && !errors.Is(err, port.ErrNotFound) {
+		w.t.Fatalf("Attention %s: %v", id, err)
+	}
+
+	return err == nil
+}
+
+// TestRetention_dropsTheAttentionsThatEndedBeforeTheCutoff: the words of an
+// attention are the words of a bot's answer or card, so the sweep drops, from
+// the bots of team-a's members, those that ended and were raised more than
+// 30 days ago, and keeps a newer one, an open one however old, and the
+// attentions of team-b's bot, whose team keeps its data.
+func TestRetention_dropsTheAttentionsThatEndedBeforeTheCutoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newRetentionWorld(t)
+		w.attend("ada-bot", "old-ended", time.Now(), true)
+		w.attend("grace-chat", "old-chat-ended", time.Now(), true)
+		w.attend("ada-bot", "old-open", time.Now(), false)
+		w.attend("bob-bot", "old-kept-by-its-team", time.Now(), true)
+
+		time.Sleep(25 * day)
+		w.attend("ada-bot", "new-ended", time.Now(), true)
+
+		time.Sleep(10 * day)
+		if err := app.NewRetention(w.repo, false).Sweep(t.Context(), time.Now()); err != nil {
+			t.Fatalf("Sweep: %v", err)
+		}
+
+		for id, want := range map[port.AttentionID]bool{
+			"old-ended": false, "old-chat-ended": false, "old-open": true, "old-kept-by-its-team": true, "new-ended": true,
+		} {
+			if got := w.attention(id); got != want {
+				t.Errorf("attention %s stored after the sweep: %v, want %v", id, got, want)
+			}
+		}
+	})
+}
+
 // TestRetention_keepsWhatTheExportHasNotRead: with the telemetry export on,
 // an old event after the export cursor stays; with it off, every old event
 // goes.

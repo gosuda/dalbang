@@ -621,7 +621,7 @@ func (n newcomer) create(ctx context.Context, tx port.RepoTx) (port.AccountID, e
 	}
 
 	localPart, _, _ := strings.Cut(n.claims.Email, "@")
-	account := newAccount(n.claims.Email, localPart, port.RoleMember)
+	account := newAccount(n.claims.Email, localPart, port.RoleMember, false)
 
 	if err := tx.CreateAccount(ctx, account, n.password); err != nil {
 		return "", err

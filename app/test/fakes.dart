@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 import 'package:dalbang/api/api.dart';
+import 'package:dalbang/api/session_keep.dart';
 import 'package:dalbang/state/browser.dart';
 import 'package:dalbang/state/notifier.dart';
 import 'package:dalbang/state/device_marks.dart';
@@ -23,6 +24,29 @@ void useMemoryPrefs() => SharedPreferencesAsyncPlatform.instance =
 /// memoryMarks are read marks over the in-memory preferences.
 DeviceMarks memoryMarks() =>
     DeviceMarks(Uri.parse('https://dalbang.test/'), SharedPreferencesAsync());
+
+/// MemoryKeep is a SessionKeep in memory, for a test to look into.
+final class MemoryKeep implements SessionKeep {
+  MemoryKeep([this.kept]);
+
+  KeptSession? kept;
+
+  /// While set, a save completes only once it does, as a slow keychain
+  /// would.
+  Future<void>? saving;
+
+  @override
+  Future<KeptSession?> read() async => kept;
+
+  @override
+  Future<void> save(KeptSession session) async {
+    await saving;
+    kept = session;
+  }
+
+  @override
+  Future<void> forget() async => kept = null;
+}
 
 /// FakeGateway records each sign-in and answers with api, or throws
 /// failure.
@@ -75,6 +99,23 @@ final class FakeGateway implements Gateway {
     required String password,
   }) => _answer('acceptInvite $server $code $email $name $password');
 
+  @override
+  Future<Api> exchangeAppCode(Uri server, AppCode code) => _answer(
+    'exchangeAppCode $server ${code.code} ${code.verifier} ${code.redirect}',
+  );
+
+  /// The address confirmEmail confirms.
+  var confirmedEmail = 'ada@example.com';
+
+  @override
+  Future<String> confirmEmail(Uri server, String token) async {
+    calls.add('confirmEmail $server $token');
+    if (failure case final failure?) {
+      throw failure;
+    }
+    return confirmedEmail;
+  }
+
   /// The provider's page an organisation's sign-in starts at.
   var ssoPage = Uri.parse('https://idp.example/authorize?state=s');
 
@@ -118,6 +159,9 @@ final class FakeApi with FakeTeams implements Api {
   var botList = <Bot>[];
   var modelList = <ModelRef>[];
   Exception? createFailure;
+
+  /// What acknowledgeAttention throws, if anything.
+  Exception? acknowledgeFailure;
   Exception? decideFailure;
   Exception? formFailure;
   final created = <BotSettings>[];
@@ -198,6 +242,15 @@ final class FakeApi with FakeTeams implements Api {
 
   /// Each answer to an MCP question: its id, action and content as JSON.
   final mcpAnswers = <String>[];
+
+  /// The attentions acknowledged, in order.
+  final acknowledged = <String>[];
+
+  /// The push subscriptions posted, each as its JSON.
+  final pushSubscriptions = <Map<String, Object?>>[];
+
+  /// The app sign-in codes made, each as its redirect and challenge.
+  final appCodes = <String>[];
 
   var pageList = <PublishedPage>[];
   final pageDocs = <String, String>{};
@@ -307,6 +360,56 @@ final class FakeApi with FakeTeams implements Api {
 
   @override
   Future<ServerStatus> serverStatus() async => status;
+
+  /// What GET /v1/me throws, if anything; it answers account otherwise.
+  Exception? accountFailure;
+
+  /// What changeEmail and sendEmailConfirmation throw, if anything.
+  Exception? changeFailure;
+  Exception? confirmationFailure;
+
+  /// What the screens asked of the email calls, with what they sent.
+  final emailCalls = <String>[];
+
+  @override
+  Future<Account> me() async {
+    if (accountFailure case final failure?) {
+      throw failure;
+    }
+    return account;
+  }
+
+  /// changeEmail changes the address as the server does: the new one is
+  /// unconfirmed, so a status that said available says unconfirmed.
+  @override
+  Future<Account> changeEmail(String email, String password) async {
+    emailCalls.add('changeEmail $email $password');
+    if (changeFailure case final failure?) {
+      throw failure;
+    }
+    status = ServerStatus(
+      voice: status.voice,
+      diskNearlyFull: status.diskNearlyFull,
+      pushKey: status.pushKey,
+      email: status.email == EmailState.available
+          ? EmailState.unconfirmed
+          : status.email,
+    );
+    return account = Account(
+      id: account.id,
+      email: email,
+      name: account.name,
+      admin: account.admin,
+    );
+  }
+
+  @override
+  Future<void> sendEmailConfirmation() async {
+    emailCalls.add('sendEmailConfirmation');
+    if (confirmationFailure case final failure?) {
+      throw failure;
+    }
+  }
 
   @override
   Future<Usage> usage() async {
@@ -736,6 +839,27 @@ final class FakeApi with FakeTeams implements Api {
   }
 
   @override
+  Future<void> acknowledgeAttention(String id) async {
+    if (acknowledgeFailure case final failure?) {
+      throw failure;
+    }
+    acknowledged.add(id);
+  }
+
+  @override
+  Future<void> subscribePush(PushSubscriptionInput subscription) async =>
+      pushSubscriptions.add(subscription.toJson());
+
+  @override
+  Future<String> createAppCode(AppRedirect redirect, String challenge) async {
+    appCodes.add('$redirect $challenge');
+    return 'code-${appCodes.length}';
+  }
+
+  /// Whether the session was signed out.
+  var signedOut = false;
+
+  @override
   Future<String> transcribe(Uint8List recording) async {
     recordings.add('transcribe ${recording.length}');
     if (speechFailure case final failure?) {
@@ -761,7 +885,13 @@ final class FakeApi with FakeTeams implements Api {
   }
 
   @override
-  Future<void> signOut() async {}
+  Future<void> signOut() async => signedOut = true;
+
+  /// Whether the session was discarded.
+  var discarded = false;
+
+  @override
+  Future<void> discard() async => discarded = true;
 }
 
 /// FakeVoiceLink is a voice socket whose server a test plays: each message
@@ -968,14 +1098,28 @@ final class FakeLink implements ScreenLink {
 
 /// FakeNotifier keeps the notices on show, by id.
 final class FakeNotifier implements Notifier {
+  FakeNotifier({this.webPush});
+
   final shown = <String, Notice>{};
   final dismissed = <String>[];
+
+  /// Every notice shown, replacements included, by id, in order.
+  final shownIds = <String>[];
+
+  @override
+  final openings = Openings();
+
+  @override
+  final FakeWebPush? webPush;
 
   @override
   Future<bool> enable() async => true;
 
   @override
-  void show(Notice notice) => shown[notice.id] = notice;
+  void show(Notice notice) {
+    shown[notice.id] = notice;
+    shownIds.add(notice.id);
+  }
 
   @override
   void dismiss(String id) {
@@ -988,6 +1132,37 @@ final class FakeNotifier implements Notifier {
     for (final n in shown.values)
       n.body.isEmpty ? n.title : '${n.title}: ${n.body}',
   ];
+}
+
+/// FakeWebPush is a browser's push subscription: subscribe gives one when
+/// the person allows, with a fresh endpoint and keys.
+final class FakeWebPush implements WebPush {
+  PushSubscriptionInput? subscription;
+
+  /// Whether the person allows notifications when asked.
+  var allows = true;
+
+  /// The keys subscribe was called with.
+  final keys = <String>[];
+
+  @override
+  Future<PushSubscriptionInput?> current() async => subscription;
+
+  @override
+  Future<PushSubscriptionInput?> subscribe(String pushKey) async {
+    keys.add(pushKey);
+    if (allows) {
+      subscription = PushSubscriptionInput(
+        endpoint: Uri.parse('https://push.example/${keys.length}'),
+        p256dh: 'p256dh-${keys.length}',
+        auth: 'auth-${keys.length}',
+      );
+    }
+    return subscription;
+  }
+
+  @override
+  Future<void> unsubscribe() async => subscription = null;
 }
 
 /// FakeLocalFiles answers a pick with picked and keeps what is saved, or

@@ -16,7 +16,13 @@ String frame(String type, [Map<String, Object?> fields = const {}]) =>
 void main() {
   group('server status', () {
     ServerStatus decode(Object? voice, Object? realtime) => ServerStatus.decode(
-      JsonObject({'voice': voice, 'realtime': realtime, 'disk': 'ok'}),
+      JsonObject({
+        'voice': voice,
+        'realtime': realtime,
+        'disk': 'ok',
+        'push': 'unavailable',
+        'email': 'unavailable',
+      }),
     );
 
     test('voice and realtime read as one support', () {

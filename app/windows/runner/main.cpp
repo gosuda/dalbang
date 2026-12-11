@@ -18,9 +18,11 @@ void SetValue(HKEY key, const wchar_t* name, const std::wstring& value) {
                    static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
 }
 
-// RegisterSignInReturn makes this executable the current user's handler of
-// dalbang:// links, where an organisation's sign-in returns to the app.
-void RegisterSignInReturn() {
+// RegisterLinkScheme makes this executable the current user's handler of
+// dalbang:// links, as an unpackaged app must do itself: the links that open
+// a bot's chat, and where an organisation's sign-in returns to the app. It
+// writes under HKEY_CURRENT_USER, which needs no elevation.
+void RegisterLinkScheme() {
   wchar_t exe[MAX_PATH];
   const DWORD length = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
   // A path MAX_PATH long was cut short, and would register no executable.
@@ -49,12 +51,12 @@ void RegisterSignInReturn() {
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
-  // A sign-in's return goes to the running app, which holds the sign-in's
-  // verifier, and this second instance ends.
+  // A link, such as a sign-in's return, goes to the running app, which holds
+  // the sign-in's verifier, and this second instance ends.
   if (SendAppLinkToInstance()) {
     return EXIT_SUCCESS;
   }
-  RegisterSignInReturn();
+  RegisterLinkScheme();
 
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.

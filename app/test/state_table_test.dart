@@ -7,6 +7,8 @@ import 'dart:async';
 import 'package:clock/clock.dart';
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/main.dart';
+import 'package:dalbang/native/device.dart';
+import 'package:dalbang/ui/shell.dart';
 import 'package:dalbang/ui/live_view.dart';
 import 'package:dalbang/ui/routine_editor.dart';
 import 'package:dalbang/ui/sidebar.dart';
@@ -841,6 +843,36 @@ void main() {
     });
   }
 
+  testWidgets('22 a pause that moves from one limit to the other keeps its '
+      'notice, in the order the server logs it', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.routineList = {
+      'bot-1': [pausedBrief(PauseCause.runLimit)],
+    };
+    await h.open();
+    for (final event in [
+      RoutinePauseChanged(routineId: brief.id, pausedBy: PauseCause.budget),
+      AttentionRaised(
+        attentionId: 'att-p1',
+        kind: AttentionKind.routinePaused,
+        subjectId: brief.id,
+      ),
+      // The budget's pause ends, so its attention does, before the run
+      // limit's pause and its attention.
+      AttentionEnded(attentionId: 'att-p1', subjectId: brief.id),
+      RoutinePauseChanged(routineId: brief.id, pausedBy: PauseCause.runLimit),
+      AttentionRaised(
+        attentionId: 'att-p2',
+        kind: AttentionKind.routinePaused,
+        subjectId: brief.id,
+      ),
+    ]) {
+      await h.emit(event);
+    }
+    expect(notifier.texts, ['Scout: Morning brief is paused']);
+    await h.close();
+  });
+
   testWidgets('22 a routine its owner paused is no limit: no badge, banner '
       'or notice', (tester) async {
     final h = ShellHarness(tester, api, notifier);
@@ -1306,7 +1338,382 @@ void main() {
     await h.close();
   });
 
-  testWidgets('34 realtime unavailable: no realtime switch, and the '
+  /// signIn signs in on the sign-in screen DalbangApp shows.
+  Future<void> signIn(WidgetTester tester) async {
+    await tester.enterText(find.widgetWithText(TextField, 'Email'), 'a@b.c');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Password'),
+      'correct horse battery',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('34 app sign-in to approve: after sign-in the approval '
+      'replaces the app, naming the redirect; Allow sends the code back', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final left = <Uri>[];
+    final page = Uri.parse('https://dalbang.test/app-sign-in').replace(
+      queryParameters: {
+        'response_type': 'code',
+        'client_id': 'dalbang',
+        'redirect_uri': 'http://127.0.0.1:5000/oauth/callback',
+        'code_challenge': 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+        'code_challenge_method': 'S256',
+        'state': 'st-1',
+        'nonce': 'ignored',
+      },
+    );
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: FakeGateway(api),
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        voice: FakeVoice().devices,
+        returns: null,
+        ssoReturns: FakeSsoReturns(),
+        page: LaunchPage(page, left.add),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in the dalbang app on this device?'), findsNothing);
+    await signIn(tester);
+
+    expect(
+      find.text('Sign in the dalbang app on this device?'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('an app on this computer at port 5000'),
+      findsOneWidget,
+    );
+    expect(find.byType(Sidebar), findsNothing);
+    expect(find.byType(LiveViewChip), findsNothing);
+    expect(notifier.shown, isEmpty);
+    await tester.tap(find.text('Allow'));
+    await tester.pumpAndSettle();
+    expect(api.appCodes, [
+      'http://127.0.0.1:5000/oauth/callback '
+          'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    ]);
+    expect(left, [
+      Uri.parse('http://127.0.0.1:5000/oauth/callback?code=code-1&state=st-1'),
+    ]);
+  });
+
+  testWidgets('35 attention ended elsewhere: the notice goes, and the card '
+      'still waits', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    await h.open();
+    await h.emit(card());
+    await h.emit(
+      const AttentionRaised(
+        attentionId: 'att-1',
+        kind: AttentionKind.approval,
+        subjectId: 'ap-1',
+      ),
+    );
+    expect(notifier.shown.keys, ['card:ap-1']);
+    await h.emit(const AttentionEnded(attentionId: 'att-1', subjectId: 'ap-1'));
+
+    expect(notifier.shown, isEmpty);
+    expect(notifier.dismissed, ['card:ap-1']);
+    expect(api.acknowledged, isEmpty);
+    expect(api.decisions, isEmpty);
+    expect(h.badge('Scout'), 'Needs attention');
+    await h.overlayShows('Needs your approval');
+    await h.select('Scout');
+    expect(find.text('Allow once'), findsOneWidget);
+    await h.close();
+  });
+
+  testWidgets('36 link to another server: a dialog over the app, Cancel '
+      'keeps it, Switch signs out and shows the other sign-in', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final links = StreamController<Uri>();
+    addTearDown(links.close);
+    final gateway = FakeGateway(api);
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: gateway,
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        voice: FakeVoice().devices,
+        returns: null,
+        ssoReturns: FakeSsoReturns(),
+        links: links.stream,
+      ),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server address'),
+      'https://dalbang.test',
+    );
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    await signIn(tester);
+    expect(find.byType(Shell), findsOneWidget);
+
+    final other = Uri.parse(
+      'dalbang://open?server=https://other.test&bot=bot-1',
+    );
+    links.add(other);
+    await tester.pumpAndSettle();
+    expect(find.text('Open other.test?'), findsOneWidget);
+    expect(find.text('This app is connected to dalbang.test.'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Shell), findsOneWidget);
+    expect(api.signedOut, isFalse);
+    expect(gateway.calls.where((c) => c.contains('other.test')), isEmpty);
+
+    // A link to this server opens the bot's chat, and asks nothing.
+    links.add(
+      Uri.parse('dalbang://open?server=https://dalbang.test&bot=bot-1'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: find.text('Scout')),
+      findsOneWidget,
+    );
+
+    links.add(other);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Switch'));
+    await tester.pumpAndSettle();
+    expect(api.signedOut, isTrue);
+    expect(find.byType(Shell), findsNothing);
+    expect(gateway.calls.last, 'setupClaimed https://other.test/');
+    expect(find.text('https://other.test/'), findsOneWidget);
+    expect(gateway.calls.where((c) => c.startsWith('signIn')), hasLength(1));
+  });
+
+  testWidgets('36 a link without a session shows its server\'s sign-in, '
+      'and opens the bot only once the person signs in', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final links = StreamController<Uri>();
+    addTearDown(links.close);
+    final gateway = FakeGateway(api);
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: gateway,
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        voice: FakeVoice().devices,
+        returns: null,
+        ssoReturns: FakeSsoReturns(),
+        links: links.stream,
+      ),
+    );
+    links.add(
+      Uri.parse('dalbang://open?server=https://dalbang.test&bot=bot-1'),
+    );
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['setupClaimed https://dalbang.test/']);
+    expect(find.byType(Shell), findsNothing);
+    await signIn(tester);
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: find.text('Scout')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('36 a link that is not one opens nothing', (tester) async {
+    final links = StreamController<Uri>();
+    addTearDown(links.close);
+    final gateway = FakeGateway(api);
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: gateway,
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        voice: FakeVoice().devices,
+        returns: null,
+        ssoReturns: FakeSsoReturns(),
+        links: links.stream,
+      ),
+    );
+    links.add(Uri.parse('dalbang://open?server=http://evil.example'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, isEmpty);
+    expect(find.widgetWithText(TextField, 'Server address'), findsOneWidget);
+  });
+
+  testWidgets('37 email address unconfirmed: Settings says so and offers the '
+      'link; no other surface shows anything', (tester) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.status = const ServerStatus(
+      voice: VoiceSupport.pipeline,
+      diskNearlyFull: false,
+      email: EmailState.unconfirmed,
+    );
+    await h.open();
+
+    expect(h.badge('Scout'), isNull);
+    expect(h.badge('Other'), isNull);
+    expect(find.textContaining('confirm'), findsNothing);
+    await h.noOverlay();
+    expect(notifier.shown, isEmpty);
+
+    await tester.tap(find.text('Settings'));
+    await h.settleRoute();
+
+    expect(find.text('ada@example.com'), findsOneWidget);
+    expect(
+      find.text(
+        'Not confirmed: dalbang sends no notification email to this address, '
+        'so a notification ends at the push.',
+      ),
+      findsOneWidget,
+    );
+    expect(api.emailCalls, isEmpty);
+
+    await tester.tap(find.text('Send confirmation'));
+    await tester.pumpAndSettle();
+
+    expect(api.emailCalls, ['sendEmailConfirmation']);
+    expect(
+      find.text('Sent to ada@example.com. Open the link in it within an hour.'),
+      findsOneWidget,
+    );
+    await h.close();
+  });
+
+  testWidgets('37 an address that is confirmed shows no offer to confirm', (
+    tester,
+  ) async {
+    final h = ShellHarness(tester, api, notifier);
+    api.status = const ServerStatus(
+      voice: VoiceSupport.pipeline,
+      diskNearlyFull: false,
+      email: EmailState.available,
+    );
+    await h.open();
+    await tester.tap(find.text('Settings'));
+    await h.settleRoute();
+
+    expect(find.textContaining('Confirmed. dalbang emails'), findsOneWidget);
+    expect(find.text('Send confirmation'), findsNothing);
+    await h.close();
+  });
+
+  testWidgets('38 email confirmation link: the page asks, only Confirm '
+      'confirms, and the refusals read by their code', (tester) async {
+    DalbangApp appAt(Object key, FakeGateway gateway, List<Uri> left) =>
+        DalbangApp(
+          key: ValueKey(key),
+          gateway: gateway,
+          notifier: notifier,
+          marks: (_) => memoryMarks(),
+          local: FakeLocalFiles(),
+          browser: FakeBrowser(),
+          voice: FakeVoice().devices,
+          returns: null,
+          ssoReturns: FakeSsoReturns(),
+          page: LaunchPage(
+            Uri.parse('https://dalbang.test/confirm-email#tok-1'),
+            left.add,
+          ),
+        );
+
+    final gateway = FakeGateway(api);
+    final left = <Uri>[];
+    await tester.pumpWidget(appAt('confirmed', gateway, left));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Confirm this email address for dalbang notifications?'),
+      findsOneWidget,
+    );
+    expect(gateway.calls, isEmpty);
+    expect(find.byType(Sidebar), findsNothing);
+    expect(find.byType(LiveViewChip), findsNothing);
+    expect(notifier.shown, isEmpty);
+
+    await tester.tap(find.text('Confirm'));
+    await tester.pumpAndSettle();
+
+    expect(gateway.calls, ['confirmEmail https://dalbang.test/ tok-1']);
+    expect(find.text('Confirmed ada@example.com.'), findsOneWidget);
+    expect(
+      find.textContaining('dalbang emails you when a bot needs you'),
+      findsOneWidget,
+    );
+
+    for (final (code, said) in [
+      (ErrorCode.notFound, 'This link was used already, or is not one.'),
+      (
+        ErrorCode.expired,
+        'This link has lapsed. Ask for a new one in Settings.',
+      ),
+      (
+        ErrorCode.conflict,
+        'This link was for an address the account no longer has. Ask for a '
+            'new one in Settings.',
+      ),
+    ]) {
+      final refused = FakeGateway(api)..failure = ApiException(code, 'refused');
+      await tester.pumpWidget(appAt(code, refused, left));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+
+      expect(find.text(said), findsOneWidget, reason: '$code');
+    }
+  });
+
+  testWidgets('the page a push opens puts the bot in front after sign-in, '
+      'which acknowledges', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DalbangApp(
+        gateway: FakeGateway(api),
+        notifier: notifier,
+        marks: (_) => memoryMarks(),
+        local: FakeLocalFiles(),
+        browser: FakeBrowser(),
+        voice: FakeVoice().devices,
+        returns: null,
+        ssoReturns: FakeSsoReturns(),
+        page: LaunchPage(Uri.parse('https://dalbang.test/?bot=bot-1'), (_) {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(api.acknowledged, isEmpty);
+    await signIn(tester);
+    api.emit(
+      'bot-1',
+      const AttentionRaised(
+        attentionId: 'att-1',
+        kind: AttentionKind.approval,
+        subjectId: 'ap-1',
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.acknowledged, ['att-1']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('39 realtime unavailable: no realtime switch, and the '
       'conversation runs in pipeline', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
@@ -1325,7 +1732,7 @@ void main() {
   const notAnswering =
       'The speech service is not answering. Typing still works.';
 
-  testWidgets('35 voice not answering, in a conversation: the message and '
+  testWidgets('40 voice not answering, in a conversation: the message and '
       'Retry, which opens it again', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
@@ -1350,7 +1757,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('35 voice not answering, in the composer: the message and '
+  testWidgets('40 voice not answering, in the composer: the message and '
       'Retry, which sends the recording again', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     api.speechFailure = const ApiException(ErrorCode.unavailable, notAnswering);
@@ -1379,7 +1786,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('36 voice conversation: the state, Stop speaking while a '
+  testWidgets('41 voice conversation: the state, Stop speaking while a '
       'reply plays, Stop now while its task runs', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
@@ -1425,7 +1832,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('37 spoken line: in the chat as who said it, Interrupted when '
+  testWidgets('42 spoken line: in the chat as who said it, Interrupted when '
       'cut; no badge, no notice', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();
@@ -1457,7 +1864,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('38 card waiting in a conversation: attention, the card that '
+  testWidgets('43 card waiting in a conversation: attention, the card that '
       'voice cannot allow, the strip, no notice; Denied by voice', (
     tester,
   ) async {
@@ -1501,7 +1908,7 @@ void main() {
     await h.close();
   });
 
-  testWidgets('38 card waiting once the voice socket ended: no say deny, as '
+  testWidgets('43 card waiting once the voice socket ended: no say deny, as '
       'nothing listens', (tester) async {
     final h = ShellHarness(tester, api, notifier);
     await h.open();

@@ -57,7 +57,7 @@ scripts/gates.sh
 
 It ends with exit status 0 when go vet, `go test -race`, govulncheck, gglint and sloplint all pass. The Flutter client has its own gate, `scripts/client-gates.sh`, which needs Flutter 3.50.2 and Chrome and runs `flutter analyze`, `flutter test`, the web platform's tests in Chrome and the web build; CI runs it on pull requests that touch the client.
 
-CI runs as GitHub Actions workflows on [Depot runners](https://depot.dev/docs/github-actions/runner-types). [`pr.yml`](.github/workflows/pr.yml) runs the gates on every pull request. [`image.yml`](.github/workflows/image.yml) builds the desktop image for linux/amd64 and linux/arm64, each on a runner of its own architecture. [`e2e.yml`](.github/workflows/e2e.yml) builds the image and runs the end-to-end tests, the tests that set `DALBANG_E2E=1`, on pushes to `main`, every night and on demand. It uses the kvm backend when the runner has a usable `/dev/kvm` and systrap otherwise, and its job summary names the backend.
+CI runs as GitHub Actions workflows on [Depot runners](https://depot.dev/docs/github-actions/runner-types), except pull requests from forks and the image publish job, which the workflows route to GitHub's own runners. That routing is not a security boundary: [SECURITY.md](SECURITY.md#ci-on-depot-runners) lists the settings that are. [`pr.yml`](.github/workflows/pr.yml) runs the gates on every pull request. [`image.yml`](.github/workflows/image.yml) builds the desktop image for linux/amd64 and linux/arm64, each on a runner of its own architecture. [`e2e.yml`](.github/workflows/e2e.yml) builds the image and runs the end-to-end tests, the tests that set `DALBANG_E2E=1`, on pushes to `main`, every night and on demand. It uses the kvm backend when the runner has a usable `/dev/kvm` and systrap otherwise, and its job summary names the backend.
 
 ## Features
 
@@ -150,7 +150,7 @@ curl -sS http://127.0.0.1:8080/v1/sessions -H 'Content-Type: application/json' -
 }'
 ```
 
-An admin then invites everyone else. An invite can be bound to one email address, and the invite code creates the account.
+An admin then invites everyone else. An invite can be bound to one email address, and the invite code creates the account. The server sends notification email only to a confirmed address: one that an invite names, that the operator gave with the setup token, or that its holder confirmed with the link the server mails to it, which takes the relay below and `listen.public_origin`.
 
 ### The web client
 
@@ -186,6 +186,7 @@ Each request body is one JSON object sent with `Content-Type: application/json`,
 | `GET /v1/me` | bearer | none | 200 and the account: `id`, `email`, `name`, `role`, `created_at` |
 | `POST /v1/invites` | bearer, admin | `role` (`admin` or `member`) and an optional `email` | 201 and the invite, with its `code` and `expires_at` |
 | `POST /v1/invites/accept` | none | `code`, `email`, `name`, `password` | 201 and a session for the new account |
+| `PUT /v1/me/email`, `POST /v1/email-confirmations`, `POST /v1/email-confirmations/confirm` | bearer, but none for the last | `email` and `password`; none; `token` | The caller's address, replaced and unconfirmed; the link that confirms it, mailed; the address, confirmed; see [`docs/api.md`](docs/api.md#email-confirmation) |
 | `GET /v1/computer` | bearer | none | 200 and the caller's computer: `state`, `since`, and `detail` or `failure` when they apply |
 | `POST /v1/computer/wake`, `/hibernate`, `/reset`, `/recover` | bearer | none | 200 and the computer once the change is done |
 | `GET /v1/computer/screen` | in the first message | WebSocket | The caller's screen, live, and control of it under a lease. The doc comment on `viewScreen` in [`internal/in/http/screen.go`](internal/in/http/screen.go) is its wire format |
@@ -251,6 +252,12 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |
 | `telemetry.endpoint` | none | The OTLP/HTTP logs URL of the operator's OpenTelemetry collector, such as `https://collector.example.com:4318/v1/logs`, which gets the audit log and Action Recording. It is https, or http to a loopback host. Without it nothing is exported |
 | `telemetry.headers_env` | none | The name of the environment variable that holds the headers of every export request, often the collector's credential, as `OTEL_EXPORTER_OTLP_HEADERS` writes them: `key=value` pairs separated by commas, each part percent-encoded. The config never holds them |
+| `mail.host` | none | The SMTP submission relay that sends notification email, the last rung of an escalation, to a confirmed address, and the link that confirms one. Without it the server sends none |
+| `mail.port` | `465`, or `587` with `starttls` | The relay's port |
+| `mail.tls` | `implicit` | `implicit` TLS from the first byte, or `starttls`. Either way the relay's certificate is verified, and a relay that offers no STARTTLS is refused |
+| `mail.username` | none | The relay's sign-in, sent only over TLS |
+| `mail.password_env` | none | The name of the environment variable that holds the relay's password. The config never holds the password itself |
+| `mail.from` | none | The address notification emails come from |
 
 The server listens only on loopback until TLS is configured. As an example, this `dalbang.toml` serves a public host name with ACME, reads the xAI key from `XAI_API_KEY`, offers one xAI model and makes images with xAI. The capabilities are the operator's to state; the values here are an example, not a provider's published limits:
 

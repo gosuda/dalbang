@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 )
 
 // step is one forward-only schema change. Its name is what the database
@@ -15,8 +16,12 @@ type step struct {
 }
 
 // Times are stored as RFC 3339 text in UTC, which keeps every nanosecond of
-// every time.Time and reads in a database shell.
-var schema = []step{
+// every time.Time and reads in a database shell. The steps of the native apps
+// come after every core step, and those of voice after them.
+var schema = slices.Concat(coreSteps, nativeSteps, voiceSteps)
+
+// coreSteps are every step but those of the native apps and of voice.
+var coreSteps = []step{
 	{name: "create-setup", sql: `
 		CREATE TABLE setup (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -632,32 +637,12 @@ var schema = []step{
 			handoff_hash BLOB NOT NULL CHECK (length(handoff_hash) = 32),
 			expires_at TEXT NOT NULL
 		) STRICT, WITHOUT ROWID`},
-	// usage is rebuilt because SQLite cannot drop a NOT NULL in place: a
-	// realtime voice conversation spends tokens before it hands any task
-	// over, so a record names its task or its conversation, exactly one.
-	// Conversations are not stored, so voice_session references nothing.
-	// Nothing references usage, so dropping the old table checks no foreign
-	// key.
-	{name: "rebuild-usage-for-voice", sql: `
-		CREATE TABLE usage_next (
-			account TEXT NOT NULL REFERENCES accounts (id),
-			bot TEXT NOT NULL REFERENCES bots (id),
-			task TEXT REFERENCES tasks (id),
-			voice_session TEXT CHECK (voice_session <> ''),
-			model_provider TEXT NOT NULL,
-			model_id TEXT NOT NULL,
-			input INTEGER NOT NULL,
-			cached_input INTEGER NOT NULL,
-			output INTEGER NOT NULL,
-			at INTEGER NOT NULL,
-			CHECK ((task IS NULL) <> (voice_session IS NULL))
-		) STRICT;
-		INSERT INTO usage_next (account, bot, task, model_provider, model_id, input, cached_input, output, at)
-		SELECT account, bot, task, model_provider, model_id, input, cached_input, output, at FROM usage;
-		DROP TABLE usage;
-		ALTER TABLE usage_next RENAME TO usage;
-		CREATE INDEX usage_by_account ON usage (account, at);
-		CREATE INDEX usage_by_task ON usage (task)`},
+	// held_tabs is the JSON array of port.ComputerRecord.HeldTabs: the tabs of
+	// the checkpoint's browser that a fill held. A checkpoint saved before it
+	// was kept names its sites in held_sites and no tab, and restores holding
+	// every tab.
+	{name: "add-computer-held-tabs", sql: `
+		ALTER TABLE computers ADD COLUMN held_tabs TEXT NOT NULL DEFAULT '[]' CHECK (json_type(held_tabs) = 'array')`},
 }
 
 // migrate applies the steps the database lacks, in order, in one

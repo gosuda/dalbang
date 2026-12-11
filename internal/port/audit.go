@@ -99,8 +99,8 @@ func (RetentionSwept) kindVersion() (EventKind, int)        { return KindRetenti
 // AuditKinds are the administrative, security and sign-in events the audit
 // export sends, whatever team they concern.
 var AuditKinds = []EventKind{
-	KindSetupClaimed, KindAccountCreated, KindSessionStarted, KindSessionRevoked, KindInviteCreated,
-	KindInviteAccepted, KindTeamCreated, KindTeamMemberAdded, KindTeamMemberRoleChanged, KindTeamMemberRemoved,
+	KindSetupClaimed, KindAccountCreated, KindAccountEmailChanged, KindAccountEmailConfirmed, KindSessionStarted, KindSessionRevoked,
+	KindInviteCreated, KindInviteAccepted, KindTeamCreated, KindTeamMemberAdded, KindTeamMemberRoleChanged, KindTeamMemberRemoved,
 	KindTeamPolicyChanged, KindTeamSSOChanged, KindBotSharingChanged, KindRetentionSwept,
 }
 

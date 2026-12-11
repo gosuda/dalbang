@@ -45,6 +45,9 @@ type Agent struct {
 	// Realtime is the deployment's realtime model, which a realtime
 	// conversation needs besides Speech; nil offers none.
 	Realtime port.Realtime
+	// Notices escalates the attentions the bots raise by Web Push and
+	// email; the zero Notices sends neither.
+	Notices Notices
 	// VaultIdentity is the server's identity, from its configuration, which
 	// wraps every account's vault key. Nil leaves out the vault, whose use
 	// cases then fail with ErrUnavailable, and sealed checkpoints, so a
@@ -82,6 +85,7 @@ type agent struct {
 	mcp         mcpLink
 	speech      port.Speech
 	realtime    port.Realtime
+	notices     *notices
 	keys        keyring
 	// digestKey keys the CallDigest of every frozen call. A digest binds a
 	// card only for the life of the process that raised it, so a key of its
@@ -123,8 +127,14 @@ func newAgent(repo port.Repo, c *computers, ag Agent) (*agent, error) {
 		return nil, fmt.Errorf("agent: Auto Review's model %s/%s is not offered", ag.ReviewModel.Provider, ag.ReviewModel.ID)
 	}
 
+	n, err := newNotices(ag.Notices)
+	if err != nil {
+		return nil, fmt.Errorf("agent: %w", err)
+	}
+
 	a := &agent{
 		repo:        repo,
+		notices:     n,
 		computers:   c,
 		model:       ag.Model,
 		reviewModel: ag.ReviewModel,
@@ -240,8 +250,9 @@ func (a *agent) shutdown(ctx context.Context) error {
 
 // ResumeTasks starts a runner for every task that had not ended when the
 // server last stopped, so each goes on from where storage left it without
-// waiting for its bot's next message. A server calls it once storage is
-// migrated, before it serves.
+// waiting for its bot's next message, and returns once each has settled
+// what the stop cut short. A server calls it once storage is migrated,
+// before it serves and before StartEscalation.
 func (a *App) ResumeTasks(ctx context.Context) error {
 	var open []port.TaskRecord
 
@@ -262,14 +273,40 @@ func (a *App) ResumeTasks(ctx context.Context) error {
 		}
 	}
 
+	for _, rec := range open {
+		if err := a.settled(ctx, rec.Bot); err != nil {
+			return fmt.Errorf("resume task %s: %w", rec.ID, err)
+		}
+	}
+
 	return nil
+}
+
+// settled waits until bot's runner has settled what the restart cut short,
+// its cards, forms and questions with their attentions, so the escalator a
+// server starts next finds them ended rather than due.
+func (a *agent) settled(ctx context.Context, bot port.BotID) error {
+	a.mu.Lock()
+	r, ok := a.runners[bot]
+	a.mu.Unlock()
+
+	if !ok {
+		return nil
+	}
+
+	select {
+	case <-r.resumed:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
 }
 
 // Shutdown stops the routines' scheduler, so no trigger fires after it,
 // then the bots' runners, then hibernates every Ready computer as
 // computers.Shutdown does.
 func (a *App) Shutdown(ctx context.Context) error {
-	return errors.Join(a.watch.stop(ctx), a.agent.shutdown(ctx), a.computers.Shutdown(ctx))
+	return errors.Join(a.watch.stop(ctx), a.notices.stopEscalation(ctx), a.agent.shutdown(ctx), a.computers.Shutdown(ctx))
 }
 
 // bell wakes every waiter at once each time it rings.

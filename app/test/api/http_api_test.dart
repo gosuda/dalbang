@@ -5,7 +5,10 @@ import 'dart:typed_data';
 
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/api/http_api.dart';
+import 'package:dalbang/api/session_keep.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../fakes.dart' show MemoryKeep;
 
 /// A dalbang server on a loopback port that answers as docs/api.md says,
 /// with the routes each test gives it.
@@ -762,6 +765,9 @@ void main() {
       'voice': 'available',
       'realtime': 'available',
       'disk': 'nearly_full',
+      'push': 'available',
+      'push_key': 'BPushKey',
+      'email': 'unavailable',
     });
     server.routes['GET /v1/usage'] = (r, _) => answer(r, 200, {
       'from': '2026-12-01T00:00:00Z',
@@ -780,6 +786,10 @@ void main() {
     expect(
       (status.voice, status.diskNearlyFull),
       (VoiceSupport.realtime, true),
+    );
+    expect(
+      (status.pushKey, status.email),
+      ('BPushKey', EmailState.unavailable),
     );
     final usage = await api.usage();
     expect(
@@ -981,5 +991,414 @@ void main() {
     expect(uploaded, [7, 0]);
     expect(uploadType, 'application/octet-stream');
     expect(paths, ['/workspace', '/workspace/보고서.md', '/workspace/up.bin']);
+  });
+
+  test('an acknowledgement, a push subscription and an app code go to their '
+      'routes with only their documented fields', () async {
+    final api = await signedIn(server);
+    final bodies = <String, Object?>{};
+    server.routes['POST /v1/attentions/att%201/acknowledge'] = (r, body) {
+      bodies['acknowledge'] = body;
+      return answer(r, 204, null);
+    };
+    server.routes['POST /v1/push-subscriptions'] = (r, body) {
+      bodies['push'] = body;
+      return answer(r, 201, {
+        'id': 'sub-1',
+        'created_at': '2026-12-10T09:00:00Z',
+      });
+    };
+    server.routes['POST /v1/app-sign-in/codes'] = (r, body) {
+      bodies['code'] = body;
+      return answer(r, 201, {'code': 'c-1'});
+    };
+
+    await api.acknowledgeAttention('att 1');
+    await api.subscribePush(
+      PushSubscriptionInput(
+        endpoint: Uri.parse('https://push.example/s/1'),
+        p256dh: 'BP256',
+        auth: 'AUTH',
+      ),
+    );
+    final code = await api.createAppCode(
+      AppRedirect.scheme,
+      'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    );
+
+    expect(code, 'c-1');
+    expect(bodies, {
+      'acknowledge': null,
+      'push': {
+        'endpoint': 'https://push.example/s/1',
+        'keys': {'p256dh': 'BP256', 'auth': 'AUTH'},
+      },
+      'code': {
+        'redirect_uri': 'org.gosuda.dalbang:/oauth/callback',
+        'code_challenge': 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+      },
+    });
+    expect(server.seen.where((s) => s.contains('/v1/attentions/')), [
+      'POST /v1/attentions/att%201/acknowledge Bearer access-1',
+    ]);
+  });
+
+  group('a native build keeps its session', () {
+    late MemoryKeep keep;
+    late HttpGateway gateway;
+
+    setUp(() {
+      keep = MemoryKeep();
+      gateway = HttpGateway(keep: keep);
+    });
+
+    Future<Api> signIn() {
+      server.routes['POST /v1/sessions'] = (r, _) => answer(r, 201, session(1));
+      return gateway.signIn(
+        server.uri,
+        email: 'ada@example.com',
+        password: 'pw',
+      );
+    }
+
+    /// refuses answers every refresh as the server answers a dead token.
+    void refuses(int status, String code) =>
+        server.routes['POST /v1/sessions/refresh'] = (r, _) =>
+            answer(r, status, {'code': code, 'message': 'no'});
+
+    test(
+      'each way to sign in keeps the refresh token with its server',
+      () async {
+        server.routes['POST /v1/setup'] = (r, _) => answer(r, 201, session(1));
+        server.routes['POST /v1/invites/accept'] = (r, _) =>
+            answer(r, 201, session(1));
+        server.routes['POST /v1/app-sign-in/token'] = (r, _) =>
+            answer(r, 200, session(1));
+        final ways = <Future<Api> Function()>[
+          signIn,
+          () => gateway.setUp(
+            server.uri,
+            token: 't',
+            email: 'ada@example.com',
+            name: 'Ada',
+            password: 'pw',
+          ),
+          () => gateway.acceptInvite(
+            server.uri,
+            code: 'c',
+            email: 'ada@example.com',
+            name: 'Ada',
+            password: 'pw',
+          ),
+          () => gateway.exchangeAppCode(
+            server.uri,
+            const AppCode(
+              code: 'c',
+              verifier: 'v',
+              redirect: AppRedirect.scheme,
+            ),
+          ),
+        ];
+        for (final way in ways) {
+          keep.kept = null;
+          await way();
+          expect(keep.kept?.server, server.uri);
+          expect(keep.kept?.refreshToken, 'refresh-1');
+        }
+      },
+    );
+
+    test('each refresh keeps the next refresh token', () async {
+      final api = await signIn();
+      server.routes['POST /v1/sessions/refresh'] = (r, _) =>
+          answer(r, 200, session(2));
+      server.routes['GET /v1/bots'] = onToken(2, {'bots': <Object?>[]});
+
+      await api.bots();
+
+      expect(keep.kept?.refreshToken, 'refresh-2');
+    });
+
+    test('the next refresh token is kept before any call uses the new '
+        'session', () async {
+      final api = await signIn();
+      final release = Completer<void>();
+      keep.saving = release.future;
+      server.routes['POST /v1/sessions/refresh'] = (r, _) =>
+          answer(r, 200, session(2));
+      server.routes['GET /v1/bots'] = onToken(2, {'bots': <Object?>[]});
+      server.routes['GET /v1/models'] = onToken(2, {'models': <Object?>[]});
+
+      // The refresh is answered, and its save waits on the slow keychain.
+      final bots = api.bots();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      final models = api.models();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      expect(keep.kept?.refreshToken, 'refresh-1');
+      expect(server.seen.where((s) => s.endsWith('Bearer access-2')), isEmpty);
+
+      release.complete();
+      await (bots, models).wait;
+
+      expect(keep.kept?.refreshToken, 'refresh-2');
+    });
+
+    test(
+      'signing out forgets it, also when the session ended already',
+      () async {
+        var api = await signIn();
+        expect(keep.kept?.refreshToken, 'refresh-1');
+        server.routes['DELETE /v1/sessions/current'] = (r, _) =>
+            answer(r, 204, null);
+        await api.signOut();
+        expect(keep.kept, isNull);
+
+        api = await signIn();
+        expect(keep.kept?.refreshToken, 'refresh-1');
+        server.routes['DELETE /v1/sessions/current'] = (r, _) =>
+            answer(r, 401, {'code': 'unauthenticated', 'message': 'revoked'});
+        await api.signOut();
+        expect(keep.kept, isNull);
+      },
+    );
+
+    test('a sign-out the server cannot take keeps it, as the session stays '
+        'usable', () async {
+      final api = await signIn();
+      server.routes['DELETE /v1/sessions/current'] = (r, _) =>
+          answer(r, 503, {'code': 'unavailable', 'message': 'shutting down'});
+
+      await expectLater(api.signOut(), throwsA(isA<ApiException>()));
+
+      expect(keep.kept?.refreshToken, 'refresh-1');
+    });
+
+    test('discarding a session forgets it, unless the device kept another '
+        'since, and asks the server to end it', () async {
+      server.routes['DELETE /v1/sessions/current'] = (r, _) =>
+          answer(r, 204, null);
+
+      var api = await signIn();
+      await api.discard();
+      expect(keep.kept, isNull);
+      expect(
+        server.seen,
+        contains('DELETE /v1/sessions/current Bearer access-1'),
+      );
+
+      api = await signIn();
+      keep.kept = KeptSession(server.uri, 'refresh-newer');
+      await api.discard();
+      expect(keep.kept?.refreshToken, 'refresh-newer');
+    });
+
+    test('a discard the server cannot take has forgotten the session '
+        'already', () async {
+      final api = await signIn();
+      server.routes['DELETE /v1/sessions/current'] = (r, _) =>
+          answer(r, 503, {'code': 'unavailable', 'message': 'shutting down'});
+
+      await expectLater(api.discard(), throwsA(isA<ApiException>()));
+
+      expect(keep.kept, isNull);
+    });
+
+    test('a refresh the server refuses forgets it', () async {
+      for (final (status, code) in [
+        (401, 'unauthenticated'),
+        (410, 'expired'),
+      ]) {
+        final api = await signIn();
+        expect(keep.kept?.refreshToken, 'refresh-1');
+        refuses(status, code);
+        server.routes['GET /v1/bots'] = (r, _) => answer(r, 410, expired);
+
+        await expectLater(api.bots(), throwsA(isA<ApiException>()));
+
+        expect(keep.kept, isNull, reason: code);
+      }
+    });
+
+    test('a refresh that fails some other way keeps it', () async {
+      final api = await signIn();
+      refuses(503, 'unavailable');
+      server.routes['GET /v1/bots'] = (r, _) => answer(r, 410, expired);
+
+      await expectLater(api.bots(), throwsA(isA<ApiException>()));
+
+      expect(keep.kept?.refreshToken, 'refresh-1');
+    });
+
+    test('restore trades the kept refresh token for a session, and keeps the '
+        'next one', () async {
+      keep.kept = KeptSession(server.uri, 'refresh-1');
+      final refreshes = <Object?>[];
+      server.routes['POST /v1/sessions/refresh'] = (r, body) {
+        refreshes.add(body);
+        return answer(r, 200, session(2));
+      };
+      server.routes['GET /v1/bots'] = onToken(2, {'bots': <Object?>[]});
+
+      final restored = await gateway.restore();
+
+      expect(restored?.$1, server.uri);
+      expect(await restored?.$2.bots(), isEmpty);
+      expect(refreshes, [
+        {'refresh_token': 'refresh-1'},
+      ]);
+      expect(keep.kept?.refreshToken, 'refresh-2');
+      expect(server.seen.last, 'GET /v1/bots Bearer access-2');
+    });
+
+    test('restore asks nothing when the device kept none', () async {
+      expect(await gateway.restore(), isNull);
+      expect(server.seen, isEmpty);
+    });
+
+    test('restore signs nobody in on a session the server refuses, and forgets '
+        'it', () async {
+      for (final (status, code) in [
+        (401, 'unauthenticated'),
+        (410, 'expired'),
+      ]) {
+        keep.kept = KeptSession(server.uri, 'refresh-1');
+        refuses(status, code);
+
+        expect(await gateway.restore(), isNull, reason: code);
+        expect(keep.kept, isNull, reason: code);
+      }
+    });
+
+    test('restore that cannot reach the server throws, and keeps the '
+        'session for the next launch', () async {
+      keep.kept = KeptSession(server.uri, 'refresh-1');
+      refuses(503, 'unavailable');
+      await expectLater(gateway.restore(), throwsA(isA<ApiException>()));
+      expect(keep.kept?.refreshToken, 'refresh-1');
+
+      await server.close();
+      await expectLater(gateway.restore(), throwsA(isA<Exception>()));
+      expect(keep.kept?.refreshToken, 'refresh-1');
+    });
+
+    test('a build without a keep keeps nothing and restores nothing', () async {
+      server.routes['POST /v1/sessions'] = (r, _) => answer(r, 201, session(1));
+      await const HttpGateway().signIn(
+        server.uri,
+        email: 'ada@example.com',
+        password: 'pw',
+      );
+      server.seen.clear();
+
+      expect(await const HttpGateway().restore(), isNull);
+      expect(server.seen, isEmpty);
+    });
+  });
+
+  group('the account and its email', () {
+    const account = {
+      'id': 'acc-1',
+      'email': 'ada@example.com',
+      'name': 'Ada',
+      'role': 'admin',
+      'created_at': '2026-12-01T09:30:00Z',
+    };
+
+    test('the account is read, and its address changed with the '
+        'password', () async {
+      final api = await signedIn(server);
+      Object? change;
+      server.routes['GET /v1/me'] = onToken(1, account);
+      server.routes['PUT /v1/me/email'] = (r, body) {
+        change = body;
+        return answer(r, 200, {...account, 'email': 'ada@lovelace.example'});
+      };
+
+      expect((await api.me()).email, 'ada@example.com');
+      expect(
+        (await api.changeEmail('ada@lovelace.example', 'pw')).email,
+        'ada@lovelace.example',
+      );
+      expect(change, {'email': 'ada@lovelace.example', 'password': 'pw'});
+    });
+
+    test('a refused change keeps its code and field', () async {
+      final api = await signedIn(server);
+      server.routes['PUT /v1/me/email'] = (r, _) => answer(r, 400, {
+        'code': 'invalid',
+        'message': 'is not this account password',
+        'field': 'password',
+      });
+
+      await expectLater(
+        api.changeEmail('ada@lovelace.example', 'no'),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => (e.code, e.field),
+            'code and field',
+            (ErrorCode.invalid, 'password'),
+          ),
+        ),
+      );
+    });
+
+    test('asking for the link takes a session and no body', () async {
+      final api = await signedIn(server);
+      Object? sent = 'not called';
+      server.routes['POST /v1/email-confirmations'] = (r, body) {
+        sent = body;
+        return answer(r, 204, null);
+      };
+
+      await api.sendEmailConfirmation();
+
+      expect(sent, isNull);
+      expect(
+        server.seen,
+        contains('POST /v1/email-confirmations Bearer access-1'),
+      );
+    });
+
+    test(
+      'following the link needs no session, and answers the address',
+      () async {
+        Object? sent;
+        server.routes['POST /v1/email-confirmations/confirm'] = (r, body) {
+          sent = body;
+          return answer(r, 200, {'email': 'ada@example.com'});
+        };
+
+        expect(
+          await const HttpGateway().confirmEmail(server.uri, 'tok-1'),
+          'ada@example.com',
+        );
+        expect(sent, {'token': 'tok-1'});
+        expect(server.seen, ['POST /v1/email-confirmations/confirm -']);
+      },
+    );
+
+    test('a link the server refuses keeps its code', () async {
+      for (final (status, code) in [
+        (404, 'not_found'),
+        (410, 'expired'),
+        (409, 'conflict'),
+      ]) {
+        server.routes['POST /v1/email-confirmations/confirm'] = (r, _) =>
+            answer(r, status, {'code': code, 'message': code});
+
+        await expectLater(
+          const HttpGateway().confirmEmail(server.uri, 'tok-1'),
+          throwsA(
+            isA<ApiException>().having(
+              (e) => e.code,
+              'code',
+              ErrorCode.parse(code),
+            ),
+          ),
+          reason: code,
+        );
+      }
+    });
   });
 }

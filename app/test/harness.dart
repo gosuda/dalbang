@@ -38,10 +38,10 @@ final class ShellHarness {
   final ssoReturns = FakeSsoReturns();
   final voice = FakeVoice();
 
-  /// open shows the shell at width, with Other's chat in front when Other
-  /// is a bot, so Scout's events notify.
-  Future<void> open({double width = 1600}) async {
-    tester.view.physicalSize = Size(width, 1000);
+  /// open shows the shell at width x height, with Other's chat in front when
+  /// Other is a bot, so Scout's events notify.
+  Future<void> open({double width = 1600, double height = 1000}) async {
+    tester.view.physicalSize = Size(width, height);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     addTearDown(returns.close);
