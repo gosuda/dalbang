@@ -77,8 +77,12 @@ type EmailConfirmations interface {
 	// account's fails with an *InvalidError for "password", and counts as a
 	// failed sign-in: after enough of them ErrRateLimited. An address
 	// another account has fails with ErrConflict, ignoring ASCII letter
-	// case. The address the account has changes nothing. A change logs
-	// account.email_changed.
+	// case. The address the account has changes nothing. An address in the
+	// email domain of a team's single sign-on fails with an *SSODomainError,
+	// since that provider's sign-in creates the account of each such address.
+	// An account that single sign-on created (Account.SSOCreated) fails with
+	// ErrSSOAddress before its password is checked, so no failed sign-in
+	// counts. A change logs account.email_changed.
 	ChangeEmail(ctx context.Context, p Principal, req EmailChange) (Account, error)
 
 	// SendEmailConfirmation mails the address of the account p is signed in

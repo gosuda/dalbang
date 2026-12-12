@@ -55,8 +55,15 @@ type Account struct {
 	// holder of any other address confirms it by opening the link the server
 	// mails to it (EmailConfirmations). An address that only its holder named
 	// could be anyone's, so the server mails it that link and nothing else.
-	// Changing Email clears it.
+	// Changing Email clears it, but the provider's verified address that an
+	// SSOCreated account takes at a sign-in (SSOSignIn) keeps it.
 	EmailConfirmed bool
+	// SSOCreated is whether a single sign-on sign-in created the account, so
+	// its password is 256 random bits that no one knows. ChangeEmail, which
+	// needs that password, refuses it: its Email follows the provider's. An
+	// account that linked single sign-on from a session has a password of its
+	// own and is not SSOCreated.
+	SSOCreated bool
 }
 
 // Principal is who an authenticated request acts for: the account and the

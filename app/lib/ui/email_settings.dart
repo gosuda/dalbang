@@ -197,6 +197,9 @@ class _ChangeEmailDialogState extends State<_ChangeEmailDialog> {
     (ErrorCode.invalid, 'password') => 'That is not your password.',
     (ErrorCode.invalid, 'email') => 'That is not an email address.',
     (ErrorCode.conflict, _) => 'Another account has this address.',
+    // The server words the two refusals that share this code: an address a
+    // provider owns, and an account whose address follows its provider.
+    (ErrorCode.ssoDomain, _) => e.message,
     (ErrorCode.rateLimited, _) =>
       'Too many wrong passwords. Try again in a while.',
     _ => 'Could not change the address: $e',

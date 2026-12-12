@@ -19,6 +19,7 @@ const (
 	CodeRateLimited     Code = "rate_limited"
 	CodeUnavailable     Code = "unavailable"
 	CodeInternal        Code = "internal"
+	CodeSSODomain       Code = "sso_domain"
 )
 
 // The port errors. A failure carries a code only when its chain holds one of
@@ -35,6 +36,12 @@ var (
 	ErrExpired         error = &codeError{code: CodeExpired, text: "expired"}
 	ErrRateLimited     error = &codeError{code: CodeRateLimited, text: "too many requests"}
 	ErrUnavailable     error = &codeError{code: CodeUnavailable, text: "temporarily unavailable"}
+
+	// ErrSSOAddress refuses a change of address to an account that single
+	// sign-on created. It has the code of an *SSODomainError but is not one:
+	// no address would do, since the account's follows its provider's, so its
+	// text says where to change it.
+	ErrSSOAddress error = &codeError{code: CodeSSODomain, text: "this account's address follows its single sign-on provider: change it there"}
 
 	// ErrNoComputerBackend refuses a computer use case on a server started
 	// without a computer backend. It has the code of ErrUnavailable but is not
@@ -85,6 +92,20 @@ type InvalidError struct {
 func (e *InvalidError) Error() string { return e.Field + ": " + e.Reason }
 
 func (*InvalidError) errorCode() Code { return CodeInvalid }
+
+// SSODomainError refuses an account an address in the email domain of a
+// team's single sign-on. The provider at Issuer owns that domain's
+// addresses: its first sign-in for one creates the holder's account, and
+// an account that held the address first would shut the holder out.
+type SSODomainError struct {
+	Issuer string
+}
+
+func (e *SSODomainError) Error() string {
+	return "addresses in this domain belong to the single sign-on at " + e.Issuer + ": sign in with it instead"
+}
+
+func (*SSODomainError) errorCode() Code { return CodeSSODomain }
 
 // Classify returns the code of err and the message a client may see. Both
 // come from the first port error in err's chain and never from the text

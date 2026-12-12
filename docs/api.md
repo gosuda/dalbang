@@ -66,6 +66,7 @@ Every failure has this body:
 | `not_found` | 404 | No such thing, or it is not the caller's. The two answers are the same, so IDs reveal nothing. |
 | `conflict` | 409 | The current state does not allow this, or the data exists already. |
 | `setup_claimed` | 409 | The instance is set up already. |
+| `sso_domain` | 409 | A team's single sign-on owns the address: either the address asked for is in its email domain, and its holder signs in there, or the account is one that sign-on created, whose address follows the provider. |
 | `expired` | 410 | The token, invite, lease or approval card has expired. |
 | `rate_limited` | 429 | Too many attempts. Wait, then retry. |
 | `unavailable` | 503 | The server cannot serve now: storage, shutdown, or a computer that does not answer. Retry later. A server without a computer backend answers every computer route with this code and a message that names the fix, and so does a server without a speech endpoint every voice route. |
@@ -217,7 +218,9 @@ which could be anyone's, so the server mails it that link and nothing else
 
 Changing an address ([`PUT /v1/me/email`](#put-v1meemail-auth)) clears its
 confirmation, and no link mailed for the old address confirms the new one. The
-server logs `account.email_changed` and `account.email_confirmed`.
+server logs `account.email_changed` and `account.email_confirmed`. The address
+a team's [single sign-on](#single-sign-on) moves an account to keeps the
+confirmation, since the provider verified it.
 
 ### `PUT /v1/me/email` (auth)
 
@@ -234,7 +237,12 @@ with.
   password, which counts as a failed sign-in: after 5 within 15 minutes,
   `rate_limited` answers every try, the right password too, until the oldest
   failure leaves the window; `conflict` when another account has the address,
-  in any ASCII letter case.
+  in any ASCII letter case; `sso_domain` when the address is in the email
+  domain of a team's [single sign-on](#single-sign-on), whose first sign-in
+  for it creates its holder's account, and for an account that sign-on
+  created, whose address follows its provider. That answer comes before the
+  password is checked, so it counts as no failed sign-in, and its `message`
+  says the address follows the provider.
 
 ### `POST /v1/email-confirmations` (auth)
 
@@ -1620,7 +1628,18 @@ subject; when none is, and the provider says the email is verified, in the
 provider's domain and of no account on the server, it creates a `member`
 account in the team and links it. Every other sign-in fails the same way.
 An account found by its email alone is never signed in: a person with an
-account links it to the provider once, while signed in.
+account links it to the provider once, while signed in. No account can
+change its address to one in a provider's domain
+([`PUT /v1/me/email`](#put-v1meemail-auth) answers `sso_domain`), so none
+can hold a person's address before their first sign-in. An account that
+held such an address before this rule, or before the provider was set,
+keeps it. An account the sign-on created has a password no one knows, so it
+cannot change its address: the address follows the provider. A later
+sign-in whose token verifies another address, in the provider's domain and
+of no account, moves the account to it and logs `account.email_changed`; any
+other sign-in leaves the address and signs in as before. An account that
+linked the provider from a session has a password of its own and changes its
+address as any account does.
 
 The client proves it started the flow with PKCE (RFC 7636 S256): it keeps a
 random verifier and sends its challenge first.

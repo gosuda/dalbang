@@ -18,8 +18,17 @@ const maxConfirmationTokenLen = 64
 
 // ChangeEmail checks the password outside any transaction, as SignIn does,
 // against the same limit of failures: a stolen session cannot guess it here
-// any faster than at sign-in.
+// any faster than at sign-in. It refuses an address in the email domain of a
+// team's single sign-on, matched as StartSSO matches it, since that
+// provider's sign-in creates the account of each such address. It refuses
+// an account that single sign-on created before it asks for the password,
+// which no one knows, and counts no failed sign-in: that account's address
+// follows its provider's.
 func (a *App) ChangeEmail(ctx context.Context, p port.Principal, req port.EmailChange) (port.Account, error) {
+	if p.Account.SSOCreated {
+		return port.Account{}, fmt.Errorf("change email: %w", port.ErrSSOAddress)
+	}
+
 	if err := req.Validate(); err != nil {
 		return port.Account{}, fmt.Errorf("change email: %w", err)
 	}
@@ -58,19 +67,35 @@ func (a *App) ChangeEmail(ctx context.Context, p port.Principal, req port.EmailC
 			return err
 		}
 
-		if err := tx.ChangeAccountEmail(ctx, account.ID, req.Email); err != nil {
+		switch prov, err := tx.SSOProviderByDomain(ctx, emailDomain(req.Email)); {
+		case err == nil:
+			return &port.SSODomainError{Issuer: prov.Issuer}
+		case !errors.Is(err, port.ErrNotFound):
 			return err
 		}
 
-		account.Email, account.EmailConfirmed = req.Email, false
+		account, err = changeAddress(ctx, tx, account, req.Email)
 
-		return appendEvents(ctx, tx, accountStream(account.ID), fact{accountStream(account.ID), port.AccountEmailChanged{AccountID: account.ID, Email: account.Email}})
+		return err
 	})
 	if err != nil {
 		return port.Account{}, fmt.Errorf("change email: %w", err)
 	}
 
 	return account, nil
+}
+
+// changeAddress stores email as the address of account, which clears its
+// confirmation, logs the change as the account's own and returns the account
+// as stored. It fails with ErrConflict when another account has the address.
+func changeAddress(ctx context.Context, tx port.RepoTx, account port.Account, email string) (port.Account, error) {
+	if err := tx.ChangeAccountEmail(ctx, account.ID, email); err != nil {
+		return account, err
+	}
+
+	account.Email, account.EmailConfirmed = email, false
+
+	return account, appendEvents(ctx, tx, accountStream(account.ID), fact{accountStream(account.ID), port.AccountEmailChanged{AccountID: account.ID, Email: email}})
 }
 
 // SendEmailConfirmation stores the link, at most MaxEmailConfirmations for

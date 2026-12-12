@@ -66,6 +66,30 @@ func checkAccountEmailConfirmed(t *testing.T, repo port.Repo) {
 	}
 }
 
+// checkAccountSSOCreated: an account keeps whether a single sign-on sign-in
+// created it, read by ID and by email and through a change of its address,
+// since such an account's password is one no one knows.
+func checkAccountSSOCreated(t *testing.T, repo port.Repo) {
+	made := newAccount("acc-made", "made@example.com")
+	made.SSOCreated = true
+	chosen := newAccount("acc-chosen", "chosen@example.com")
+
+	commit(t, repo, func(ctx context.Context, tx port.RepoTx) error {
+		return errors.Join(tx.CreateAccount(ctx, made, newPasswordHash()), tx.CreateAccount(ctx, chosen, newPasswordHash()))
+	})
+
+	for _, want := range []port.Account{made, chosen} {
+		equalAccount(t, "account by ID", read(t, repo, accountByID(want.ID)), want)
+		equalAccount(t, "account by email", read(t, repo, accountByEmail(want.Email)), want)
+	}
+
+	commit(t, repo, changeAccountEmail(made.ID, "moved@example.com"))
+	commit(t, repo, confirmAccountEmail(made.ID))
+
+	made.Email, made.EmailConfirmed = "moved@example.com", true
+	equalAccount(t, "account after a change of address", read(t, repo, accountByID(made.ID)), made)
+}
+
 // checkAccountConflicts: an account ID, and an email ignoring ASCII letter
 // case, belong to one account only.
 func checkAccountConflicts(t *testing.T, repo port.Repo) {
