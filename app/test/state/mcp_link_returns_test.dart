@@ -148,22 +148,25 @@ void main() {
       },
     );
 
-    test('a link that is no return is ignored, and each return keeps its kind', () async {
-      final returns = open(
-        Uri.parse('dalbang://open?server=https://dalbang.test'),
-      );
-      final heard = <String>[];
-      final subscription = returns.returns.listen((r) => heard.add(r.state));
-      links
-        ..add(Uri.parse('dalbang://sso#code=c&sso_challenge=x'))
-        ..add(link('state=s'))
-        ..add(xLink('state=x-1&handoff=h-0'))
-        ..add(link('state=s-1&handoff=h-1'));
-      await pumpEventQueue();
-      await subscription.cancel();
+    test(
+      'a link that is no return is ignored, and each return keeps its kind',
+      () async {
+        final returns = open(
+          Uri.parse('dalbang://open?server=https://dalbang.test'),
+        );
+        final heard = <String>[];
+        final subscription = returns.returns.listen((r) => heard.add(r.state));
+        links
+          ..add(Uri.parse('dalbang://sso#code=c&sso_challenge=x'))
+          ..add(link('state=s'))
+          ..add(xLink('state=x-1&handoff=h-0'))
+          ..add(link('state=s-1&handoff=h-1'));
+        await pumpEventQueue();
+        await subscription.cancel();
 
-      expect(heard, ['x-1', 's-1']);
-    });
+        expect(heard, ['x-1', 's-1']);
+      },
+    );
 
     test(
       'a platform that cannot say how the app opened still gives the links',
