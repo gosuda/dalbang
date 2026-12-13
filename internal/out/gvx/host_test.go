@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,7 +28,7 @@ import (
 // testSocketDir is where newHost put its control sockets on this platform.
 func testSocketDir(dataDir string) string {
 	if runtime.GOOS == "darwin" {
-		return filepath.Join(os.TempDir(), "dalbang-run")
+		return filepath.Join(os.TempDir(), "dalbang-run-"+strconv.Itoa(os.Getuid()))
 	}
 
 	return filepath.Join(dataDir, "run")
