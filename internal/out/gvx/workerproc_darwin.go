@@ -5,11 +5,13 @@ package gvx
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,7 +73,51 @@ func watchParentDeath() {
 	time.AfterFunc(100*time.Millisecond, check)
 }
 
-func workerExecutable(ctx context.Context) (string, error) {
+// workerExecutable returns a hard link to the signed cache copy. The cache
+// copy itself may be pruned by another server of a different build before the
+// worker starts; the extra link keeps the executable's inode available until
+// Start has execed it and removes the link.
+func workerExecutable(ctx context.Context) (string, func(), error) {
+	for {
+		cached, err := cachedWorkerExecutable(ctx)
+		if err != nil {
+			return "", func() {}, err
+		}
+
+		launch, err := linkLaunchWorker(cached)
+		switch {
+		case err == nil:
+			return launch, func() { _ = os.Remove(launch) }, nil
+		case errors.Is(err, fs.ErrNotExist):
+			if err := ctx.Err(); err != nil {
+				return "", func() {}, err
+			}
+		default:
+			return "", func() {}, err
+		}
+	}
+}
+
+func linkLaunchWorker(cached string) (string, error) {
+	cache := filepath.Dir(filepath.Dir(cached))
+	for range 2 {
+		launch := filepath.Join(cache, ".launch-"+rand.Text()[:12])
+		err := os.Link(cached, launch)
+		if err == nil {
+			now := time.Now()
+			if err := os.Chtimes(launch, now, now); err != nil {
+				return "", errors.Join(err, os.Remove(launch))
+			}
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return launch, err
+		}
+	}
+
+	return "", errors.New("reserve a worker launch link")
+}
+
+func cachedWorkerExecutable(ctx context.Context) (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -169,32 +215,49 @@ func liveWorkerCacheEntries(dir string, entries []os.DirEntry, keep string, now 
 	var workers []cachedWorker
 
 	for _, entry := range entries {
-		name := entry.Name()
-		worker := strings.HasPrefix(name, ".worker-")
-		signing := strings.HasPrefix(name, ".signing-")
-		if !worker && !signing || name == keep {
-			continue
-		}
-
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		if cacheEntryExpired(info.ModTime(), signing, now) {
-			_ = os.RemoveAll(filepath.Join(dir, name))
-			continue
-		}
-		if worker {
-			workers = append(workers, cachedWorker{name: name, modTime: info.ModTime()})
+		worker, live := liveWorkerCacheEntry(dir, entry, keep, now)
+		if live {
+			workers = append(workers, worker)
 		}
 	}
 
 	return workers
 }
 
-func cacheEntryExpired(modTime time.Time, signing bool, now time.Time) bool {
+func liveWorkerCacheEntry(dir string, entry os.DirEntry, keep string, now time.Time) (cachedWorker, bool) {
+	name := entry.Name()
+	if !workerCacheEntry(name) || name == keep {
+		return cachedWorker{}, false
+	}
+
+	info, err := entry.Info()
+	if err != nil {
+		return cachedWorker{}, false
+	}
+	if cacheEntryExpired(info.ModTime(), shortLivedWorkerCacheEntry(name), now) {
+		_ = os.RemoveAll(filepath.Join(dir, name))
+		return cachedWorker{}, false
+	}
+	if !strings.HasPrefix(name, ".worker-") {
+		return cachedWorker{}, false
+	}
+
+	return cachedWorker{name: name, modTime: info.ModTime()}, true
+}
+
+func workerCacheEntry(name string) bool {
+	return strings.HasPrefix(name, ".worker-") ||
+		strings.HasPrefix(name, ".signing-") ||
+		strings.HasPrefix(name, ".launch-")
+}
+
+func shortLivedWorkerCacheEntry(name string) bool {
+	return strings.HasPrefix(name, ".signing-") || strings.HasPrefix(name, ".launch-")
+}
+
+func cacheEntryExpired(modTime time.Time, shortLived bool, now time.Time) bool {
 	cutoff := now.Add(-workerCacheMaxAge)
-	if signing {
+	if shortLived {
 		cutoff = now.Add(-workerCacheSigningMaxAge)
 	}
 
