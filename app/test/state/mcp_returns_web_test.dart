@@ -18,29 +18,32 @@ void land(String state, {String name = 'dalbang-mcp-sign-in'}) {
 
 /// next is the state of the next return a new listener hears, after a
 /// return of posted on the channel name.
-Future<String> next(
+Future<(String, McpReturnKind)> next(
   Stream<McpReturn> returns,
   String posted, {
   String name = 'dalbang-mcp-sign-in',
 }) {
   final heard = returns.first.timeout(const Duration(seconds: 10));
   land(posted, name: name);
-  return heard.then((r) => r.state);
+  return heard.then((r) => (r.state, r.kind));
 }
 
 void main() {
   test('the returns of X links are heard on their own channel', () async {
     final returns = platformMcpReturns();
 
-    expect(await next(returns, 'x1', name: 'dalbang-x-link'), 'x1');
-    expect(await next(returns, 's1'), 's1');
+    expect(await next(returns, 'x1', name: 'dalbang-x-link'), (
+      'x1',
+      McpReturnKind.xLink,
+    ));
+    expect(await next(returns, 's1'), ('s1', McpReturnKind.mcpSignIn));
   });
 
   test('a shell after a sign-out hears returns on the same stream', () async {
     final returns = platformMcpReturns();
 
-    expect(await next(returns, 's1'), 's1');
-    expect(await next(returns, 's2'), 's2');
+    expect(await next(returns, 's1'), ('s1', McpReturnKind.mcpSignIn));
+    expect(await next(returns, 's2'), ('s2', McpReturnKind.mcpSignIn));
   });
 
   test(
@@ -51,7 +54,7 @@ void main() {
       land('s1');
       await Future<void>.delayed(const Duration(milliseconds: 200));
 
-      expect(await next(returns, 's2'), 's2');
+      expect(await next(returns, 's2'), ('s2', McpReturnKind.mcpSignIn));
     },
   );
 }

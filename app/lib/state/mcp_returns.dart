@@ -6,14 +6,20 @@ import 'mcp_returns_native.dart'
     as platform;
 import 'mcp_starts.dart';
 
+/// Which return a redirect handed over.
+enum McpReturnKind { mcpSignIn, xLink }
+
 /// What the page that the redirect of an MCP sign-in or an X link reached
 /// hands over: its state and the one-time secret that finishes it, posted
 /// with the session of the account that started it.
 final class McpReturn {
-  const McpReturn(this.state, this.handoff);
+  const McpReturn.mcpSignIn(this.state, this.handoff)
+    : kind = McpReturnKind.mcpSignIn;
+  const McpReturn.xLink(this.state, this.handoff) : kind = McpReturnKind.xLink;
 
   final String state;
   final String handoff;
+  final McpReturnKind kind;
 
   // The secret finishes a sign-in; nothing prints it.
   @override
@@ -23,12 +29,15 @@ final class McpReturn {
 /// readMcpReturn reads the text that the landing page posts on the
 /// channel, a JSON object with the state and the handoff; null for any
 /// other message, which is no return.
-McpReturn? readMcpReturn(String message) {
+McpReturn? readMcpReturn(String message, McpReturnKind kind) {
   try {
     if (jsonDecode(message)
         case {'state': final String state, 'handoff': final String handoff}
         when state.isNotEmpty && handoff.isNotEmpty) {
-      return McpReturn(state, handoff);
+      return switch (kind) {
+        McpReturnKind.mcpSignIn => McpReturn.mcpSignIn(state, handoff),
+        McpReturnKind.xLink => McpReturn.xLink(state, handoff),
+      };
     }
   } on FormatException {
     // Not JSON: another page's message.
@@ -36,17 +45,20 @@ McpReturn? readMcpReturn(String message) {
   return null;
 }
 
-/// The host of the link that a native sign-in returns by, dalbang://mcp-sign-in.
+/// The hosts of the links that a native MCP sign-in or X link returns by,
+/// dalbang://mcp-sign-in and dalbang://x-link.
 const mcpReturnHost = 'mcp-sign-in';
+const xLinkReturnHost = 'x-link';
 
-/// readMcpLink reads the link that the landing page of a native sign-in
-/// opens the app with, `dalbang://mcp-sign-in#state=...&handoff=...`:
+/// readMcpLink reads the link that the landing page of a native sign-in or
+/// X link opens the app with,
+/// `dalbang://<host>#state=...&handoff=...`:
 /// the fragment holds those two fields, each once and not empty, and the
 /// link holds nothing else. Any other link is null, and so is a malformed
 /// one. Nothing prints the link, since it carries the secret.
 McpReturn? readMcpLink(Uri link) {
   if (!link.isScheme('dalbang') ||
-      link.host != mcpReturnHost ||
+      (link.host != mcpReturnHost && link.host != xLinkReturnHost) ||
       link.hasPort ||
       link.userInfo.isNotEmpty ||
       link.path.isNotEmpty ||
@@ -69,13 +81,16 @@ McpReturn? readMcpLink(Uri link) {
   }
   if (fields case {'state': final String state, 'handoff': final String handoff}
       when fields.length == 2 && state.isNotEmpty && handoff.isNotEmpty) {
-    return McpReturn(state, handoff);
+    return link.host == xLinkReturnHost
+        ? McpReturn.xLink(state, handoff)
+        : McpReturn.mcpSignIn(state, handoff);
   }
   return null;
 }
 
-/// LinkMcpReturns are the native app's: the dalbang://mcp-sign-in links the
-/// system hands it, the one that started the app first. They listen from
+/// LinkMcpReturns are the native app's: the dalbang://mcp-sign-in and
+/// dalbang://x-link links the system hands it, the one that started the app
+/// first. They listen from
 /// their creation and keep the returns that nobody listens for yet, so one
 /// that arrives while the app loads its stored session waits for the
 /// workspace, which listens once that session is in. Each return is given
@@ -147,6 +162,9 @@ Stream<McpReturn> platformMcpReturns() => platform.mcpReturns();
 /// Where this instance of the client remembers the sign-ins it started.
 McpStarts platformMcpStarts() => platform.mcpStarts();
 
+/// Where this instance of the client remembers the X links it started.
+McpStarts platformXStarts() => platform.xStarts();
+
 /// Whether the redirect of a sign-in of this client links the app, as
 /// return_to app asks, rather than posting on the web's channel.
-const mcpReturnsToApp = platform.returnsToApp;
+const returnsToApp = platform.returnsToApp;

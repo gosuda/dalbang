@@ -4,6 +4,7 @@ import 'package:dalbang/state/mcp_returns.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Uri link(String fragment) => Uri.parse('dalbang://mcp-sign-in#$fragment');
+Uri xLink(String fragment) => Uri.parse('dalbang://x-link#$fragment');
 
 (String, String)? read(Uri link) {
   final r = readMcpLink(link);
@@ -15,6 +16,17 @@ void main() {
     test('reads the state and the handoff, in either order', () {
       expect(read(link('state=s-1&handoff=h_1')), ('s-1', 'h_1'));
       expect(read(link('handoff=h_1&state=s-1')), ('s-1', 'h_1'));
+    });
+
+    test('reads both return hosts as their own kinds', () {
+      expect(
+        readMcpLink(link('state=s-1&handoff=h-1'))?.kind,
+        McpReturnKind.mcpSignIn,
+      );
+      expect(
+        readMcpLink(xLink('state=x-1&handoff=h-1'))?.kind,
+        McpReturnKind.xLink,
+      );
     });
 
     test('reads percent-encoded values as they were written', () {
@@ -136,21 +148,25 @@ void main() {
       },
     );
 
-    test('a link that is no return is ignored', () async {
-      final returns = open(
-        Uri.parse('dalbang://open?server=https://dalbang.test'),
-      );
-      final heard = <String>[];
-      final subscription = returns.returns.listen((r) => heard.add(r.state));
-      links
-        ..add(Uri.parse('dalbang://sso#code=c&sso_challenge=x'))
-        ..add(link('state=s'))
-        ..add(link('state=s-1&handoff=h-1'));
-      await pumpEventQueue();
-      await subscription.cancel();
+    test(
+      'a link that is no return is ignored, and each return keeps its kind',
+      () async {
+        final returns = open(
+          Uri.parse('dalbang://open?server=https://dalbang.test'),
+        );
+        final heard = <String>[];
+        final subscription = returns.returns.listen((r) => heard.add(r.state));
+        links
+          ..add(Uri.parse('dalbang://sso#code=c&sso_challenge=x'))
+          ..add(link('state=s'))
+          ..add(xLink('state=x-1&handoff=h-0'))
+          ..add(link('state=s-1&handoff=h-1'));
+        await pumpEventQueue();
+        await subscription.cancel();
 
-      expect(heard, ['s-1']);
-    });
+        expect(heard, ['x-1', 's-1']);
+      },
+    );
 
     test(
       'a platform that cannot say how the app opened still gives the links',

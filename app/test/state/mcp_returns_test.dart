@@ -14,7 +14,7 @@ import '../ui/mcp_test.dart' show github;
 /// One tab of the web client, or one process of a native app: a workspace
 /// over an API of its own, on the returns that reach the device.
 final class _Tab {
-  _Tab(Stream<McpReturn> channel, {McpStarts? starts}) {
+  _Tab(Stream<McpReturn> channel, {McpStarts? starts, McpStarts? xStarts}) {
     api.mcpList = [github];
     workspace = Workspace(
       api: api,
@@ -22,6 +22,7 @@ final class _Tab {
       browser: browser,
       returns: channel,
       starts: starts,
+      xStarts: xStarts,
     );
     workspace.mcpSignInNotices.listen(notices.add);
   }
@@ -66,7 +67,10 @@ void main() {
 
   group('readMcpReturn', () {
     test('reads the state and the handoff the landing page posts', () {
-      final r = readMcpReturn('{"state":"s1","handoff":"h1"}')!;
+      final r = readMcpReturn(
+        '{"state":"s1","handoff":"h1"}',
+        McpReturnKind.mcpSignIn,
+      )!;
       expect((r.state, r.handoff), ('s1', 'h1'));
     });
 
@@ -82,12 +86,19 @@ void main() {
         '{"state":1,"handoff":"h1"}',
         '{"state":"s1","handoff":null}',
       ]) {
-        expect(readMcpReturn(message), isNull, reason: message);
+        expect(
+          readMcpReturn(message, McpReturnKind.mcpSignIn),
+          isNull,
+          reason: message,
+        );
       }
     });
 
     test('never prints the handoff', () {
-      expect(const McpReturn('s1', 'h1').toString(), isNot(contains('h1')));
+      expect(
+        const McpReturn.mcpSignIn('s1', 'h1').toString(),
+        isNot(contains('h1')),
+      );
     });
   });
 
@@ -99,7 +110,7 @@ void main() {
       Uri.parse('https://auth.example.com/authorize?state=s1'),
     ]);
 
-    channel.add(const McpReturn('s1', 'h1'));
+    channel.add(const McpReturn.mcpSignIn('s1', 'h1'));
     await pumpEventQueue();
 
     expect(first.finishes, ['finish s1 h1']);
@@ -112,8 +123,8 @@ void main() {
     final first = await tab();
     await first.startSignIn('s1');
 
-    channel.add(const McpReturn('s1', 'h1'));
-    channel.add(const McpReturn('s1', 'h1'));
+    channel.add(const McpReturn.mcpSignIn('s1', 'h1'));
+    channel.add(const McpReturn.mcpSignIn('s1', 'h1'));
     await pumpEventQueue();
 
     expect(first.finishes, ['finish s1 h1']);
@@ -127,7 +138,7 @@ void main() {
     await first.startSignIn('s1');
     await second.startSignIn('s2');
 
-    channel.add(const McpReturn('s1', 'h1'));
+    channel.add(const McpReturn.mcpSignIn('s1', 'h1'));
     await pumpEventQueue();
 
     expect(first.finishes, ['finish s1 h1']);
@@ -135,7 +146,7 @@ void main() {
     expect(idle.finishes, isEmpty);
     expect(second.notices, isEmpty);
 
-    channel.add(const McpReturn('s2', 'h2'));
+    channel.add(const McpReturn.mcpSignIn('s2', 'h2'));
     await pumpEventQueue();
 
     expect(first.finishes, ['finish s1 h1']);
@@ -148,13 +159,13 @@ void main() {
     final first = await tab();
     await first.startSignIn('s1');
 
-    channel.add(const McpReturn('attacker', 'h1'));
-    channel.add(const McpReturn('s1 ', 'h1'));
+    channel.add(const McpReturn.mcpSignIn('attacker', 'h1'));
+    channel.add(const McpReturn.mcpSignIn('s1 ', 'h1'));
     await pumpEventQueue();
 
     expect(first.finishes, isEmpty);
 
-    channel.add(const McpReturn('s1', 'h1'));
+    channel.add(const McpReturn.mcpSignIn('s1', 'h1'));
     await pumpEventQueue();
 
     expect(first.finishes, ['finish s1 h1']);
@@ -170,7 +181,7 @@ void main() {
       await first.startSignIn('s1');
       first.api.mcpFailure = failure;
 
-      channel.add(const McpReturn('s1', 'h1'));
+      channel.add(const McpReturn.mcpSignIn('s1', 'h1'));
       await pumpEventQueue();
 
       expect(first.notices.single, contains(said));
@@ -189,9 +200,9 @@ void main() {
       await first.startSignIn('s1');
 
       channel
-        ..add(const McpReturn('x1', 'h1'))
-        ..add(const McpReturn('x1', 'h1'))
-        ..add(const McpReturn('s1', 'h2'));
+        ..add(const McpReturn.xLink('x1', 'h1'))
+        ..add(const McpReturn.xLink('x1', 'h1'))
+        ..add(const McpReturn.mcpSignIn('s1', 'h2'));
       await pumpEventQueue();
 
       expect(first.api.channelCalls, ['linkX bot-1', 'finishX x1 h1']);
@@ -216,7 +227,7 @@ void main() {
         ..xLinkFailure = failure;
       await first.workspace.linkX('bot-1');
 
-      channel.add(const McpReturn('x1', 'h1'));
+      channel.add(const McpReturn.xLink('x1', 'h1'));
       await pumpEventQueue();
 
       expect(first.notices.single, contains(said));
@@ -231,6 +242,8 @@ void main() {
 
     Uri link(String state, String handoff) =>
         Uri.parse('dalbang://mcp-sign-in#state=$state&handoff=$handoff');
+    Uri xLink(String state, String handoff) =>
+        Uri.parse('dalbang://x-link#state=$state&handoff=$handoff');
 
     test('a sign-in opens in the browser, and the link that returns it '
         'finishes it', () async {
@@ -297,6 +310,72 @@ void main() {
       await pumpEventQueue();
 
       expect(first.finishes, ['finish s1 h1']);
+    });
+
+    test('an X link outlives the process that started it, and its return '
+        'finishes once the next process has loaded its session', () async {
+      final before = _Tab(
+        const Stream.empty(),
+        starts: StoredMcpStarts(),
+        xStarts: StoredMcpStarts.xLinks(),
+      );
+      before.api.xSignIn = Uri.parse(
+        'https://x.com/i/oauth2/authorize?state=x1',
+      );
+      await before.workspace.linkX('bot-1');
+      before.workspace.dispose();
+
+      // The system ended the app while the person signed in; the link of the
+      // return starts a new process, which has no workspace until its stored
+      // session has loaded.
+      final native = LinkMcpReturns(
+        () async => xLink('x1', 'h1'),
+        links.stream,
+      );
+      await pumpEventQueue();
+
+      final after = _Tab(
+        native.returns,
+        starts: StoredMcpStarts(),
+        xStarts: StoredMcpStarts.xLinks(),
+      );
+      addTearDown(after.workspace.dispose);
+      expect(after.api.channelCalls, isEmpty);
+
+      await after.workspace.start();
+      await pumpEventQueue();
+
+      expect(after.api.channelCalls, ['finishX x1 h1']);
+      expect(after.notices, [
+        "Your X account @ada is linked: posts that mention this server's X "
+            'account now reach your bot.',
+      ]);
+    });
+
+    test('an X link return never finishes an MCP sign-in, nor a sign-in '
+        'return an X link', () async {
+      final first = _Tab(
+        LinkMcpReturns(() async => null, links.stream).returns,
+        starts: StoredMcpStarts(),
+        xStarts: StoredMcpStarts.xLinks(),
+      );
+      await first.workspace.start();
+      addTearDown(first.workspace.dispose);
+      first.api.xSignIn = Uri.parse(
+        'https://x.com/i/oauth2/authorize?state=x1',
+      );
+      await first.startSignIn('s1');
+      await first.workspace.linkX('bot-1');
+
+      links
+        ..add(link('x1', 'wrong'))
+        ..add(xLink('s1', 'wrong'))
+        ..add(link('s1', 'h1'))
+        ..add(xLink('x1', 'h2'));
+      await pumpEventQueue();
+
+      expect(first.finishes, ['finish s1 h1']);
+      expect(first.api.channelCalls, ['linkX bot-1', 'finishX x1 h2']);
     });
 
     test('a return that comes after a sign-out finishes nothing, whoever '
