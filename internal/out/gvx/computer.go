@@ -49,11 +49,12 @@ type Computer struct {
 	client *control.Client
 	socket string
 
-	reaper   sync.WaitGroup
-	exited   chan struct{}
-	waitErr  error      // the worker's exit, set before exited closes
-	output   *outputLog // read only once exited closes
-	released sync.Once
+	reaper    sync.WaitGroup
+	exited    chan struct{}
+	waitErr   error      // the worker's exit, set before exited closes
+	output    *outputLog // read only once exited closes
+	released  sync.Once
+	dnsBroker *dnsBroker
 
 	// stopping is set once Stop is called and saving while a Checkpoint
 	// runs or after it succeeded, so the worker's exit after either is not a
@@ -124,17 +125,25 @@ func startWorker(ctx context.Context, cfg Config) (*Computer, error) {
 		return nil, fmt.Errorf("gvx: prepare worker executable: %w", err)
 	}
 
+	broker, err := listenDNSBroker(ctx, cfg.DNSSocket)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("gvx: listen for worker DNS lookups: %w", err)
+	}
+
 	output := &outputLog{log: cmp.Or(cfg.Log, slog.New(slog.DiscardHandler))}
 	cmd := workerCmd(life, payload, output, exe)
 
 	if err := cmd.Start(); err != nil {
+		broker.close()
 		cancel()
 		return nil, fmt.Errorf("gvx: start worker: %w", err)
 	}
 
-	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), output: output, checkpoints: cfg.CheckpointDir, sealer: cfg.Checkpoints}
+	c := &Computer{cmd: cmd, cancel: cancel, socket: cfg.ControlSocket, exited: make(chan struct{}), output: output, checkpoints: cfg.CheckpointDir, sealer: cfg.Checkpoints, dnsBroker: broker}
 	c.reaper.Go(func() {
 		c.waitErr = cmd.Wait()
+		c.dnsBroker.close()
 		output.flush(life)
 
 		// Before Done, so a caller that sees the computer end can start the

@@ -4,6 +4,6 @@
 set -eu
 root=$(git rev-parse --show-toplevel)
 "$root/scripts/gates.sh"
-if git diff --cached --name-only | grep -qE '^(app/|internal/in/web/|scripts/(build-web|client-gates)\.sh$)'; then
+if git diff --cached --name-only | grep -qE '^(app/|internal/in/web/|scripts/(build-web|check-macos-client|client-gates)\.sh$)'; then
 	"$root/scripts/client-gates.sh"
 fi

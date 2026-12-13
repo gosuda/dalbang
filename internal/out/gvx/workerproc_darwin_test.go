@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
@@ -73,6 +74,76 @@ func TestWorkerExecutable_replacesACorruptedCacheCopy(t *testing.T) {
 	}
 
 	assertHypervisorEntitlement(t, repaired)
+}
+
+func TestWorkerExecutable_replacesALegacyCacheFile(t *testing.T) {
+	exe, err := workerExecutable(t.Context())
+	if err != nil {
+		t.Fatalf("workerExecutable(t.Context()) = %v", err)
+	}
+
+	entry := filepath.Dir(exe)
+	if err := os.RemoveAll(entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entry, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repaired, err := workerExecutable(t.Context())
+	if err != nil {
+		t.Fatalf("workerExecutable(t.Context()) with a legacy cache file = %v", err)
+	}
+
+	assertHypervisorEntitlement(t, repaired)
+}
+
+func TestPruneWorkerCache_removesInterruptedAndSupersededBuilds(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+
+	makeEntry := func(name string, age time.Duration) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		at := now.Add(-age)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for i := range 6 {
+		makeEntry(".worker-fresh-"+strconv.Itoa(i), time.Duration(i)*time.Hour)
+	}
+	makeEntry(".worker-expired", workerCacheMaxAge+time.Hour)
+	makeEntry(".signing-interrupted", workerCacheSigningMaxAge+time.Hour)
+	makeEntry(".signing-active", workerCacheSigningMaxAge/2)
+
+	pruneWorkerCache(dir, ".worker-fresh-0")
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	slices.Sort(names)
+
+	want := []string{
+		".signing-active",
+		".worker-fresh-0",
+		".worker-fresh-1",
+		".worker-fresh-2",
+		".worker-fresh-3",
+		".worker-fresh-4",
+	}
+	if !slices.Equal(names, want) {
+		t.Errorf("after pruning the cache holds %q, want %q", names, want)
+	}
 }
 
 func TestWorkerCmd_marksTheParentAndStopsHVFSelfReexec(t *testing.T) {

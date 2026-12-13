@@ -37,6 +37,7 @@ func TestConfigValidate_acceptsValid(t *testing.T) {
 		cfg.Platform = gvx.PlatformSystrap
 	}
 	cfg.RestoreDir = "/srv/dalbang/bundles/c1"
+	cfg.DNSSocket = "/run/dalbang/dns.sock"
 
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate() with a restore dir = %v, want nil", err)
@@ -55,6 +56,8 @@ func TestConfigValidate_rejects(t *testing.T) {
 		{"empty layer cache", func(c *gvx.Config) { c.LayerCacheDir = "" }},
 		{"relative restore dir", func(c *gvx.Config) { c.RestoreDir = "bundles/c1" }},
 		{"socket path too long", func(c *gvx.Config) { c.ControlSocket = "/run/" + strings.Repeat("s", 96) }},
+		{"relative DNS socket", func(c *gvx.Config) { c.DNSSocket = "run/dns.sock" }},
+		{"DNS socket path too long", func(c *gvx.Config) { c.DNSSocket = "/run/" + strings.Repeat("d", 96) }},
 		{"no memory limit", func(c *gvx.Config) { c.MemoryBytes = 0 }},
 		{"memory below gvx minimum", func(c *gvx.Config) { c.MemoryBytes = 1 << 20 }},
 		{"no network policy", func(c *gvx.Config) { c.Network = port.NetworkPolicy{} }},

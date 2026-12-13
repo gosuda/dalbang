@@ -45,6 +45,7 @@ type Host struct {
 	checkpoints string
 	restores    string
 	sockets     string
+	dnsSockets  string
 	log         *slog.Logger
 	// launch starts a configured computer: Start, which tests replace.
 	launch func(context.Context, Config) (*Computer, error)
@@ -85,7 +86,8 @@ func NewHost(cfg HostConfig) (*Host, error) {
 		volumes:     filepath.Join(dir, "volumes"),
 		checkpoints: filepath.Join(dir, "checkpoints"),
 		restores:    filepath.Join(dir, "restore"),
-		sockets:     filepath.Join(dir, "run"),
+		sockets:     hostSocketDir(dir),
+		dnsSockets:  hostDNSSocketDir(dir),
 		log:         cmp.Or(cfg.Log, slog.New(slog.DiscardHandler)),
 		launch:      Start,
 		running:     make(map[port.AccountID]bool),
@@ -115,7 +117,7 @@ func (h *Host) prepare(dir string) error {
 		}
 	}
 
-	if err := privateDir(h.sockets); err != nil {
+	if err := h.prepareSocketDirs(); err != nil {
 		return err
 	}
 
@@ -133,6 +135,24 @@ func (h *Host) prepare(dir string) error {
 	return nil
 }
 
+func (h *Host) prepareSocketDirs() error {
+	dirs := []string{h.sockets}
+	if h.dnsSockets != "" {
+		dirs = append(dirs, h.dnsSockets)
+	}
+
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err := privateDir(dir); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // config is the Config of spec's computer. The control socket gets a fresh
 // name for each start, so a worker that is still going away never shares
 // one with its successor.
@@ -141,6 +161,9 @@ func (h *Host) config(spec port.ComputerSpec, restoreDir string) Config {
 	cfg.VolumeDir = filepath.Join(h.volumes, ownerKey(spec.Owner))
 	cfg.CheckpointDir = h.checkpointDir(spec.Owner)
 	cfg.ControlSocket = filepath.Join(h.sockets, rand.Text()[:12]+".sock")
+	if h.dnsSockets != "" {
+		cfg.DNSSocket = filepath.Join(h.dnsSockets, rand.Text()[:12]+".sock")
+	}
 	cfg.VNCPassword = spec.ScreenPassword
 	cfg.Network = spec.Policy.Network
 	cfg.RestoreDir = restoreDir

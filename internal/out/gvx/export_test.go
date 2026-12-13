@@ -4,17 +4,58 @@ package gvx
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
 	"testing"
 
 	"filippo.io/age"
+	"z.gfire.dev/gvx/pkg/hostlockdown"
 
 	"gosuda.org/dalbang/internal/port"
 )
 
 // StoreBundle lets the external tests save a bundle without a guest.
 var StoreBundle = storeBundle
+
+// DNSBrokerLockdownHelper runs in a disposable copy of this test binary. It
+// connects before applying the same lockdown mode as a NAT worker, proves a
+// new Unix-socket connect is closed, then resolves through the existing one.
+func DNSBrokerLockdownHelper() {
+	ctx := context.Background()
+	client, err := dialDNSBroker(ctx, os.Getenv("DALBANG_TEST_DNS_BROKER_SOCKET"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "connect before lockdown:", err)
+		os.Exit(1)
+	}
+
+	if _, err := hostlockdown.Apply(hostlockdown.Options{AllowOutboundNet: true}); err != nil {
+		fmt.Fprintln(os.Stderr, "apply lockdown:", err)
+		os.Exit(1)
+	}
+
+	if conn, err := net.Dial("unix", os.Getenv("DALBANG_TEST_DNS_BROKER_BLOCKED")); err == nil {
+		_ = conn.Close()
+		fmt.Fprintln(os.Stderr, "a new Unix-socket connect succeeded after lockdown")
+		os.Exit(1)
+	}
+
+	addrs, err := client.lookup(ctx, "localhost")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "lookup after lockdown:", err)
+		os.Exit(1)
+	}
+	if !slices.ContainsFunc(addrs, netip.Addr.IsLoopback) {
+		fmt.Fprintln(os.Stderr, "localhost resolved to", addrs)
+		os.Exit(1)
+	}
+
+	os.Exit(0)
+}
 
 // WorkerEnv lets the external tests check what reaches a worker.
 var WorkerEnv = workerEnv

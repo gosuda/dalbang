@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,6 +21,18 @@ import (
 )
 
 const workerParentPIDEnv = "DALBANG_COMPUTER_PARENT_PID"
+
+const (
+	// workerCacheMaxAge keeps a signed copy while a server of its build is
+	// likely to start more workers. validCachedWorker refreshes the copy it
+	// uses, so this age does not expire one in routine use.
+	workerCacheMaxAge = 24 * time.Hour
+	// workerCacheSigningMaxAge leaves an interrupted signing directory long
+	// enough that a concurrent signer is never deleting another one mid-copy.
+	workerCacheSigningMaxAge = time.Hour
+	// workerCacheKeep bounds how many superseded builds stay cached beside the current one.
+	workerCacheKeep = 4
+)
 
 const hypervisorEntitlement = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -86,6 +99,7 @@ func workerExecutable(ctx context.Context) (string, error) {
 	signedDir := filepath.Join(dir, ".worker-"+sum[:16])
 	signed := filepath.Join(signedDir, "worker")
 	if validCachedWorker(ctx, signedDir, signed) {
+		pruneWorkerCache(dir, filepath.Base(signedDir))
 		return signed, nil
 	}
 
@@ -93,10 +107,16 @@ func workerExecutable(ctx context.Context) (string, error) {
 		return "", err
 	}
 
+	pruneWorkerCache(dir, filepath.Base(signedDir))
+
 	return signed, nil
 }
 
 func validCachedWorker(ctx context.Context, dir, signed string) bool {
+	if err := privateDir(dir); err != nil {
+		return false
+	}
+
 	st, err := os.Stat(signed)
 	if err != nil || !st.Mode().IsRegular() {
 		return false
@@ -115,7 +135,80 @@ func validCachedWorker(ctx context.Context, dir, signed string) bool {
 		return false
 	}
 
-	return bytes.Contains(out, []byte("<key>com.apple.security.hypervisor</key><true/>"))
+	if !bytes.Contains(out, []byte("<key>com.apple.security.hypervisor</key><true/>")) {
+		return false
+	}
+
+	now := time.Now()
+	_ = os.Chtimes(dir, now, now)
+
+	return true
+}
+
+// pruneWorkerCache removes interrupted signing directories and old signed
+// builds. The cache lives under the user's cache directory, so deletion is
+// safe: a running worker keeps its unlinked executable, and a later start of
+// the same build signs it again. Errors are ignored because no pruning
+// failure should keep a computer from starting.
+func pruneWorkerCache(dir, keep string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+
+	workers := liveWorkerCacheEntries(dir, entries, keep, time.Now())
+	removeSupersededWorkers(dir, workers)
+}
+
+type cachedWorker struct {
+	name    string
+	modTime time.Time
+}
+
+func liveWorkerCacheEntries(dir string, entries []os.DirEntry, keep string, now time.Time) []cachedWorker {
+	var workers []cachedWorker
+
+	for _, entry := range entries {
+		name := entry.Name()
+		worker := strings.HasPrefix(name, ".worker-")
+		signing := strings.HasPrefix(name, ".signing-")
+		if !worker && !signing || name == keep {
+			continue
+		}
+
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if cacheEntryExpired(info.ModTime(), signing, now) {
+			_ = os.RemoveAll(filepath.Join(dir, name))
+			continue
+		}
+		if worker {
+			workers = append(workers, cachedWorker{name: name, modTime: info.ModTime()})
+		}
+	}
+
+	return workers
+}
+
+func cacheEntryExpired(modTime time.Time, signing bool, now time.Time) bool {
+	cutoff := now.Add(-workerCacheMaxAge)
+	if signing {
+		cutoff = now.Add(-workerCacheSigningMaxAge)
+	}
+
+	return modTime.Before(cutoff)
+}
+
+func removeSupersededWorkers(dir string, workers []cachedWorker) {
+	slices.SortFunc(workers, func(a, b cachedWorker) int { return b.modTime.Compare(a.modTime) })
+	for _, old := range workers[min(len(workers), workerCacheKeep):] {
+		path := filepath.Join(dir, old.name)
+		if info, err := os.Stat(path); err == nil && info.ModTime().Equal(old.modTime) {
+			_ = os.RemoveAll(path)
+		}
+	}
 }
 
 func executableSum(path string) (string, error) {
@@ -174,8 +267,11 @@ func signWorkerCopy(ctx context.Context, exe, signed, dir string) error {
 	if err := codesignWorker(ctx, work); err != nil {
 		return err
 	}
+	if err := root.Remove("entitlements.plist"); err != nil {
+		return err
+	}
 
-	return installSignedWorker(filepath.Join(work, "worker"), signed)
+	return installSignedWorker(ctx, work, filepath.Dir(signed), signed)
 }
 
 func copyExecutable(root *os.Root, exe string) error {
@@ -209,14 +305,25 @@ func codesignWorker(ctx context.Context, dir string) error {
 	return nil
 }
 
-func installSignedWorker(copyPath, signed string) error {
-	signedDir := filepath.Dir(signed)
-	if err := os.Mkdir(signedDir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	if err := privateDir(signedDir); err != nil {
-		return err
+// installSignedWorker moves the completed signing directory into place in
+// one rename, so no concurrent server can use a half-written cache entry. A
+// corrupt or legacy entry is removed only after validation rejects it; one
+// that another server finished first is used instead.
+func installSignedWorker(ctx context.Context, work, signedDir, signed string) error {
+	var installErr error
+	for range 2 {
+		installErr = os.Rename(work, signedDir)
+		if installErr == nil {
+			return nil
+		}
+
+		if validCachedWorker(ctx, signedDir, signed) {
+			return nil
+		}
+		if err := os.RemoveAll(signedDir); err != nil {
+			return err
+		}
 	}
 
-	return os.Rename(copyPath, signed)
+	return fmt.Errorf("install the signed worker copy: %w", installErr)
 }
