@@ -239,7 +239,7 @@ func TestStoreBundle_failedSaveLeavesNothing(t *testing.T) {
 // TestNewHost_refuses a host its workers could not run under, before any
 // computer starts.
 func TestNewHost_refuses(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortDir(t)
 
 	image := filepath.Join(dir, "desktop.oci.tar")
 	if err := os.WriteFile(image, nil, 0o600); err != nil {
@@ -253,7 +253,7 @@ func TestNewHost_refuses(t *testing.T) {
 		mutate func(*gvx.HostConfig)
 	}{
 		{"missing image", func(c *gvx.HostConfig) { c.Image = filepath.Join(dir, "missing.oci.tar") }},
-		{"unknown platform", func(c *gvx.HostConfig) { c.Platform = "hvf" }},
+		{"unknown platform", func(c *gvx.HostConfig) { c.Platform = "unknown" }},
 		{"memory below the gvx minimum", func(c *gvx.HostConfig) { c.MemoryBytes = 1 << 20 }},
 		{"socket path too long", func(c *gvx.HostConfig) { c.Dir = filepath.Join("/", strings.Repeat("d", 90)) }},
 	}
