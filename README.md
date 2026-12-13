@@ -99,7 +99,6 @@ What works now:
 What does not exist yet:
 
 - Client builds other than the web build, and CORS: the web client works only from the server's own origin.
-- Answering an MCP server's questions in the client; the API takes the answers.
 - Release binaries and a published desktop image. The image has been built for linux/amd64 only.
 
 ## Usage

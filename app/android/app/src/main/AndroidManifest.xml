@@ -30,13 +30,13 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- Three dalbang:// links reach the app: an organisation's sign-in
+            <!-- Four dalbang:// links reach the app: an organisation's sign-in
                  returns at dalbang://sso, an MCP server's at
-                 dalbang://mcp-sign-in, and dalbang://open opens a bot
-                 (docs/api.md, Links). app_links reads them and hands them to
-                 the running app, which holds the sign-in's verifier and the
-                 states of the sign-ins it started, so Flutter's own deep
-                 linking is off. -->
+                 dalbang://mcp-sign-in, an X link's at dalbang://x-link, and
+                 dalbang://open opens a bot (docs/api.md, Links). app_links
+                 reads them and hands them to the running app, which holds the
+                 sign-in's verifier and the states of the sign-ins and links
+                 it started, so Flutter's own deep linking is off. -->
             <meta-data android:name="flutter_deeplinking_enabled" android:value="false" />
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -55,6 +55,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="dalbang" android:host="mcp-sign-in" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dalbang" android:host="x-link" />
             </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.

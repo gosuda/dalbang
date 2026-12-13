@@ -27,7 +27,7 @@ Future<void> main() async {
   final lastServer = device.page == null ? await LastServer.load() : null;
   final gateway = HttpGateway(
     keep: device.sessions,
-    mcpReturnsToApp: mcpReturnsToApp,
+    returnsToApp: returnsToApp,
   );
   // The restore starts before the first frame. Its failure is the app's to
   // handle once it listens; ignore keeps one that comes sooner from being
@@ -69,6 +69,7 @@ Future<void> main() async {
       lastServer: lastServer,
       returns: platformMcpReturns(),
       mcpStarts: platformMcpStarts(),
+      xStarts: platformXStarts(),
     ),
   );
 }
@@ -95,6 +96,7 @@ class DalbangApp extends StatefulWidget {
     this.lastServer,
     this.restoring,
     this.mcpStarts,
+    this.xStarts,
   });
 
   final Gateway gateway;
@@ -114,6 +116,10 @@ class DalbangApp extends StatefulWidget {
   /// the client remembers the MCP sign-ins it started, which a sign-out forgets.
   final Stream<McpReturn> returns;
   final McpStarts? mcpStarts;
+
+  /// Where the client remembers the X links it started, which a sign-out
+  /// forgets too.
+  final McpStarts? xStarts;
 
   /// How an organisation's sign-in comes back, and the return the client
   /// opened on, if any.
@@ -298,6 +304,7 @@ class _DalbangAppState extends State<DalbangApp> {
     ssoReturns: widget.ssoReturns,
     returns: widget.returns,
     starts: widget.mcpStarts,
+    xStarts: widget.xStarts,
     signOut: () async {
       await api.signOut();
       await _forgetSession();
@@ -305,11 +312,12 @@ class _DalbangAppState extends State<DalbangApp> {
     },
   );
 
-  /// _forgetSession drops the session, and the MCP sign-ins it started, whose
-  /// returns finish nothing for whoever signs in next.
-  Future<void> _forgetSession() {
+  /// _forgetSession drops the session, and the MCP sign-ins and X links it
+  /// started, whose returns finish nothing for whoever signs in next.
+  Future<void> _forgetSession() async {
     _session = null;
-    return widget.mcpStarts?.clear() ?? Future.value();
+    await widget.mcpStarts?.clear();
+    await widget.xStarts?.clear();
   }
 
   /// The server whose sign-in shows without a link: the page's own on the

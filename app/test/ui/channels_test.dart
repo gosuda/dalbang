@@ -394,28 +394,12 @@ void main() {
     // finishes it with its session and reads the channels again.
     api.channelList = [channelOf(ada, id: 'ch-x')];
     returns
-      ..add(const McpReturn('other', 'h0'))
-      ..add(const McpReturn('s', 'h1'));
+      ..add(const McpReturn.mcpSignIn('other', 'h0'))
+      ..add(const McpReturn.xLink('s', 'h1'));
     await tester.runAsync(pumpEventQueue);
     await tester.pumpAndSettle();
     expect(api.channelCalls, ['linkX bot-1', 'finishX s h1']);
     expect(find.text('Linked as @ada'), findsOneWidget);
-  });
-
-  testWidgets('an X link that the gateway refuses to start opens nothing', (
-    tester,
-  ) async {
-    api.xSignIn = Uri.parse('https://x.com/i/oauth2/authorize?state=s');
-    api.xLinkRefusal = Exception(
-      'This app cannot finish an X link. Open dalbang in a web browser to '
-      'link your X account.',
-    );
-    await open(tester);
-    await tester.tap(find.text('Link X account'));
-    await tester.pumpAndSettle();
-    expect(browser.shown, isEmpty);
-    expect(browser.windows.single.closed, isTrue);
-    expect(find.textContaining('cannot finish an X link'), findsOneWidget);
   });
 
   testWidgets('a refused X link closes the window it opened', (tester) async {

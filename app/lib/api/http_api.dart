@@ -18,7 +18,7 @@ const _firstRetryDelay = Duration(seconds: 1);
 const _maxRetryDelay = Duration(seconds: 30);
 
 final class HttpGateway implements Gateway {
-  const HttpGateway({this.keep, this.mcpReturnsToApp = false});
+  const HttpGateway({this.keep, this.returnsToApp = false});
 
   /// Where a native build keeps its session between launches; null on the
   /// web, which keeps none.
@@ -27,7 +27,7 @@ final class HttpGateway implements Gateway {
   /// Whether the redirect of an MCP sign-in that this client starts links the
   /// app (return_to app), as a native build's does, rather than posts on the
   /// web client's channel (return_to web, which the server assumes).
-  final bool mcpReturnsToApp;
+  final bool returnsToApp;
 
   @override
   Future<bool> setupClaimed(Uri server) async {
@@ -134,7 +134,7 @@ final class HttpGateway implements Gateway {
         client,
         Session.decode(_object(body)),
         keep,
-        returnToApp: mcpReturnsToApp,
+        returnToApp: returnsToApp,
       );
     } on Object {
       client.close();
@@ -181,7 +181,7 @@ final class HttpGateway implements Gateway {
         client,
         session,
         keep,
-        returnToApp: mcpReturnsToApp,
+        returnToApp: returnsToApp,
       );
       return (kept.server, api);
     } on ApiException catch (e) {
@@ -209,7 +209,7 @@ final class HttpGateway implements Gateway {
         client,
         session,
         keep,
-        returnToApp: mcpReturnsToApp,
+        returnToApp: returnsToApp,
       );
     } on Object {
       client.close();
@@ -250,8 +250,8 @@ final class HttpApi implements Api {
   final bool _returnToApp;
   Session _session;
 
-  /// The query of a request that may start an MCP sign-in: how its redirect
-  /// hands the result back. The server's default, web, needs none.
+  /// The query of a request that may start an MCP sign-in or an X link: how
+  /// its redirect hands the result back. The server's default, web, needs none.
   Map<String, String>? get _signInQuery =>
       _returnToApp ? const {'return_to': 'app'} : null;
   Future<void>? _refreshing;
@@ -643,18 +643,16 @@ final class HttpApi implements Api {
   );
 
   @override
-  Future<Uri> linkX(String botId) async {
-    if (_returnToApp) {
-      throw Exception(
-        'This app cannot finish an X link. Open dalbang in a web browser '
-        'to link your X account.',
-      );
-    }
-    return signInAddress(
-      _object(await _call('POST', 'v1/bots/${_segment(botId)}/x-link'))
-          .string('sign_in_url'),
-    );
-  }
+  Future<Uri> linkX(String botId) async => signInAddress(
+    _object(
+      await _call(
+        'POST',
+        'v1/bots/${_segment(botId)}/x-link',
+        null,
+        _signInQuery,
+      ),
+    ).string('sign_in_url'),
+  );
 
   @override
   Future<Channel> finishXLink(String state, String handoff) async =>

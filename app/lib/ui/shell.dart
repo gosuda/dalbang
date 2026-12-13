@@ -49,6 +49,7 @@ class Shell extends StatefulWidget {
     required this.voice,
     required this.ssoReturns,
     this.starts,
+    this.xStarts,
     required this.signOut,
   });
 
@@ -64,6 +65,10 @@ class Shell extends StatefulWidget {
   /// [Workspace.starts]. Without a ledger the shell keeps its own.
   final Stream<McpReturn> returns;
   final McpStarts? starts;
+
+  /// Where this client remembers the X links it started; see
+  /// [Workspace.xStarts].
+  final McpStarts? xStarts;
 
   /// How the team's sign-in page returns, for a link from Settings.
   final SsoReturns ssoReturns;
@@ -82,6 +87,7 @@ class _ShellState extends State<Shell> {
     closePages: _closePages,
     returns: widget.returns,
     starts: widget.starts,
+    xStarts: widget.xStarts,
   );
   late final AppLifecycleListener _lifecycle;
   final _pages = <Route<void>>{};

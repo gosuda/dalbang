@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dalbang/api/api.dart';
 import 'package:dalbang/main.dart';
 import 'package:dalbang/state/last_server.dart';
+import 'package:dalbang/state/mcp_starts.dart';
 import 'package:dalbang/ui/shell.dart';
 import 'package:dalbang/ui/sign_in.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +30,8 @@ void main() {
   Future<void> launch(
     WidgetTester tester, {
     Stream<Uri> links = const Stream.empty(),
+    McpStarts? mcpStarts,
+    McpStarts? xStarts,
   }) async {
     restoring = Completer();
     final last = await LastServer.load();
@@ -45,6 +48,8 @@ void main() {
         lastServer: last,
         links: links,
         restoring: restoring.future,
+        mcpStarts: mcpStarts,
+        xStarts: xStarts,
       ),
     );
   }
@@ -58,6 +63,33 @@ void main() {
     expect(find.byType(Shell), findsOneWidget);
     expect(find.byType(SignInScreen), findsNothing);
     expect(gateway.calls, isEmpty);
+  });
+
+  testWidgets('a sign-out forgets the MCP sign-ins and X links this client '
+      'started', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final mcpStarts = MemoryMcpStarts();
+    final xStarts = MemoryMcpStarts();
+    await mcpStarts.add('m-probe');
+    await mcpStarts.add('m');
+    await xStarts.add('x-probe');
+    await xStarts.add('x');
+    expect(await mcpStarts.take('m-probe'), isTrue);
+    expect(await xStarts.take('x-probe'), isTrue);
+
+    await launch(tester, mcpStarts: mcpStarts, xStarts: xStarts);
+    restoring.complete((server, api));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(Shell), findsNothing);
+    expect(await mcpStarts.take('m'), isFalse);
+    expect(await xStarts.take('x'), isFalse);
   });
 
   testWidgets('the launch waits for the restore, and shows no sign-in '
