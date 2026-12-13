@@ -179,7 +179,7 @@ func (m *repeatingModel) Generate(ctx context.Context, req port.ModelRequest) it
 	m.requests = append(m.requests, req)
 	m.mu.Unlock()
 
-	answer := "The command printed: " + results["call-key"]
+	answer := "The command printed: " + results["call-key"].text
 
 	return func(yield func(port.ModelEvent, error) bool) {
 		for _, e := range model.Text(answer).Events {

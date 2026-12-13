@@ -127,8 +127,8 @@ func TestAgent_onGVX(t *testing.T) {
 	events.until(t, allowCards)
 
 	reqs := m.Requests()
-	if results, _ := toolResults(reqs[len(reqs)-1]); !strings.Contains(results["after"], "Title: typed dal") {
-		t.Errorf("after the restore the browser shows %q, want the page typed into before the hibernate", results["after"])
+	if results := toolResults(reqs[len(reqs)-1]); !strings.Contains(results["after"].text, "Title: typed dal") {
+		t.Errorf("after the restore the browser shows %q, want the page typed into before the hibernate", results["after"].text)
 	}
 }
 
@@ -183,17 +183,17 @@ func TestMeeting_onGVX(t *testing.T) {
 		t.Errorf("the task asked for %v, want the join first", asked)
 	}
 
-	results, _ := toolResults(m.Requests()[len(m.Requests())-1])
-	join := results["join"]
-	t.Logf("join_meeting: %s; then the browser shows: %s", join, results["tab"])
+	results := toolResults(m.Requests()[len(m.Requests())-1])
+	join := results["join"].text
+	t.Logf("join_meeting: %s; then the browser shows: %s", join, results["tab"].text)
 
 	if callStatus(t, seen, "join") == port.CallSucceeded || strings.Contains(join, "connect to the browser") ||
 		!strings.Contains(join, "meeting") {
 		t.Errorf("join_meeting of a meeting nobody started answered %q, want a refusal or an unknown page from the browser", join)
 	}
 
-	if strings.Contains(results["tab"], "meet.google.com") {
-		t.Errorf("after the failed join the browser shows %q, want the meeting tab closed", results["tab"])
+	if strings.Contains(results["tab"].text, "meet.google.com") {
+		t.Errorf("after the failed join the browser shows %q, want the meeting tab closed", results["tab"].text)
 	}
 }
 
@@ -251,13 +251,13 @@ func TestRootShell_onGVX(t *testing.T) {
 	}
 
 	reqs := m.Requests()
-	results, _ := toolResults(reqs[len(reqs)-1])
+	results := toolResults(reqs[len(reqs)-1])
 
-	if user := results["user"]; !strings.Contains(user, "\nubuntu\n") {
+	if user := results["user"].text; !strings.Contains(user, "\nubuntu\n") {
 		t.Errorf("a shell call without as_root printed %q, want the desktop user ubuntu", user)
 	}
 
-	if root := results["root"]; !strings.Contains(root, "\nroot\n/root\n") {
+	if root := results["root"].text; !strings.Contains(root, "\nroot\n/root\n") {
 		t.Errorf("the allowed root command printed %q, want root with HOME /root", root)
 	}
 }
@@ -267,11 +267,11 @@ func TestRootShell_onGVX(t *testing.T) {
 func wantToolsWorked(t *testing.T, seen []eventFrame, reqs []port.ModelRequest, token string) {
 	t.Helper()
 
-	results, images := toolResults(reqs[len(reqs)-1])
+	results := toolResults(reqs[len(reqs)-1])
 
 	for _, call := range []port.ToolCallID{"look", "write", "serve", "open", "read", "see", "type", "title", "list"} {
 		if got := callStatus(t, seen, call); got != port.CallSucceeded {
-			t.Errorf("call %s ended %q, want succeeded: %q", call, got, results[call])
+			t.Errorf("call %s ended %q, want succeeded: %q", call, got, results[call].text)
 		}
 	}
 
@@ -284,12 +284,12 @@ func wantToolsWorked(t *testing.T, seen []eventFrame, reqs []port.ModelRequest, 
 		"list":  "index.html",
 	}
 	for call, want := range wants {
-		if !strings.Contains(results[call], want) {
-			t.Errorf("result of %s = %q, want it to contain %q", call, results[call], want)
+		if !strings.Contains(results[call].text, want) {
+			t.Errorf("result of %s = %q, want it to contain %q", call, results[call].text, want)
 		}
 	}
 
-	if !images["type"] {
+	if !results["type"].image {
 		t.Error("the computer call's result has no screenshot")
 	}
 }

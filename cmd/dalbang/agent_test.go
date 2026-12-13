@@ -629,27 +629,35 @@ func presses(inputs [][]byte) []string {
 	return got
 }
 
-// toolResults is the text of each tool result in req's transcript.
-func toolResults(req port.ModelRequest) map[port.ToolCallID]string {
-	texts := map[port.ToolCallID]string{}
+// toolResults is each tool result in req's transcript.
+func toolResults(req port.ModelRequest) map[port.ToolCallID]toolResultBody {
+	results := map[port.ToolCallID]toolResultBody{}
 
 	for _, msg := range req.Transcript {
-		for _, part := range msg.Parts {
-			if r, ok := part.(port.ToolResultPart); ok {
-				texts[r.CallID] = resultText(r)
+		for _, r := range msg.Parts {
+			if r, ok := r.(port.ToolResultPart); ok {
+				results[r.CallID] = resultParts(r)
 			}
 		}
 	}
 
-	return texts
+	return results
 }
 
-func resultText(r port.ToolResultPart) (text string) {
+type toolResultBody struct {
+	text  string
+	image bool
+}
+
+func resultParts(r port.ToolResultPart) (result toolResultBody) {
 	for _, p := range r.Parts {
-		if p, ok := p.(port.TextPart); ok {
-			text += p.Text
+		switch p := p.(type) {
+		case port.TextPart:
+			result.text += p.Text
+		case port.ImagePart:
+			result.image = true
 		}
 	}
 
-	return text
+	return result
 }
