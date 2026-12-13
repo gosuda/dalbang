@@ -17,6 +17,7 @@ flutter test --platform chrome test/state/mcp_returns_web_test.dart
 flutter build web
 if [ "$(uname -s)" = Darwin ]; then
 	flutter build macos --release
+	/usr/bin/codesign --verify --deep --strict build/macos/Build/Products/Release/dalbang.app
 	entitlements=$(/usr/bin/codesign -d --entitlements - --xml build/macos/Build/Products/Release/dalbang.app/Contents/MacOS/dalbang 2>/dev/null)
 	if printf '%s' "$entitlements" | grep -q '<key>com.apple.security.get-task-allow</key>'; then
 		echo 'the macOS release build allows a task inspector' >&2
