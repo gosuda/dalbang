@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx
 
@@ -17,7 +17,7 @@ import (
 func serveControl(t *testing.T, capability string, handler control.Handler) *control.Client {
 	t.Helper()
 
-	sock := filepath.Join(t.TempDir(), "control.sock")
+	sock := filepath.Join(shortDir(t), "control.sock")
 
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

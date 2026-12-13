@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx
 
@@ -19,8 +19,8 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// The resolver files of a Linux host, relative to its root, as gvx reads
-// them for its own DNS relay: resolv.conf, and systemd-resolved's list of
+// The resolver files of the host, relative to its root, as gvx reads them
+// for its own DNS relay: resolv.conf, and systemd-resolved's list of
 // upstream servers when resolv.conf names only its loopback stub.
 const (
 	resolvConf        = "etc/resolv.conf"

@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package main
 
 import (
@@ -15,7 +17,11 @@ import (
 func computerImage(t *testing.T) (dataDir, image string) {
 	t.Helper()
 
-	dataDir = t.TempDir()
+	dataDir, err := os.MkdirTemp("/tmp", "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
 	image = filepath.Join(dataDir, "desktop.oci.tar")
 
 	if err := os.WriteFile(image, nil, 0o600); err != nil {
@@ -39,7 +45,7 @@ func TestConfig_computersOffWithoutImage(t *testing.T) {
 func TestConfig_computersOnWithImage(t *testing.T) {
 	dataDir, image := computerImage(t)
 
-	on, err := config{DataDir: dataDir, Computers: computers{Image: image, Platform: "kvm"}}.computers(nil)
+	on, err := config{DataDir: dataDir, Computers: computers{Image: image, Platform: defaultComputerPlatform()}}.computers(nil)
 	if _, isGVX := on.Host.(*gvx.Host); err != nil || !isGVX || on.Screens != (rfb.Dialer{}) {
 		t.Errorf("computers with an image = %+v, %v; want a gvx host and rfb.Dialer", on, err)
 	}
@@ -51,7 +57,7 @@ func TestConfig_computersMissingImage(t *testing.T) {
 	dataDir, image := computerImage(t)
 	missing := image + ".missing"
 
-	_, err := config{DataDir: dataDir, Computers: computers{Image: missing, Platform: "kvm"}}.computers(nil)
+	_, err := config{DataDir: dataDir, Computers: computers{Image: missing, Platform: defaultComputerPlatform()}}.computers(nil)
 	if err == nil || !strings.Contains(err.Error(), missing) {
 		t.Errorf("computers with a missing image: %v, want an error naming it", err)
 	}

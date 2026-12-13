@@ -1,10 +1,9 @@
-//go:build linux
+//go:build linux || darwin
 
 // Package gvx runs one dalbang computer, a Linux desktop, inside a gvx
 // sandbox. The sandbox locks its whole host process for good, so each
 // computer lives in its own worker subprocess (RunWorker), and the unlocked
-// server drives it over the gvx control protocol (Start and Computer). It
-// builds on Linux only, the one OS of the kvm and systrap backends it runs.
+// server drives it over the gvx control protocol (Start and Computer).
 package gvx
 
 import (
@@ -12,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"runtime"
 
 	gvxsdk "z.gfire.dev/gvx/pkg/gvx"
 
@@ -24,11 +24,32 @@ var ErrInvalidConfig = errors.New("gvx: invalid computer config")
 // Platform is the gvx execution backend of a computer.
 type Platform string
 
-// The Linux backends gvx offers.
+// The backends gvx offers on the host operating systems dalbang supports.
 const (
 	PlatformKVM     Platform = "kvm"
 	PlatformSystrap Platform = "systrap"
+	PlatformHVF     Platform = "hvf"
 )
+
+func validPlatform(p Platform) bool {
+	if runtime.GOOS == "darwin" {
+		return runtime.GOARCH == "arm64" && p == PlatformHVF
+	}
+
+	return p == PlatformKVM || p == PlatformSystrap
+}
+
+func validPlatformNames() string {
+	if runtime.GOOS == "darwin" {
+		if runtime.GOARCH != "arm64" {
+			return "none; gvx's hvf backend needs Apple silicon"
+		}
+
+		return `"hvf"`
+	}
+
+	return `"kvm" or "systrap"`
+}
 
 // maxSocketPath is the limit gvx's control.Listen puts on a Unix socket path,
 // a little under the 108-byte sun_path of Linux.
@@ -83,8 +104,8 @@ type Config struct {
 
 // Validate reports the first field the worker could not run with.
 func (c Config) Validate() error {
-	if c.Platform != PlatformKVM && c.Platform != PlatformSystrap {
-		return fmt.Errorf("%w: platform %q, want %q or %q", ErrInvalidConfig, c.Platform, PlatformKVM, PlatformSystrap)
+	if !validPlatform(c.Platform) {
+		return fmt.Errorf("%w: platform %q, want %s", ErrInvalidConfig, c.Platform, validPlatformNames())
 	}
 
 	if err := c.checkPaths(); err != nil {

@@ -168,7 +168,7 @@ type repeatingModel struct {
 }
 
 func (m *repeatingModel) Generate(ctx context.Context, req port.ModelRequest) iter.Seq2[port.ModelEvent, error] {
-	results, _ := toolResults(req)
+	results := toolResults(req)
 	last := req.Transcript[len(req.Transcript)-1]
 
 	if last.Role != port.MessageTool || len(results) == 0 {

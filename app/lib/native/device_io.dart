@@ -15,9 +15,9 @@ import 'secure_session_keep.dart';
 Future<Device> device() async => Device(
   notifier: await platformNotifier(),
   links: AppLinks().uriLinkStream,
-  // flutter_appauth covers Android, iOS and macOS; Windows and Linux get
-  // the loopback redirect of RFC 8252.
-  appSignIn: Platform.isWindows || Platform.isLinux
+  // flutter_appauth covers Android and iOS; the desktop builds get the
+  // loopback redirect of RFC 8252.
+  appSignIn: Platform.isWindows || Platform.isLinux || Platform.isMacOS
       ? LoopbackSignIn((url) => platformBrowser().open().show(url))
       : const AppAuthSignIn(),
   // The data protection keychain of macOS needs the keychain-access-groups

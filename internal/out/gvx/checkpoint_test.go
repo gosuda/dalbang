@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx
 
@@ -47,7 +47,7 @@ func (checkpointServer) HandleLegacyCheckpoint(context.Context, control.LegacyCh
 func checkpointClient(t *testing.T, memory []byte) *control.Client {
 	t.Helper()
 
-	sock := filepath.Join(t.TempDir(), "control.sock")
+	sock := filepath.Join(shortDir(t), "control.sock")
 
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

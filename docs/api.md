@@ -280,8 +280,8 @@ refused before any redirect:
 
 | Build | `redirect_uri` |
 |---|---|
-| Android, iOS, macOS (`flutter_appauth`) | `org.gosuda.dalbang:/oauth/callback`. The scheme is not `dalbang:`: AppAuth's Android receiver claims every URI of its scheme, and `dalbang:` belongs to [links](#links). |
-| Windows, Linux | `http://127.0.0.1:<port>/oauth/callback` or `http://[::1]:<port>/oauth/callback`, on the port the app listens on for this one redirect, 1 to 65535 without a leading zero. `localhost` is refused. |
+| Android, iOS (`flutter_appauth`) | `org.gosuda.dalbang:/oauth/callback`. The scheme is not `dalbang:`: AppAuth's Android receiver claims every URI of its scheme, and `dalbang:` belongs to [links](#links). |
+| Windows, Linux, macOS | `http://127.0.0.1:<port>/oauth/callback` or `http://[::1]:<port>/oauth/callback`, on the port the app listens on for this one redirect, 1 to 65535 without a leading zero. `localhost` is refused. |
 
 **The flow.**
 

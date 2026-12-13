@@ -64,7 +64,7 @@ type vault struct {
 type computers struct {
 	// Image is the path of the desktop OCI archive.
 	Image string `toml:"image"`
-	// Platform is the gvx backend: kvm or systrap.
+	// Platform is the gvx backend: kvm or systrap on Linux, hvf on macOS.
 	Platform string `toml:"platform"`
 	// LANAllowlist is the private ranges, as CIDR prefixes, that every
 	// computer may reach where its team's network mode admits them: a NAS
@@ -330,13 +330,13 @@ func (c config) resolve(lookupEnv func(string) (string, bool)) (config, error) {
 	return c, err
 }
 
-// resolve defaults the platform to kvm when computers are on, refuses a
-// platform or a LAN list without an image, which would silently run no
-// computers, and checks the LAN list before the server starts.
+// resolve defaults the platform when computers are on, refuses a platform or
+// a LAN list without an image, which would silently run no computers, and
+// checks the LAN list before the server starts.
 func (c *computers) resolve() error {
 	switch {
 	case c.Image != "" && c.Platform == "":
-		c.Platform = "kvm"
+		c.Platform = defaultComputerPlatform()
 	case c.Image == "" && c.Platform != "":
 		return fmt.Errorf("computers.platform (%s) is set but computers.image (%s) is not; set the image to run computers",
 			envName("computers.platform"), envName("computers.image"))

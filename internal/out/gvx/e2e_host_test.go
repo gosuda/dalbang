@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx_test
 
@@ -410,7 +410,7 @@ func e2eDir(t *testing.T) string {
 	t.Helper()
 
 	// The control socket path must stay under 100 bytes; t.TempDir can be long.
-	dir, err := os.MkdirTemp("", "host")
+	dir, err := os.MkdirTemp("/tmp", "h")
 	if err != nil {
 		t.Fatal(err)
 	}

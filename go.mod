@@ -15,6 +15,7 @@ require (
 	github.com/chromedp/cdproto v0.161.2
 	github.com/coder/websocket v1.8.15
 	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/ebitengine/purego v0.11.3
 	github.com/emersion/go-imap/v2 v2.0.0-beta.9
 	github.com/emersion/go-message v0.18.2
 	github.com/go-co-op/gocron/v2 v2.23.2

@@ -4,8 +4,9 @@ import 'dart:io';
 import '../api/api.dart';
 import 'native_sign_in.dart';
 
-/// LoopbackRedirect is the one redirect of an app sign-in on Windows and
-/// Linux (RFC 8252 section 7.3): a listener on 127.0.0.1 only, on a port
+/// LoopbackRedirect is the one redirect of an app sign-in on Windows,
+/// Linux and macOS (RFC 8252 section 7.3): a listener on
+/// 127.0.0.1 only, on a port
 /// the system picks, that takes exactly one request and then closes.
 final class LoopbackRedirect {
   LoopbackRedirect._(this._server)
@@ -71,7 +72,7 @@ final class LoopbackRedirect {
 /// How long the browser has for the person to sign in and allow the app.
 const signInWait = Duration(minutes: 10);
 
-/// LoopbackSignIn is the sign-in of the Windows and Linux builds, whose
+/// LoopbackSignIn is the sign-in of the desktop builds, whose
 /// browser comes back to a listener on this device's loopback.
 final class LoopbackSignIn implements NativeSignIn {
   const LoopbackSignIn(this._openBrowser);

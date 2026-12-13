@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx_test
 
@@ -36,7 +36,7 @@ func newHostWith(t *testing.T, log *slog.Logger, lan port.LANAllowlist) (*gvx.Ho
 	t.Helper()
 
 	// The control socket path must stay under 100 bytes; t.TempDir can be long.
-	dir, err := os.MkdirTemp("", "host")
+	dir, err := os.MkdirTemp("/tmp", "h")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func newHostWith(t *testing.T, log *slog.Logger, lan port.LANAllowlist) (*gvx.Ho
 		t.Fatal(err)
 	}
 
-	h, err := gvx.NewHost(gvx.HostConfig{Platform: gvx.PlatformKVM, Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30, LAN: lan, Log: log})
+	h, err := gvx.NewHost(gvx.HostConfig{Platform: testPlatform(), Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30, LAN: lan, Log: log})
 	if err != nil {
 		t.Fatalf("NewHost() = %v", err)
 	}
@@ -246,7 +246,7 @@ func TestNewHost_refuses(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	valid := gvx.HostConfig{Platform: gvx.PlatformSystrap, Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30}
+	valid := gvx.HostConfig{Platform: testPlatform(), Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30}
 
 	cases := []struct {
 		name   string
