@@ -99,7 +99,6 @@ What works now:
 What does not exist yet:
 
 - Release packaging and CORS: the macOS client builds only as an ad-hoc signed local build, and the web client works only from the server's own origin.
-- Answering an MCP server's questions in the client; the API takes the answers.
 - Release binaries and a published desktop image. The image has been built for linux/amd64 only.
 
 ## Usage

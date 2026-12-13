@@ -131,6 +131,27 @@ void main() {
       },
     );
 
+    test(
+      'keeps X links apart from MCP sign-ins under the same state',
+      () async {
+        await at(Duration.zero, () => StoredMcpStarts().add('same'));
+        await at(Duration.zero, () => StoredMcpStarts.xLinks().add('same'));
+
+        expect(
+          await at(Duration.zero, () => StoredMcpStarts.xLinks().take('same')),
+          isTrue,
+        );
+        expect(
+          await at(Duration.zero, () => StoredMcpStarts().take('same')),
+          isTrue,
+        );
+        expect(
+          await at(Duration.zero, () => StoredMcpStarts.xLinks().take('same')),
+          isFalse,
+        );
+      },
+    );
+
     test('reads what is no map of times as if nothing were kept', () async {
       await SharedPreferencesAsync().setString('dalbang.mcp_sign_ins', '[1, 2');
       final starts = StoredMcpStarts();

@@ -268,7 +268,6 @@ final class FakeApi with FakeTeams implements Api {
 
   /// What starting an X link throws before the server is asked, as a gateway
   /// that cannot finish one does, if anything.
-  Exception? xLinkRefusal;
 
   /// What finishing an X link throws, if anything; else it answers the X
   /// channel of xLinked.
@@ -904,9 +903,6 @@ final class FakeApi with FakeTeams implements Api {
 
   @override
   Future<Uri> linkX(String botId) async {
-    if (xLinkRefusal case final refusal?) {
-      throw refusal;
-    }
     channelCalls.add('linkX $botId');
     return xSignIn ?? (throw notServed);
   }

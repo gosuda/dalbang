@@ -1,19 +1,19 @@
-// An organisation's sign-in returns to the native app at dalbang://sso, and
-// an MCP server's at dalbang://mcp-sign-in, as docs/api.md has it for
-// return_to app. Each platform's runner must hand those links to the running
-// app, which holds the sign-in's verifier and the states of the sign-ins it
-// started. These check the registrations as text; building and opening a
-// link on each platform needs its host.
+// An organisation's sign-in returns to the native app at dalbang://sso, an
+// MCP server's at dalbang://mcp-sign-in, and an X link's at dalbang://x-link,
+// as docs/api.md has it for return_to app. Each platform's runner must hand
+// those links to the running app, which holds the sign-in's verifier and the
+// states of the sign-ins and links it started. These check the registrations
+// as text; building and opening a link on each platform needs its host.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('Android opens dalbang://sso and dalbang://mcp-sign-in in the app, '
+  test('Android opens dalbang://sso, mcp-sign-in and x-link in the app, '
       'outside Flutter routing', () {
     final manifest = File('android/app/src/main/AndroidManifest.xml')
         .readAsStringSync();
-    for (final host in ['sso', 'mcp-sign-in']) {
+    for (final host in ['sso', 'mcp-sign-in', 'x-link']) {
       final filter = RegExp(
         r'<intent-filter>(?:(?!</intent-filter>).)*'
         r'android\.intent\.action\.VIEW(?:(?!</intent-filter>).)*'

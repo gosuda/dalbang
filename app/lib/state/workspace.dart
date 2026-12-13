@@ -43,8 +43,10 @@ final class Workspace extends ChangeNotifier {
     this.closePages,
     this.returns = const Stream.empty(),
     McpStarts? starts,
+    McpStarts? xStarts,
   }) : screen = ScreenSession(api),
-       starts = starts ?? MemoryMcpStarts();
+       starts = starts ?? MemoryMcpStarts(),
+       xStarts = xStarts ?? MemoryMcpStarts();
 
   final Api api;
   final DeviceMarks marks;
@@ -62,6 +64,10 @@ final class Workspace extends ChangeNotifier {
   /// someone else started finishes nothing here, and posts nothing that the
   /// server would refuse and spend.
   final McpStarts starts;
+
+  /// The X links this client started, held apart from the MCP sign-ins so a
+  /// return of one kind never finishes the other.
+  final McpStarts xStarts;
   final ScreenSession screen;
 
   /// closePages closes the pages that cover the chat, such as Settings, so
@@ -157,11 +163,6 @@ final class Workspace extends ChangeNotifier {
   /// The notices of the openings taken while the app was not in front,
   /// which count as seen once it comes in front.
   final _tappedAway = <String>{};
-
-  /// The state of each X link this client started and has not taken the
-  /// return of, kept as [starts] keeps the MCP sign-ins': a tab of the web
-  /// client takes up only the returns of the links it started.
-  final _startedX = <String>{};
 
   StreamSubscription<McpReturn>? _returnSubscription;
   final _signInNotices = StreamController<String>.broadcast();
@@ -797,13 +798,12 @@ final class Workspace extends ChangeNotifier {
 
   /// linkX starts a link of the person's X account to bot id and opens X's
   /// sign-in in the browser. The window opens inside the person's tap, as
-  /// connectMcp's does. The link's return finishes it here, in the tab that
-  /// started it. The app refuses to start one, since it hears no return of an
-  /// X link: the refusal comes from the gateway, before anything opens.
+  /// connectMcp's does. The link's return finishes it here, in the client
+  /// that started it.
   Future<void> linkX(String botId) async {
     final window = browser.open();
     try {
-      await window.show(_rememberX(await api.linkX(botId)));
+      await window.show(await _rememberX(await api.linkX(botId)));
     } on Object {
       window.close();
       rethrow;
@@ -852,8 +852,8 @@ final class Workspace extends ChangeNotifier {
 
   /// _rememberX remembers the X link at url as this client's, as _remember
   /// does a sign-in.
-  Uri _rememberX(Uri url) {
-    _startedX.add(_stateOf(url));
+  Future<Uri> _rememberX(Uri url) async {
+    await xStarts.add(_stateOf(url));
     return url;
   }
 
@@ -869,9 +869,9 @@ final class Workspace extends ChangeNotifier {
   /// this client started it, with the session this client holds, and says
   /// what came of it. A return of anything else finishes nothing.
   Future<void> _takeUp(McpReturn r) async {
-    if (await starts.take(r.state)) {
+    if (r.kind == McpReturnKind.mcpSignIn && await starts.take(r.state)) {
       await _finishMcp(r);
-    } else if (_startedX.remove(r.state)) {
+    } else if (r.kind == McpReturnKind.xLink && await xStarts.take(r.state)) {
       await _finishX(r);
     }
   }

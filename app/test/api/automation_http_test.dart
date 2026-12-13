@@ -124,7 +124,7 @@ void main() {
 
   for (final (gateway, returnTo) in [
     (const HttpGateway(), null),
-    (const HttpGateway(mcpReturnsToApp: true), 'app'),
+    (const HttpGateway(returnsToApp: true), 'app'),
   ]) {
     test(
       'a client that returns MCP sign-ins ${returnTo == null ? 'to the web' : 'by a link'} '
@@ -202,23 +202,28 @@ void main() {
     expect(server.seen.last, 'POST /v1/mcp/oauth/finish Bearer access-1');
   });
 
-  test('a client that returns sign-ins by a link refuses to link X, whose '
-      'return it does not hear, before it asks the server', () async {
-    final api = await signedIn(
-      server,
-      gateway: const HttpGateway(mcpReturnsToApp: true),
-    );
+  for (final (gateway, query) in [
+    (const HttpGateway(), ''),
+    (const HttpGateway(returnsToApp: true), 'return_to=app'),
+  ]) {
+    test(
+      'a client asks for return_to ${query.isEmpty ? 'nothing' : 'app'} when it starts an X link',
+      () async {
+        final api = await signedIn(server, gateway: gateway);
+        String? asked;
+        server.routes['POST /v1/bots/b/x-link'] = (r, body) {
+          asked = r.uri.query;
+          return answer(r, 200, {
+            'sign_in_url': 'https://x.com/i/oauth2/authorize?state=s',
+          });
+        };
 
-    await expectLater(
-      api.linkX('b'),
-      throwsA(
-        isA<Exception>().having(
-          (e) => '$e',
-          'message',
-          contains('cannot finish an X link'),
-        ),
-      ),
+        expect(
+          await api.linkX('b'),
+          Uri.parse('https://x.com/i/oauth2/authorize?state=s'),
+        );
+        expect(asked, query);
+      },
     );
-    expect(server.seen.where((seen) => seen.contains('x-link')), isEmpty);
-  });
+  }
 }

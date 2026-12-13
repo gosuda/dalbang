@@ -13,8 +13,9 @@ final class _SystemBrowser implements Browser {
 
 /// A page in the system browser, which holds none of the app's tokens, so a
 /// sign-in there reaches the app only as a dalbang:// link. The app reads
-/// dalbang://sso links, those of single sign-on, and dalbang://mcp-sign-in
-/// links, those of MCP sign-ins, and no other.
+/// dalbang://sso links, those of single sign-on, dalbang://mcp-sign-in
+/// links, those of MCP sign-ins, and dalbang://x-link links, those of X
+/// links, and no other.
 final class _SystemWindow implements BrowserWindow {
   const _SystemWindow();
 
