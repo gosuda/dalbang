@@ -18,6 +18,17 @@ void main() {
       expect(read(link('handoff=h_1&state=s-1')), ('s-1', 'h_1'));
     });
 
+    test('reads the slash the shell of Windows normalizes the link to', () {
+      expect(read(Uri.parse('dalbang://mcp-sign-in/#state=s-1&handoff=h-1')), (
+        's-1',
+        'h-1',
+      ));
+      expect(read(Uri.parse('dalbang://x-link/#state=x-1&handoff=h-1')), (
+        'x-1',
+        'h-1',
+      ));
+    });
+
     test('reads both return hosts as their own kinds', () {
       expect(
         readMcpLink(link('state=s-1&handoff=h-1'))?.kind,
@@ -38,7 +49,7 @@ void main() {
       ('another host', 'dalbang://open#state=s&handoff=h'),
       ('the sso host', 'dalbang://sso#state=s&handoff=h'),
       ('a path', 'dalbang://mcp-sign-in/x#state=s&handoff=h'),
-      ('a slash', 'dalbang://mcp-sign-in/#state=s&handoff=h'),
+      ('a deeper path', 'dalbang://mcp-sign-in//x#state=s&handoff=h'),
       (
         'a query in place of the fragment',
         'dalbang://mcp-sign-in?state=s&handoff=h',
@@ -165,6 +176,22 @@ void main() {
         await subscription.cancel();
 
         expect(heard, ['x-1', 's-1']);
+      },
+    );
+
+    test(
+      'a sign-in and an X link that share state and handoff are two returns',
+      () async {
+        final returns = open();
+        final heard = <McpReturnKind>[];
+        final subscription = returns.returns.listen((r) => heard.add(r.kind));
+        links
+          ..add(link('state=s-1&handoff=h-1'))
+          ..add(xLink('state=s-1&handoff=h-1'));
+        await pumpEventQueue();
+        await subscription.cancel();
+
+        expect(heard, [McpReturnKind.mcpSignIn, McpReturnKind.xLink]);
       },
     );
 

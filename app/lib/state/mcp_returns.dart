@@ -56,12 +56,15 @@ const xLinkReturnHost = 'x-link';
 /// the fragment holds those two fields, each once and not empty, and the
 /// link holds nothing else. Any other link is null, and so is a malformed
 /// one. Nothing prints the link, since it carries the secret.
+/// A slash for the path is the same link: the shell of Windows hands the
+/// handler `dalbang://x-link/#state=...` for `dalbang://x-link#state=...`,
+/// since it normalizes the address before it opens it.
 McpReturn? readMcpLink(Uri link) {
   if (!link.isScheme('dalbang') ||
       (link.host != mcpReturnHost && link.host != xLinkReturnHost) ||
       link.hasPort ||
       link.userInfo.isNotEmpty ||
-      link.path.isNotEmpty ||
+      (link.path.isNotEmpty && link.path != '/') ||
       link.hasQuery ||
       !link.hasFragment) {
     return null;
@@ -106,7 +109,7 @@ final class LinkMcpReturns {
   static const _most = 8;
   static const _remembered = 32;
 
-  final _seen = <(String, String)>{};
+  final _seen = <(McpReturnKind, String, String)>{};
   final _waiting = <McpReturn>[];
   final _listeners = <MultiStreamController<McpReturn>>[];
 
@@ -133,7 +136,7 @@ final class LinkMcpReturns {
 
   void _arrived(Uri link) {
     final r = readMcpLink(link);
-    if (r == null || !_seen.add((r.state, r.handoff))) {
+    if (r == null || !_seen.add((r.kind, r.state, r.handoff))) {
       return;
     }
     if (_seen.length > _remembered) {
