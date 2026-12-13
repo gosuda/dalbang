@@ -13,6 +13,8 @@ func workerSysProcAttr() *syscall.SysProcAttr {
 
 func platformWorkerEnv(env []string) []string { return env }
 
-func workerExecutable(context.Context) (string, error) { return "/proc/self/exe", nil }
+func workerExecutable(context.Context) (string, func(), error) {
+	return "/proc/self/exe", func() {}, nil
+}
 
 func watchParentDeath() {}

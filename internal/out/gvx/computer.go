@@ -119,11 +119,12 @@ func startWorker(ctx context.Context, cfg Config) (*Computer, error) {
 
 	life, cancel := context.WithCancel(context.WithoutCancel(ctx))
 
-	exe, err := workerExecutable(ctx)
+	exe, cleanupWorker, err := workerExecutable(ctx)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("gvx: prepare worker executable: %w", err)
 	}
+	defer cleanupWorker()
 
 	broker, err := listenDNSBroker(ctx, cfg.DNSSocket)
 	if err != nil {
