@@ -70,6 +70,9 @@ type Config struct {
 	// ControlSocket is the Unix socket the worker serves control on. Its
 	// directory must be private to the user (mode 0700).
 	ControlSocket string `json:"control_socket"`
+	// DNSSocket, when set, is the Unix socket the unlocked server serves the
+	// operating system's DNS resolver on. The worker connects before lockdown.
+	DNSSocket string `json:"dns_socket,omitempty"`
 	// MemoryBytes caps the guest; the sandbox kills a guest that passes it.
 	MemoryBytes int64 `json:"memory_bytes"`
 	// Network is the policy every new guest TCP connection is checked
@@ -116,6 +119,10 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: control socket path has %d bytes, limit %d", ErrInvalidConfig, len(c.ControlSocket), maxSocketPath)
 	}
 
+	if len(c.DNSSocket) > maxSocketPath {
+		return fmt.Errorf("%w: DNS socket path has %d bytes, limit %d", ErrInvalidConfig, len(c.DNSSocket), maxSocketPath)
+	}
+
 	if c.MemoryBytes < gvxsdk.MinMemoryLimit {
 		return fmt.Errorf("%w: memory limit %d bytes, want at least %d", ErrInvalidConfig, c.MemoryBytes, gvxsdk.MinMemoryLimit)
 	}
@@ -138,6 +145,9 @@ func (c Config) checkPaths() error {
 	}
 	if c.RestoreDir != "" {
 		paths = append(paths, struct{ name, path string }{"restore dir", c.RestoreDir})
+	}
+	if c.DNSSocket != "" {
+		paths = append(paths, struct{ name, path string }{"DNS socket", c.DNSSocket})
 	}
 
 	for _, p := range paths {

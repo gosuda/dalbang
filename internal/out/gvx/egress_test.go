@@ -527,7 +527,7 @@ func TestSandboxConfig_aLANListReachesGvxAndTheEgressCheck(t *testing.T) {
 		{"a list leaves the gateway's loopback refused", mustLAN(t, "192.168.1.0/24"), "127.0.0.1:445", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sb := sandboxConfig(Config{Network: port.NetworkPolicy{Mode: port.NetworkAllowAll}, LAN: tc.lan}, nil, nil, io.Discard)
+			sb := sandboxConfig(Config{Network: port.NetworkPolicy{Mode: port.NetworkAllowAll}, LAN: tc.lan}, HostDNS{Lookup: fakeLookup}, nil, io.Discard)
 			if !sb.IsolateLAN || !slices.Equal(sb.IsolateLANAllow, tc.lan.Prefixes()) {
 				t.Errorf("IsolateLAN = %v and IsolateLANAllow = %v, want isolation on and %v", sb.IsolateLAN, sb.IsolateLANAllow, tc.lan.Prefixes())
 			}
@@ -579,7 +579,7 @@ func TestSandboxConfig_aLANListReachesGvxAndTheEgressCheck(t *testing.T) {
 // Any list the server accepts is a list gvx accepts.
 func TestSandboxConfig_resetsWhatTheComputerCannotReach(t *testing.T) {
 	lan := mustLAN(t, "192.168.1.0/24", "fd00::/8")
-	sb := sandboxConfig(Config{Network: port.NetworkPolicy{Mode: port.NetworkAllowAll}, LAN: lan}, nil, nil, io.Discard)
+	sb := sandboxConfig(Config{Network: port.NetworkPolicy{Mode: port.NetworkAllowAll}, LAN: lan}, HostDNS{Lookup: fakeLookup}, nil, io.Discard)
 
 	if sb.TCPEgressFilter == nil || !sb.TCPEgressReset {
 		t.Fatal("the sandbox config has no TCP egress filter that resets, so gvx dials every address its isolation lets through, or leaves the guest to wait out a drop")
@@ -694,7 +694,7 @@ func TestEgress_lookupHost(t *testing.T) {
 // where gvx would have asked its upstream servers.
 func TestSandboxConfig_aGuestQueryReachesTheDNSHook(t *testing.T) {
 	policy := port.NetworkPolicy{Mode: port.NetworkAllowlistOnly, Rules: []port.NetworkRule{"example.com"}}
-	sb := sandboxConfig(Config{Network: policy}, nil, nil, io.Discard)
+	sb := sandboxConfig(Config{Network: policy}, HostDNS{Lookup: fakeLookup}, nil, io.Discard)
 
 	if sb.LookupHost == nil {
 		t.Fatal("the sandbox has no DNS hook")

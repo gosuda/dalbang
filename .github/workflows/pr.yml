@@ -54,7 +54,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          if git diff --quiet "$BASE...$HEAD" -- app internal/in/web scripts/client-gates.sh scripts/build-web.sh .github/workflows/pr.yml; then
+          if git diff --quiet "$BASE...$HEAD" -- app internal/in/web scripts/client-gates.sh scripts/check-macos-client.sh scripts/build-web.sh .github/workflows/pr.yml; then
             echo client=false >> "$GITHUB_OUTPUT"
           else
             echo client=true >> "$GITHUB_OUTPUT"

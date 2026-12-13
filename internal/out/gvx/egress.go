@@ -36,11 +36,22 @@ var ErrEgressRefused = errors.New("gvx: the network policy refuses the destinati
 // egress checks each new guest TCP connection against the computer's
 // network policy and the operator's LAN list, whose Admits is the one egress
 // decision; egress only builds the port.Destination it asks about.
+// HostLookup resolves a host name as the host would.
+type HostLookup func(ctx context.Context, name string) ([]netip.Addr, error)
+
+// HostDNS is the host's flat DNS server list and the lookup path the worker
+// uses for A and AAAA names. On macOS the lookup can be the operating system
+// resolver even when the flat list cannot carry its scoped configuration.
+type HostDNS struct {
+	Servers []netip.AddrPort
+	Lookup  HostLookup
+}
+
 type egress struct {
 	policy port.NetworkPolicy
 	lan    port.LANAllowlist
 	// lookup returns the addresses the host's resolvers give for a name.
-	lookup func(ctx context.Context, name string) ([]netip.Addr, error)
+	lookup HostLookup
 }
 
 // reaches is the gvx TCP egress filter: it admits a connection to dst, the

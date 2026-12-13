@@ -49,10 +49,8 @@ func RunWorker(stdin io.Reader, out io.Writer) error {
 		return err
 	}
 
-	for _, dir := range []string{cfg.LayerCacheDir, cfg.VolumeDir} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("gvx: worker: %w", err)
-		}
+	if err := prepareWorkerDirs(cfg); err != nil {
+		return err
 	}
 
 	ln, err := listenControl(ctx, cfg.ControlSocket)
@@ -60,12 +58,15 @@ func RunWorker(stdin io.Reader, out io.Writer) error {
 		return fmt.Errorf("gvx: worker: listen on control socket: %w", err)
 	}
 
-	dns, err := hostDNSServers(os.DirFS("/"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return errors.Join(fmt.Errorf("gvx: worker: read the host's DNS servers: %w", err), ln.Close())
+	hostDNS, closeBroker, err := openWorkerDNS(ctx, cfg, ln)
+	if err != nil {
+		return err
+	}
+	if closeBroker != nil {
+		defer closeBroker()
 	}
 
-	sb, err := openSandbox(ctx, sandboxConfig(cfg, dns, ln, out), cfg.RestoreDir)
+	sb, err := openSandbox(ctx, sandboxConfig(cfg, hostDNS, ln, out), cfg.RestoreDir)
 	if err != nil {
 		return err
 	}
@@ -78,6 +79,47 @@ func RunWorker(stdin io.Reader, out io.Writer) error {
 	}
 
 	return serveErr
+}
+
+func prepareWorkerDirs(cfg Config) error {
+	for _, dir := range []string{cfg.LayerCacheDir, cfg.VolumeDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("gvx: worker: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func openWorkerDNS(ctx context.Context, cfg Config, ln net.Listener) (HostDNS, func(), error) {
+	servers, err := hostDNSServers(os.DirFS("/"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return HostDNS{}, nil, errors.Join(fmt.Errorf("gvx: worker: read the host's DNS servers: %w", err), ln.Close())
+	}
+
+	hostDNS, closeBroker, err := workerDNS(ctx, cfg, servers)
+	if err != nil {
+		return HostDNS{}, nil, errors.Join(err, ln.Close())
+	}
+
+	return hostDNS, closeBroker, nil
+}
+
+// workerDNS resolves through the host DNS broker when the server gave the
+// worker one, and directly through the host's flat server list otherwise.
+func workerDNS(ctx context.Context, cfg Config, servers []netip.AddrPort) (HostDNS, func(), error) {
+	hostDNS := HostDNS{Servers: servers, Lookup: resolver{servers: servers, dial: hostlockdown.DialContext}.lookup}
+	if cfg.DNSSocket == "" {
+		return hostDNS, nil, nil
+	}
+
+	broker, err := dialDNSBroker(ctx, cfg.DNSSocket)
+	if err != nil {
+		return HostDNS{}, nil, fmt.Errorf("gvx: worker: connect to the host DNS resolver: %w", err)
+	}
+	hostDNS.Lookup = broker.lookup
+
+	return hostDNS, broker.close, nil
 }
 
 // listenControl binds the control socket where only this user can reach it:
@@ -189,7 +231,7 @@ func openSandbox(ctx context.Context, sbCfg gvxsdk.Config, restoreDir string) (*
 }
 
 // sandboxConfig is the gvx config of cfg's computer, serving control on ln
-// and resolving through the host's DNS servers dns. Three checks stand
+// and resolving through hostDNS. Three checks stand
 // between a guest and the network, in the order a connection meets them.
 // gvx's LAN isolation refuses the host gateway and every private,
 // link-local and multicast address, except the private ranges of the
@@ -201,13 +243,13 @@ func openSandbox(ctx context.Context, sbCfg gvxsdk.Config, restoreDir string) (*
 // Every guest DNS query goes through lookupHost, which asks cfg.Network too.
 // gvx refuses a NAT policy beside the interceptor or the lookup hook
 // (pkg/gvx/config.go), so the decision stays in NetworkPolicy.Admits.
-func sandboxConfig(cfg Config, dns []netip.AddrPort, ln net.Listener, out io.Writer) gvxsdk.Config {
-	servers := make([]string, len(dns))
-	for i, s := range dns {
+func sandboxConfig(cfg Config, hostDNS HostDNS, ln net.Listener, out io.Writer) gvxsdk.Config {
+	servers := make([]string, len(hostDNS.Servers))
+	for i, s := range hostDNS.Servers {
 		servers[i] = s.String()
 	}
 
-	check := egress{policy: cfg.Network, lan: cfg.LAN, lookup: resolver{servers: dns, dial: hostlockdown.DialContext}.lookup}
+	check := egress{policy: cfg.Network, lan: cfg.LAN, lookup: hostDNS.Lookup}
 
 	return gvxsdk.Config{
 		Platform:          gvxsdk.PlatformType(cfg.Platform),

@@ -3,6 +3,7 @@
 package gvx_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -40,6 +41,10 @@ func workerConfig(t *testing.T) gvx.Config {
 		MemoryBytes:   1 << 30,
 		Network:       port.DefaultTeamPolicy.Network,
 	}
+}
+
+func noLookup(context.Context, string) ([]netip.Addr, error) {
+	return nil, errors.New("the test did not expect a DNS lookup")
 }
 
 func runWorker(t *testing.T, payload string) error {
@@ -155,7 +160,7 @@ func TestRunWorker_refusesASocketALiveWorkerServes(t *testing.T) {
 // too, so no guest process can send UDP past the host. DNS queries to gvx's
 // resolver never reach the filter.
 func TestSandboxConfig_dropsEveryGuestUDPFlow(t *testing.T) {
-	filter := gvx.SandboxConfig(workerConfig(t), nil, nil, io.Discard).UDPEgressFilter
+	filter := gvx.SandboxConfig(workerConfig(t), gvx.HostDNS{Lookup: noLookup}, nil, io.Discard).UDPEgressFilter
 	if filter == nil {
 		t.Fatal("the sandbox config sets no UDP egress filter, so gvx relays guest UDP to any public address")
 	}
@@ -176,12 +181,12 @@ func TestSandboxConfig_dropsEveryGuestUDPFlow(t *testing.T) {
 // TestSandboxConfig_routesGuestTCPThroughTheEgressCheck: gvx relays guest
 // TCP straight to its address without a stream interceptor, and lets no NAT
 // policy stand beside one, so the config must carry the interceptor and no
-// policy. The guest's DNS relay must ask the servers the egress check's
-// lookups ask, or a name could resolve differently for the two.
+// policy. Queries the hook does not answer must go to the same flat servers
+// a direct lookup would use; A and AAAA queries use hostDNS's lookup path.
 func TestSandboxConfig_routesGuestTCPThroughTheEgressCheck(t *testing.T) {
 	dns := []netip.AddrPort{netip.MustParseAddrPort("127.0.0.53:53"), netip.MustParseAddrPort("192.0.2.53:53")}
 
-	cfg := gvx.SandboxConfig(workerConfig(t), dns, nil, io.Discard)
+	cfg := gvx.SandboxConfig(workerConfig(t), gvx.HostDNS{Servers: dns, Lookup: noLookup}, nil, io.Discard)
 	if cfg.StreamInterceptor == nil {
 		t.Error("the sandbox config sets no stream interceptor, so guest TCP reaches every address LAN isolation admits")
 	}

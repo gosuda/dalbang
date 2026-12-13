@@ -5,10 +5,10 @@ name: native
 # signing needs the owner's certificates, which no workflow holds.
 on:
   pull_request:
-    paths: ["app/**", ".github/workflows/native.yml"]
+    paths: ["app/**", "scripts/check-macos-client.sh", ".github/workflows/native.yml"]
   push:
     branches: [main]
-    paths: ["app/**", ".github/workflows/native.yml"]
+    paths: ["app/**", "scripts/check-macos-client.sh", ".github/workflows/native.yml"]
     tags: ["**"]
 
 permissions: {}
@@ -111,12 +111,13 @@ jobs:
           git clone --depth 1 --branch 3.50.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_REVISION"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
-      - name: Build
+      - name: Build and verify the ad-hoc signed release bundle
         shell: bash
         working-directory: app
         run: |
           flutter pub get --enforce-lockfile
-          flutter build macos
+          flutter build macos --release
+          ../scripts/check-macos-client.sh
 
   ios:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-macos-26' || 'macos-26' }}

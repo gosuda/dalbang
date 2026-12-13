@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,15 @@ import (
 	"gosuda.org/dalbang/internal/out/gvx"
 	"gosuda.org/dalbang/internal/port"
 )
+
+// testSocketDir is where newHost put its control sockets on this platform.
+func testSocketDir(dataDir string) string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(os.TempDir(), "dalbang-run")
+	}
+
+	return filepath.Join(dataDir, "run")
+}
 
 // newHost is a host under a fresh directory whose image is an empty file, so
 // a computer it starts fails before its desktop runs. Its workers log to log.
@@ -248,14 +258,17 @@ func TestNewHost_refuses(t *testing.T) {
 
 	valid := gvx.HostConfig{Platform: testPlatform(), Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30}
 
-	cases := []struct {
+	type hostCase struct {
 		name   string
 		mutate func(*gvx.HostConfig)
-	}{
+	}
+	cases := []hostCase{
 		{"missing image", func(c *gvx.HostConfig) { c.Image = filepath.Join(dir, "missing.oci.tar") }},
 		{"unknown platform", func(c *gvx.HostConfig) { c.Platform = "unknown" }},
 		{"memory below the gvx minimum", func(c *gvx.HostConfig) { c.MemoryBytes = 1 << 20 }},
-		{"socket path too long", func(c *gvx.HostConfig) { c.Dir = filepath.Join("/", strings.Repeat("d", 90)) }},
+	}
+	if runtime.GOOS == "linux" {
+		cases = append(cases, hostCase{"socket path too long", func(c *gvx.HostConfig) { c.Dir = filepath.Join("/", strings.Repeat("d", 90)) }})
 	}
 
 	for _, tc := range cases {
@@ -411,9 +424,11 @@ func TestHost_logsWorkerOutput(t *testing.T) {
 
 	// A socket dir others can use makes the worker print its refusal and
 	// exit before it opens a sandbox.
-	if err := os.Chmod(filepath.Join(dir, "run"), 0o755); err != nil {
+	run := testSocketDir(dir)
+	if err := os.Chmod(run, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(run, 0o700) })
 
 	if _, err := h.Boot(t.Context(), spec(t, "ada")); err == nil {
 		t.Fatal("Boot() with a shared socket dir succeeded")
@@ -445,10 +460,11 @@ func TestHost_logsWorkerOutput(t *testing.T) {
 func TestHost_bootErrorSaysWhyTheWorkerFailed(t *testing.T) {
 	h, dir := newHost(t, nil)
 
-	run := filepath.Join(dir, "run")
+	run := testSocketDir(dir)
 	if err := os.Chmod(run, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(run, 0o700) })
 
 	_, err := h.Boot(t.Context(), spec(t, "ada"))
 	if err == nil || !strings.Contains(err.Error(), "worker: ") || !strings.Contains(err.Error(), run) {
