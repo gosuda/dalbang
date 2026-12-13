@@ -168,7 +168,7 @@ type repeatingModel struct {
 }
 
 func (m *repeatingModel) Generate(ctx context.Context, req port.ModelRequest) iter.Seq2[port.ModelEvent, error] {
-	results, _ := toolResults(req)
+	results := toolResults(req)
 	last := req.Transcript[len(req.Transcript)-1]
 
 	if last.Role != port.MessageTool || len(results) == 0 {
@@ -179,7 +179,7 @@ func (m *repeatingModel) Generate(ctx context.Context, req port.ModelRequest) it
 	m.requests = append(m.requests, req)
 	m.mu.Unlock()
 
-	answer := "The command printed: " + results["call-key"]
+	answer := "The command printed: " + results["call-key"].text
 
 	return func(yield func(port.ModelEvent, error) bool) {
 		for _, e := range model.Text(answer).Events {

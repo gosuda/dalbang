@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx_test
 
@@ -24,7 +24,7 @@ import (
 func workerConfig(t *testing.T) gvx.Config {
 	t.Helper()
 
-	dir := t.TempDir()
+	dir := shortDir(t)
 
 	sockDir := filepath.Join(dir, "s")
 	if err := os.Mkdir(sockDir, 0o700); err != nil {
@@ -32,7 +32,7 @@ func workerConfig(t *testing.T) gvx.Config {
 	}
 
 	return gvx.Config{
-		Platform:      gvx.PlatformKVM,
+		Platform:      testPlatform(),
 		Image:         filepath.Join(dir, "missing.oci.tar"),
 		LayerCacheDir: filepath.Join(dir, "layers"),
 		VolumeDir:     filepath.Join(dir, "volumes"),
@@ -93,7 +93,7 @@ func TestRunWorker_refusesALANRangeTheServerWouldRefuse(t *testing.T) {
 
 func TestRunWorker_refusesAnInvalidConfig(t *testing.T) {
 	cfg := workerConfig(t)
-	cfg.Platform = "hvf"
+	cfg.Platform = "unknown"
 
 	if err := runWorker(t, encode(t, cfg)); !errors.Is(err, gvx.ErrInvalidConfig) {
 		t.Fatalf("RunWorker() = %v, want ErrInvalidConfig", err)

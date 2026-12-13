@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx
 
@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"z.gfire.dev/gvx/pkg/gvx/control"
@@ -29,8 +28,6 @@ import (
 const WorkerCommand = "computer"
 
 const (
-	// selfExe names the running binary even if its file was replaced since.
-	selfExe = "/proc/self/exe"
 	// stopGrace is how long the guest's init has to exit after SIGTERM
 	// before gvx kills it.
 	stopGrace = 10 * time.Second
@@ -121,8 +118,14 @@ func startWorker(ctx context.Context, cfg Config) (*Computer, error) {
 
 	life, cancel := context.WithCancel(context.WithoutCancel(ctx))
 
+	exe, err := workerExecutable(ctx)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("gvx: prepare worker executable: %w", err)
+	}
+
 	output := &outputLog{log: cmp.Or(cfg.Log, slog.New(slog.DiscardHandler))}
-	cmd := workerCmd(life, payload, output)
+	cmd := workerCmd(life, payload, output, exe)
 
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -148,19 +151,17 @@ func startWorker(ctx context.Context, cfg Config) (*Computer, error) {
 
 // workerCmd is the worker process for the config in payload, whose output
 // goes to output. It ends with life.
-func workerCmd(life context.Context, payload []byte, output *outputLog) *exec.Cmd {
-	cmd := exec.CommandContext(life, selfExe, WorkerCommand)
+func workerCmd(life context.Context, payload []byte, output *outputLog, exe string) *exec.Cmd {
+	cmd := exec.CommandContext(life, exe, WorkerCommand)
 	cmd.Stdin = bytes.NewReader(payload)
-	cmd.Env = workerEnv(os.Environ())
+	cmd.Env = platformWorkerEnv(workerEnv(os.Environ()))
 	// The same writer for both, so exec copies them in one goroutine.
 	cmd.Stdout = output
 	cmd.Stderr = output
-	// A worker must not outlive the server that drives it. The signal follows
-	// the forking OS thread, which Go keeps for the life of the process
-	// unless a goroutine exits while locked to it; nothing here does that.
-	// Its own process group keeps a terminal's Ctrl-C away from the worker,
-	// which stops on SIGINT, while the server checkpoints it on the way out.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL, Setpgid: true}
+	// A worker must not outlive the server that drives it. Its own process
+	// group keeps a terminal's Ctrl-C away from the worker, which stops on
+	// SIGINT, while the server checkpoints it on the way out.
+	cmd.SysProcAttr = workerSysProcAttr()
 	cmd.WaitDelay = outputDrain
 
 	return cmd
@@ -223,7 +224,7 @@ func (c *Computer) PID() int { return c.cmd.Process.Pid }
 // Memory measures the worker's process tree: the worker and every
 // descendant, each address space counted once.
 func (c *Computer) Memory() (port.MemoryUsage, error) {
-	return treeMemory(os.DirFS("/proc"), c.PID(), kcmpSameVM)
+	return computerMemory(c.PID())
 }
 
 // Stop ends the guest with SIGTERM, then SIGKILL after a grace period, and

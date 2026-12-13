@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx
 
@@ -13,14 +13,14 @@ import (
 	"gosuda.org/dalbang/internal/port"
 )
 
-// TreeMemory lets the external tests walk a fake procfs.
-var TreeMemory = treeMemory
-
 // StoreBundle lets the external tests save a bundle without a guest.
 var StoreBundle = storeBundle
 
 // WorkerEnv lets the external tests check what reaches a worker.
 var WorkerEnv = workerEnv
+
+// WatchParentDeath lets the external tests run the worker's parent watch in a helper.
+var WatchParentDeath = watchParentDeath
 
 // SandboxConfig lets the external tests check the gvx config of a worker.
 var SandboxConfig = sandboxConfig

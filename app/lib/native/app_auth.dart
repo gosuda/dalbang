@@ -3,7 +3,7 @@ import 'package:flutter_appauth/flutter_appauth.dart';
 import '../api/api.dart';
 import 'native_sign_in.dart';
 
-/// AppAuthSignIn is the sign-in of the Android, iOS and macOS builds:
+/// AppAuthSignIn is the sign-in of the Android and iOS builds:
 /// AppAuth opens the browser, makes the verifier and checks the state, and
 /// the browser comes back through the app's own scheme.
 final class AppAuthSignIn implements NativeSignIn {

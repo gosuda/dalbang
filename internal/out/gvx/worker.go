@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx
 
@@ -41,6 +41,8 @@ const (
 func RunWorker(stdin io.Reader, out io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+
+	watchParentDeath()
 
 	cfg, err := readConfig(stdin)
 	if err != nil {

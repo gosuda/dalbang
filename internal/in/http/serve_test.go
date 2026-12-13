@@ -449,7 +449,7 @@ func TestListen_proxySocketFile(t *testing.T) {
 	t.Run("left by a crash", func(t *testing.T) {
 		t.Parallel()
 
-		socket := filepath.Join(t.TempDir(), "api.sock")
+		socket := unixSocketPath(t)
 		crashed := listenUnix(t, socket)
 		crashed.SetUnlinkOnClose(false)
 		_ = crashed.Close()
@@ -465,7 +465,7 @@ func TestListen_proxySocketFile(t *testing.T) {
 	t.Run("in use", func(t *testing.T) {
 		t.Parallel()
 
-		socket := filepath.Join(t.TempDir(), "api.sock")
+		socket := unixSocketPath(t)
 		live := listenUnix(t, socket)
 		defer func() { _ = live.Close() }()
 
@@ -485,7 +485,7 @@ func TestListen_proxySocketFile(t *testing.T) {
 	t.Run("not a socket", func(t *testing.T) {
 		t.Parallel()
 
-		path := filepath.Join(t.TempDir(), "api.sock")
+		path := unixSocketPath(t)
 		if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -497,6 +497,21 @@ func TestListen_proxySocketFile(t *testing.T) {
 			t.Errorf("the file holds %q (%v), want it untouched", data, err)
 		}
 	})
+}
+
+// unixSocketPath is short enough for a Unix socket on every host: t.TempDir
+// puts the test's whole name under macOS's already long temporary directory,
+// which can pass the 104-byte sun_path limit.
+func unixSocketPath(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("", "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	return filepath.Join(dir, "api.sock")
 }
 
 func listenUnix(t *testing.T, path string) *net.UnixListener {

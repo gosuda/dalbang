@@ -30,7 +30,6 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>dalbang</string>
-				<string>org.gosuda.dalbang</string>
 			</array>
 		</dict>
 	</array>

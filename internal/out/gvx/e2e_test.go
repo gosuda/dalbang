@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx_test
 
@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -20,21 +19,6 @@ import (
 	"gosuda.org/dalbang/internal/out/rfb"
 	"gosuda.org/dalbang/internal/port"
 )
-
-// A test binary started as "<binary> computer" is a worker that Start
-// launched, as the dalbang binary would be.
-func TestMain(m *testing.M) {
-	if len(os.Args) == 2 && os.Args[1] == gvx.WorkerCommand {
-		if err := gvx.RunWorker(os.Stdin, os.Stderr); err != nil {
-			fmt.Fprintln(os.Stderr, "worker:", err)
-			os.Exit(1)
-		}
-
-		os.Exit(0)
-	}
-
-	os.Exit(m.Run())
-}
 
 // maxColdBoot is the plan's provisional bound on a cold boot to a usable
 // desktop.
@@ -90,7 +74,7 @@ func newWave0(t *testing.T) *wave0 {
 		cache = t.TempDir()
 	}
 
-	tmp := t.TempDir()
+	tmp := shortDir(t)
 
 	// The control socket's directory must be private; t.TempDir's is not.
 	sockDir, err := os.MkdirTemp(tmp, "s")

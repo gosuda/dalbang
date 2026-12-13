@@ -177,9 +177,9 @@ func wantCommandVariableAsked(t *testing.T, guest *echoingGuest, m *model.Model,
 	}
 
 	reqs := m.Requests()
-	results, _ := toolResults(reqs[len(reqs)-1])
+	results := toolResults(reqs[len(reqs)-1])
 
-	if got := results["call-key"]; !strings.Contains(got, "[secret]") || strings.Contains(got, key) {
+	if got := results["call-key"].text; !strings.Contains(got, "[secret]") || strings.Contains(got, key) {
 		t.Errorf("the model read the command's output as %q, want the key masked as [secret]", got)
 	}
 }

@@ -53,7 +53,7 @@ Run every gate. This is the same command the pre-commit hook and CI run:
 scripts/gates.sh
 ```
 
-It ends with exit status 0 when go vet, `go test -race`, govulncheck, gglint and sloplint all pass. The Flutter client has its own gate, `scripts/client-gates.sh`, which needs Flutter 3.50.2 and Chrome and runs `flutter analyze`, `flutter test`, the web platform's tests in Chrome and the web build; CI runs it on pull requests that touch the client.
+It ends with exit status 0 when go vet, `go test -race`, linux/amd64 and darwin/arm64 cross-builds, govulncheck, gglint and sloplint all pass. The Flutter client has its own gate, `scripts/client-gates.sh`, which needs Flutter 3.50.2 and Chrome and runs `flutter analyze`, `flutter test`, the web platform's tests in Chrome and the web build, plus the macOS build when the gate itself runs on macOS; CI runs it on pull requests that touch the client.
 
 CI runs as GitHub Actions workflows on [Depot runners](https://depot.dev/docs/github-actions/runner-types), except pull requests from forks, the image publish job and the end-to-end job, which the workflows route to GitHub's own runners. The end-to-end job needs `kcmp(2)`, which Depot's kernel lacks. That routing is not a security boundary: [SECURITY.md](SECURITY.md#ci-on-depot-runners) lists the settings that are. [`pr.yml`](.github/workflows/pr.yml) runs the gates on every pull request. [`image.yml`](.github/workflows/image.yml) builds the desktop image for linux/amd64 and linux/arm64, each on a runner of its own architecture. [`e2e.yml`](.github/workflows/e2e.yml) builds the image and runs the end-to-end tests, the tests that set `DALBANG_E2E=1`, on pushes to `main`, every night and on demand. It uses the kvm backend when the runner has a usable `/dev/kvm` and systrap otherwise, and its job summary names the backend.
 
@@ -63,7 +63,7 @@ What works now:
 
 | Part | Where |
 |---|---|
-| Gates: go vet, `go test -race`, govulncheck, gglint (strict), sloplint (standard) | [`scripts/gates.sh`](scripts/gates.sh) |
+| Gates: go vet, `go test -race`, linux/amd64 and darwin/arm64 cross-builds, govulncheck, gglint (strict), sloplint (standard) | [`scripts/gates.sh`](scripts/gates.sh) |
 | RFB client with VNC Authentication and the settle rule | `internal/out/rfb` |
 | Desktop image recipe: patches over xfce-novnc and licence notices | [`image/`](image/README.md) |
 | Chromium boot files: a managed policy (no password saving or autofill, QUIC off) and a wrapper that opens DevTools on loopback | `internal/out/gvx/boot` |
@@ -92,13 +92,13 @@ What works now:
 | Pages: Markdown or HTML a bot publishes, private, to the server's accounts or by link, served at `/p/<id>` in a sandbox that runs no script | `internal/app`, `internal/in/http` ([API](docs/api.md#pages)) |
 | Channels: a bot answers Slack (Socket Mode, an app per bot), Microsoft Teams (Bot Framework, at the public HTTPS origin), a mailbox (IMAP and SMTP) and posts that mention the deployment's X account from people who linked theirs. Inbound messages are outside content, and every reply asks first | `internal/app`, `internal/out/slack`, `internal/out/botframework`, `internal/out/imap`, `internal/out/smtp`, `internal/out/x` ([API](docs/api.md#channels)) |
 | Meetings: the computer's browser joins a Google Meet, Teams or Zoom meeting on the web, camera and microphone off, and reads its captions; the bot neither hears nor speaks | `internal/app`, `internal/out/cdp` ([API](docs/api.md#meetings)) |
-| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers, pages, voice, channels, teams, Team Bots, team policy and single sign-on; only the web build is checked | [`app/`](app) |
+| The Flutter client: sign-in, bots, chat, approval cards, Secure Forms, the vault, rules, files, the live view, memory, routines, skills, MCP servers, pages, voice, channels, teams, Team Bots, team policy and single sign-on; the web build is checked on every client change, and the macOS build is checked when the gate runs on macOS | [`app/`](app) |
 | Voice: dictation, voice memos and spoken conversations with any bot, through a speech endpoint (`speech.base_url`) or, as an opt-in, a realtime model (`speech.realtime_model`); a conversation may deny a card or stop a task, never allow | `internal/app`, `internal/in/http` ([API](docs/api.md#voice)) |
 | The web client embedded in the binary and served at `/`, from the API's own origin | `internal/in/web` |
 
 What does not exist yet:
 
-- Client builds other than the web build, and CORS: the web client works only from the server's own origin.
+- Release packaging and CORS: the macOS client builds only as an ad-hoc signed local build, and the web client works only from the server's own origin.
 - Release binaries and a published desktop image. The image has been built for linux/amd64 only.
 
 ## Usage
@@ -170,6 +170,17 @@ go build -tags release -o bin/dalbang ./cmd/dalbang
 
   The policy also sets `frame-ancestors 'none'`, so no other site can frame the client. The client is built with `--csp`, so its compiled code needs no `eval`.
 - **WebSockets.** The client connects back to the origin that served it. That origin must be `listen.public_origin`, or the server refuses the live screen and the bot events.
+
+### The macOS client
+
+On macOS with Flutter 3.50.2 and Xcode, build the local client with:
+
+```sh
+cd app
+flutter build macos --release
+```
+
+The app is `app/build/macos/Build/Products/Release/dalbang.app`. It takes the server's address on its first screen, and signs in through the system browser. The build is ad-hoc signed, so macOS can ask for the login keychain password before the app restores a session. There is no Developer ID signed or notarized release package yet.
 
 ### API
 
@@ -246,8 +257,8 @@ Settings go in `dalbang.toml` in the working directory, or in the file that `-co
 | `speech.realtime_voice` | the provider's | The realtime model's voice |
 | `speech.realtime_transcription_model` | none | The model that transcribes the person in a realtime conversation. OpenAI's realtime models need one; xAI's transcribe without one, and `grok-transcribe` adds live updates |
 | `media.image`, `media.video` | none | The image and video models of the media tools, as `provider/model`: `xai` or `openai` for images, `xai` for videos. Their provider's key pays for them |
-| `computers.image` | none | The desktop OCI archive. Without it the server runs no computers. Computers run on Linux only |
-| `computers.platform` | `kvm` | The gvx backend: `kvm`, or `systrap` on a host without KVM |
+| `computers.image` | none | The desktop OCI archive. Without it the server runs no computers. Computers run on Linux and on macOS on Apple silicon |
+| `computers.platform` | `kvm` on Linux, `hvf` on macOS | The gvx backend: `kvm` or `systrap` on Linux, `hvf` on macOS on Apple silicon |
 | `computers.lan_allowlist` | none | The private ranges, as CIDR prefixes in canonical form such as `192.168.1.0/24`, that every computer may reach where its team's network mode admits them, such as a NAS or an intranet; the environment variable takes them separated by commas or spaces. Each lies inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or fc00::/7 and clear of the guest's own network 10.0.2.0/24, or the server refuses to start. Under `allowlist_only` a listed address still needs a team rule that matches it. With none, no computer reaches a private address. A list turns gvx's LAN isolation off, which [SECURITY.md](SECURITY.md) explains: list the narrowest ranges, such as one NAS's `/32`, and none that holds the host's own address. The server's own fetches, mailbox reads and MCP calls ignore it. Needs `computers.image` |
 | `vault.identity_file` | none | The file that holds the server's age post-quantum identity, `AGE-SECRET-KEY-PQ-1...`, as `age-keygen` writes it. It wraps every account's vault key, which seals the vault and the computers' checkpoints, so keep it outside `data_dir` and never lose it. Computers, MCP servers and email triggers need it; without it the vault and MCP server routes answer 503, and a routine with an email trigger is refused. The config never holds the identity itself |
 | `vault.identity_env` | none | In place of `identity_file`: the name of the environment variable that holds the identity |

@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx
 
@@ -15,7 +15,7 @@ import (
 // worker that exited ends soon even when a process it left holds its
 // output open, so the owner's slot frees.
 func TestWorkerCmd_waitEndsWhileADescendantHoldsTheOutput(t *testing.T) {
-	cmd := workerCmd(t.Context(), nil, &outputLog{log: slog.New(slog.DiscardHandler)})
+	cmd := workerCmd(t.Context(), nil, &outputLog{log: slog.New(slog.DiscardHandler)}, "/bin/sh")
 	cmd.Path, cmd.Args = "/bin/sh", []string{"sh", "-c", "sleep 30 & exit 3"}
 
 	if err := cmd.Start(); err != nil {

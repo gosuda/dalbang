@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,10 @@ import (
 // sameVMFunc reports whether a child process shares its parent's address
 // space.
 type sameVMFunc func(parent, child int) (bool, error)
+
+func computerMemory(pid int) (port.MemoryUsage, error) {
+	return treeMemory(os.DirFS("/proc"), pid, kcmpSameVM)
+}
 
 // treeMemory sums the memory of pid and its descendants as fsys, a procfs,
 // reports them, each address space counted once: under systrap a stub process

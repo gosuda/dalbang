@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx_test
 
@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ import (
 
 func validConfig() gvx.Config {
 	return gvx.Config{
-		Platform:      gvx.PlatformKVM,
+		Platform:      testPlatform(),
 		Image:         "/srv/dalbang/desktop.oci.tar",
 		LayerCacheDir: "/srv/dalbang/layers",
 		VolumeDir:     "/srv/dalbang/computers/c1",
@@ -32,11 +33,13 @@ func TestConfigValidate_acceptsValid(t *testing.T) {
 		t.Fatalf("Validate() = %v, want nil", err)
 	}
 
-	cfg.Platform = gvx.PlatformSystrap
+	if runtime.GOOS == "linux" {
+		cfg.Platform = gvx.PlatformSystrap
+	}
 	cfg.RestoreDir = "/srv/dalbang/bundles/c1"
 
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() with systrap and a restore dir = %v, want nil", err)
+		t.Fatalf("Validate() with a restore dir = %v, want nil", err)
 	}
 }
 
@@ -45,7 +48,7 @@ func TestConfigValidate_rejects(t *testing.T) {
 		name   string
 		mutate func(*gvx.Config)
 	}{
-		{"unknown platform", func(c *gvx.Config) { c.Platform = "hvf" }},
+		{"unknown platform", func(c *gvx.Config) { c.Platform = "unknown" }},
 		{"empty platform", func(c *gvx.Config) { c.Platform = "" }},
 		{"relative image", func(c *gvx.Config) { c.Image = "desktop.oci.tar" }},
 		{"unclean volume dir", func(c *gvx.Config) { c.VolumeDir = "/srv/dalbang/../etc" }},

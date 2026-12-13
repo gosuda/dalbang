@@ -314,12 +314,12 @@ func TestLoadConfig(t *testing.T) {
 			wantErr: []string{"listen.mode", "DALBANG_LISTEN_MODE"},
 		},
 		{
-			name: "computers from the file, on kvm unless a platform is set",
+			name: "computers from the file, on the host default unless a platform is set",
 			file: "[computers]\nimage = \"/srv/desktop.oci.tar\"\n",
 			env:  map[string]string{"DALBANG_VAULT_IDENTITY_FILE": keyFile},
 			check: func(t *testing.T, c config) {
-				if c.Computers.Image != "/srv/desktop.oci.tar" || c.Computers.Platform != "kvm" || !c.Computers.lan.Empty() {
-					t.Errorf("computers %+v, want the file's image on kvm and no LAN range", c.Computers)
+				if c.Computers.Image != "/srv/desktop.oci.tar" || c.Computers.Platform != defaultComputerPlatform() || !c.Computers.lan.Empty() {
+					t.Errorf("computers %+v, want the file's image on the host default and no LAN range", c.Computers)
 				}
 			},
 		},

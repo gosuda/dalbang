@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package gvx_test
 
@@ -36,7 +36,7 @@ func newHostWith(t *testing.T, log *slog.Logger, lan port.LANAllowlist) (*gvx.Ho
 	t.Helper()
 
 	// The control socket path must stay under 100 bytes; t.TempDir can be long.
-	dir, err := os.MkdirTemp("", "host")
+	dir, err := os.MkdirTemp("/tmp", "h")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func newHostWith(t *testing.T, log *slog.Logger, lan port.LANAllowlist) (*gvx.Ho
 		t.Fatal(err)
 	}
 
-	h, err := gvx.NewHost(gvx.HostConfig{Platform: gvx.PlatformKVM, Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30, LAN: lan, Log: log})
+	h, err := gvx.NewHost(gvx.HostConfig{Platform: testPlatform(), Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30, LAN: lan, Log: log})
 	if err != nil {
 		t.Fatalf("NewHost() = %v", err)
 	}
@@ -239,21 +239,21 @@ func TestStoreBundle_failedSaveLeavesNothing(t *testing.T) {
 // TestNewHost_refuses a host its workers could not run under, before any
 // computer starts.
 func TestNewHost_refuses(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortDir(t)
 
 	image := filepath.Join(dir, "desktop.oci.tar")
 	if err := os.WriteFile(image, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	valid := gvx.HostConfig{Platform: gvx.PlatformSystrap, Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30}
+	valid := gvx.HostConfig{Platform: testPlatform(), Image: image, Dir: filepath.Join(dir, "c"), MemoryBytes: 1 << 30}
 
 	cases := []struct {
 		name   string
 		mutate func(*gvx.HostConfig)
 	}{
 		{"missing image", func(c *gvx.HostConfig) { c.Image = filepath.Join(dir, "missing.oci.tar") }},
-		{"unknown platform", func(c *gvx.HostConfig) { c.Platform = "hvf" }},
+		{"unknown platform", func(c *gvx.HostConfig) { c.Platform = "unknown" }},
 		{"memory below the gvx minimum", func(c *gvx.HostConfig) { c.MemoryBytes = 1 << 20 }},
 		{"socket path too long", func(c *gvx.HostConfig) { c.Dir = filepath.Join("/", strings.Repeat("d", 90)) }},
 	}
