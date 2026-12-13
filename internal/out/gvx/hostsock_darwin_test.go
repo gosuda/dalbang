@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,16 +48,20 @@ func TestHost_controlSocketDoesNotGrowWithDataDir(t *testing.T) {
 	if _, err := h.Boot(t.Context(), spec(t, "ada")); !errors.Is(err, errLaunch) {
 		t.Fatalf("Boot() = %v, want the launch error", err)
 	}
+	assertHostSocket(t, socket, data)
+	assertHostSocket(t, dnsSocket, data)
+}
+
+func assertHostSocket(t *testing.T, socket, data string) {
+	t.Helper()
+
 	if len(socket) > 100 {
-		t.Errorf("the control socket path has %d bytes, over the gvx limit: %q", len(socket), socket)
+		t.Errorf("the socket path has %d bytes, over the gvx limit: %q", len(socket), socket)
 	}
 	if strings.HasPrefix(socket, data) {
-		t.Errorf("the control socket path %q still grows with data directory %q", socket, data)
+		t.Errorf("the socket path %q still grows with data directory %q", socket, data)
 	}
-	if len(dnsSocket) > 100 {
-		t.Errorf("the DNS socket path has %d bytes, over the gvx limit: %q", len(dnsSocket), dnsSocket)
-	}
-	if strings.HasPrefix(dnsSocket, data) {
-		t.Errorf("the DNS socket path %q still grows with data directory %q", dnsSocket, data)
+	if dir := filepath.Base(filepath.Dir(socket)); !strings.HasSuffix(dir, strconv.Itoa(os.Getuid())) {
+		t.Errorf("the socket directory %q does not separate this uid in shared /tmp", dir)
 	}
 }
