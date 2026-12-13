@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -169,7 +170,7 @@ func resolveDNSRequest(ctx context.Context, req dnsRequest) dnsResponse {
 
 	resp := dnsResponse{ID: req.ID}
 
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", req.Name)
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", absoluteDNSName(req.Name))
 	if err == nil {
 		for _, ip := range ips {
 			if addr, ok := netip.AddrFromSlice(ip); ok {
@@ -189,6 +190,12 @@ func resolveDNSRequest(ctx context.Context, req dnsRequest) dnsResponse {
 	}
 
 	return resp
+}
+
+// absoluteDNSName keeps a guest DNS name absolute when the operating system
+// resolver applies search domains to names without a root dot.
+func absoluteDNSName(name string) string {
+	return strings.TrimSuffix(name, ".") + "."
 }
 
 // dnsBrokerClient is the worker end of the connection. It is opened before

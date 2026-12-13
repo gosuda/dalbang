@@ -13,12 +13,25 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 )
+
+func TestAbsoluteDNSName_keepsGuestNamesOutOfSearchDomains(t *testing.T) {
+	for _, name := range []string{"printer", "printer.", "www.example.com", "www.example.com."} {
+		got := absoluteDNSName(name)
+		if !strings.HasSuffix(got, ".") {
+			t.Errorf("absoluteDNSName(%q) = %q, which the operating system can expand by its search domains", name, got)
+		}
+		if strings.TrimSuffix(got, ".") != strings.TrimSuffix(name, ".") {
+			t.Errorf("absoluteDNSName(%q) = %q, which changes the queried labels", name, got)
+		}
+	}
+}
 
 func TestDNSBroker_usesTheSystemResolver(t *testing.T) {
 	dir := shortDir(t)
